@@ -458,3 +458,39 @@ Wave review FAIL → 2 BLOCKING, fixed by the orchestrator:
 Accepted: non-planar rejection, single plane on single-frame dose → NO_SLAB_THICKNESS, +1000 cGy offset.
 Deferred (hardening): plane grouping by fixed 0.01 mm bins (round) not a tolerance — 10.004/10.006 split.
 Note for Eclipse comparison: metrics relative to in-grid volume (PortPy counts out-of-box as 0 Gy).
+
+## task-09
+
+Files: `src/dicom_ingest/cli.py` (new), `src/cli.py` (dispatch + DDL append), `tests/test_dicom_ingest_cli.py` (16 tests; full suite 977 passed,
+ruff clean on the three .py files, compileall 0), `README.md`, `CLAUDE.md`. RED was the collection ImportError (module missing), then GREEN.
+
+Behavior:
+- `src/cli.py main(argv)`: `argv[0] == "ingest-dicom"` -> lazy `dicom_ingest.cli.main(argv[1:])`; otherwise unchanged. The DDL path now appends
+  `workflow.dvh_ingest_source_table(sql_type)` (CREATE then FK) after the O3 FK commands (always, both dialects).
+- Order in `_run`: `configure_pydicom` -> load template + parse every group/target objective (`parse_metric`) -> `load_delivery_device_map()` (no path)
+  -> folder is_dir -> (real mode) `MSSQLConnection.create_connection(ServerToConnect.O3)`, `O3Writer(conn.connection, template.name, map)` -> `discover`.
+  `template.name` is the canonical file stem (stored as `DVHIngestSource.Template`).
+- Per plan `_compute`: `assign_slots`; the RTDOSE is read with `read_dose_grid` whenever `facts.rtdose_path` is set (even if the RTSTRUCT is missing), so a
+  rejected grid always resets `rtdose_uid`/`dose_pixel_spacing` to None, appends the fixed reason to `skip_reasons`, and sets `dvh_status="skipped"`.
+  With an accepted grid and `dvh_status == "pending"`: `dcmread(rtstruct_path)` once, `read_roi_contours` + `compute_slot` per slot (`slot_ref(i, roi)`,
+  1-based), `dataclasses.replace(slot, **result)`, then `dvh_status="ok"`. Any exception in a plan -> `log_plan_exception` (class name) and REFUSED; the run continues.
+- Dry run: no writer; logs `plan #n: dry-run <written|partial> (<reasons or ok>)`; PARTIAL when `skip_reasons` or skipped slots exist. Real mode: the writer logs the line.
+- Exit codes: 0 all written/partial; 1 any refused (gate, exception, writer) or zero RTPLANs; 2 abort (template, objective, delivery map, folder, unexpected error;
+  `main` prints only `Error: ingest failed (<ClassName>)`). Template/map errors print their own message (template content, not DICOM data).
+- `MSSQLConnection` is imported lazily inside real mode (pyodbc needs libodbc, absent on this box, so a top-level import broke test collection). Tests patch
+  `sys.modules["sql.connection.mssql"]`; the dry-run sentinel raises if `create_connection` is ever called.
+- `logging.basicConfig(INFO, "%(levelname)s %(message)s")` is called in `main` so the plan lines reach stderr.
+- `--report` / `--json-out` files are created mode 0600. Report columns: `plan_ordinal, rtplan_directory, outcome, reason` (outcome `dry-run written|partial`
+  in dry runs). A gate-refused plan has no path in `RefusedPlan`, so `--report` re-scans headers (`_rtplan_dirs`) mirroring discovery's numbering (sorted paths,
+  first SOP UID wins across the three RT modalities) to fill its directory; it only runs when `--report` is given and something was refused. If discover's
+  numbering changes, update `_rtplan_dirs` (a test checks the refused row's directory).
+
+json-out schema (version 1; also in README): `{schema_version, template, dry_run, plans: [{plan_ordinal, outcome, reasons, dvh_status, slots: [dataclasses.asdict(SlotResult)]}]}`;
+slot keys: `slot_name, roi_name, roi_number, group_name, objectives, min_dose, max_dose, mean_dose, stdev_dose, median_dose, in_grid_fraction, total_volume_cc, volume_cc,
+curve, metrics, skip_reason`. Refused plans have `slots: []`, `dvh_status: "skipped"` for gate refusals.
+
+Gotchas:
+- Real-mode PHI test fakes need `fetchall` for the patient/plan SELECTs and `OUTPUT INSERTED` rows from `fetchone` (see the fake in the test file).
+- `uv run` creates `.venv` in the worktree; not tracked.
+Deferred (hardening): `--report` path for gate-refused plans depends on duplicating discovery's numbering (cleaner: add `rtplan_path` to `RefusedPlan`);
+no `--template` file-path form; no per-slot exception isolation (one bad slot refuses the plan).
