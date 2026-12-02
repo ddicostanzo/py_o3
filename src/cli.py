@@ -10,6 +10,7 @@ from api.workflow import (
     create_model,
     create_standard_value_lookup_table,
     create_tables,
+    dvh_ingest_source_table,
     foreign_key_constraints,
     write_sql_to_text,
 )
@@ -67,6 +68,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the py-o3 CLI."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "ingest-dicom":
+        from dicom_ingest.cli import main as ingest_main  # lazy: the DDL path needs no numpy/pydicom
+
+        return ingest_main(argv[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -102,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
 
         fk_commands = foreign_key_constraints(model, sql_type)
         all_commands.extend(fk_commands)
+        all_commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 FKs
 
         output_dir = os.path.dirname(args.output)
         if output_dir:
