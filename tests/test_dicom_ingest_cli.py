@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydicom import dcmread
 
 import cli as top_cli
 from dicom_ingest import cli as ingest_cli
@@ -259,6 +260,29 @@ class TestReport:
         by = {r[0]: r for r in rows[1:]}
         assert Path(by["1"][1]) == good.directory and by["1"][2].startswith("dry-run")
         assert by["2"][2] == "refused" and Path(by["2"][1]) == bad.directory and by["2"][3]
+
+    def test_refused_row_names_its_own_plan_after_an_unreadable_rtplan(self, tmp_path, no_db):
+        # an RTPLAN whose header extraction fails is not a plan for discovery; the refused plan's directory
+        # must come from discovery itself, not from a re-scan that would number the broken file too
+        broken = _good_plan(tmp_path / "in")
+        ds = dcmread(broken.plan.path)
+        elem = ds.DoseReferenceSequence[0]["ReferencedROINumber"]
+        elem.VR, elem.value = "LO", "abc"
+        ds.save_as(broken.plan.path)
+        bad = _good_plan(tmp_path / "in", number=2, dose_kwargs={"patient_id": "SYNTHETIC_OTHER"})
+        report = tmp_path / "r.csv"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 1
+        rows = [r for r in csv.reader(report.open(newline=""))][1:]
+        assert [(r[2], Path(r[1])) for r in rows] == [("refused", bad.directory)]
+
+
+class TestArguments:
+    def test_argument_errors_do_not_echo_arguments(self, tmp_path, no_db, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _run(tmp_path / "SYNTHETIC_FOLDER", "--template", "Default", "extra/SYNTHETIC_PATH")
+        assert exc.value.code == 2
+        out = "".join(capsys.readouterr())
+        assert "invalid arguments" in out and "SYNTHETIC" not in out and str(tmp_path) not in out
 
 
 class TestPhi:

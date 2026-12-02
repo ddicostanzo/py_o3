@@ -68,6 +68,7 @@ class RefusedPlan:
 
     plan_ordinal: int
     reasons: list[str]
+    rtplan_path: Path | None = None  # PHI-bearing; only --report may show its directory
 
 
 @dataclass
@@ -233,7 +234,7 @@ def discover(folder: str | Path) -> DiscoveryResult:
         eligible = [d for d in paired if d.eligible]
         reasons = _gate(plan, struct, eligible)
         if reasons:
-            result.refused.append(RefusedPlan(ordinal, reasons))
+            result.refused.append(RefusedPlan(ordinal, reasons, plan.path))
             log_plan(logger, ordinal, PlanStatus.REFUSED, "; ".join(reasons), logging.ERROR)
             continue
         result.plans.append(_plan(ordinal, plan, struct, paired, eligible))

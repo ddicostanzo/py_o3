@@ -212,7 +212,7 @@ class O3Writer:
         cur.execute(_DELETE_SIDECAR, plan_id)
         cur.execute(_DELETE_METRICS, plan_id)
         cur.execute(_DELETE_CURVES, plan_id)
-        for i, s in enumerate(slots):
+        for i, s in enumerate(slots, start=1):  # same 1-based slot numbers as the CLI log
             if s.skip_reason is not None:
                 self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} skipped, nothing written")
                 continue

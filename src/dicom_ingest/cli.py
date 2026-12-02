@@ -33,9 +33,16 @@ SCHEMA_VERSION = 1
 REPORT_HEADER = ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
 
 
+class _QuietArgumentParser(argparse.ArgumentParser):
+    """Argument errors print a fixed message: argparse would echo the arguments, which can be patient paths."""
+
+    def error(self, message: str):  # noqa: ARG002 - the message quotes user arguments
+        self.exit(2, "Error: invalid arguments (see --help)\n")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the ``ingest-dicom`` argument parser."""
-    p = argparse.ArgumentParser(
+    p = _QuietArgumentParser(
         prog="py-o3 ingest-dicom",
         description="Ingest RTPLAN/RTSTRUCT/RTDOSE metadata and DVHs into the O3 database.",
     )
@@ -89,24 +96,6 @@ def _dry_outcome(facts, slots) -> PlanOutcome:
     return PlanOutcome(PlanStatus.PARTIAL if reasons else PlanStatus.WRITTEN, reasons)
 
 
-def _rtplan_dirs(folder: Path) -> dict[int, str]:
-    """Ordinal -> RTPLAN directory, mirroring discovery's numbering (only for plans discovery refused)."""
-    seen: set[str] = set()
-    dirs: dict[int, str] = {}
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-        try:
-            ds = dcmread(path, stop_before_pixels=True, specific_tags=["Modality", "SOPInstanceUID"])
-            modality, uid = str(ds.get("Modality", "")).strip(), str(ds.get("SOPInstanceUID", "")).strip()
-        except Exception:  # noqa: BLE001 - unreadable files are not plans
-            continue
-        if modality not in ("RTPLAN", "RTSTRUCT", "RTDOSE") or not uid or uid in seen:
-            continue
-        seen.add(uid)
-        if modality == "RTPLAN":
-            dirs[len(dirs) + 1] = str(path.parent)
-    return dirs
-
-
 def _open_private(path: str):
     """Open a PHI-bearing output file for text writing, readable by the owner only."""
     return open(path, "w", encoding="utf-8", newline="", opener=lambda p, flags: os.open(p, flags, 0o600))
@@ -146,11 +135,10 @@ def _run(args: argparse.Namespace) -> int:
     rows: list[list] = []  # [ordinal, directory, outcome, reason]
     plans_json: dict[int, dict] = {}
     counts = {s: 0 for s in PlanStatus}
-    dirs = _rtplan_dirs(folder) if args.report and found.refused else {}
     for r in found.refused:
         counts[PlanStatus.REFUSED] += 1
         reason = "; ".join(r.reasons)
-        rows.append([r.plan_ordinal, dirs.get(r.plan_ordinal, ""), "refused", reason])
+        rows.append([r.plan_ordinal, str(r.rtplan_path.parent) if r.rtplan_path else "", "refused", reason])
         plans_json[r.plan_ordinal] = {"plan_ordinal": r.plan_ordinal, "outcome": "refused", "reasons": r.reasons,
                                       "dvh_status": "skipped", "slots": []}
 
