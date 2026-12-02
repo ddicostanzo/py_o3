@@ -442,6 +442,8 @@ def field_dose(
     if offsets == "relative":
         frame_offsets = [(v - zs[0]) * normal_z for v in zs]
     elif offsets == "absolute":
+        if flip_x or flip_y:
+            raise ValueError("absolute GridFrameOffsetVector is only defined for orientation [1,0,0,0,1,0] (PS3.3 C.8.8.3.2)")
         frame_offsets = list(zs)
     else:
         raise ValueError(offsets)

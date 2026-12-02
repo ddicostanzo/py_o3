@@ -384,6 +384,13 @@ class TestDvh:
         assert not [e for e in conn.statements if "DVH" in e[1]]
         assert outcome.status is PlanStatus.PARTIAL
 
+    @pytest.mark.parametrize("slots", [[], [make_slot("Rectum", skip_reason="outside dose grid", min_dose=None, curve=None, volume_cc=None)]])
+    def test_ok_dvh_without_writable_slots_keeps_existing_rows(self, slots):
+        outcome, conn = run(slots=slots)
+        assert not [e for e in conn.statements if "DVH" in e[1]]
+        assert outcome.status is PlanStatus.PARTIAL
+        assert "no DVH slots to write" in outcome.reasons
+
     def test_none_metric_writes_no_row_and_warns(self, caplog):
         caplog.set_level(logging.WARNING)
         _, conn = run(slots=[make_slot(metrics={"D95%[cGy]": 4800.0, "D0.03cc[cGy]": None})])

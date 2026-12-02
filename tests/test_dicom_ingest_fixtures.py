@@ -217,7 +217,9 @@ class TestFieldDose:
 
     @pytest.mark.parametrize("kw", [
         {}, {"flip_x": True}, {"flip_y": True}, {"flip_x": True, "flip_y": True}, {"descending": True},
-        {"flip_x": True, "descending": True}, {"offsets": "absolute"}, {"offsets": "absolute", "descending": True},
+        {"flip_x": True, "descending": True}, {"flip_y": True, "descending": True},
+        {"flip_x": True, "flip_y": True, "descending": True},
+        {"offsets": "absolute"}, {"offsets": "absolute", "descending": True},
     ])
     def test_every_layout_samples_the_same_patient_space_field(self, tmp_path, kw):
         got = self._patient_space(tmp_path, **kw)
@@ -233,6 +235,11 @@ class TestFieldDose:
         assert d["image_position"] == (12, 6, 5) and d["frame_offsets"] == [0, -2.5, -5]  # +z normal, frames toward -z
         d = field_dose(self.f, self.X, self.Y, self.Z, offsets="absolute", descending=True)
         assert d["frame_offsets"] == [5, 2.5, 0] and d["image_position"][2] == 5
+
+    @pytest.mark.parametrize("flip", [{"flip_x": True}, {"flip_y": True}, {"flip_x": True, "flip_y": True}])
+    def test_absolute_offsets_refuse_flipped_orientation(self, flip):
+        with pytest.raises(ValueError, match="absolute"):
+            field_dose(self.f, self.X, self.Y, self.Z, offsets="absolute", **flip)
 
     def test_returns_kwargs_with_file_order_array(self):
         d = field_dose(self.f, self.X, self.Y, self.Z)

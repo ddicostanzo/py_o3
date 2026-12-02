@@ -215,3 +215,17 @@ Decisions / gotchas:
 - task-07 gotcha: ROI names that differ only in case collapse into one member (first spelling kept), so map members
   back to ROIs case-insensitively. The loader's invalid-regex rejection and case-insensitive type/mode acceptance are
   design additions beyond the plan's loader criterion; the planner may rule on them (rejection is about four lines).
+
+## review-group-2
+Wave review PASS (no BLOCKING). Orchestrator fixes:
+- Writer: `dvh_status == "ok"` with no writable slots now deletes nothing and reports PARTIAL ("no DVH slots to
+  write") instead of wiping existing DVH rows (tested).
+- Builder: `field_dose(offsets="absolute")` raises ValueError when either axis is flipped (absolute form is only
+  defined for [1,0,0,0,1,0]); layout test now also covers flip_y+descending and all three flips.
+Contracts for later tasks:
+- task-06/09: convert every numeric that reaches SlotResult/PlanFacts to plain Python float/int (pyodbc rejects
+  numpy.float32/int64).
+- task-07/09: `skip_reasons` and slot `skip_reason` must be fixed strings (they reach the log and outcome verbatim).
+- task-09: the writer logs each plan's final `plan #n:` line itself; aggregate outcomes, don't re-log them.
+Deferred (hardening): `position_to_o3` doesn't strip/upper-case (pydicom already strips; harmless); real-DB check of
+`OUTPUT INSERTED` on system-versioned tables.

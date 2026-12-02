@@ -163,7 +163,10 @@ class O3Writer:
         else:
             reasons.append("no structure set read")
 
-        if facts.dvh_status == "ok":
+        if facts.dvh_status == "ok" and not write_slots:
+            # nothing to replace them with, so existing DVH rows are kept rather than wiped
+            reasons.append("no DVH slots to write")
+        elif facts.dvh_status == "ok":
             self._write_dvh(cur, facts, plan_id, slots)
             if len(write_slots) < len(slots):
                 reasons.append(f"{len(slots) - len(write_slots)} slot(s) skipped")
