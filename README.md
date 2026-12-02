@@ -93,7 +93,8 @@ where PHI is allowed; they are created readable by the owner only.
 ```
 
 A skipped slot has `skip_reason` set and null numbers. When a plan's `dvh_status` is `skipped` (no dose, or a
-rejected dose grid), its slots carry no values and `skip_reason` is null. Refused plans have an empty `slots` list.
+rejected dose grid), its slots carry no values and `skip_reason` is null. Plans refused by the consistency gate or by an exception have an empty `slots`
+list; a plan the writer refuses (patient or plan not matched, DB error) keeps its computed slots.
 
 ### One-time DDL step
 
@@ -104,7 +105,8 @@ applies only those last two statements to its O3 database, once, before the firs
 ### Validation workflow
 
 1. Run `--dry-run --json-out` on a few real plans per site.
-2. Compare the JSON against Eclipse DVH exports locally.
+2. Compare the JSON against Eclipse DVH exports locally:
+   `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
 3. Run without `--dry-run` once the comparison agrees.
 
 ## Architecture
