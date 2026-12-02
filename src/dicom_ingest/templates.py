@@ -318,7 +318,8 @@ def load_shipped_template(name: str) -> Template:
     for known in shipped_template_names():
         if known.lower() == name.strip().lower():
             return load_template(TEMPLATE_DIR / f"{known}.json")
-    raise TemplateError(f'unknown template "{name}"; choose one of: {", ".join(shipped_template_names())}')
+    # the requested name is not echoed: a mistyped argument can be a patient path
+    raise TemplateError(f'unknown template; choose one of: {", ".join(shipped_template_names())}')
 
 
 # --------------------------------------------------------------------------- resolution

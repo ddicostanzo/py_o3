@@ -2,7 +2,7 @@
 
 Entry points for the CLI:
 
-- ``read_roi_contours(rtstruct, roi_number)`` -> usable CLOSED_PLANAR contours as ``(N, 3)`` float arrays.
+- ``read_roi_contours(rtstruct, roi_number, ref="")`` -> usable CLOSED_PLANAR contours as ``(N, 3)`` float arrays.
 - ``compute_slot(contours, grid, objectives, ref)`` -> ``dict`` of ``SlotResult`` field values
   (``dataclasses.replace(slot, **result)``), or ``{"skip_reason": <fixed string>}``.
 
@@ -34,7 +34,7 @@ _PLANE_DECIMALS = 2  # planes are grouped by z rounded to 0.01 mm
 _PLANAR_TOL_MM = 0.01  # a CLOSED_PLANAR contour must lie within one plane group
 
 
-def read_roi_contours(rtstruct, roi_number: int) -> list[np.ndarray]:
+def read_roi_contours(rtstruct, roi_number: int, ref: str = "") -> list[np.ndarray]:
     """Usable contours of one ROI as ``(N, 3)`` float arrays in mm.
 
     Skipped: any geometric type other than CLOSED_PLANAR, fewer than 3 points, ContourData that is
@@ -54,7 +54,7 @@ def read_roi_contours(rtstruct, roi_number: int) -> list[np.ndarray]:
                 dropped += 1
     if dropped:
         # a dropped slab silently shrinks the volume, so make it visible (ROI number and count only)
-        log.warning("ROI %d: %d closed planar contour(s) unusable and not rasterized", roi_number, dropped)
+        log.warning("%s: %d closed planar contour(s) unusable and not rasterized", ref or f"ROI {roi_number}", dropped)
     return out
 
 

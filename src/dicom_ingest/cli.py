@@ -81,9 +81,9 @@ def _compute(dp, template: templates.Template) -> list:
     rtstruct = dcmread(facts.rtstruct_path)
     out = []
     for i, slot in enumerate(slots, start=1):
-        contours = dvh.read_roi_contours(rtstruct, slot.roi_number)
-        out.append(dataclasses.replace(
-            slot, **dvh.compute_slot(contours, grid, slot.objectives, run_log.slot_ref(i, slot.roi_number))))
+        ref = f"plan #{facts.plan_ordinal} {run_log.slot_ref(i, slot.roi_number)}"
+        contours = dvh.read_roi_contours(rtstruct, slot.roi_number, ref)
+        out.append(dataclasses.replace(slot, **dvh.compute_slot(contours, grid, slot.objectives, ref)))
     facts.dvh_status = "ok"
     return out
 
@@ -98,7 +98,13 @@ def _dry_outcome(facts, slots) -> PlanOutcome:
 
 def _open_private(path: str):
     """Open a PHI-bearing output file for text writing, readable by the owner only."""
-    return open(path, "w", encoding="utf-8", newline="", opener=lambda p, flags: os.open(p, flags, 0o600))
+
+    def opener(p, flags):
+        fd = os.open(p, flags, 0o600)
+        os.fchmod(fd, 0o600)  # os.open's mode applies only on create; an existing file keeps its old mode
+        return fd
+
+    return open(path, "w", encoding="utf-8", newline="", opener=opener)
 
 
 def _write_report(path: str, rows: list[list]) -> None:

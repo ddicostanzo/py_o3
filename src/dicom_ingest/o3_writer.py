@@ -214,7 +214,7 @@ class O3Writer:
         cur.execute(_DELETE_CURVES, plan_id)
         for i, s in enumerate(slots, start=1):  # same 1-based slot numbers as the CLI log
             if s.skip_reason is not None:
-                self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} skipped, nothing written")
+                self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} skipped, nothing written ({s.skip_reason})")
                 continue
             cur.execute(_INSERT_CURVE, plan_id, s.slot_name, s.volume_cc, DOSE_UNITS, 0, s.min_dose, s.max_dose,
                         s.mean_dose, s.stdev_dose, s.median_dose, s.curve, HISTORY_USER)

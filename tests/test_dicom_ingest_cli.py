@@ -222,6 +222,16 @@ class TestAbort:
         assert _run(tmp_path, "--template", "nope", "--dry-run") == 2
         err = capsys.readouterr().err
         assert "Pelvis - Prostate" in err and "Default" in err
+        assert "nope" not in err  # the requested name is never echoed (it can be a mistyped patient path)
+
+    def test_phi_outputs_are_owner_only_even_when_overwriting(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        report, out = tmp_path / "r.csv", tmp_path / "j.json"
+        for p in (report, out):
+            p.write_text("old")
+            p.chmod(0o644)
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report, "--json-out", out) == 0
+        assert (report.stat().st_mode & 0o777, out.stat().st_mode & 0o777) == (0o600, 0o600)
 
     def test_unknown_objective_aborts_before_dicom(self, tmp_path, no_db, monkeypatch, capsys):
         shipped = templates.load_shipped_template("Default")
@@ -295,12 +305,12 @@ class TestPhi:
         _good_plan(root, number=4)  # 4 exception path
         orig = ingest_cli.dvh.read_roi_contours
 
-        def boom(ds, n):
+        def boom(ds, n, ref=""):
             if boom.calls == 3:
                 boom.calls += 1
                 raise ValueError(f"{MRN} {NAME} {ROI_PTV}")
             boom.calls += 1
-            return orig(ds, n)
+            return orig(ds, n, ref)
 
         boom.calls = 0
         ingest_cli.dvh.read_roi_contours = boom
