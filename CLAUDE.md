@@ -57,6 +57,9 @@ src/
     O3_20250119.json           # O3 schema (Jan 2025, earlier)
     O3_20240918.json           # O3 schema (Sep 2024)
     cpt_code_list_2025.txt     # CPT code reference data
+  cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli)
+  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
+                               #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py
   main.py                      # Script entry point — full workflow demo
 tests/
   conftest.py                  # Adds src/ to sys.path

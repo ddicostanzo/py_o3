@@ -7,6 +7,7 @@ from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import (
+    DVHIngestSource,
     KeyElementTableCreator,
     LookupTableCreator,
     StandardListTableCreator,
@@ -110,6 +111,24 @@ def create_tables(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed
     """
     _tables = create_key_element_tables(model, sql_type, phi_allowed)
     return _tables
+
+
+def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
+    """
+    Creates the DDL for the py_o3-owned DVHIngestSource sidecar table (not part of O3)
+
+    Parameters
+    ----------
+    sql_server_type: SupportedSQLServers
+        The sql server type to create the commands for
+
+    Returns
+    -------
+        list[str]
+            The CREATE TABLE statement followed by the ALTER TABLE statement that adds the foreign key to DVHCurve
+    """
+    _table = DVHIngestSource(sql_server_type)
+    return [_table.sql_table(), _table.foreign_key]
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:

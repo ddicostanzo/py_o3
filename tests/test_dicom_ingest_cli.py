@@ -1,0 +1,355 @@
+"""End-to-end tests for ``py-o3 ingest-dicom`` on synthetic folders (no real DB, no PHI)."""
+import csv
+import json
+import logging
+import re
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+from pydicom import dcmread
+
+import cli as top_cli
+from dicom_ingest import cli as ingest_cli
+from dicom_ingest import run_log, templates
+from helpers.enums import ServerToConnect
+from tests.dicom_ingest_fixtures import (
+    DoseRef,
+    RoiSpec,
+    box_contours,
+    build_plan_set,
+    field_dose,
+    plane_centers,
+)
+
+MRN = "SYNTHETIC_PATIENT_A"
+NAME = "SYNTHETIC^PATIENT^A"
+ROI_PTV = "SYNTHETIC_PTV_ROI"
+
+
+@pytest.fixture(autouse=True)
+def pydicom_state():
+    """configure_pydicom is process-global; restore it around every test."""
+    import pydicom.config as pc
+
+    logger = logging.getLogger("pydicom")
+    saved = (pc.settings.reading_validation_mode, logger.level)
+    yield
+    pc.settings.reading_validation_mode = saved[0]
+    logger.setLevel(saved[1])
+
+
+def _dose():
+    xs = np.arange(-20.0, 20.1, 2.5)
+    ys = np.arange(-20.0, 20.1, 2.5)
+    zs = np.arange(-5.0, 35.1, 2.5)
+    return field_dose(lambda X, Y, Z: 50.0 + 0 * X, xs, ys, zs)
+
+
+def _rois(with_bladder=True):
+    z = plane_centers(5, 25, 4)
+    rois = [RoiSpec(1, ROI_PTV, box_contours((0, 0, 15), (20, 20, 20), z_planes=z), interpreted_type="PTV")]
+    if with_bladder:
+        rois.append(RoiSpec(2, "Bladder", box_contours((0, 0, 15), (10, 10, 10), z_planes=z)))
+    return rois
+
+
+def _good_plan(root, number=1, **kw):
+    return build_plan_set(root, layout="dataprep", plan_number=number, rois=_rois(), dose=_dose(),
+                          plan_kwargs={"dose_references": [DoseRef(roi_number=1)], **kw.pop("plan_kwargs", {})}, **kw)
+
+
+class _Cursor:
+    def __init__(self, log):
+        self.log = log
+        self.rowcount = 1
+        self._rows = []
+
+    def execute(self, sql, *params):
+        self.log.append((sql, params))
+        if "OUTPUT INSERTED" in sql or "FROM Patient" in sql:
+            self._rows = [(7,)]
+        elif "FROM RTTreatedPlan p" in sql:
+            self._rows = [(11, 7)]
+        else:
+            self._rows = []
+        return self
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _Conn:
+    def __init__(self, log):
+        self.log = log
+        self.committed = 0
+        self.closed = False
+
+    def cursor(self):
+        return _Cursor(self.log)
+
+    def commit(self):
+        self.committed += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class FakeMSSQL:
+    """Stands in for MSSQLConnection; records every statement the writer executes."""
+
+    created: list = []
+    log: list = []
+    conns: list = []
+    fail = False
+
+    @classmethod
+    def create_connection(cls, server):
+        cls.created.append(server)
+        return cls()
+
+    def connection(self):
+        if FakeMSSQL.fail:
+            raise RuntimeError(f"cannot reach {MRN} {NAME}")
+        conn = _Conn(FakeMSSQL.log)
+        FakeMSSQL.conns.append(conn)
+        return conn
+
+
+@pytest.fixture
+def fake_db(monkeypatch):
+    FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail = [], [], [], False
+    monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=FakeMSSQL))
+    return FakeMSSQL
+
+
+class Sentinel:
+    def __init__(self, *a, **k):
+        raise AssertionError("MSSQLConnection constructed")
+
+    @classmethod
+    def create_connection(cls, *a, **k):
+        raise AssertionError("MSSQLConnection constructed")
+
+
+@pytest.fixture
+def no_db(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=Sentinel))
+
+
+def _run(*args):
+    return ingest_cli.main([str(a) for a in args])
+
+
+def _assert_no_phi(caplog, capsys, root, extra=()):
+    out = capsys.readouterr()
+    text = "\n".join([r.getMessage() for r in caplog.records] + [out.out, out.err])
+    forbidden = [MRN, NAME, ROI_PTV, str(root), "SYNTHETIC", *extra]
+    for token in forbidden:
+        assert token not in text, f"leaked {token!r}"
+    assert not re.search(r"\b\d+(\.\d+){5,}\b", text), "a UID-shaped string leaked"
+    assert "Traceback" not in text
+
+
+class TestDryRun:
+    def test_never_constructs_connection_and_writes_json(self, tmp_path, no_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        js = tmp_path / "out.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", js) == 0
+        doc = json.loads(js.read_text())
+        assert doc["schema_version"] == 1 and doc["template"] == "Default" and doc["dry_run"] is True
+        (plan,) = doc["plans"]
+        assert plan["plan_ordinal"] == 1 and plan["dvh_status"] == "ok"
+        (slot,) = plan["slots"]
+        assert slot["roi_name"] == ROI_PTV and slot["roi_number"] == 1 and slot["group_name"] == "PTV"
+        assert slot["in_grid_fraction"] == pytest.approx(1.0)
+        assert slot["mean_dose"] == pytest.approx(50.0 * 100, rel=1e-3)
+        assert slot["curve"].startswith("0,100.0000")
+        assert set(slot["metrics"]) == set(templates.load_shipped_template("Default").target_objectives("PTV"))
+        assert isinstance(slot["metrics"]["DMean[cGy]"], float)
+        assert not (tmp_path / "in" / "x").exists()
+        out = capsys.readouterr().out
+        assert "1 plan" in out
+        assert any("plan #1: dry-run" in r.getMessage() for r in caplog.records)
+
+    def test_group_slot_from_template(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        js = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "pelvis - prostate", "--dry-run", "--json-out", js) == 0
+        names = [s["slot_name"] for s in json.loads(js.read_text())["plans"][0]["slots"]]
+        assert "Bladder" in names and ROI_PTV in names
+        assert json.loads(js.read_text())["template"] == "Pelvis - Prostate"
+
+
+class TestReal:
+    def test_writes_with_template_stem_and_exit_zero(self, tmp_path, fake_db, caplog):
+        caplog.set_level(logging.INFO)
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "default") == 0
+        assert fake_db.created == [ServerToConnect.O3]
+        assert len(fake_db.conns) == 1 and fake_db.conns[0].committed == 1 and fake_db.conns[0].closed
+        sidecar = [p for sql, p in fake_db.log if sql.startswith("INSERT INTO DVHIngestSource")]
+        assert sidecar and sidecar[0][1] == "Default"
+        assert any(r.getMessage().startswith("plan #1: written") for r in caplog.records)
+        assert sum(1 for r in caplog.records if r.getMessage().startswith("plan #1: written")) == 1
+
+    def test_db_error_refuses_plan_and_exits_nonzero_without_phi(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        _good_plan(tmp_path / "in", number=2)
+        fake_db.fail = True
+        assert _run(tmp_path / "in", "--template", "Default") == 1
+        assert len([r for r in caplog.records if "refused (RuntimeError)" in r.getMessage()]) == 2
+        _assert_no_phi(caplog, capsys, tmp_path)
+
+    def test_partial_exits_zero(self, tmp_path, fake_db):
+        build_plan_set(tmp_path / "in", layout="dataprep", rois=_rois(), dose=None)
+        assert _run(tmp_path / "in", "--template", "Default") == 0
+
+
+class TestAbort:
+    def test_unknown_template_lists_stems_and_reads_nothing(self, tmp_path, no_db, monkeypatch, capsys):
+        monkeypatch.setattr(ingest_cli, "discover", lambda *_: pytest.fail("discover ran"))
+        assert _run(tmp_path, "--template", "nope", "--dry-run") == 2
+        err = capsys.readouterr().err
+        assert "Pelvis - Prostate" in err and "Default" in err
+        assert "nope" not in err  # the requested name is never echoed (it can be a mistyped patient path)
+
+    def test_phi_outputs_are_owner_only_even_when_overwriting(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        report, out = tmp_path / "r.csv", tmp_path / "j.json"
+        for p in (report, out):
+            p.write_text("old")
+            p.chmod(0o644)
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report, "--json-out", out) == 0
+        assert (report.stat().st_mode & 0o777, out.stat().st_mode & 0o777) == (0o600, 0o600)
+
+    def test_unknown_objective_aborts_before_dicom(self, tmp_path, no_db, monkeypatch, capsys):
+        shipped = templates.load_shipped_template("Default")
+        bad = templates.Template(shipped.name, shipped.groups, shipped.structures, {"PTV": ("Dbogus[cGy]",)})
+        monkeypatch.setattr(ingest_cli.templates, "load_shipped_template", lambda n: bad)
+        monkeypatch.setattr(ingest_cli, "discover", lambda *_: pytest.fail("discover ran"))
+        assert _run(tmp_path, "--template", "Default", "--dry-run") == 2
+        assert "Dbogus" in capsys.readouterr().err
+
+    def test_bad_delivery_map_aborts_in_dry_run(self, tmp_path, no_db, monkeypatch, capsys):
+        bad = tmp_path / "map.json"
+        bad.write_text('{"SYNTHETIC_LINAC": "Not A Device"}')
+        monkeypatch.setattr(ingest_cli.coded_values, "DELIVERY_DEVICE_MAP_PATH", bad)
+        monkeypatch.setattr(ingest_cli, "discover", lambda *_: pytest.fail("discover ran"))
+        assert _run(tmp_path, "--template", "Default", "--dry-run") == 2
+        assert "SYNTHETIC_LINAC" not in capsys.readouterr().err
+
+    def test_zero_rtplans_exits_nonzero_with_message(self, tmp_path, no_db, capsys):
+        (tmp_path / "in").mkdir()
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run") == 1
+        assert "No RTPLAN" in capsys.readouterr().err
+
+    def test_not_a_directory(self, tmp_path, no_db, capsys):
+        assert _run(tmp_path / "missing", "--template", "Default", "--dry-run") == 2
+        assert str(tmp_path) not in capsys.readouterr().err
+
+
+class TestReport:
+    def test_csv_columns_and_refused_exit(self, tmp_path, no_db):
+        good = _good_plan(tmp_path / "in")
+        bad = _good_plan(tmp_path / "in", number=2, dose_kwargs={"patient_id": "SYNTHETIC_OTHER"})
+        report = tmp_path / "r.csv"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 1
+        rows = list(csv.reader(report.open(newline="")))
+        assert rows[0] == ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
+        by = {r[0]: r for r in rows[1:]}
+        assert Path(by["1"][1]) == good.directory and by["1"][2].startswith("dry-run")
+        assert by["2"][2] == "refused" and Path(by["2"][1]) == bad.directory and by["2"][3]
+
+    def test_refused_row_names_its_own_plan_after_an_unreadable_rtplan(self, tmp_path, no_db):
+        # an RTPLAN whose header extraction fails is not a plan for discovery; the refused plan's directory
+        # must come from discovery itself, not from a re-scan that would number the broken file too
+        broken = _good_plan(tmp_path / "in")
+        ds = dcmread(broken.plan.path)
+        elem = ds.DoseReferenceSequence[0]["ReferencedROINumber"]
+        elem.VR, elem.value = "LO", "abc"
+        ds.save_as(broken.plan.path)
+        bad = _good_plan(tmp_path / "in", number=2, dose_kwargs={"patient_id": "SYNTHETIC_OTHER"})
+        report = tmp_path / "r.csv"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 1
+        rows = [r for r in csv.reader(report.open(newline=""))][1:]
+        assert [(r[2], Path(r[1])) for r in rows] == [("refused", bad.directory)]
+
+
+class TestArguments:
+    def test_argument_errors_do_not_echo_arguments(self, tmp_path, no_db, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _run(tmp_path / "SYNTHETIC_FOLDER", "--template", "Default", "extra/SYNTHETIC_PATH")
+        assert exc.value.code == 2
+        out = "".join(capsys.readouterr())
+        assert "invalid arguments" in out and "SYNTHETIC" not in out and str(tmp_path) not in out
+
+
+class TestPhi:
+    def test_full_suite_paths_are_phi_free(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        root = tmp_path / "in"
+        _good_plan(root)  # 1 success
+        build_plan_set(root, layout="dataprep", plan_number=2, rois=_rois(), dose=None)  # 2 skip
+        _good_plan(root, number=3, dose_kwargs={"patient_id": "SYNTHETIC_OTHER"})  # 3 gate refusal
+        _good_plan(root, number=4)  # 4 exception path
+        orig = ingest_cli.dvh.read_roi_contours
+
+        def boom(ds, n, ref=""):
+            if boom.calls == 3:
+                boom.calls += 1
+                raise ValueError(f"{MRN} {NAME} {ROI_PTV}")
+            boom.calls += 1
+            return orig(ds, n, ref)
+
+        boom.calls = 0
+        ingest_cli.dvh.read_roi_contours = boom
+        try:
+            code = _run(root, "--template", "Pelvis - Prostate", "--report", tmp_path / "r.csv",
+                        "--json-out", tmp_path / "j.json")
+        finally:
+            ingest_cli.dvh.read_roi_contours = orig
+        assert code == 1
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("refused (ValueError)" in m for m in msgs)
+        _assert_no_phi(caplog, capsys, tmp_path)
+
+    def test_main_never_prints_a_traceback(self, tmp_path, no_db, monkeypatch, capsys):
+        def boom(*_):
+            raise OSError(f"{MRN} {tmp_path}")
+
+        monkeypatch.setattr(ingest_cli, "discover", boom)
+        assert _run(tmp_path, "--template", "Default", "--dry-run") == 2
+        text = "".join(capsys.readouterr())
+        assert "OSError" in text and MRN not in text and str(tmp_path) not in text and "Traceback" not in text
+
+    def test_configures_pydicom(self, tmp_path, no_db, monkeypatch):
+        called = []
+        monkeypatch.setattr(run_log, "configure_pydicom", lambda: called.append(1))
+        _run(tmp_path, "--template", "Default", "--dry-run")
+        assert called
+
+
+class TestEntryPoint:
+    def test_top_level_dispatch(self, tmp_path, no_db, monkeypatch):
+        seen = []
+        monkeypatch.setattr(ingest_cli, "main", lambda argv: seen.append(argv) or 0)
+        assert top_cli.main(["ingest-dicom", "folder", "--template", "Default"]) == 0
+        assert seen == [["folder", "--template", "Default"]]
+
+    def test_existing_usage_unchanged(self, tmp_path):
+        out = tmp_path / "o.sql"
+        assert top_cli.main(["-i", str(Path(__file__).parent.parent / "src/Resources/O3_20250128_Fixed.json"),
+                             "-o", str(out)]) == 0
+        text = out.read_text()
+        assert text.rfind("DVHIngestSource") > text.rfind("FOREIGN KEY", 0, text.find("CREATE TABLE DVHIngestSource"))

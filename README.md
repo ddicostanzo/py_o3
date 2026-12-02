@@ -53,6 +53,62 @@ write_sql_to_text("output.sql", insert_commands)
 write_sql_to_text("output.sql", fk_commands)
 ```
 
+## Ingest DICOM metadata and DVHs
+
+```bash
+uv run python src/cli.py ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
+```
+
+Reads the RTPLAN, RTSTRUCT and RTDOSE files in a DICOM_Transport or rt-dataprep folder, pairs them by UID, and
+writes plan fields, structure sets, DVH curves, metrics and provenance into the O3 database (connection from the
+`O3_*` keys of `.env`), one transaction per plan. Each plan ends with one `plan #<n>: <outcome> (<reason>)` line.
+Logs and stdout never contain an MRN, name, UID, path or ROI name.
+
+- `--template` is a file stem from `src/Resources/dvh_templates/` (case-insensitive); it is stored as
+  `DVHIngestSource.Template`. An unknown stem, an objective the metric parser rejects, or a bad
+  `src/Resources/delivery_device_map.json` aborts (exit 2) before any DICOM is read. The delivery map is read from
+  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`.
+- `--dry-run` computes everything and never constructs a DB connection.
+- Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
+  RTPLAN was found; 2 when the run aborted.
+
+### PHI output files
+
+`--report` and `--json-out` are the only outputs that hold PHI (RTPLAN directories, ROI names). Write them
+where PHI is allowed; they are created readable by the owner only.
+
+- `--report`: CSV with columns `plan_ordinal, rtplan_directory, outcome, reason`.
+- `--json-out` schema (version 1):
+
+```
+{"schema_version": 1, "template": "<file stem>", "dry_run": bool,
+ "plans": [{"plan_ordinal": int, "outcome": "written|partial|refused|dry-run written|dry-run partial",
+            "reasons": [str], "dvh_status": "ok|skipped|pending",
+            "slots": [{"slot_name": str, "roi_name": str, "roi_number": int, "group_name": str,
+                       "objectives": [str], "min_dose": float, "max_dose": float, "mean_dose": float,
+                       "stdev_dose": float, "median_dose": float,      # cGy
+                       "in_grid_fraction": float, "total_volume_cc": float, "volume_cc": float,
+                       "curve": "dose,volume%;...", "metrics": {objective: float | null},
+                       "skip_reason": str | null}]}]}
+```
+
+A skipped slot has `skip_reason` set and null numbers. When a plan's `dvh_status` is `skipped` (no dose, or a
+rejected dose grid), its slots carry no values and `skip_reason` is null. Plans refused by the consistency gate or by an exception have an empty `slots`
+list; a plan the writer refuses (patient or plan not matched, DB error) keeps its computed slots.
+
+### One-time DDL step
+
+`DVHIngestSource` is a py_o3-owned table that is not part of O3. The `py-o3 -i ... -o ...` DDL command now appends
+its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 foreign keys. An existing deployment
+applies only those last two statements to its O3 database, once, before the first real run.
+
+### Validation workflow
+
+1. Run `--dry-run --json-out` on a few real plans per site.
+2. Compare the JSON against Eclipse DVH exports locally:
+   `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
+3. Run without `--dry-run` once the comparison agrees.
+
 ## Architecture
 
 ### Parsing pipeline

@@ -9,6 +9,7 @@ from sql.data_model_to_sql.table_generator import (
     PatientIdentifierHash,
     SQLTable,
 )
+from sql.dialect import SQLDialect
 
 
 class TestSQLTableBase:
@@ -76,7 +77,7 @@ class TestSQLTableBase:
             SQLTable("INVALID")
 
     def test_unknown_dialect_name_raises(self):
-        mock_dialect = MagicMock()
+        mock_dialect = MagicMock(spec=SQLDialect)
         type(mock_dialect).name = PropertyMock(return_value="MySQL")
         type(mock_dialect).type_map = PropertyMock(return_value={})
         type(mock_dialect).string_type = PropertyMock(return_value="text")

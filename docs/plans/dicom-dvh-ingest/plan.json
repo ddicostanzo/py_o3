@@ -1,0 +1,347 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Dependencies, package skeleton, shared result models, PHI-safe run logging",
+      "depends_on": [],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "src/dicom_ingest/__init__.py",
+        "src/dicom_ingest/models.py",
+        "src/dicom_ingest/run_log.py",
+        "tests/test_dicom_ingest_run_log.py",
+        "tests/test_table_generator.py"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "uv.lock": "modify",
+        "src/dicom_ingest/__init__.py": "create",
+        "src/dicom_ingest/models.py": "create",
+        "src/dicom_ingest/run_log.py": "create",
+        "tests/test_dicom_ingest_run_log.py": "create",
+        "tests/test_table_generator.py": "modify"
+      },
+      "test_approach": "pytest with caplog: drive the run-log helpers with synthetic exceptions whose messages contain SYNTHETIC_ identifiers and a fake path, assert none of those strings reach any log record.",
+      "criteria": [
+        "pyproject.toml runtime dependencies add pydicom>=3, numpy and regex; uv.lock is regenerated with `uv lock` and `uv sync` succeeds",
+        "models.py defines the plain dataclasses later tasks exchange, complete as specified here; only task-09 may change it, and only by adding fields: PlanFacts (plan ordinal, PatientID, RTPLAN SOP Instance UID, accepted RTDOSE SOP Instance UID or None, dose PixelSpacing or None, patient position code or None, TreatmentMachineName or None, structure set (label, RTSTRUCT SOP Instance UID, ROIs as number/name/interpreted type) or None, DVH status and skip reasons), SlotResult (slot name, ROI name, ROI number, group name or Rx type, objective list, computed stats/in-grid fraction/total volume/curve string/metric name->value or a skip reason), and PlanOutcome (written / partial / refused + reasons)",
+        "run_log.py configures pydicom for the whole run: reading validation mode IGNORE and the 'pydicom' logger silenced (follow vault note python/pydicom-validates-lazily-on-first-tag-access)",
+        "run_log.py formats every plan message as `plan #<n>: <outcome> (<reason>)` and reduces any exception to its class name only; a test proves an exception message containing a SYNTHETIC_ MRN, a UID-shaped string and a file path never appears in caplog output",
+        "Existing test suite still passes (`uv run pytest -q --tb=short`)",
+        "run_log also suppresses warnings emitted by pydicom (warnings.filterwarnings('ignore', module='pydicom') or equivalent scoped to the run); a test reads a fixture with an invalid-VR SYNTHETIC_ value, accesses the tag, and asserts recwarn and caplog are both empty (vault note python/pydicom-validates-lazily-on-first-tag-access)",
+        "Log and stdout messages never contain ROI names or other free-text DICOM strings; they identify structures only by template group name, slot index or ROI number",
+        "Baseline repair: TestSQLTableBase.test_unknown_dialect_name_raises builds its mock with MagicMock(spec=SQLDialect) so it reaches the dialect-name branch it is testing; no production code changes for this; full suite green with `uv run --extra dev pytest -q --tb=short`"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Synthetic RTPLAN/RTSTRUCT/RTDOSE fixture builder for tests",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/dicom_ingest_fixtures.py",
+        "tests/test_dicom_ingest_fixtures.py"
+      ],
+      "file_ops": {
+        "tests/dicom_ingest_fixtures.py": "create",
+        "tests/test_dicom_ingest_fixtures.py": "create"
+      },
+      "test_approach": "Build each object type into tmp_path, re-read with dcmread, assert the key tags and UID cross-references survive the round trip.",
+      "criteria": [
+        "Builder functions write valid DICOM files (with preamble) for RTPLAN, RTSTRUCT and RTDOSE using only SYNTHETIC_-prefixed patient IDs/names and generated UIDs; no value shaped like a real MRN, SSN or DOB",
+        "RTSTRUCT builder accepts per-ROI lists of planar contours (cube, sphere, contour-with-hole, arbitrary polygons) with RTROIInterpretedType; RTPLAN builder accepts DoseReferenceSequence entries with ReferencedROINumber, PatientSetupSequence position and TreatmentMachineName; RTDOSE builder accepts a NumPy dose array (Gy), spacing, origin, ImageOrientationPatient (including \u00b11 flips), frame order (ascending or descending), DoseSummationType, DoseType, DoseUnits, and an option to truncate the pixel buffer",
+        "Every builder output is validated by a save_as/dcmread round trip in its own test (vault note medical-imaging/pydicom-empty-values-read-back-as-none-or-stripped)",
+        "Builders can lay files out as a DICOM_Transport-style flat patient folder and as an rt-dataprep `<patient>/plan_<n>/` tree",
+        "Builders accept overrides for PatientID, FrameOfReferenceUID, every cross-reference UID, PixelSpacing, oblique ImageOrientationPatient, NumberOfContourPoints mismatches and empty ContourData, and return the UIDs they generated, so tasks 05, 07 and 09 can build their negative cases without editing this file"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Vendor DVHMetrics templates; template loader and structure-ID matcher",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/dicom_ingest/templates.py",
+        "tests/test_dicom_templates.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/templates.py": "create",
+        "tests/test_dicom_templates.py": "create"
+      },
+      "test_approach": "Port of the C# ShippedTemplatesTests against the vendored StructureIdVariants.txt, plus unit tests per matching rule and a SHA-256 pin test over the vendored files.",
+      "criteria": [
+        "Vendored files are already committed under src/Resources/dvh_templates/ (17 templates incl. Default.json, REFERENCES.md, StructureIdVariants.txt) with SOURCE.md listing each file's SHA-256 and the delivery tar's SHA-256 (upstream commit TBD); a test pins every listed file's SHA-256 against SOURCE.md and fails if any byte changes. The implementer never writes or edits template, fixture or SOURCE.md content",
+        "Loader reads with encoding utf-8-sig, rejects version != 1, unknown rule type or mode, and duplicate group names (trimmed, case-insensitive); trims object texts and drops blank/null IDs",
+        "Matcher implements the rules document exactly: Regex mode uses the `regex` package with `fullmatch(pattern, id.strip(), flags=IGNORECASE, timeout=0.1)`; BeginsWith/EndsWith/Exact/Contains compare lower-cased without stripping the ID; a blank rule is inactive; a group with no active Include gets no rule members",
+        "`\\z` in a pattern is rewritten to `\\Z` before compiling, and validation compiles the rewritten pattern; every pattern in every vendored template compiles after the rewrite",
+        "On TimeoutError an Include counts as no match and an Exclude as a match, with one warning per pattern; an invalid pattern never matches and is reported (tested with a monkeypatched timeout and a deliberately broken pattern)",
+        "Resolution: explicit members first, then rule matches over unclaimed IDs, earlier groups win with an overlap warning; member order by priority index, explicit membership, first matching active Include index, then ID case-insensitive",
+        "Conformance: every `<ID> => <Group>`, `<ID> => -` and `!exclude` line in the vendored StructureIdVariants.txt passes; no vendored template has overlaps; every group owns its own name as an ID",
+        "`Parotid-L` and `Lung - Right` stay in their groups and `Lung-GTV` is excluded under the shipped hyphen rule",
+        "The Python ports are derived from docs/plans/dicom-dvh-ingest/reference/ShippedTemplatesTests.cs (every template parses, every rule compiles, targets are exactly the 10 target metrics, fixture invariants: each group owns its own name, no overlaps per template, every fixture ID lands in its expected group in every template that has it, each !exclude in/out case against the Rectum group's excludes in order start, opt, tokens, prv, target, plus, minus, Rectum before Rectum1) and the matching-semantics cases of reference/RegexRuleTests.cs (trimmed ID and pattern, whole-ID match, culture-invariant ignore-case, invalid never matches, timeout fail-safe, warn once per pattern). UI, editor, cache-size, REFERENCES.md citation and .NET performance tests are out of scope"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Streaming dose histogram and DVH metric parser/evaluator",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/dicom_ingest/metrics.py",
+        "tests/test_dicom_metrics.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/metrics.py": "create",
+        "tests/test_dicom_metrics.py": "create"
+      },
+      "test_approach": "Pure NumPy unit tests: feed known weighted dose samples in several chunks and compare stats and metrics to closed-form values; parse every objective string from every vendored template.",
+      "criteria": [
+        "Accumulator takes weighted dose samples (cGy, cc) in chunks into 0.1 cGy bins plus running min, max, \u03a3w, \u03a3w\u00b7d, \u03a3w\u00b7d\u00b2; memory does not grow with sample count",
+        "Min, max, mean and SD equal the exact weighted values of the fed samples (rtol 1e-9); feeding the same samples in one chunk or ten gives identical results",
+        "Grammar accepts exactly `D<x>%[cGy]`, `D<x>cc[cGy]`, `DMean[cGy]`, `DMedian[cGy]`, `V<d>cGy[%]`, `V<d>cGy[cc]`; any other string raises at parse time; every objective (groups and targets) in every vendored template parses",
+        "V<d> is the volume with dose >= d; D<x> is the dose at which cumulative volume first reaches x% (or x cc), linearly interpolated within the bin, accurate to <= 0.1 cGy against analytic samples; D100% equals the exact minimum; DMedian equals D50%",
+        "Dxcc with x greater than the volume returns no value (None) so no row is written",
+        "Curve string follows the O3 definition: `dose,volume%` pairs separated by `;`, 1 cGy steps, volume as percent of accumulated volume to 4 decimals, starting at 100 and non-increasing, ending at the first 0",
+        "Variance is population variance clamped to >= 0 before the square root, so uniform dose gives SD exactly 0 (never NaN)",
+        "Curve string example for 3 cGy uniform dose: `0,100.0000;1,100.0000;2,100.0000;3,100.0000;4,0.0000` (integer cGy, volume with 4 decimals)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "RTDOSE grid reader with validation",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "src/dicom_ingest/dose_grid.py",
+        "tests/test_dicom_dose_grid.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/dose_grid.py": "create",
+        "tests/test_dicom_dose_grid.py": "create"
+      },
+      "test_approach": "Synthetic RTDOSE files from the task-02 builder; assert returned grid coordinates and dose values, and that each unusable variant yields a skip reason without raising.",
+      "criteria": [
+        "Dose = pixel x DoseGridScaling; DoseUnits GY converted to cGy; RELATIVE units rejected with a reason",
+        "Accepts ImageOrientationPatient [\u00b11,0,0,0,\u00b11,0] and returns dose and coordinates in patient space with ascending axes; oblique orientations rejected with a reason",
+        "Frame position follows PS3.3 C.8.8.3.2: when the first GridFrameOffsetVector element is 0 the offsets are relative distances along the row x column cross product from ImagePositionPatient (so a negative-z normal, e.g. one flipped axis, places frames toward -z); the absolute form (first element equal to ImagePositionPatient[2]) is accepted only for orientation [1,0,0,0,1,0]; any other combination is rejected with a reason. Frames are then sorted by ascending patient z with pixel frames reordered together",
+        "Pixel buffer length must satisfy expected <= len <= expected + 1 bytes (expected = Rows x Columns x frames x BitsAllocated/8); truncated or oversized buffers rejected with a reason (vault note medical-imaging/pydicom-reads-a-truncated-file-without-raising-or-warning)",
+        "DoseType ERROR and DoseSummationType other than PLAN rejected with a reason; none of the rejection paths raises",
+        "Multi-valued numeric tags are read via conversion to float arrays, never via isinstance(MultiValue) checks (vault note medical-imaging/pydicom-binary-vr-multivalue-reads-back-as-list)",
+        "The same dose cube stored with x-flip, y-flip, both, and descending frames returns identical patient-space dose sampling",
+        "Literal-coordinate check: ImagePositionPatient (10, 20, 30), PixelSpacing [2, 3] (row spacing, column spacing), ImageOrientationPatient [-1,0,0,0,1,0], GridFrameOffsetVector [0, 2.5, 5], Rows 4, Columns 5: the voxel at frame index 1, row index 1, column index 2 (0-based) is at patient (4, 22, 27.5) mm, and the reader's patient-space lookup at that point returns that voxel's stored dose"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "DVH computation: scanline rasterization, z interpolation, slab volumes, coverage",
+      "depends_on": [
+        "task-04",
+        "task-05"
+      ],
+      "files": [
+        "src/dicom_ingest/dvh.py",
+        "tests/test_dicom_dvh.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/dvh.py": "create",
+        "tests/test_dicom_dvh.py": "create"
+      },
+      "test_approach": "Analytic phantoms built with the task-02 builder, run through dose_grid + dvh + metrics; compare volumes, stats and metrics to closed-form values within the spec tolerances.",
+      "criteria": [
+        "Every CLOSED_PLANAR contour on a plane is filled by even-odd scanline rasterization on a 0.5 mm in-plane grid limited to the structure bounding box; dose sampled bilinearly in-plane and linearly in z between bracketing frames",
+        "Slab thickness per plane = half the gap to the plane above + half the gap to the plane below; end planes use the full gap to their single neighbor; a single-plane structure uses the dose frame spacing; no extra end caps",
+        "Samples outside the dose grid are excluded; result records in-grid fraction and total (contour) volume; volume and all metrics are relative to the in-grid part; a warning is logged below 100% coverage (vault note healthcare-coding/portpy-dvh-partial-voxel-volumes-calc-box)",
+        "A structure with zero in-grid samples, or with no contours, yields a skip reason instead of a result",
+        "AC5: uniform 5000 cGy, 30 mm cube with planes at z = 1.5, 4.5, ..., 28.5 mm gives volume 27.0 cc \u00b11% and every D metric 5000 cGy \u00b10.5%; sphere r = 20 mm with 2 mm planes at slab centers gives 33.51 cc \u00b12%",
+        "AC6: in-plane x-gradient over the cube gives DMean and DMedian = mid-dose \u00b10.5%, D100% and max within one 0.5 mm sample of the analytic min/max, V<mid>cGy[%] = 50% \u00b11%",
+        "AC7: z-gradient on a 3 mm-frame grid with contour planes between frames gives DMean = analytic mean \u00b10.5%",
+        "AC8: a contour with a hole gives outer minus inner volume \u00b11%; a cube half outside the grid gives in-grid fraction 0.50 \u00b10.02 with Volume = in-grid cc; a structure fully outside the grid yields a skip reason",
+        "AC9 (flip): the same phantom on x-, y- and xy-flipped grids with descending frames gives the same metrics as the unflipped grid \u00b10.1%",
+        "Peak memory stays bounded for a 400 x 300 x 200 mm box structure (streams per plane into the task-04 accumulator; test asserts tracemalloc peak < 500 MB)",
+        "In-grid means within the span of dose voxel centers on every axis, inclusive, with no extrapolation; the AC8 half-in phantom places the last voxel center on the cube's midplane",
+        "Contour planes are grouped by z rounded to 0.01 mm; each half-gap used for slab thickness is capped at half the structure's median plane spacing, so a gap between separate pieces adds no phantom volume (tested with two cubes separated by a 30 mm gap: total volume = sum of both \u00b11%)",
+        "A contour whose len(ContourData) != 3 x NumberOfContourPoints, or whose ContourData reads back as None/empty, is not rasterized; a structure left with no valid contours yields a skip reason (vault notes medical-imaging/pydicom-reads-a-truncated-file-without-raising-or-warning, medical-imaging/pydicom-empty-values-read-back-as-none-or-stripped)",
+        "Off-center asymmetric check: a 20 x 30 x 40 mm box centered at (15, -25, 35) mm in a dose of 100 + 10x + 20y + 30z cGy (x, y, z in mm, patient space) gives DMean = analytic mean \u00b10.5%, Dmin/Dmax at the correct corners \u00b11%, so any axis swap or mirror fails"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Discovery, UID pairing, consistency gate, Rx targets and slot assignment",
+      "depends_on": [
+        "task-02",
+        "task-03"
+      ],
+      "files": [
+        "src/dicom_ingest/discover.py",
+        "src/dicom_ingest/slots.py",
+        "tests/test_dicom_discover.py",
+        "tests/test_dicom_slots.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/discover.py": "create",
+        "src/dicom_ingest/slots.py": "create",
+        "tests/test_dicom_discover.py": "create",
+        "tests/test_dicom_slots.py": "create"
+      },
+      "test_approach": "Synthetic folders in both layouts from the task-02 builder; slot assignment tested with synthetic ROI name lists against a vendored template.",
+      "criteria": [
+        "Walks a folder recursively reading headers only (stop_before_pixels); unreadable or non-DICOM files are skipped and counted; RTPLAN, RTSTRUCT and RTDOSE kept",
+        "Pairs RTPLAN->RTSTRUCT via ReferencedStructureSetSequence and RTDOSE->RTPLAN via ReferencedRTPlanSequence; works on both the flat DICOM_Transport layout and the rt-dataprep plan_<n> tree (AC1)",
+        "Only RTDOSE with DoseSummationType PLAN and DoseType PHYSICAL or EFFECTIVE is eligible; two eligible doses for one plan -> DVH skipped with a reason; a missing RTSTRUCT or RTDOSE -> that part skipped with a reason",
+        "RTPLAN, RTSTRUCT and RTDOSE must share PatientID and RTSTRUCT/RTDOSE must share FrameOfReferenceUID, else the plan is refused (AC1)",
+        "Plans get sequential per-run ordinals; no discovery log line contains a path, PatientID or UID",
+        "Rx targets: ROIs referenced by DoseReferenceSequence ReferencedROINumber, deduplicated by ROI number, typed by RTROIInterpretedType PTV/CTV/GTV selecting the template's targets list; a reference without an ROI or with another type logs a warning and gets no target metrics",
+        "Slots: group members present with at least one contour fill `<group>`, `<group> #2`, ... in member order with a multi-match warning (AC13: Rectum + Rectum1 -> Rectum, Rectum #2; empty Rectum + Rectum1 -> single slot Rectum filled by Rectum1)",
+        "Rx target slot name is the ROI name; on collision with a group slot it becomes `<ROI name> (Rx)`; (plan, slot name) is unique",
+        "Files are walked in sorted path order so plan ordinals are stable across runs, and are deduplicated by SOPInstanceUID so a duplicate copy never counts as a second dose or structure set",
+        "An RTSTRUCT without RTROIObservationsSequence or StructureSetROISequence makes the structure part skip with a reason (plan metadata still processed)"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "O3 writer: DVHIngestSource sidecar DDL, matching, transactional upserts, coded maps",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "src/dicom_ingest/coded_values.py",
+        "src/Resources/delivery_device_map.json",
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/api/workflow.py",
+        "tests/test_dicom_o3_writer.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "create",
+        "src/dicom_ingest/coded_values.py": "create",
+        "src/Resources/delivery_device_map.json": "create",
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/api/workflow.py": "modify",
+        "tests/test_dicom_o3_writer.py": "create"
+      },
+      "test_approach": "Recording fake pyodbc connection/cursor (scripted fetch results) to assert statement order, parameters, commit/rollback; schema-conformance test parses the DDL generated from O3_20250128_Fixed.json.",
+      "criteria": [
+        "DVHIngestSource is built like PatientIdentifierHash: identity DVHIngestSourceId, DVHCurveId integer NOT NULL, Template and ROIName string NOT NULL, ROINumber integer NOT NULL, InGridFraction and TotalVolumeCC decimal NOT NULL, the dialect's history user and timestamp/period columns, and a separate ALTER TABLE FK to DVHCurve; exposed as workflow.dvh_ingest_source_table(sql_server_type) returning the CREATE and FK statements; create_tables is unchanged; a test asserts the MSSQL DDL contains the period columns that SYSTEM_VERSIONING requires",
+        "Every statement is parameterized (no values formatted into SQL text); one connection is held per plan and used for exactly one transaction; any exception rolls back and the plan is reported refused with the exception class only",
+        "Patient matched by MRN = PatientID: zero or several rows -> refused, no writes; plan matched by DicomPlanUID: zero or several rows, or RTTreatedPlan.RTCourseId -> RTCourse.PatientId not that patient -> refused, no writes (AC11)",
+        "Plan update touches only DicomDoseUID, DoseCalculationVoxelSize and PatientPositionId. DicomDoseUID and DoseCalculationVoxelSize (= mean of the RTDOSE in-plane PixelSpacing, mm) are written only when exactly one eligible RTDOSE was paired and its grid was accepted; otherwise both are left unchanged, never set to NULL. Position maps HFS/FFS->Supine, HFP/FFP->Prone, HFDL/HFDR/FFDL/FFDR->Decubitus; anything else leaves the column unchanged with a warning",
+        "EBRT step is UPDATE-only of DeliveryDeviceId on the existing RTTreatedPlanDetailsXRT row via the JSON machine map; no row or unmapped machine -> skipped with a warning; map load aborts the run if any value is not in the O3 Delivery Device list; shipped map file is an empty object",
+        "Structure set and structures written only when the RTSTRUCT was read: delete RTPlanningStructure rows, then RTPlanningStructureSet, then insert (Name = StructureSetLabel, DICOMRS = RTSTRUCT SOP Instance UID; one structure per ROI with Name = ROI name and TypeId mapped PTV/CTV/GTV/ITV->Target, ORGAN/AVOIDANCE->Organ At Risk, MARKER/REGISTRATION/ISOCENTER->Image Guidance, CONTROL/DOSE_REGION->Dose Tuning, else NULL)",
+        "DVH rows: only when the plan's DVH step succeeded, delete the plan's DVHIngestSource, then DVHMetric, then DVHCurve rows by RTTreatedPlanId, then insert curves (DoseUnitsId 'cGy', AlphaBeta 0), sidecar rows and metrics (Name = objective string verbatim); a skipped DVH deletes nothing",
+        "HistoryUser = 'py-o3 ingest-dicom' on every inserted or updated row",
+        "AC12: every table and column name the writer uses appears in the DDL from KeyElementTableCreator(MSSQL, phi_allowed=True) over O3_20250128_Fixed.json or in the DVHIngestSource DDL, and every NOT NULL column of each inserted table receives a value",
+        "Existing table_generator and workflow tests still pass",
+        "StructureName on DVHCurve and DVHMetric is the slot name",
+        "A metric that evaluates to None writes no DVHMetric row and logs a warning; a skipped slot writes no curve, metric or sidecar row while the plan's other slots are written and the outcome is partial (AC8 'rest of the plan is still written')",
+        "A test asserts every coded constant the writer stores (Supine, Prone, Decubitus, Target, Organ At Risk, Image Guidance, Dose Tuning, cGy, and all delivery-map values) appears in the corresponding O3 StandardValuesList of O3_20250128_Fixed.json"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "`py-o3 ingest-dicom` CLI: orchestration, dry run, JSON and PHI report outputs",
+      "depends_on": [
+        "task-06",
+        "task-07",
+        "task-08"
+      ],
+      "files": [
+        "src/dicom_ingest/cli.py",
+        "src/cli.py",
+        "tests/test_dicom_ingest_cli.py",
+        "README.md",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/cli.py": "create",
+        "src/cli.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "create",
+        "README.md": "modify",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "End-to-end on synthetic folders with MSSQLConnection monkeypatched (a sentinel that fails the test if constructed in dry run, a recording fake otherwise); caplog and capsys scanned for PHI.",
+      "criteria": [
+        "`py-o3 ingest-dicom <folder> --template <name> [--dry-run] [--report <path>] [--json-out <path>]` runs discover -> slots -> dose grid -> DVH -> metrics -> writer per plan; existing `py-o3 -i ... -o ...` usage is unchanged",
+        "An invalid template or delivery map aborts before any DICOM is read",
+        "AC15: --dry-run never constructs MSSQLConnection; --json-out writes per-plan-ordinal slots, stats and metrics in a schema documented in the README",
+        "--report writes a CSV of plan ordinal, folder path and outcome/reason; README marks --report and --json-out outputs as PHI files",
+        "Exit code 0 when every plan was written or partially written with reasons; non-zero when any plan was refused",
+        "AC14: across a suite run covering success, skip, refusal and exception paths, no caplog record or stdout/stderr line contains the synthetic MRN, patient name, any UID or the input path",
+        "README documents the command, the one-time DVHIngestSource DDL step, and the validation workflow; CLAUDE.md project structure lists src/dicom_ingest/",
+        "--template takes a file stem from src/Resources/dvh_templates/ matched case-insensitively (e.g. 'Pelvis - Prostate'); that stem is stored as DVHIngestSource.Template; an unknown stem aborts listing the available stems",
+        "Template validation runs the task-04 parser on every group and target objective; an unknown objective string aborts before any DICOM is read (tested)",
+        "The delivery map is read only from src/Resources/delivery_device_map.json (no flag) and validated against the O3 JSON Delivery Device list, so --dry-run validates it too",
+        "Zero RTPLANs found exits non-zero with a message; the --report path column is the RTPLAN file's directory",
+        "The existing DDL CLI path appends the DVHIngestSource CREATE and FK statements after the O3 FK commands; README tells existing deployments to apply only those two statements",
+        "--json-out includes ROIName, ROI number and in-grid fraction per slot"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Local Eclipse DVH comparison script",
+      "depends_on": [
+        "task-09"
+      ],
+      "files": [
+        "scripts/compare_eclipse_dvh.py",
+        "tests/test_compare_eclipse_dvh.py",
+        "tests/fixtures/SYNTHETIC_eclipse_dvh_export.txt"
+      ],
+      "file_ops": {
+        "scripts/compare_eclipse_dvh.py": "create",
+        "tests/test_compare_eclipse_dvh.py": "create",
+        "tests/fixtures/SYNTHETIC_eclipse_dvh_export.txt": "create"
+      },
+      "test_approach": "Run the script on a synthetic Eclipse-format DVH text export and a matching --json-out file; assert reported differences and pass/fail against the tolerance argument.",
+      "criteria": [
+        "AC16: reads an Eclipse DVH text export (cumulative, per structure) and a --json-out file, computes the same metrics from the Eclipse curve, and prints per-metric differences and pass/fail against `--tolerance-pct` / `--tolerance-cgy` arguments",
+        "Structure matching between the export and json-out is by ROI name; unmatched structures are listed, not guessed",
+        "The committed fixture is synthetic (SYNTHETIC_ names, no real export); the script writes nothing to disk and prints no patient identifiers from the export header",
+        "The parser expects Eclipse's cumulative DVH text export layout: per-structure blocks starting `Structure:`, a header with `Dose [cGy]` or `Dose [Gy]` and `Ratio of Total Structure Volume [%]`; anything else is rejected with a message",
+        "`--plan <ordinal>` selects which plan in the --json-out file to compare"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02",
+      "task-03",
+      "task-08"
+    ],
+    [
+      "task-04",
+      "task-05",
+      "task-07"
+    ],
+    [
+      "task-06"
+    ],
+    [
+      "task-09"
+    ],
+    [
+      "task-10"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-02",
+    "spec": "docs/specs/2026-12-02-dicom-dvh-ingest.md",
+    "profile": "project-profile.yml",
+    "blocked_on_user": "resolved 2026-12-02: templates vendored; upstream commit SHA TBD (recorded in SOURCE.md)",
+    "vault_guardrails": [
+      "python/pydicom-validates-lazily-on-first-tag-access -> task-01",
+      "medical-imaging/pydicom-empty-values-read-back-as-none-or-stripped -> task-02",
+      "medical-imaging/pydicom-reads-a-truncated-file-without-raising-or-warning -> task-05",
+      "medical-imaging/pydicom-binary-vr-multivalue-reads-back-as-list -> task-05",
+      "healthcare-coding/portpy-dvh-partial-voxel-volumes-calc-box -> task-06"
+    ]
+  }
+}

@@ -25,8 +25,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "numpy>=2.2.6",
+    "pydicom>=3",
     "pyodbc>=4.0",
     "python-dotenv>=1.0",
+    "regex>=2026.9.29",
 ]
 
 [project.urls]
