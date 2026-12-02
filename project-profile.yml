@@ -1,0 +1,21 @@
+project: py_o3
+stack: python-uv
+commands:
+  build: "uv run python -m compileall -q src"
+  test: "uv run --extra dev pytest -q --tb=short"
+merge: squash
+branches:
+  target: master
+  pattern: "feat/{task-id}-{slug}"
+execution:
+  max_parallel_worktrees: 4
+compliance:
+  - name: hipaa
+    rules:
+      - "No real PHI in committed files, logs, tests, or fixtures; synthetic data uses SYNTHETIC_/FAKE_ prefixes or lives under tests/fixtures/"
+      - "No MRN, patient name, or DICOM UID in log lines, error strings, or CLI output"
+review:
+  - "New public APIs have NumPy-style docstrings"
+  - "SQL is parameterized; no string-formatted values"
+context:
+  - "Vendored DVH templates under src/Resources/dvh_templates/ are byte-for-byte copies of the DVHMetrics app; never edit them"
