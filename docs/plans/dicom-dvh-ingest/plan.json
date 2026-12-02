@@ -65,41 +65,24 @@
         "task-01"
       ],
       "files": [
-        "src/Resources/dvh_templates/SOURCE.md",
-        "src/Resources/dvh_templates/Default.json",
-        "src/Resources/dvh_templates/Head_and_Neck.json",
-        "src/Resources/dvh_templates/Pelvis - Prostate.json",
-        "src/Resources/dvh_templates/SBRT - Spine.json",
-        "src/Resources/dvh_templates/SRS - Brain.json",
-        "src/Resources/dvh_templates/Thorax.json",
-        "src/Resources/dvh_templates/REFERENCES.md",
-        "src/Resources/dvh_templates/StructureIdVariants.txt",
         "src/dicom_ingest/templates.py",
         "tests/test_dicom_templates.py"
       ],
       "file_ops": {
-        "src/Resources/dvh_templates/SOURCE.md": "create",
-        "src/Resources/dvh_templates/Default.json": "create",
-        "src/Resources/dvh_templates/Head_and_Neck.json": "create",
-        "src/Resources/dvh_templates/Pelvis - Prostate.json": "create",
-        "src/Resources/dvh_templates/SBRT - Spine.json": "create",
-        "src/Resources/dvh_templates/SRS - Brain.json": "create",
-        "src/Resources/dvh_templates/Thorax.json": "create",
-        "src/Resources/dvh_templates/REFERENCES.md": "create",
-        "src/Resources/dvh_templates/StructureIdVariants.txt": "create",
         "src/dicom_ingest/templates.py": "create",
         "tests/test_dicom_templates.py": "create"
       },
       "test_approach": "Port of the C# ShippedTemplatesTests against the vendored StructureIdVariants.txt, plus unit tests per matching rule and a SHA-256 pin test over the vendored files.",
       "criteria": [
-        "Vendored files are byte-for-byte copies supplied by the user (original filenames as in DVHMetrics Templates/); SOURCE.md records the DVHMetrics repo, branch and commit SHA; a test pins each file's SHA-256 and fails if any byte changes. The implementer never writes or edits template or fixture content",
+        "Vendored files are already committed under src/Resources/dvh_templates/ (17 templates incl. Default.json, REFERENCES.md, StructureIdVariants.txt) with SOURCE.md listing each file's SHA-256 and the delivery tar's SHA-256 (upstream commit TBD); a test pins every listed file's SHA-256 against SOURCE.md and fails if any byte changes. The implementer never writes or edits template, fixture or SOURCE.md content",
         "Loader reads with encoding utf-8-sig, rejects version != 1, unknown rule type or mode, and duplicate group names (trimmed, case-insensitive); trims object texts and drops blank/null IDs",
         "Matcher implements the rules document exactly: Regex mode uses the `regex` package with `fullmatch(pattern, id.strip(), flags=IGNORECASE, timeout=0.1)`; BeginsWith/EndsWith/Exact/Contains compare lower-cased without stripping the ID; a blank rule is inactive; a group with no active Include gets no rule members",
         "`\\z` in a pattern is rewritten to `\\Z` before compiling, and validation compiles the rewritten pattern; every pattern in every vendored template compiles after the rewrite",
         "On TimeoutError an Include counts as no match and an Exclude as a match, with one warning per pattern; an invalid pattern never matches and is reported (tested with a monkeypatched timeout and a deliberately broken pattern)",
         "Resolution: explicit members first, then rule matches over unclaimed IDs, earlier groups win with an overlap warning; member order by priority index, explicit membership, first matching active Include index, then ID case-insensitive",
         "Conformance: every `<ID> => <Group>`, `<ID> => -` and `!exclude` line in the vendored StructureIdVariants.txt passes; no vendored template has overlaps; every group owns its own name as an ID",
-        "`Parotid-L` and `Lung - Right` stay in their groups and `Lung-GTV` is excluded under the shipped hyphen rule"
+        "`Parotid-L` and `Lung - Right` stay in their groups and `Lung-GTV` is excluded under the shipped hyphen rule",
+        "The Python ports are derived from docs/plans/dicom-dvh-ingest/reference/ShippedTemplatesTests.cs (every template parses, every rule compiles, targets are exactly the 10 target metrics, fixture invariants: each group owns its own name, no overlaps per template, every fixture ID lands in its expected group in every template that has it, each !exclude in/out case against the Rectum group's excludes in order start, opt, tokens, prv, target, plus, minus, Rectum before Rectum1) and the matching-semantics cases of reference/RegexRuleTests.cs (trimmed ID and pattern, whole-ID match, culture-invariant ignore-case, invalid never matches, timeout fail-safe, warn once per pattern). UI, editor, cache-size, REFERENCES.md citation and .NET performance tests are out of scope"
       ]
     },
     {
@@ -352,7 +335,7 @@
     "created": "2026-12-02",
     "spec": "docs/specs/2026-12-02-dicom-dvh-ingest.md",
     "profile": "project-profile.yml",
-    "blocked_on_user": "task-03 needs the user-supplied DVHMetrics Templates/ files (Default.json, REFERENCES.md, StructureIdVariants.txt, the five site templates with original filenames) and the source commit SHA before Phase 2 starts",
+    "blocked_on_user": "resolved 2026-12-02: templates vendored; upstream commit SHA TBD (recorded in SOURCE.md)",
     "vault_guardrails": [
       "python/pydicom-validates-lazily-on-first-tag-access -> task-01",
       "medical-imaging/pydicom-empty-values-read-back-as-none-or-stripped -> task-02",
