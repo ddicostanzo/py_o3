@@ -47,6 +47,19 @@ class TestDoseValues:
     def test_relative_units_rejected(self, tmp_path):
         _rejected(read_dose_grid(_build(tmp_path, dose_units="RELATIVE")), "units")
 
+    def test_dose_above_supported_maximum_rejected(self, tmp_path):
+        dose = _cube() * 0.0
+        dose[0, 0, 0] = 1500.0  # Gy, i.e. above the 1000 Gy accumulator bound
+        _rejected(read_dose_grid(_build(tmp_path, dose_gy=dose, dose_grid_scaling=0.05)), "maximum")
+
+    def test_negative_dose_rejected(self, tmp_path):
+        ds = dcmread(_build(tmp_path, dose_gy=_cube() * 0.0, bits_allocated=16))
+        ds.PixelRepresentation = 1
+        raw = bytearray(ds.PixelData)
+        raw[0:2] = b"\xff\xff"  # int16 -1
+        ds.PixelData = bytes(raw)
+        _rejected(read_dose_grid(ds), "negative")
+
     def test_unknown_units_rejected(self, tmp_path):
         _rejected(read_dose_grid(_build(tmp_path, dose_units="FOO")), "units")
 

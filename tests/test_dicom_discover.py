@@ -391,7 +391,7 @@ def test_struct_with_two_frames_of_reference_refuses(tmp_path):
     assert res.refused[0].reasons == [D.REASON_FOR_MISMATCH]
 
 
-def test_frame_of_reference_is_not_checked_when_struct_part_unusable(tmp_path):
+def test_gate_still_runs_when_struct_part_unusable(tmp_path):
     # An RTSTRUCT lacking the ROI sequences is skipped, but the gate still ran on its patient id.
     _build(tmp_path, struct_kwargs={"include_observations": False, "patient_id": "SYNTHETIC_OTHER"})
     res = discover(tmp_path)

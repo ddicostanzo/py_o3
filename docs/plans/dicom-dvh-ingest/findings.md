@@ -368,3 +368,15 @@ Gotchas:
 - Any exception from `dcmread`/header extraction (not just InvalidDicomError) only counts the file; nothing from the exception is logged.
 - The shipped `Default` template has no groups, so with it only Rx slots exist; `Pelvis - Prostate` groups Rectum, Rectum1, Bladder.
 - Tests run `discover` on real files from the task-02 builders in both layouts; a spy on `discover.dcmread` asserts `stop_before_pixels=True`.
+
+## review-group-3
+Wave review PASS (no BLOCKING); all declared task-07/05 interpretations accepted. Orchestrator fixes:
+- dose_grid rejects non-finite, negative, or > MAX_DOSE_CGY (1000 Gy) dose with fixed reason DOSE_RANGE, so an
+  out-of-range dose skips only the DVH (and the dose is not "accepted") instead of raising later in
+  DoseAccumulator.add and refusing the whole plan (tests for >max and signed -1 pixel).
+- Renamed misleading test to test_gate_still_runs_when_struct_part_unusable.
+Contracts for task-06: a single-frame dose is accepted with offsets [0] — sample only planes at that exact z
+(contour planes elsewhere are outside the grid). Check `acc.empty` before reading stats.
+Deferred (hardening): test for a conflicting duplicate SOP UID (first sorted file wins, only it is gated);
+malformed RTSTRUCT/RTDOSE items make the whole file "unreadable" with a misleading downstream reason; RTSTRUCT
+referencing two FoRs is refused (watch first real run).

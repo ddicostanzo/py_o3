@@ -13,6 +13,8 @@ from typing import NamedTuple
 import numpy as np
 import pydicom
 
+from dicom_ingest.metrics import MAX_DOSE_CGY
+
 # Fixed rejection reasons (never interpolate values into these).
 UNREADABLE = "RTDOSE could not be read"
 SUMMATION = "RTDOSE DoseSummationType is not PLAN"
@@ -25,6 +27,7 @@ OFFSETS = "RTDOSE GridFrameOffsetVector is missing, invalid, or does not match t
 ABSOLUTE_OFFSETS = "RTDOSE absolute GridFrameOffsetVector requires orientation [1,0,0,0,1,0] and first element equal to ImagePositionPatient z"
 PIXEL_FORMAT = "RTDOSE pixel format is unsupported"
 PIXEL_LENGTH = "RTDOSE pixel buffer length does not match the grid size"
+DOSE_RANGE = "RTDOSE contains negative dose or dose above the supported maximum"
 
 _ALLOWED_DOSE_TYPES = ("PHYSICAL", "EFFECTIVE")
 _DTYPES = {(8, 0): "u1", (16, 0): "u2", (32, 0): "u4", (8, 1): "i1", (16, 1): "i2", (32, 1): "i4"}
@@ -156,6 +159,8 @@ def _parse(ds) -> DoseGrid:
     little = ts.is_little_endian if ts is not None else True
     pix = np.frombuffer(bytes(raw[:expected]), dtype=("<" if little else ">") + dtype).reshape(frames, rows, cols)
     dose = pix.astype(np.float64) * (float(scaling[0]) * 100.0)  # Gy -> cGy
+    if not np.isfinite(dose).all() or dose.min() < 0 or dose.max() > MAX_DOSE_CGY:
+        raise _Reject(DOSE_RANGE)  # skip only the DVH here, rather than failing later in the accumulator
 
     x = ipp[0] + cx * ps[1] * np.arange(cols)
     y = ipp[1] + cy * ps[0] * np.arange(rows)
