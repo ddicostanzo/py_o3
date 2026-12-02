@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 
 
 class PlanStatus(str, Enum):
@@ -67,10 +68,19 @@ class PlanFacts:
         DICOM PatientID (PHI; matched to ``Patient.MRN``).
     rtplan_uid : str
         RTPLAN SOP Instance UID (matched to ``RTTreatedPlan.DicomPlanUID``).
+    rtplan_path : Path | None
+        RTPLAN file path (PHI-bearing; only ``--report`` may show its directory).
+    rtstruct_path : Path | None
+        Paired RTSTRUCT file path, else None.
+    rtdose_path : Path | None
+        The single eligible RTDOSE file path, else None.
     rtdose_uid : str | None
-        SOP Instance UID of the single accepted RTDOSE, else None.
+        SOP Instance UID of the single eligible RTDOSE. Discovery sets it only when exactly one eligible
+        RTDOSE is paired; the CLI resets it (and ``dose_pixel_spacing``) to None when the dose-grid
+        reader rejects that grid. The writer updates ``DicomDoseUID``/``DoseCalculationVoxelSize`` only
+        when both are non-None.
     dose_pixel_spacing : tuple[float, float] | None
-        RTDOSE in-plane PixelSpacing (row, column) in mm, else None.
+        RTDOSE in-plane PixelSpacing (row, column) in mm, under the same rule as ``rtdose_uid``.
     patient_position : str | None
         Patient position code from PatientSetupSequence, e.g. ``"HFS"``.
     machine_name : str | None
@@ -86,6 +96,9 @@ class PlanFacts:
     plan_ordinal: int
     patient_id: str
     rtplan_uid: str
+    rtplan_path: Path | None = None
+    rtstruct_path: Path | None = None
+    rtdose_path: Path | None = None
     rtdose_uid: str | None = None
     dose_pixel_spacing: tuple[float, float] | None = None
     patient_position: str | None = None

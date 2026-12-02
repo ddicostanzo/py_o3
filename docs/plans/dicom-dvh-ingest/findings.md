@@ -62,3 +62,16 @@ Gotchas:
   pydicom 3.0.2); the `pydicom` logger level matters for log records. Warnings from pydicom are attributed to `pydicom.valuerep`.
 - pytest's `recwarn` installs an "always" filter at setup; call `configure_pydicom()` in the test body (not an earlier fixture).
 - `uv add` rewrote `uv.lock` heavily (about 790 lines changed); expected, not an error.
+
+## review-group-1
+Wave review PASS (no BLOCKING). Orchestrator fixes before group 2:
+- PlanFacts gained `rtplan_path`, `rtstruct_path`, `rtdose_path` (task-07 fills them; task-09 reads them; `--report`
+  shows only the RTPLAN directory).
+- Dose-acceptance contract: task-07 sets `rtdose_uid`/`dose_pixel_spacing`/`rtdose_path` only when exactly one
+  eligible RTDOSE is paired; task-09 resets `rtdose_uid` and `dose_pixel_spacing` to None when task-05 rejects the
+  grid; task-08 writes DicomDoseUID/DoseCalculationVoxelSize only when both are non-None.
+- Trivial: run_log helper docstrings gained Args sections; log_plan_exception uses PlanStatus.REFUSED.
+- PHI contract for task-09: catch every per-plan exception (log class name only) and wrap `main` so no traceback
+  with a message reaches stderr; `log_plan(reason=...)` must only receive fixed strings.
+- Deferred (file as `hardening` issue in review round): add a test that depends on the pydicom warnings filter /
+  logger silencing (e.g. bogus SpecificCharacterSet → "Unknown encoding" warnings from pydicom/charset.py).
