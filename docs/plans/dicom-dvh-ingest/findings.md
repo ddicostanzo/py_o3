@@ -494,3 +494,17 @@ Gotchas:
 - `uv run` creates `.venv` in the worktree; not tracked.
 Deferred (hardening): `--report` path for gate-refused plans depends on duplicating discovery's numbering (cleaner: add `rtplan_path` to `RefusedPlan`);
 no `--template` file-path form; no per-slot exception isolation (one bad slot refuses the plan).
+
+## review-group-5 (task-09)
+Wave review FAIL → 3 BLOCKING, fixed by the orchestrator:
+- B1 (plan bug, pre-existing since 141bb89): `py-o3` console script cannot start (`cli:main` + `packages=["src"]`
+  → ModuleNotFoundError). README now documents `uv run python src/cli.py ingest-dicom ...`; packaging fix deferred
+  as a hardening issue (pyproject outside this PR's scope; also breaks existing `py-o3 -i/-o`).
+- B2 (PHI): argparse echoed user arguments (patient paths) to stderr. `_QuietArgumentParser.error` prints a fixed
+  message, exit 2 (tested; fails on old code).
+- B3 (report names wrong plan): `_rtplan_dirs` re-scan diverged from discovery numbering when an RTPLAN fails header
+  extraction. `RefusedPlan` now carries `rtplan_path`; `_rtplan_dirs` deleted (regression test fails on old code).
+- Trivial: writer slot numbers start at 1 like the CLI; README documents slot values when `dvh_status` is skipped.
+Deferred (hardening): PHI output files written only after all plans (an unwritable --report path after DB commits
+→ exit 2 "aborted" though data was written); per-slot exception isolation (one unexpected DVH exception refuses
+the whole plan; fails safe); dry-run labels "written" where the writer would say PARTIAL for ok+no slots.

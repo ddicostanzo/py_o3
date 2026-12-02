@@ -56,7 +56,7 @@ write_sql_to_text("output.sql", fk_commands)
 ## Ingest DICOM metadata and DVHs
 
 ```bash
-py-o3 ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
+uv run python src/cli.py ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
 ```
 
 Reads the RTPLAN, RTSTRUCT and RTDOSE files in a DICOM_Transport or rt-dataprep folder, pairs them by UID, and
@@ -92,7 +92,8 @@ where PHI is allowed; they are created readable by the owner only.
                        "skip_reason": str | null}]}]}
 ```
 
-A skipped slot has `skip_reason` set and null numbers. Refused plans have an empty `slots` list.
+A skipped slot has `skip_reason` set and null numbers. When a plan's `dvh_status` is `skipped` (no dose, or a
+rejected dose grid), its slots carry no values and `skip_reason` is null. Refused plans have an empty `slots` list.
 
 ### One-time DDL step
 
