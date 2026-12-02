@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 NO_CONTOURS = "structure has no usable closed planar contours"
 OUT_OF_GRID = "structure has no samples inside the dose grid"
+NO_SAMPLES = "structure encloses no 0.5 mm sample"
 NO_SLAB_THICKNESS = "slab thickness is undefined (single contour plane and a single-frame dose grid)"
 
 SAMPLE_MM = 0.5  # in-plane sample spacing
@@ -41,6 +42,7 @@ def read_roi_contours(rtstruct, roi_number: int) -> list[np.ndarray]:
     contours spread over more than 0.01 mm in z.
     """
     out: list[np.ndarray] = []
+    dropped = 0
     for roi in getattr(rtstruct, "ROIContourSequence", None) or []:
         if getattr(roi, "ReferencedROINumber", None) != roi_number:
             continue
@@ -48,6 +50,11 @@ def read_roi_contours(rtstruct, roi_number: int) -> list[np.ndarray]:
             pts = _contour_points(item)
             if pts is not None:
                 out.append(pts)
+            elif str(getattr(item, "ContourGeometricType", "")).strip().upper() == "CLOSED_PLANAR":
+                dropped += 1
+    if dropped:
+        # a dropped slab silently shrinks the volume, so make it visible (ROI number and count only)
+        log.warning("ROI %d: %d closed planar contour(s) unusable and not rasterized", roi_number, dropped)
     return out
 
 
@@ -173,7 +180,7 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
         if n_in:
             acc.add(grid.sample(pts[inside]), np.full(n_in, w))
     if total_cc == 0:  # contours enclose no 0.5 mm sample (slivers, tiny structures)
-        return {"skip_reason": NO_CONTOURS}
+        return {"skip_reason": NO_SAMPLES}
     if acc.empty:
         return {"skip_reason": OUT_OF_GRID}
 

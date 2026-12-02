@@ -442,3 +442,19 @@ Gotchas:
   asserts `in_grid_fraction == 1.0` for the full-coverage phantoms.
 - A structure smaller than about one 0.5 mm sample yields `NO_CONTOURS` (no samples), not a tiny DVH.
 - Tests import with `from dicom_ingest import dvh` (conftest puts `src/` on the path); running `python` scripts needs `PYTHONPATH=src:.`.
+
+## review-group-4 (task-06)
+Wave review FAIL → 2 BLOCKING, fixed by the orchestrator:
+- B1 (test gap, class "symmetric phantom cannot see mirrors"): the off-center box and the AC9 flip phantom are
+  symmetric about their own centers, so lattice/plane mirrors passed. Added
+  TestOffCenterAsymmetric.test_tapered_triangle_detects_mirrors (triangle prism shrinking in z, analytic
+  area-weighted centroid mean). Verified with the reviewer's mutation harness: all 7 mutations (xy swap, x/y/z
+  mirror about grid center, lattice x/y mirror in bbox, plane-z mirror) fail it; unmutated passes.
+  Second plan bug recorded: a box phantom can never satisfy "any axis swap or mirror fails".
+- B2 (silent wrong DVH): read_roi_contours dropped invalid CLOSED_PLANAR contours silently (cube with one bad
+  contour → 24.3 cc vs 27.0, no log). Now logs one warning per ROI: "ROI <n>: <k> closed planar contour(s)
+  unusable and not rasterized" (ROI number + count only); tested with caplog, plus a no-warning test.
+- Trivial: sub-sample structures get their own fixed reason NO_SAMPLES instead of reusing NO_CONTOURS.
+Accepted: non-planar rejection, single plane on single-frame dose → NO_SLAB_THICKNESS, +1000 cGy offset.
+Deferred (hardening): plane grouping by fixed 0.01 mm bins (round) not a tolerance — 10.004/10.006 split.
+Note for Eclipse comparison: metrics relative to in-grid volume (PortPy counts out-of-box as 0 Gy).

@@ -373,6 +373,8 @@ class TestOffCenterAsymmetric:
     # The plan's field 100 + 10x + 20y + 30z cGy is negative over most of this box (-200 cGy at
     # the (5, -40, 15) corner) and RTDOSE pixels are unsigned, so it cannot be written to a dose
     # file. Stopgap (a deviation, see findings): the same gradients plus a constant +1000 cGy.
+    # A box is symmetric about its own center, so it cannot detect a mirror of the sample lattice
+    # or of the sampled plane; test_tapered_triangle_detects_mirrors covers that.
     OFFSET = 1000.0
 
     @classmethod
@@ -402,6 +404,23 @@ class TestOffCenterAsymmetric:
         assert res["max_dose"] < self.field_cgy(25, -10, 55)
 
 
+    def test_tapered_triangle_detects_mirrors(self, tmp_path):
+        # right-triangle cross-section that shrinks with z: asymmetric in x, y and z, so any axis swap or
+        # mirror of the lattice, the sampler or the plane z moves the dose-weighted centroid
+        grid = _grid(tmp_path, lambda X, Y, Z: self.field_cgy(X, Y, Z) / 100, _axis(1, 29, 1), _axis(-44, -6, 1), _axis(11, 61, 1))
+        contours, num, den = [], 0.0, 0.0
+        for z in plane_centers(15, 55, 4.0):
+            s = 1 - (z - 15) / 80
+            tri = np.array([[5, -40], [5 + 20 * s, -40], [5, -40 + 30 * s]])
+            contours.append(np.column_stack([tri, np.full(3, z)]))
+            area = 300 * s * s  # 0.5 * 20s * 30s; analytic, independent of the rasterizer
+            num += area * self.field_cgy(5 + 20 * s / 3, -40 + 10 * s, z)  # linear field: mean = value at centroid
+            den += area
+        res = _run(contours, grid, ["DMean[cGy]"])
+        assert res["in_grid_fraction"] == 1.0
+        assert res["mean_dose"] == pytest.approx(num / den, rel=0.005)
+
+
 # --------------------------------------------------------------------------------------------
 # Contour validity (RTSTRUCT read)
 # --------------------------------------------------------------------------------------------
@@ -414,12 +433,21 @@ def _read(tmp_path, contours, number=1):
 class TestContourValidity:
     SQ = rect_xy((0, 0), (10, 10))
 
-    def test_point_count_mismatch_is_not_rasterized(self, tmp_path):
+    def test_point_count_mismatch_is_not_rasterized(self, tmp_path, caplog):
         good = polygon_contour(self.SQ, 5.0)
         for n in (3, 5, 0):
+            caplog.clear()
+            caplog.set_level(logging.WARNING, logger="dicom_ingest.dvh")
             bad = polygon_contour(self.SQ, 6.0, number_of_points=n)
             got = _read(tmp_path, [good, bad])
             assert len(got) == 1 and got[0][0, 2] == 5.0
+            # the dropped slab is reported by ROI number and count only, never by name
+            assert [r.getMessage() for r in caplog.records] == ["ROI 1: 1 closed planar contour(s) unusable and not rasterized"]
+
+    def test_valid_contours_log_nothing(self, tmp_path, caplog):
+        caplog.set_level(logging.WARNING, logger="dicom_ingest.dvh")
+        _read(tmp_path, [polygon_contour(self.SQ, 5.0), polygon_contour(self.SQ, 6.0)])
+        assert not caplog.records
 
     def test_empty_contour_data_is_not_rasterized(self, tmp_path):
         assert _read(tmp_path, [polygon_contour(self.SQ, 5.0, empty_data=True)]) == []
@@ -447,10 +475,10 @@ class TestContourValidity:
     def test_degenerate_structure_with_no_samples_is_a_skip_reason(self, tmp_path):
         grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
         sliver = np.column_stack([rect_xy((0, 0), (10, 0.0)), np.full(4, 5.0)])
-        assert _run([sliver, sliver + [0, 0, 3]], grid) == {"skip_reason": dvh.NO_CONTOURS}
+        assert _run([sliver, sliver + [0, 0, 3]], grid) == {"skip_reason": dvh.NO_SAMPLES}
 
     def test_skip_reasons_are_fixed_strings_without_names(self):
-        for reason in (dvh.NO_CONTOURS, dvh.OUT_OF_GRID, dvh.NO_SLAB_THICKNESS):
+        for reason in (dvh.NO_CONTOURS, dvh.NO_SAMPLES, dvh.OUT_OF_GRID, dvh.NO_SLAB_THICKNESS):
             assert isinstance(reason, str) and reason and "SYNTHETIC" not in reason
 
 
