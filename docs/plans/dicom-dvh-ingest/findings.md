@@ -552,3 +552,13 @@ Wave review PASS (no BLOCKING; a deliberately wrong export failed all metrics en
 Deferred (hardening): compare json mean/median/max dose with Eclipse's independently computed block values (both
 metric sides share metrics.py definitions); one unusable export block aborts the whole comparison; header regex
 assumes Relative-dose column before Dose (verify on a real export); UTF-16 exports give a misleading message.
+
+## review-loop-pass-1
+/code-review bug review + spec-axis/integration review (Opus). BLOCKING: 2 (PHI) — PHI output files kept a
+pre-existing mode (now fchmod 0600); unknown-template error echoed --template (no longer). TRIVIAL fixed:
+writer skip warning carries the reason; contour-drop warning carries plan/slot ref; README refused-plan json-out
+semantics and the comparison command. DEFERRED → hardening issues #7–#13.
+
+## review-loop-pass-1-verify
+Opus verification of dd983ec only: both fixes VERIFIED (original scenarios reproduced and closed; each new test
+fails without its fix; 1041 passed). Run CLEAN.
