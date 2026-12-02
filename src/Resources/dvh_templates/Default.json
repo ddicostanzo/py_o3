@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "groups": [],
+  "structures": [],
+  "targets": {
+    "PTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ],
+    "CTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ],
+    "GTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ]
+  }
+}

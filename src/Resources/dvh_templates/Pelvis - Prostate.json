@@ -1,0 +1,227 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "name": "Rectum",
+      "rules": [
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Rectum|Rectal|Rect|Rectun|Retum)[_.]?"
+        },
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Rectum|Rectal|Rect|Rectun|Retum)[ _]?[1-9]"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "[_.z\\d].*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*opt(?!ic|[ _.]?(?:ne?rv|chi)).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "(?:.*[^a-zA-Z])?(?:ring|hot|cold|old)(?:[^a-zA-Z].*)?|.*(?:avoid|eval).*|.*(?-i:(?:Ring|Hot|Cold|Old)(?![a-z])).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*PRV.*|.+PV(?:[ _.]?\\d{1,2}(?:mm)?)?"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?:PTV|CTV|GTV|ITV).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*\\+.*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?<!^(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)\\s*)-(?!\\s*(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)(?:[ _.]?\\d{1,2})?\\z).*"
+        }
+      ],
+      "members": [],
+      "priority": [],
+      "objectives": [
+        "V5000cGy[%]",
+        "V5900cGy[%]",
+        "V6000cGy[%]",
+        "V6400cGy[%]",
+        "V6500cGy[%]",
+        "V6900cGy[%]",
+        "V7000cGy[%]",
+        "V7400cGy[%]",
+        "V7500cGy[%]"
+      ]
+    },
+    {
+      "name": "Bladder",
+      "rules": [
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Bladder|Bladr|Bladdr|Blader|Blad|Bldr|Urinary[ _.]{0,2}Bladder|Bladder[ _.]{0,2}Whole)[_.]?"
+        },
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Bladder|Bladr|Bladdr|Blader|Blad|Bldr|Urinary[ _.]{0,2}Bladder|Bladder[ _.]{0,2}Whole)[ _]?[1-9]"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "[_.z\\d].*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*opt(?!ic|[ _.]?(?:ne?rv|chi)).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "(?:.*[^a-zA-Z])?(?:ring|hot|cold|old)(?:[^a-zA-Z].*)?|.*(?:avoid|eval).*|.*(?-i:(?:Ring|Hot|Cold|Old)(?![a-z])).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*PRV.*|.+PV(?:[ _.]?\\d{1,2}(?:mm)?)?"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?:PTV|CTV|GTV|ITV).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*\\+.*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?<!^(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)\\s*)-(?!\\s*(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)(?:[ _.]?\\d{1,2})?\\z).*"
+        }
+      ],
+      "members": [],
+      "priority": [],
+      "objectives": [
+        "V6400cGy[%]",
+        "V6500cGy[%]",
+        "V6900cGy[%]",
+        "V7000cGy[%]",
+        "V7400cGy[%]",
+        "V7500cGy[%]",
+        "V7900cGy[%]",
+        "V8000cGy[%]"
+      ]
+    },
+    {
+      "name": "PenileBulb",
+      "rules": [
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Penile[ _.]{0,2}Bulb|Bulb[ _.]{0,2}(?:of[ _.]{0,2})?Penis|Penis[ _.]{0,2}Bulb|Bulb)[_.]?"
+        },
+        {
+          "type": "Include",
+          "mode": "Regex",
+          "text": "(?:Penile[ _.]{0,2}Bulb|Bulb[ _.]{0,2}(?:of[ _.]{0,2})?Penis|Penis[ _.]{0,2}Bulb|Bulb)[ _]?[1-9]"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "[_.z\\d].*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*opt(?!ic|[ _.]?(?:ne?rv|chi)).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": "(?:.*[^a-zA-Z])?(?:ring|hot|cold|old)(?:[^a-zA-Z].*)?|.*(?:avoid|eval).*|.*(?-i:(?:Ring|Hot|Cold|Old)(?![a-z])).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*PRV.*|.+PV(?:[ _.]?\\d{1,2}(?:mm)?)?"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?:PTV|CTV|GTV|ITV).*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*\\+.*"
+        },
+        {
+          "type": "Exclude",
+          "mode": "Regex",
+          "text": ".*(?<!^(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)\\s*)-(?!\\s*(?:L|Lt|Lft|Left|R|Rt|Rgt|Right)(?:[ _.]?\\d{1,2})?\\z).*"
+        }
+      ],
+      "members": [],
+      "priority": [],
+      "objectives": [
+        "D95%[cGy]",
+        "D90%[cGy]",
+        "D70%[cGy]",
+        "DMean[cGy]"
+      ]
+    }
+  ],
+  "structures": [],
+  "targets": {
+    "PTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ],
+    "CTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ],
+    "GTV": [
+      "D0.03cc[cGy]",
+      "DMean[cGy]",
+      "D100%[cGy]",
+      "DMedian[cGy]",
+      "D99%[cGy]",
+      "D98%[cGy]",
+      "D95%[cGy]",
+      "D90%[cGy]",
+      "D80%[cGy]",
+      "D50%[cGy]"
+    ]
+  }
+}
