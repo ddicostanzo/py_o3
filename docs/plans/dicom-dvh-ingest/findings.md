@@ -542,3 +542,13 @@ Gotchas:
   `!scripts/` negation in .gitignore, outside this task's file set).
 - The script inserts `src/` into `sys.path` itself (`# noqa: E402`); tests load it with importlib and also run it as a subprocess.
 - Test fixture curves are hand-derived piecewise-linear (PTV symmetric-ish, OAR deliberately asymmetric so D95/D5 and V-at-off-center-dose detect mirroring).
+
+## review-group-6 (task-10)
+Wave review PASS (no BLOCKING; a deliberately wrong export failed all metrics end-to-end). Orchestrator fixes:
+- Plan gap: the spec leaves the end-cap/slab convention to the Eclipse comparison, but the script never compared
+  volume. It now compares each matched structure's json total_volume_cc with the export's Volume line
+  (--tolerance-pct of the Eclipse volume), once per ROI (tested).
+- Trivial: cc tolerance wording says "covered volume"; the summary line counts unmatched/skipped slots.
+Deferred (hardening): compare json mean/median/max dose with Eclipse's independently computed block values (both
+metric sides share metrics.py definitions); one unusable export block aborts the whole comparison; header regex
+assumes Relative-dose column before Dose (verify on a real export); UTF-16 exports give a misleading message.

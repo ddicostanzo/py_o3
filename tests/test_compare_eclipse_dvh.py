@@ -220,6 +220,22 @@ class TestCompare:
         assert _run(capsys, FIXTURE, j, pct="1.0", cgy="1000")[0] == 1
         assert _run(capsys, FIXTURE, j, pct="2.0", cgy="1")[0] == 0  # the cGy tolerance is not used for V[%]
 
+    def test_structure_volume_compared_once_per_roi(self, tmp_path, capsys):
+        slots = _good_slots()
+        slots[1]["total_volume_cc"] = 40.0 * 1.03  # 3 % above Eclipse's 40 cm3 (e.g. an end-cap difference)
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        code, out, _ = _run(capsys, FIXTURE, j, pct="2.0", cgy="1")
+        vol = [ln for ln in out.splitlines() if "structure volume" in ln]
+        assert code == 1 and len(vol) == 1 and vol[0].startswith("FAIL") and "SYNTHETIC_OAR" in vol[0]
+        code, out, _ = _run(capsys, FIXTURE, j, pct="4.0", cgy="1")
+        assert code == 0 and "PASS  SYNTHETIC_OAR  structure volume" in out
+
+    def test_summary_counts_unmatched_and_skipped(self, tmp_path, capsys):
+        slots = _good_slots() + [_slot("SYNTHETIC_MISSING", [], {})]
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        _, out, _ = _run(capsys, FIXTURE, j)
+        assert "1 json slot(s) unmatched" in out.splitlines()[-1]
+
     def test_volume_cc_tolerance_is_percent_of_structure_volume(self, tmp_path, capsys):
         slots = _good_slots()
         slots[1]["metrics"]["V2000cGy[cc]"] = 52 / 3 + 0.8  # 2 % of the 40 cm3 structure

@@ -9,7 +9,9 @@ read as cGy (or Gy) against percent of the total structure volume; the structure
 `Volume [cm3]` line. Metrics are relative to the volume the curve covers (like the ingest's in-grid volume).
 
 Tolerances: cGy-valued metrics (D..., DMean, DMedian) use --tolerance-cgy as an absolute difference; V...[%] uses
---tolerance-pct as percentage points; V...[cc] uses --tolerance-pct as a percent of the structure volume.
+--tolerance-pct as percentage points; V...[cc] uses --tolerance-pct as a percent of the covered volume.
+Each matched structure's total volume (json total_volume_cc vs the export's Volume line) is compared too, with
+--tolerance-pct as a percent of the Eclipse volume; this is where a slab or end-cap convention difference shows.
 
 Exit 0: every compared metric passed. 1: a metric failed or nothing could be compared. 2: bad input.
 Reads two files, writes nothing, and never prints the export's file header (patient identifiers) or any line quoted
@@ -191,8 +193,9 @@ def run(args) -> int:
 
     accs: dict[str, DoseAccumulator] = {}
     used: set[str] = set()
+    volume_checked: set[str] = set()
     unmatched_json: list[str] = []
-    rows = failed = 0
+    rows = failed = skipped = 0
     print(f"plan {args.plan}: tolerance {args.tolerance_pct} (percent / percentage points), {args.tolerance_cgy} cGy")
     for slot in plan["slots"]:
         roi = slot.get("roi_name")
@@ -203,9 +206,20 @@ def run(args) -> int:
         used.add(roi)
         if slot.get("skip_reason"):
             print(f"not compared  {label}: slot was skipped by the ingest ({slot['skip_reason']})")
+            skipped += 1
             continue
         if roi not in accs:
             accs[roi] = curve_accumulator(by_name[roi])
+        total = slot.get("total_volume_cc")
+        if roi not in volume_checked and total is not None:
+            volume_checked.add(roi)
+            ecl = by_name[roi].volume_cc
+            tol = args.tolerance_pct / 100.0 * ecl
+            ok = abs(float(total) - ecl) <= tol + 1e-9
+            rows += 1
+            failed += not ok
+            print(f"{'PASS' if ok else 'FAIL'}  {roi}  structure volume  json={_fmt(float(total))}  "
+                  f"eclipse={_fmt(ecl)}  diff={float(total) - ecl:+.2f} cc  (tol {tol:.2f} cc)")
         for objective in slot.get("objectives") or []:
             try:
                 metric = parse_metric(objective)
@@ -227,7 +241,9 @@ def run(args) -> int:
     if rows == 0:
         print("no metrics compared")
         return 1
-    print(f"compared {rows} metrics: {rows - failed} within tolerance, {failed} outside")
+    print(f"compared {rows} values: {rows - failed} within tolerance, {failed} outside; "
+          f"{len(unmatched_json)} json slot(s) unmatched, {skipped} skipped, "
+          f"{len(by_name) - len(used)} export structure(s) unmatched")
     return 1 if failed else 0
 
 
@@ -251,7 +267,8 @@ def main(argv=None) -> int:
     p.add_argument("json_out", help="--json-out file written by ingest-dicom.")
     p.add_argument("--plan", type=int, required=True, help="plan_ordinal of the plan to compare.")
     p.add_argument("--tolerance-pct", type=_non_negative, required=True,
-                   help="percentage points for V[%%]; percent of structure volume for V[cc].")
+                   help="percentage points for V[%%]; percent of covered volume for V[cc]; percent of the "
+                        "Eclipse volume for structure volume.")
     p.add_argument("--tolerance-cgy", type=_non_negative, required=True, help="cGy for D metrics.")
     args = p.parse_args(argv)
     try:
