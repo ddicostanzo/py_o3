@@ -380,3 +380,65 @@ Contracts for task-06: a single-frame dose is accepted with offsets [0] — samp
 Deferred (hardening): test for a conflicting duplicate SOP UID (first sorted file wins, only it is gated);
 malformed RTSTRUCT/RTDOSE items make the whole file "unreadable" with a misleading downstream reason; RTSTRUCT
 referencing two FoRs is refused (watch first real run).
+
+## task-06
+
+Files: `src/dicom_ingest/dvh.py`, `tests/test_dicom_dvh.py` (48 tests; worktree suite 959 passed; both files ruff-clean, compileall 0).
+RED run observed first (ImportError on `dicom_ingest.dvh`), then GREEN. Four mutations were checked to fail the suite (x/y swap in
+sample points, nearest-frame z instead of interpolation, no half-gap cap, no end-plane doubling).
+
+API for task-09 (`from dicom_ingest import dvh`):
+
+- `dvh.read_roi_contours(rtstruct_ds, roi_number) -> list[np.ndarray (N,3) mm]`: keeps only CLOSED_PLANAR contours with `ContourData`
+  present and `len == 3 x NumberOfContourPoints` (N >= 3), finite, z-spread <= 0.01 mm. Everything else is dropped silently (None/empty
+  ContourData, truncated data, OPEN_PLANAR/POINT).
+- `dvh.compute_slot(contours, grid, objectives, ref="") -> dict`. Success keys are exactly the SlotResult fields `min_dose, max_dose,
+  mean_dose, stdev_dose, median_dose, in_grid_fraction, total_volume_cc, volume_cc, curve, metrics` (plain Python float/str; `metrics`
+  objective -> float|None). Skip: `{"skip_reason": <fixed string>}`. Apply with `dataclasses.replace(slot, **result)`. Reasons:
+  `dvh.NO_CONTOURS` (no usable contours, or contours enclose no 0.5 mm sample), `dvh.OUT_OF_GRID` (zero in-grid samples),
+  `dvh.NO_SLAB_THICKNESS` (one contour plane AND a single-frame dose grid). `objectives` must all parse (MetricParseError otherwise).
+- Logs at WARNING, prefixed with `ref` (pass `run_log.slot_ref(i, roi_number)`; never an ROI name): coverage below 100%, and "N DVH
+  metric(s) have no value" (Dxcc above the in-grid volume). Fully covered structures log nothing.
+- Typical call: `compute_slot(dvh.read_roi_contours(ds, slot.roi_number), grid, slot.objectives, slot_ref(i, slot.roi_number))`;
+  read the RTSTRUCT once with `dcmread`. A set with `acc.empty` never reaches the stats (skip is returned first).
+
+Decisions:
+
+- Lattice: 0.5 mm cells anchored at the structure bbox minimum, samples at cell centers; weight `0.25 mm^2 x slab / 1000` cc. Planes group by
+  `round(mean z x 100)`; dose is sampled at the plane's mean z (not the rounded value), so a single-frame dose only matches planes within 1e-6 mm.
+- Rasterizer `_fill_mask`: vectorized (no per-sample loops). Edges become (row, x) crossings via `np.repeat`, `lexsort`, then pairs are filled
+  with a `bincount` difference array + `cumsum`. Half-open row rule `ymin <= y < ymax` via integer row ranges, so parity per row is exact.
+  Verified equal to an independent brute-force even-odd on a random star + hole + island.
+- Slab: half-gaps `min(gap, median gap)/2`; interior planes get below + above; end planes double their single half-gap (= full gap, capped).
+  A single plane uses the median spacing of the dose z axis; one plane on a one-frame dose is a skip (`NO_SLAB_THICKNESS`), the plan does not say.
+- In-grid decided by integer excluded-sample count (so full coverage is exactly 1.0 and logs nothing); `volume_cc` is the accumulator's volume.
+- A non-planar CLOSED_PLANAR contour (z spread > 0.01 mm) is rejected at read time (a design choice, fail-safe).
+
+PLAN CONTRADICTION (one criterion not met as written): the off-center check field `100 + 10x + 20y + 30z` cGy over the box (5..25, -40..-10,
+15..55) is -200 cGy at the (5,-40,15) corner (and -320 at the grid margin). RTDOSE pixels the builder writes are unsigned (it clips negatives
+to 0, observed: grid min 0.0) and task-05/04 reject negative dose, so the phantom cannot be built. Implemented as a labeled stopgap: the same
+gradients plus a constant +1000 cGy, box 20x30x40 centered at (15,-25,35), plane spacing 4 mm (10 planes, extent exactly 40). Measured: DMean
+1800.0 vs analytic 1800 (tolerance used 0.5% of the original 800 = 4 cGy). The planner should rule: change the field offset in the plan.
+Also: "Dmin/Dmax at the correct corners +-1%" cannot hold literally: extremes occur at the first/last sample centers (0.25 mm in x,y; half a slab
+= 2 mm in z at plane z = 17 / 53), i.e. 67.5 cGy inside the corner at the min end (7.5 from x,y plus 60 from z); the test pins min/max to the analytic sample-lattice extremes
+(867.5 / 2732.5, +-1 cGy) and asserts they lie strictly inside the corner values.
+
+Measured (all within tolerance, none loosened):
+
+- AC5 cube: volume 27.000 cc (error 1e-14 %), every D metric within 4e-9 % of 5000; sphere r=20: 33.520 cc (+0.03% vs 33.51; limit 2%).
+- AC6: DMean 5000.00000, DMedian 5024.9 (0.498%; limit 0.5%, STRUCTURAL: the lattice is symmetric about 5000 so the median is the upper center
+  sample 5025 minus the 0.1 cGy bin; it passes by 0.1 cGy of margin), D100% 3524.9999 (analytic 3500, one sample = 50 cGy), max 6475.0, V5000[%] 50.000.
+- AC7 (frames at 0.5+3k, planes 1 mm above a frame, 100 cGy/mm): DMean 3499.9999998 vs 3500 (nearest-frame would be 2.9% off).
+- AC8: ring 24.000 cc (exact), half-in-grid fraction 0.5000, volume 13.5 cc, total 27.0 cc, V%-metrics relative to in-grid; fully outside -> `OUT_OF_GRID`.
+- AC9: 7 flip/descending combinations vs unflipped (asymmetric off-center box, linear field in x,y,z): worst relative metric difference 0.0
+  (the criterion is 0.1%); unflipped DMean 3979.99999999 vs analytic 3980.
+- Memory: 400 x 300 x 200 mm box, 67 planes, 800 x 600 samples per plane: tracemalloc peak 90.7 MB (limit 500 MB), 12.4 s with tracemalloc on
+  (the test therefore costs about 12 s).
+
+Gotchas:
+
+- A uniform 5000 cGy dose is quantized by the 32-bit pixel scaling to just under 5000, so `V5000cGy[%]` reads 0; tests use V4000 for "everything".
+- The dose grid must extend one voxel beyond the structure on every axis or `in_grid_fraction` drops below 1.0 (voxel-center span rule); every test
+  asserts `in_grid_fraction == 1.0` for the full-coverage phantoms.
+- A structure smaller than about one 0.5 mm sample yields `NO_CONTOURS` (no samples), not a tiny DVH.
+- Tests import with `from dicom_ingest import dvh` (conftest puts `src/` on the path); running `python` scripts needs `PYTHONPATH=src:.`.
