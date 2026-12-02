@@ -229,3 +229,142 @@ Contracts for later tasks:
 - task-09: the writer logs each plan's final `plan #n:` line itself; aggregate outcomes, don't re-log them.
 Deferred (hardening): `position_to_o3` doesn't strip/upper-case (pydicom already strips; harmless); real-DB check of
 `OUTPUT INSERTED` on system-versioned tables.
+
+## task-05
+
+Files: `src/dicom_ingest/dose_grid.py`, `tests/test_dicom_dose_grid.py` (48 tests; full suite 693 passed in the task-05 worktree).
+RED was run first (module missing -> collection ImportError), then GREEN; two later test fixes were test errors (an in-grid y
+coordinate, a docstring that contained the word the source-scan test forbids), not reader bugs.
+
+Reader API (`from dicom_ingest.dose_grid import read_dose_grid, DoseGrid, DoseGridResult`):
+
+- `read_dose_grid(source) -> DoseGridResult(grid, reason)`. `source` is a path or an already-read `pydicom.Dataset`. Never raises:
+  exactly one of `grid` / `reason` is set. Reasons are module-level fixed strings (`dose_grid.SUMMATION`, `DOSE_TYPE`, `UNITS`,
+  `SCALING`, `ORIENTATION`, `GEOMETRY`, `OFFSETS`, `ABSOLUTE_OFFSETS`, `PIXEL_FORMAT`, `PIXEL_LENGTH`, `UNREADABLE`); safe for
+  `PlanFacts.skip_reasons`. Any unexpected parse exception becomes `UNREADABLE` (the message is dropped, it can quote values).
+- `DoseGrid.dose_cgy`: float64 `[nz, ny, nx]` in cGy (pixel x DoseGridScaling x 100), already reordered so `x`, `y`, `z` (1-D float64
+  arrays, mm) are strictly ascending. `DoseGrid.pixel_spacing`: `(row spacing, column spacing)` as plain Python floats, ready for
+  `PlanFacts.dose_pixel_spacing`.
+- `DoseGrid.sample(points) -> ndarray`: trilinear dose (cGy) at points `(N, 3)` of patient `(x, y, z)` mm; NaN outside the span of
+  voxel centers (inclusive within 1e-6 mm, no extrapolation, matching the spec's in-grid rule). `DoseGrid.contains(points) -> bool mask`.
+  Task-06 can use either these or the raw `dose_cgy` + axes. Convert results to Python float before they reach SlotResult.
+
+Decisions:
+
+- Relative form is used when `|GridFrameOffsetVector[0]| <= 1e-6`: `z = IPP[2] + offset * (cx*cy)` (the row x column normal is
+  `(0,0,cx*cy)`). Absolute form only for identity orientation with `offset[0] == IPP[2]`; every other case is rejected (a first element
+  that is neither 0 nor IPP z is rejected too).
+- Orientation must be `[+-1,0,0,0,+-1,0]` within 1e-3; swapped row/column axes (`[0,1,0,1,0,0]`) and `[1,0,0,0,0,1]` are rejected.
+- Accepted: `DoseSummationType == PLAN`, `DoseType` PHYSICAL or EFFECTIVE (spec section on pairing), `DoseUnits == GY` only.
+- Pixels are read from `ds.PixelData` bytes (never `pixel_array`): 8/16/32 bit, signed or unsigned, byte order from the transfer
+  syntax, compressed syntaxes rejected. Length rule `expected <= len <= expected + 1`; the first `expected` bytes are used.
+- Duplicate or non-increasing frame positions after sorting are rejected (`OFFSETS`). A multi-frame dose without a
+  GridFrameOffsetVector is rejected; a single-frame dose without one is treated as `[0]`. A single-frame grid is accepted and
+  `sample` only returns values at exactly that z (task-06 decides whether one plane is usable).
+- Multi-valued tags go through `np.asarray(value, dtype=float)` (list, pydicom MultiValue and scalar alike); a test greps the source
+  for the class name `MultiValue` to keep it that way.
+
+Gotchas:
+
+- The "expected+1" boundary is tested on an 8-bit 3x3x3 grid (27 bytes, odd): in memory (28 and 29 bytes) and through
+  `save_as`, where pydicom's own pad byte yields exactly expected+1. The builder itself still cannot make odd deltas.
+- `ruff check src tests` exits non-zero on the baseline (49 pre-existing findings in other files: unused imports, import order);
+  the two task-05 files are clean. Not touched because they are outside the task-05 file set.
+
+## task-04
+
+Files: `src/dicom_ingest/metrics.py`, `tests/test_dicom_metrics.py` (138 tests; full suite 783 passed in the worktree). RED run
+observed (ModuleNotFoundError) before the module was written.
+
+Accumulator API (`from dicom_ingest.metrics import DoseAccumulator, parse_metric, evaluate_metrics, Metric, MetricParseError`):
+
+- `acc = DoseAccumulator()`; `acc.add(dose_cgy, weight_cc)` per chunk (array-likes, same length; weight = voxel/sample volume in cc).
+  Zero-weight samples are ignored; empty chunks are no-ops; NaN/inf, dose < 0 or > `MAX_DOSE_CGY` (100000), weight < 0 or a length
+  mismatch raise `ValueError` and leave the accumulator untouched.
+- `acc.empty` (no weighted sample yet). Every statistic/metric below raises `ValueError` on an empty accumulator: task-06 must check
+  `acc.empty` and skip the slot with its fixed reason BEFORE reading anything.
+- Exact stats (plain float): `minimum`, `maximum`, `mean`, `stdev` (population, variance clamped >= 0), `total_volume_cc` (= in-grid
+  volume, `SlotResult.volume_cc`), `median` (= D50%); raw sums `sum_w`, `sum_wd`, `sum_wd2`; `histogram_bytes`.
+- Histogram: `volume_at_dose_cc(d)`, `volume_at_dose_pct(d)` (dose >= d), `dose_at_volume_pct(x)` (0..100), `dose_at_volume_cc(x)`
+  (None when x exceeds the volume), `curve_string()` (-> `SlotResult.curve`).
+- Metrics: `parse_metric(text) -> Metric(text, kind, value)` (`Metric.evaluate(acc)`), `evaluate_metrics(objectives, acc) ->
+  {objective: float | None}` which is exactly `SlotResult.metrics`; `None` means no row (writer warns). It raises `MetricParseError`
+  (ValueError) for an unparseable objective, so parse every objective of the chosen template once at startup (run abort) with
+  `parse_metric`. Task-06 still logs the "Dxcc above volume" warning (group name + count only; the accumulator does not log).
+- `total_volume_cc` is the in-grid volume; the whole-contour volume and `in_grid_fraction` are task-06's job.
+
+Decisions:
+
+- Mean/SD use sums shifted by the first sample (mathematically the same as sum(w d), sum(w d^2); the raw sums are also kept). The
+  textbook form loses ~1e-9 relative precision at 5000 cGy with 1 cGy spread, and a uniform dose now gives SD exactly 0 and a mean
+  exactly equal to the dose (no epsilon special case).
+- "Identical in one chunk or ten": identical bit for bit when the sums are exact (tested with dyadic values) and equal to
+  rtol 1e-12 otherwise (float summation order differs by chunking). Min/max are always identical.
+- Bin index = floor(d*10 + 1e-6) so a dose exactly on an edge (3.0, 0.3) lands in the upper bin; effect < 1e-7 cGy.
+- `V(d)`: d <= min -> whole volume, d > max -> 0, else exact bin sums above plus linear share of the bin containing d. At integer
+  cGy (curve points) that is exact bin sums. `D(x)`: from the top bin down, linear in the bin, then clamped to [min, max] (so a
+  uniform dose gives D<x> exactly equal to the dose). x at or above the total volume (rtol 1e-9) returns the exact minimum
+  (D100%, Dxcc with x == volume); x == 0 returns the maximum.
+- `D<x>%` with x > 100 is a parse error (grammar-conformant but meaningless). Parsing is strict: case-sensitive, no whitespace, ASCII
+  digits only, bracket literal required (`D95%` and `D95%[Gy]` are rejected). Numbers must be `digits[.digits]`.
+- Curve stops at the first pair that PRINTS `0.0000` (a nonzero tail below 5e-7 % prints as 0 and ends the list); the example
+  `0,100.0000;1,100.0000;2,100.0000;3,100.0000;4,0.0000` holds.
+- Histogram capacity is bounded by the dose range (`MAX_DOSE_CGY` -> <= 8 MB), not by sample count.
+
+Gotchas:
+
+- `uv run --extra dev ruff check src tests` reports 49 errors in files from earlier tasks/baseline (e.g. tests/test_patient.py F401),
+  none in task-04 files; the hook only lints changed files. `ruff check` on the two task-04 files passes.
+- Ruff B905: `zip()` needs `strict=`.
+
+## task-07
+
+Files: `src/dicom_ingest/discover.py`, `src/dicom_ingest/slots.py`, `tests/test_dicom_discover.py`, `tests/test_dicom_slots.py`
+(77 new tests; worktree suite 723 passed; new files ruff-clean. `ruff check src tests` still reports 49 pre-existing errors
+in files outside this task, e.g. `src/etl/*`, old tests, so that command does not exit 0 repo-wide). RED run observed first (ImportError).
+
+API for task-09 (`from dicom_ingest.discover import discover`, `from dicom_ingest.slots import assign_slots`):
+
+- `discover(folder) -> DiscoveryResult(plans: list[DiscoveredPlan], refused: list[RefusedPlan], files_seen, unreadable_files,
+  other_files, duplicate_files)`. Raises `NotADirectoryError` (no path in the message) when `folder` is not a directory.
+  `DiscoveredPlan(facts: PlanFacts, dose_reference_rois: list[int|None], nonempty_roi_numbers: frozenset[int])`.
+  `RefusedPlan(plan_ordinal, reasons)`. Refused plans are NOT PlanFacts, so they cannot reach the writer. Ordinals 1..n are
+  shared by both lists (a refused plan consumes one), assigned in sorted RTPLAN path order; the first copy in sorted path order
+  wins for a duplicated SOPInstanceUID.
+- Discovery itself logs `plan #n: refused (<reasons joined by "; ">)` at ERROR and one INFO summary of counts. It does NOT log skip
+  reasons; those are in `facts.skip_reasons` and the writer warns for them. Task-09 should count `refused` toward the exit code and
+  not re-log them. Reasons are module constants (`REASON_*`), all fixed strings.
+- `PlanFacts` from discovery: `rtdose_*`/`dose_pixel_spacing` only for exactly one eligible paired RTDOSE; `structure_set`/`rtstruct_path`
+  None when the RTSTRUCT is missing, ambiguous, or lacks StructureSetROISequence/RTROIObservationsSequence (skip reason set);
+  `dvh_status` is `"skipped"` when either the structure set or the single dose is missing, else `"pending"`. `skip_reasons` order:
+  structure reason first, then dose reason.
+- `assign_slots(template, facts, dose_reference_rois, nonempty_roi_numbers) -> list[SlotResult]`: pass
+  `discovered.dose_reference_rois` and `discovered.nonempty_roi_numbers`. Returns slots with slot_name/roi_name/roi_number/group_name
+  (group name or Rx type)/objectives set and everything else unset (task-09 fills values or `skip_reason`). Empty list when no structure set.
+
+Decisions (plan gaps the planner may rule on):
+
+- models.py untouched: the three things it has no field for (refusal, dose-reference ROI numbers, ROIs with a contour) live in
+  `DiscoveredPlan`/`RefusedPlan` in discover.py.
+- Gate fails closed and runs on every part present, before the dose-count skip: PatientID of the plan + paired RTSTRUCT + every ELIGIBLE
+  paired RTDOSE must be non-empty and equal; the RTSTRUCT's FoR set (ReferencedFrameOfReferenceSequence plus each
+  StructureSetROISequence.ReferencedFrameOfReferenceUID) must equal exactly {the dose's FrameOfReferenceUID}, so a missing FoR on either
+  side or an RTSTRUCT with two FoRs refuses. An ineligible dose (BEAM, ERROR, ...) is not gated. The RTPLAN's own FoR is not checked.
+- An RTDOSE referencing more than one distinct plan (plan-sum style) is not paired with any of them (plan sums are Deferred); the
+  plans then report "no RTDOSE found". An RTPLAN referencing several RTSTRUCTs gets a skip reason, not a guess.
+- `patient_position` / `machine_name`: no task owned them, so discovery fills them only when all PatientSetupSequence / BeamSequence items
+  agree on one value, else None (the writer warns on unmapped values).
+- "Has a contour" = the ROIContourSequence item has at least one ContourSequence item (contour validity is task-04's job).
+- Rx target rules: a reference to a missing ROI, an unknown ROI number, a non-PTV/CTV/GTV type (trimmed, case-insensitive) or an ROI with no
+  contours warns (plan ordinal + ROI number only) and gets NO slot. Rx slots come after the group slots. Rx name collisions are compared
+  ignoring case; if `<ROI name> (Rx)` is also taken the target is skipped with a warning (the spec does not define this; plan gap).
+- ROIs whose names differ only by case each get a slot (members map back to every such ROI; ordered by template member order, then
+  structure-set order).
+
+Gotchas:
+
+- `dcmread(..., stop_before_pixels=True, specific_tags=[...])` reads top-level tags only so CT series stay cheap, but ROIContourSequence is
+  included (needed for "has a contour"), so the RTSTRUCT contour data is parsed once here and again by task-04.
+- Any exception from `dcmread`/header extraction (not just InvalidDicomError) only counts the file; nothing from the exception is logged.
+- The shipped `Default` template has no groups, so with it only Rx slots exist; `Pelvis - Prostate` groups Rectum, Rectum1, Bladder.
+- Tests run `discover` on real files from the task-02 builders in both layouts; a spy on `discover.dcmread` asserts `stop_before_pixels=True`.
