@@ -508,3 +508,37 @@ Wave review FAIL → 3 BLOCKING, fixed by the orchestrator:
 Deferred (hardening): PHI output files written only after all plans (an unwritable --report path after DB commits
 → exit 2 "aborted" though data was written); per-slot exception isolation (one unexpected DVH exception refuses
 the whole plan; fails safe); dry-run labels "written" where the writer would say PARTIAL for ok+no slots.
+
+## task-10
+
+Files: `scripts/compare_eclipse_dvh.py`, `tests/test_compare_eclipse_dvh.py` (59 tests), `tests/fixtures/SYNTHETIC_eclipse_dvh_export.txt`
+(full suite 1038 passed; both .py files ruff-clean; compileall 0). RED observed first (collection error, script missing), then GREEN.
+
+Usage: `uv run python scripts/compare_eclipse_dvh.py <export.txt> <json_out.json> --plan <plan_ordinal> --tolerance-pct X --tolerance-cgy Y`
+(both tolerances and `--plan` are required). Exit 0 all compared metrics pass; 1 any fail or nothing compared; 2 bad input (fixed-text message on stderr,
+no traceback, argparse errors quiet like the ingest CLI). Reads two files, writes nothing.
+
+Behavior and decisions (items marked GAP are interpretations the plan does not settle; the planner may rule):
+- Export layout: everything before the first `Structure:` line is ignored (never printed). Per block: `Volume [cm...]: <v>` key line is REQUIRED (cc metrics
+  and the volume scale need it); the table header must be a whole line `[Relative dose [%]  ]Dose [cGy|Gy]  Ratio of Total Structure Volume [%]`, the dose
+  column is taken by header position (Relative dose is never read as dose), Gy is multiplied by 100. Anything else (absolute `[cm3]` volumes, other units,
+  extra columns, non-cumulative rising volume, non-increasing dose, volume outside 0..100) is rejected with a message naming the structure only.
+  A duplicate structure name in the export is exit 2.
+- Metrics reuse `dicom_ingest.metrics`: the curve is fed to a real `DoseAccumulator` (volume dropping between two rows is spread evenly over that dose interval in
+  samples <= 0.1 cGy, a nonzero last row is a tail at its dose), then `parse_metric(obj).evaluate(acc)` gives every metric with the ingest's own edge rules.
+  Piecewise-linear cumulative curve assumed. Small bias: D100% reads the center of the first 0.1 cGy sample (0.05 cGy above the row dose).
+- GAP (tolerances): D metrics, DMean, DMedian: absolute cGy vs `--tolerance-cgy`; `V..[%]`: percentage points vs `--tolerance-pct`; `V..[cc]`: the cc difference
+  must be within `--tolerance-pct` percent of the structure volume. The tolerance applied is printed on every line. Difference printed is json minus Eclipse.
+- GAP (relative to covered volume): metrics are relative to the volume the curve covers (`Volume x first ratio`), like the ingest's in-grid volume; a structure with
+  Dose Cover < 100 therefore compares like the ingest (tested).
+- GAP (never pass on nothing): a plan whose `dvh_status` is not `ok` is exit 2; zero compared metrics (all slots skipped or unmatched) is exit 1 with "no metrics compared".
+- Matching: exact ROI name (no case folding, no guessing), iterating slots (a group slot and an Rx slot with the same ROI are both compared). Unmatched json slots and
+  unmatched export structures are listed and not compared (they do not change the exit code). Slots with `skip_reason` are listed as "not compared".
+  A json value of None versus an Eclipse value (or the reverse) is a FAIL; both None prints n/a and passes (Dxcc above the volume).
+- Only the slot's `objectives`/`metrics` are compared; min/max/mean/median/stdev fields of the slot are not (Eclipse min/max are bin-limited).
+
+Gotchas:
+- `scripts/` is matched by `.gitignore:300` (`[Ss]cripts`), so `git status` does not show the new script: it needs `git add -f scripts/compare_eclipse_dvh.py` (or a
+  `!scripts/` negation in .gitignore, outside this task's file set).
+- The script inserts `src/` into `sys.path` itself (`# noqa: E402`); tests load it with importlib and also run it as a subprocess.
+- Test fixture curves are hand-derived piecewise-linear (PTV symmetric-ish, OAR deliberately asymmetric so D95/D5 and V-at-off-center-dose detect mirroring).
