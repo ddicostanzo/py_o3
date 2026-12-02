@@ -1,0 +1,47 @@
+Patient Name         : SYNTHETIC_PATIENT
+Patient ID           : SYNTHETIC_ID
+Comment              : SYNTHETIC export for tests
+Type                 : Cumulative Dose Volume Histogram
+Plan                 : SYNTHETIC_PLAN
+Prescribed dose [cGy]: 5000.0
+
+Structure: SYNTHETIC_PTV
+Approval Status: Approved
+Plan: SYNTHETIC_PLAN
+Course: SYNTHETIC_COURSE
+Volume [cm³]: 100.0
+Dose Cover.[%]: 100.0
+Sampling Cover.[%]: 100.0
+Min Dose [cGy]: 4900.0
+Max Dose [cGy]: 5100.0
+Mean Dose [cGy]: 5000.0
+
+Relative dose [%]    Dose [cGy]    Ratio of Total Structure Volume [%]
+0.0      0.0      100.0
+98.0     4900.0   100.0
+100.0    5000.0   50.0
+102.0    5100.0   0.0
+
+Structure: SYNTHETIC_OAR
+Approval Status: Approved
+Plan: SYNTHETIC_PLAN
+Course: SYNTHETIC_COURSE
+Volume [cm³]: 40.0
+Dose Cover.[%]: 100.0
+Sampling Cover.[%]: 100.0
+Mean Dose [Gy]: 19.75
+
+Dose [Gy]    Ratio of Total Structure Volume [%]
+0.0     100.0
+10.0    100.0
+15.0    60.0
+30.0    10.0
+40.0    0.0
+
+Structure: SYNTHETIC_EXTRA
+Approval Status: Approved
+Volume [cm³]: 10.0
+
+Dose [cGy]    Ratio of Total Structure Volume [%]
+0.0      100.0
+1000.0   0.0
