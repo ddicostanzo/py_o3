@@ -281,7 +281,7 @@ def _expected_precheck(old: ColumnDef, new: ColumnDef) -> str | None:
                 f"TRY_CONVERT(decimal(38,18), {trimmed}) <> CONVERT(decimal(38,18), TRY_CONVERT({new.sql_type}, {e}))")
     if old.family == "text":
         return f"TRY_CONVERT({new.sql_type}, {e}) IS NULL OR LEN({trimmed}) = 0"
-    return f"CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e}"
+    return f"TRY_CONVERT({new.sql_type}, {e}) IS NULL OR CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e}"
 
 
 def _conversions(validated: ValidatedDecisions):
@@ -439,7 +439,8 @@ class TestPreChecks:
                                            _tc("When", "varchar(max)", "datetime2")])
         pre = _precheck(b)
         assert "TRY_CONVERT(uniqueidentifier, [Note]) IS NULL OR LEN(LTRIM(RTRIM([Note]))) <> 36" in pre
-        assert "CONVERT(decimal(19,9), TRY_CONVERT(decimal(9,2), [Amt])) <> [Amt]" in pre
+        assert ("TRY_CONVERT(decimal(9,2), [Amt]) IS NULL OR "
+                "CONVERT(decimal(19,9), TRY_CONVERT(decimal(9,2), [Amt])) <> [Amt]") in pre
         assert "TRY_CONVERT(datetime2, [When]) IS NULL OR LEN(TRIM(" in pre
         assert pre.count("FROM [dbo].[SYNTHETICTHistory]") == 3
 

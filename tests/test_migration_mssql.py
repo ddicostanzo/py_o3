@@ -265,7 +265,7 @@ def _filler(col, type_name, length):
     if type_name == "bit":
         return False
     if type_name in ("datetime2", "datetime", "date", "smalldatetime"):
-        return dt.datetime(2001, 2, 3, 4, 5, 6)
+        return dt.datetime(1900, 1, 1)  # sentinel filler, not shaped like a date of birth
     if type_name == "uniqueidentifier":
         return str(uuid.uuid4())
     if type_name in ("varbinary", "binary"):

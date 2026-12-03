@@ -207,7 +207,8 @@ Order:
      the target length;
    - a value converted into a coded column (`copy` or `convert` from a different column kind or type) is not in the
      target value list (value lists are inlined into the script from the `to` model, never read from
-     `StandardValuesLookup`);
+     `StandardValuesLookup`; membership and drift compare under a binary collation, so a case-only respelling
+     counts as out of list);
    - a column becoming NOT NULL (without a backfill) holds NULL.
 
    It also reports, without stopping (`PRINT` of table, column and count, never a value), stored values of surviving

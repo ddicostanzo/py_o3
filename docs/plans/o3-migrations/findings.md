@@ -386,3 +386,17 @@ breaks a non-editable install).
   (a kept column) are not asserted. `CLAUDE.md`'s command line for `scripts/mssql_integration.sh` still says "loads and writer end to end".
 - **Still no SQL Server coverage** (zero-instance in both fixture pairs, unit-tested only): the membership pre-check abort, the NOT NULL
   pre-check, a bounded-length text target, a widening ALTER. To file as `hardening`.
+
+## review-loop-pass-1
+One review round over PR #25: wave review of group 6 plus the integration seams, a correctness bug review of the
+full diff, and the spec axis against plan.json (all Opus). No reviewer reported a BLOCKING finding. All ACs MET.
+- Fixed as blocking-class (treatment-data links): cr-1 / dev-review-2-2. The validator could demand a backfill for a
+  new NOT NULL FK column (parent and child both renamed, or a parent `not_rename`), and any value would invent a
+  parent link for every existing row. A new NOT NULL FK column on existing rows is now refused as a change kind with
+  no safe mapping (test `test_new_not_null_fk_column_is_never_backfilled`).
+- Fixed, trivial: cr-3 (a decided drop of `Patient`/`DVHCurve` is refused, like their rename), spec-2 (test oracle
+  includes the number-narrowing overflow arm), dev-review-6-3 (sentinel date filler, not DOB-shaped), spec note on the
+  binary-collation membership/drift comparison.
+- Plan text bugs (criteria left frozen): task-04 "tobacco list is identical" (2026 adds e-cigarette members);
+  task-07 "every seeded text value carries SYNTHETIC_" (int/GUID conversion targets must hold numeric/GUID text).
+- Deferred to `hardening` issues (filed below in the PR body): cr-2 and every "to file" item above.
