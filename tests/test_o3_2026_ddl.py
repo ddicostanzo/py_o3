@@ -124,7 +124,9 @@ _CHANGED = [
 
 @pytest.mark.parametrize("server", _SERVERS)
 def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
-    assert gen(_FIXED, server, False)[0] == gen(_FIXED, server, True)[0]
+    clean = gen(_FIXED, server, True)[0]
+    assert clean.endswith(", 'clean');\n")  # only the recorded BuildFlags value differs
+    assert gen(_FIXED, server, False)[0] == clean[:-len("'clean');\n")] + "'');\n"
 
 
 @pytest.mark.parametrize("server", _SERVERS)

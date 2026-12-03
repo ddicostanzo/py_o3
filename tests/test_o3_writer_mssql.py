@@ -69,7 +69,7 @@ def database():
     conn = MSSQLConnection(_config(name)).connection()
     cur = conn.cursor()
     commands = [*create_tables(model, sql, True).values(), *foreign_key_constraints(model, sql),
-                *dvh_ingest_source_table(sql), *o3_schema_version_table(SCHEMA, sql)]
+                *dvh_ingest_source_table(sql), *o3_schema_version_table(SCHEMA, sql, "phi_allowed")]
     for command in commands:  # raises if any FK is rejected (ON UPDATE CASCADE used to hit Msg 1785)
         cur.execute(command)
     conn.commit()
@@ -117,8 +117,9 @@ def test_tables_are_system_versioned(db):
 
 
 def test_schema_version_row(db):
-    (row,) = _rows(db, "SELECT SchemaFile FROM O3SchemaVersion")
+    (row,) = _rows(db, "SELECT SchemaFile, BuildFlags FROM O3SchemaVersion")
     assert row.SchemaFile == os.path.basename(SCHEMA)
+    assert row.BuildFlags == "phi_allowed"  # the fixture builds with phi_allowed only
 
 
 def test_factory_connection_is_not_autocommit(database):

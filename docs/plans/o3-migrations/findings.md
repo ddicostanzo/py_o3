@@ -26,3 +26,26 @@ Shared notes for every task. Read before exploring; append under `## <task-id>` 
 - 12 toggles; 9 change varchar(max) -> int (HCO_* count/time-point columns), 1 decimal -> varchar (coded),
   2 keep varchar(max).
 - No NumericCode matches more than one column. 2025 `_Fixed` cannot be built with `--include-lookup` (issue #20).
+
+## task-01
+- **Canonical flags:** `canonical_build_flags(*, clean=False, include_lookup=False, include_patient_hash=False,
+  phi_allowed=False) -> str` in `src/api/workflow.py` (keyword-only; sorted names, `,`-joined, `""` for none).
+  Migration code imports it from `api.workflow`; never build the string by hand.
+- **Signature change:** `o3_schema_version_table(schema_file, sql_server_type, build_flags: str)`; `build_flags` is
+  required (the canonical string, not booleans). The INSERT is now
+  `INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) VALUES ('<file>', '<sha>', '<flags>');`. Single
+  quotes in the flags are doubled. Column order: `SchemaFile, SchemaSha256, BuildFlags, AppliedAt`; MSSQL
+  `BuildFlags varchar(256) NOT NULL`, PostgreSQL `BuildFlags text NOT NULL`.
+- **cli.py** builds the string from `args.clean / include_lookup / include_patient_hash / phi_allowed`.
+- **Files changed:** `src/api/workflow.py`, `src/cli.py`, `tests/test_workflow.py`, `tests/test_cli.py`,
+  `tests/test_ddl_golden.py` (literal `'include_lookup'` / `'clean,include_lookup'`), `tests/test_o3_writer_mssql.py`
+  (fixture passes `"phi_allowed"`, test asserts it), `scripts/mssql_integration.sh` (new `build flags` check per load:
+  2025 `include_patient_hash,phi_allowed`, 2026 `include_lookup,include_patient_hash,phi_allowed`).
+- **Out-of-plan file:** `tests/test_o3_2026_ddl.py::test_fixed_ddl_identical_with_and_without_clean` compared whole DDL
+  with and without `--clean`; the recorded flag now differs (`'clean'` vs `''`), so it asserts that as the only
+  difference. Later tasks that touch the version INSERT must keep it consistent.
+- **Gotcha:** the goldens in `tests/fixtures/ddl/` are unchanged (they end at the DVHIngestSource FK; the version
+  statements are appended by the test from `o3_schema_version_table`).
+- **Gotcha:** ruff (pre-commit) flags unsorted imports in touched test files; keep `canonical_build_flags` first in
+  `from api.workflow import (...)`.
+- Results: unit 1172 passed / 4 skipped; `scripts/mssql_integration.sh` passed (4 DDL loads x BuildFlags check, 4 writer tests).
