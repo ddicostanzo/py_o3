@@ -1,0 +1,62 @@
+{
+  "metadata": {
+    "issue": 51,
+    "spec": "docs/triage/51-odbc-conn-string-escaping.md",
+    "topic": "odbc-conn-string-escaping"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "ODBC-escape MSSQLConnection connection string values",
+      "depends_on": [],
+      "files": [
+        "src/sql/connection/mssql.py",
+        "tests/test_mssql_connection.py"
+      ],
+      "file_ops": {
+        "src/sql/connection/mssql.py": "modify",
+        "tests/test_mssql_connection.py": "modify"
+      },
+      "test_approach": "Cycles 1-2 of the triage plan: patch pyodbc, parse the string passed to pyodbc.connect with a reference ODBC parser.",
+      "criteria": [
+        "';', '{', '}', '=' and leading/trailing spaces in SERVER, DATABASE, USERID, PASSWORD round-trip unchanged",
+        "No config value can add or override a keyword (Encrypt, TrustServerCertificate, Trusted_Connection)",
+        "DRIVER given as {...} or bare yields Driver={...} exactly once",
+        "Plain-value configs produce a byte-identical connection string",
+        "Values are taken literally; only DRIVER strips one outer brace pair"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Integration login test, migration test _connect escaping, release note",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/test_o3_writer_mssql.py",
+        "tests/test_migration_mssql.py",
+        "README.md"
+      ],
+      "file_ops": {
+        "tests/test_o3_writer_mssql.py": "modify",
+        "tests/test_migration_mssql.py": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "Cycle 3: create a SQL login with a special-character password and connect via MSSQLConnection; skips without the container.",
+      "criteria": [
+        "Integration login test skips cleanly without PY_O3_IT_MSSQL_HOST / pyodbc",
+        "tests/test_migration_mssql.py::_connect doubles '}' via the shared helper",
+        "README notes that hand-braced .env values must be removed",
+        "Synthetic credentials only; nothing reads .env"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02"
+    ]
+  ]
+}
