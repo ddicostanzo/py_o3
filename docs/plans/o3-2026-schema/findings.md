@@ -255,3 +255,16 @@ Carried to Step 2.9:
   (`KeyElementTableCreator`), so no mismatch. The DDL dict keys are key element names, not table names.
 - **Crosswalk test:** `generate_suggestions()` runs on the real 2026 model with the mock manifest and registry.
 - **Suite:** 1163 passed, 3 skipped.
+
+## review-group-6
+
+One BLOCKING finding, fixed by the orchestrator in `fix(review)`:
+- **B1.** The AC18 test was a membership check. It now checks per-attribute equality by DDL position, verified with a
+  mutation.
+
+Carried to Step 2.9:
+- **N2.** Pre-existing loader issues, deferred:
+  - unescaped `]` in `model_alias`/`dwh_column`;
+  - duplicate columns silently overwriting each other in `column_map`.
+- **N4.** CLAUDE.md:11 says "No linter/formatter configured" (ruff is configured). Its Commands block lacks
+  `--extra dev`. Trivial.
