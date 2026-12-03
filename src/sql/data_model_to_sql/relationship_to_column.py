@@ -39,8 +39,7 @@ class RelationshipToColumn:
             the nullable constraint (e.g., "NOT NULL" or "NULL")
         """
         super().__init__()
-        if not check_sql_server_type(sql_server_type):
-            raise ValueError("Unsupported SQL Server Type")
+        check_sql_server_type(sql_server_type)
 
         self.relationship = relationship
         self.sql_server_type = sql_server_type
@@ -104,26 +103,6 @@ class ChildRelationshipToColumn(RelationshipToColumn):
         """
         super().__init__(relationship, sql_server_type,
                          element_field="predicate_element", nullable="NOT NULL")
-
-
-class InstanceRelationshipToColumn(RelationshipToColumn):
-    """
-    The Instance Relationship column adds the primary key from the subject element.
-    """
-
-    def __init__(self, relationship: O3Relationship, sql_server_type: SupportedSQLServers):
-        """
-        Instantiates an instance relationship column using the relationship and SQL server type.
-
-        Parameters
-        ----------
-        relationship : O3Relationship
-            the relationship to create the column from
-        sql_server_type : SupportedSQLServers
-            the SQL server type
-        """
-        super().__init__(relationship, sql_server_type,
-                         element_field="subject_element", nullable="NULL")
 
 
 if __name__ == "__main__":

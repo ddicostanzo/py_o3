@@ -36,7 +36,7 @@ src/
   helpers/
     string_helpers.py          # Regex sanitization functions for SQL identifiers
     enums.py                   # SupportedSQLServers, SQLColumnDataTypes, ServerToConnect, SQLAuthentication
-    test_sql_server_type.py    # Validation function: check_sql_server_type()
+    validate_sql_server_type.py # Validation function: check_sql_server_type() (the single server-type check)
   sql/
     connection/
       mssql.py                 # MSSQLConnection — pyodbc connection via .env config
@@ -44,9 +44,8 @@ src/
       table_generator.py       # SQLTable, KeyElementTableCreator, CustomTable, StandardListTableCreator,
                                #   LookupTableCreator, PatientIdentifierHash
       attribute_to_column.py   # AttributeToSQLColumn — maps O3 attributes to SQL columns
-      relationship_to_column.py # ChildRelationshipToColumn, InstanceRelationshipToColumn
+      relationship_to_column.py # RelationshipToColumn, ChildRelationshipToColumn
       foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands
-      add_columns.py           # add_column_sql_command(), add_foreign_key_column_sql_command()
       sql_type_from_o3_data_type.py  # sql_data_types dict mapping O3 types → SQL types per server
     aria_integration/
       queried_datatable.py     # Datatable — base class for parameterized SQL queries via pyodbc
@@ -84,7 +83,6 @@ tests/
   test_sql_type_mapping.py     # Tests for O3→SQL type mapping (MSSQL + PSQL)
   test_o3_attribute.py         # Tests for attribute cleaning logic
   test_o3_standard_value.py    # Tests for standard value parsing
-  test_add_columns.py          # Tests for ALTER TABLE column commands
   test_table_generator.py      # Tests for table creation classes
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json

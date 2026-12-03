@@ -31,7 +31,6 @@ def _key_element(string_code, attributes=None, relationships=None):
     ke.string_code = string_code
     ke.list_attributes = attributes or []
     ke.child_of_relationships = relationships or []
-    ke.instance_of_relationships = []
     return ke
 
 

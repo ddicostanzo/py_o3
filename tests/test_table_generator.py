@@ -130,7 +130,6 @@ class TestKeyElementTableCreator:
         ke.string_code = string_code
         ke.list_attributes = attributes or []
         ke.child_of_relationships = relationships or []
-        ke.instance_of_relationships = []
         return ke
 
     def test_table_name_from_string_code(self):

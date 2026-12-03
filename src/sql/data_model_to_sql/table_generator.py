@@ -10,7 +10,7 @@ from helpers.string_helpers import (
 )
 from helpers.validate_sql_server_type import check_sql_server_type
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
-from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn, InstanceRelationshipToColumn
+from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
 from sql.dialect import SQLDialect
 from sql.dialects import get_dialect
 
@@ -47,8 +47,7 @@ class SQLTable:
                     f"Expected 'MSSQL' or 'PSQL'."
                 )
         else:
-            if not check_sql_server_type(sql_server_type):
-                raise ValueError("Unsupported SQL Server Type")
+            check_sql_server_type(sql_server_type)
             self.sql_server_type = sql_server_type
             self.dialect = get_dialect(sql_server_type)
 
@@ -170,19 +169,6 @@ class KeyElementTableCreator(SQLTable):
             _col_sql = ChildRelationshipToColumn(this_rel, self.sql_server_type)
             self.columns.append(_col_sql)
 
-    def _create_instance_based_columns(self) -> None:
-        """
-        Currently unused, as instances are likely linked through Child elements. However, would create
-        columns for the Instance based relationships if desired.
-
-        Returns
-        -------
-            None
-        """
-        for this_rel in self.key_element.instance_of_relationships:
-            _col_sql = InstanceRelationshipToColumn(this_rel, self.sql_server_type)
-            self.columns.append(_col_sql)
-
     def _create_columns(self) -> None:
         """
         Create the columns for the given Key Element
@@ -193,9 +179,6 @@ class KeyElementTableCreator(SQLTable):
         """
         self._create_foreign_key_columns()
         self._create_attribute_columns()
-
-        # Instance Of columns could have an intermediary table ActInstToProcCode style
-        # self._create_instance_based_columns()
 
     def sql_table(self) -> str:
         """
