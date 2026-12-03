@@ -339,3 +339,50 @@ CWD. To file as `hardening`: 5-1 (a write failure part-way leaves earlier step f
 traceback instead of a clean refusal), task-06's own note (`migration-draft` overwrites an existing `-o` file, which
 could clobber a curated decisions file), 5-4 (pre-existing: `packages = ["src"]` with `py-o3 = "cli:main"` likely
 breaks a non-editable install).
+
+## task-07
+`tests/test_migration_mssql.py` (28 tests, env-gated on `PY_O3_IT_MSSQL_HOST` like `test_o3_writer_mssql.py`, so the unit suite skips it);
+`scripts/mssql_integration.sh` now runs it in the same client-container pytest run as the writer test (one `pytest.out`, so the
+"any skipped test fails the run" check covers both files). No generator change was needed: nothing in `src/migrations/` was touched.
+- **Harness:** every database is built from `python src/cli.py ... -o` DDL, loaded with the image's `sqlcmd -b`; every migration script
+  comes from `python src/cli.py migrate` (real: `--migrations-dir tests/fixtures/migrations/real`, `--phi-allowed --include-patient-hash`;
+  synthetic: both dirs `tests/fixtures/migrations/synthetic`, `--phi-allowed --include-lookup --include-patient-hash`); scripts run with
+  sqlcmd (`-b`, or no `-b` plus the `:on error exit` line stripped for the AC9/AC10 second mode). Seeding is pyodbc: `Seeder` fills every
+  NOT NULL column with `SYNTHETIC_<column>` text (or 1 / 0 / a fixed date / a GUID) and creates parent rows for NOT NULL FKs from
+  `sys.foreign_keys`; `Seed` = a row inserted then UPDATEd plus a row inserted then DELETEd, so each seeded table has 1 current and 2
+  history rows. History is never written directly. Databases are dropped at module end (`DROP DATABASE`, no table teardown, so no
+  OFF/DELETE/ON). Catalogs are sets of tuples (case-sensitive names; column order, FK/PK/index names, default names are not selected) over
+  tables + history pairing, columns (type, length, precision, scale, nullability, identity, generated-always, default text), FKs (columns,
+  actions) and indexes (key and included columns).
+- **Tests:** AC6 `test_ac6_real_catalog_equals_fresh_build` (catalog equals a fresh 2026 build; the migrated-only extras are exactly the 15
+  `keep` columns x current+history, all nullable; the two `O3SchemaVersion` rows carry the canonical flags). AC7 `test_ac7_real_values_and_periods`
+  (rename, copy-toggle and convert values in current and history for 25 columns over 16 tables, 10 backfills (every one of the 11 copy toggles, 7 converts, 6 renames and 10 backfills in the decisions file; the test asserts that coverage from the JSON), incl. `DVHMetric.ComparisonTypeId`
+  `=`, row counts and `(id, ValidFrom, ValidTo)` of every surviving temporal table unchanged; drift warning printed under the pre-rename
+  column name, never a value). AC11 x3 (synthetic catalog; values, `_pre_` aside, bit column empty, backfills `0`/`Unknown` in history,
+  periods through the table rename, dropped `SYNTHETIC_Legacy`/`SYNTHETIC_CourseHistory`; an INSERT omitting the kept `PlanOldNote`, rolled
+  back). AC8 (active lookup rows == fresh B, `Retired` and both `Kind` codes at `ActiveFlag = 0`, `Delivered` label, history counts: only the
+  four changed codes gained a row, unchanged `Planned` did not; the lookup rows are UPDATEd once before migrating so "no new history row" is
+  a statement about a row that has history). AC9 x10 (another version, no `O3SchemaVersion`, wrong flags, hand-altered `PlanDose`, re-run of
+  an applied script; each in `-b` and in no-`-b`/no-`:on error exit` mode; non-zero exit in `-b` mode; guard message in the output;
+  catalog and all-table data unchanged) plus the real-pair re-run. AC10 x8 + drift (word in a current row, word in a history row,
+  whitespace-only, fractional `PlanDose`; both modes; message with table, column, check and count; seeded value not in the output;
+  database unchanged) and the drift case (count warning, migration completes, value kept). Extra beyond the criteria: a real-pair
+  `O3Relationship.KeyElementGUID1` holding a valid GUID plus 4 characters (SQL Server would cut it to 36) aborts at `convert-text-to-guid`.
+  AC13 (second 2026 build, extra `FAKE_` version row, `BuildFlags` dropped, adopt script: `O3SchemaVersion` columns and indexes equal a
+  fresh build's, both rows carry the flags, re-run stops at its guard with nothing changed).
+- **Timings (SQL Server 2022 image cached):** the whole `scripts/mssql_integration.sh` took 47 s; the new file's 28 tests 30 s (real
+  fixture setup incl. seeding and migration 4.3 s, synthetic 2.1 s, each AC9/AC10 case about 1 s). Loading a full real DDL takes about 0.5 s.
+- **Verified by mutation:** with the `IF @@TRANCOUNT = 0 SET NOEXEC ON;` prefix removed from the generator, the no-`-b` AC9/AC10 cases fail
+  ("catalog changed").
+- **Gotchas:** drift warnings (and pre-check messages) name the table and column as they are before the migration (`AlchoholDrinksPerWeekId`,
+  not `HistoryOfTobaccoUseId`); with every table seeded, one real run prints about 70 drift lines (any filler text is out of list), which
+  is expected. `uniqueidentifier` comes back from pyodbc upper case. sqlcmd without `-b` still exits 0 after a THROW, so that mode
+  asserts the message and the unchanged database, not the exit code. A `Seed` inserted then deleted must precede its children (children
+  attach to the newest current parent row).
+- **Deviations to know:** the criterion "every seeded text value carries the SYNTHETIC_ prefix" cannot hold literally: the nine
+  `varchar(max)` -> `int` columns (the HCO `*TimePointValueId`/`*CountValueId`/`YearOfInstallation` set) need integer text and
+  `O3Relationship.KeyElementGUID1/2` need GUID text, or the happy-path migration would abort at its own pre-check (review-group-3); the
+  other text columns are `SYNTHETIC_`. The GUID-truncation test is an addition. The old `HCO_SiteStaff.SiteStaffSubspecialization` values
+  (a kept column) are not asserted. `CLAUDE.md`'s command line for `scripts/mssql_integration.sh` still says "loads and writer end to end".
+- **Still no SQL Server coverage** (zero-instance in both fixture pairs, unit-tested only): the membership pre-check abort, the NOT NULL
+  pre-check, a bounded-length text target, a widening ALTER. To file as `hardening`.
