@@ -201,3 +201,23 @@ NOTEs:
   `HCO_SiteImgTrtUnitQA.SiteImgTrtUnitQAReferences` is a different, unquoted column.
 - **Test parser gotcha:** one-line CREATE statements (`O3SchemaVersion`) must be skipped; the parser only reads
   `CREATE TABLE <name> (` blocks ending at a line starting with `)`.
+
+## task-08
+
+- **Files:** `o3_writer.py`, `coded_values.py` (`COMPARISON_EQUAL`, docstring names `O3_20261106_Fixed.json`), `models.py`
+  (docstring), `tests/test_dicom_o3_writer.py`. `tests/test_dicom_ingest_cli.py` needed no change (its fake DB records
+  statements and passed as is).
+- **Name mapping:** `_write_structures` now takes all `slots` passed to `write_plan`, not `write_slots`. It builds
+  `{roi_number: group_name}` from the first slot in order whose `group_name` is not in `slots.RX_TYPES`. The CLI already
+  passes slots when `dvh_status == "skipped"`, so a skipped plan DVH or a skipped slot still maps names.
+- **Conformance test is stronger than before:** each identifier in a statement must be a table the statement names or a
+  column of one of those tables (was: any table or column anywhere). DDL comes from `workflow.create_tables` on
+  `O3_20261106_Fixed.json` (`clean=False`) with `[ ]` stripped. A separate test pins `CumulativeDVH`, `ComparisonTypeId`
+  and `LocInstName` as NOT NULL and `DicomStructureSetUID` as present. `uniqueidentifier` columns are still ignored
+  by the type regex (spec deferred).
+- **Behavior change:** `RTTreatedPlan` is now updated whenever a structure set was read, even with no dose and no mapped
+  position. The old test "nothing to update means no plan update" needed `structure_set=None`.
+- **SET order:** `DicomDoseUID, DoseCalculationVoxelSize, DicomStructureSetUID, PatientPositionId, HistoryUser`.
+- **Coded-values test** now reads the 2026 `_Fixed` file and checks `=` is in `DVHMetric_ComparisonType`.
+- **Left for task-09:** `tests/test_o3_writer_mssql.py` still reads `CummulativeDVH` and the 2025 schema.
+- **Suite:** 1142 passed, 3 skipped.
