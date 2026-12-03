@@ -287,3 +287,38 @@ Carried to Step 2.9:
   `_insert` also fills `uniqueidentifier` (not needed by any writer table today).
 - **Not mutation-tested:** the `sqlcmd -b` / `psql ON_ERROR_STOP` failure path (relies on exit status; counts alone
   could still match after a GO-less batch error).
+
+## review-group-7
+
+PASS: no BLOCKING findings and no WARNINGs.
+
+Mutation-tested failure paths, each of which exits 1:
+- an error mid-batch for `sqlcmd -b` (the batch continues, but the exit code fails the script);
+- `psql ON_ERROR_STOP`;
+- the skip guard;
+- pytest failure through `tee`, via pipefail.
+
+NOTEs carried to Step 2.9:
+- **N1.** The client password is passed on the docker command line.
+- **N2.** The trap is set after `mktemp`.
+- **N3.** The matched ROI `Bladder` equals its group name.
+- **N4.** The e2e slot expectations come from `--json-out`.
+- **N5.** The task-09 findings line saying "not mutation-tested" is stale; the paths have now been mutation-tested.
+
+## task-10
+
+The final gate ran on the integrated branch at e63910e on 2026-12-02:
+- Build: `compileall` OK.
+- Unit suite: 1163 passed, 4 skipped (the 4 skips are the integration tests, which skip without containers).
+- `scripts/mssql_integration.sh`: rc=0. Every load matches expected vs actual:
+
+  | Schema | Server | Base tables | FKs |
+  |---|---|---|---|
+  | 2025 `_Fixed` | SQL Server 2022 | 57/57 | 55/55 |
+  | 2025 `_Fixed` | PostgreSQL 16 | 57/57 | 55/55 |
+  | 2026 `_Fixed` | SQL Server 2022 | 77/77 | 74/74 |
+  | 2026 `_Fixed` | PostgreSQL 16 | 77/77 | 74/74 |
+
+  - Each database has one O3SchemaVersion row, with the basename and sha256 verified.
+  - Writer tests: 4 passed, 0 skipped.
+- No containers left behind.
