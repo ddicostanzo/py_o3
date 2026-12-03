@@ -163,3 +163,17 @@ classified as widening (lossless); 1-7 fresh-build test could use `create_tables
   Synthetic codes need one underscore (`SYNTHETICT_A`). `Integer` -> `Decimal` is a widening (not listed), `Decimal` ->
   `Integer` a narrowing.
 - Not built (deferred, not in criteria): validating `note`; checking decision files for unknown extra keys.
+
+## review-group-2
+Wave review (Opus) of task-03: one BLOCKING, fixed by the orchestrator.
+- dev-review-2-1 (BLOCKING, fixed): an accepted table rename A -> B left each child's `AId`/`BId` FK pair as a removal
+  plus a NOT NULL backfill, so the only passing curation dropped the parent link. New
+  `decisions.implied_fk_renames(old, new, renames)` returns `(child, AId, BId)` for every child that references A
+  before and B after; `_effective_diff` strips them for accepted renames, the draft omits them for every table-rename
+  candidate, and they are optional while the rename is undecided. task-05 must emit `sp_rename` for each implied pair
+  (call `implied_fk_renames` with the accepted table renames).
+- Trivial, fixed: 2-4 (a rename's type_changes entry is checked against the pair's comparison), 2-5 (TODO detection
+  ignores case and surrounding spaces).
+- To file as `hardening`: 2-2 (not_rename of a parent table with a NOT NULL child FK needs a backfill that the FK
+  re-add will always reject; fails loudly), 2-3 (plain-column backfill not type-checked; fails loudly at run time),
+  2-6 (malformed shapes raise raw AttributeError/TypeError instead of DecisionsError).

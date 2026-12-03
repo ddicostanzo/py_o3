@@ -164,6 +164,9 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     paired_old = {(r.table, r.old) for r in (*diff.rename_candidates, *diff.toggles)}
     paired_new = {(r.table, r.new) for r in (*diff.rename_candidates, *diff.toggles)}
     paired_tables = {c.old for c in diff.table_rename_candidates}
+    for child, src, dst in implied_fk_renames(old, new, {c.old: c.new for c in diff.table_rename_candidates}):
+        paired_old.add((child, src))
+        paired_new.add((child, dst))
 
     removals = [{"table": t, "column": None, "decision": TODO, "reason": TODO}
                 for t in diff.removed_tables if t not in paired_tables]
@@ -272,17 +275,22 @@ class _Problems:
             kept[key] = entry
             if decisions is not None:
                 decision = entry.get("decision")
-                if decision == TODO:
+                if _is_todo(decision):
                     self.add(f"TODO decision in {section} entry {_name(key)}")
                 elif decision not in decisions:
                     self.add(f"invalid decision {decision!r} in {section} entry {_name(key)}; "
                              f"use one of {', '.join(d for d in decisions if d != TODO)}")
-            if entry.get("reason") == TODO:
+            if _is_todo(entry.get("reason")):
                 self.add(f"TODO reason in {section} entry {_name(key)}")
         for key, message in required.items():
             if key not in found:
                 self.add(f"missing decision: {message}")
         return kept
+
+
+def _is_todo(value) -> bool:
+    """Whether a decision, reason or value is still the TODO placeholder (any case, surrounding spaces ignored)."""
+    return isinstance(value, str) and value.strip().upper() == TODO
 
 
 def _name(key: tuple) -> str:
@@ -294,10 +302,52 @@ def _name(key: tuple) -> str:
     return ".".join(str(k) for k in key)
 
 
+def implied_fk_renames(old: SchemaSnapshot, new: SchemaSnapshot,
+                       table_renames: dict[str, str]) -> list[tuple[str, str, str]]:
+    """
+    Child foreign key columns a table rename renames with it (spec, Generated script step 6).
+
+    A child table that references ``A`` through ``AId`` in the old schema and ``B`` through ``BId`` in the new one,
+    for an accepted rename ``A -> B``, has its FK column renamed by the migration; it is neither a removal nor an
+    addition and needs no decision.
+
+    Parameters
+    ----------
+    old, new : SchemaSnapshot
+        The ``from`` and ``to`` snapshots.
+    table_renames : dict[str, str]
+        Accepted (or candidate) table renames, old name to new name.
+
+    Returns
+    -------
+    list[tuple[str, str, str]]
+        ``(child table, old column, new column)`` per implied rename, child tables in name order.
+    """
+    out = []
+    for old_name, new_name in table_renames.items():
+        old_col, new_col = f"{old_name}Id", f"{new_name}Id"
+        for child in sorted(set(old.tables) & set(new.tables)):
+            before, after = old.tables[child], new.tables[child]
+            old_cols = {c.name for c in before.columns}
+            new_cols = {c.name for c in after.columns}
+            if (any(fk.referenced_table == old_name for fk in before.foreign_keys)
+                    and any(fk.referenced_table == new_name for fk in after.foreign_keys)
+                    and old_col in old_cols and old_col not in new_cols
+                    and new_col in new_cols and new_col not in old_cols):
+                out.append((child, old_col, new_col))
+    return out
+
+
 def _effective_diff(old: SchemaSnapshot, new: SchemaSnapshot, raw: MigrationDiff,
                     accepted: dict[str, str]) -> MigrationDiff:
-    """Apply accepted table renames: drop the pair from the table lists, merge its column diff under the new name."""
+    """Apply accepted table renames: drop the pair from the table lists, merge its column diff under the new name,
+    and drop the child FK columns each rename carries (``implied_fk_renames``) from the removed/added lists."""
+    implied = implied_fk_renames(old, new, accepted)
+    gone = {(t, o) for t, o, _ in implied}
+    born = {(t, n) for t, _, n in implied}
     merged = {f.name: list(getattr(raw, f.name)) for f in fields(ColumnDiff)}
+    merged["removed_columns"] = [r for r in merged["removed_columns"] if (r.table, r.column) not in gone]
+    merged["added_columns"] = [a for a in merged["added_columns"] if (a.table, a.column) not in born]
     for old_name, new_name in accepted.items():
         part = diff_table_pair(old.tables[old_name], new.tables[new_name])
         part = replace(part, removed_columns=tuple(ColumnRef(new_name, r.column) for r in part.removed_columns))
@@ -364,8 +414,9 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         if entry.get("decision") == "rename" and key[0] in PROTECTED_TABLES:
             problems.add(f"table rename of {key[0]} is refused: py_o3-owned tables reference it "
                          f"(renames.tables entry {_name(key)})")
-    kept = problems.audit("renames.tables", found, required, decisions=TABLE_DECISIONS,
-                          stale_why=lambda k: "it is not a table NumericCode match in the diff")
+    kept_tables = problems.audit("renames.tables", found, required, decisions=TABLE_DECISIONS,
+                                 stale_why=lambda k: "it is not a table NumericCode match in the diff")
+    kept = kept_tables
     accepted_tables = {k[0]: k[1] for k, e in kept.items() if e.get("decision") == "rename"}
     # A protected rename never reaches the effective diff: it is already refused above.
     accepted_tables = {a: b for a, b in accepted_tables.items() if a not in PROTECTED_TABLES}
@@ -413,6 +464,10 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     produced = {dst for _, _, dst in carried}
     maybe_old = {s for s, _ in undecided}
     maybe_new = {d for _, d in undecided}
+    undecided_pairs = {k[0]: k[1] for k, e in kept_tables.items() if k[0] in undecided_tables}
+    for child, src, dst in implied_fk_renames(old, new, undecided_pairs):
+        maybe_old.add((child, src))
+        maybe_new.add((child, dst))
     produced_by_copy = {(t, d) for (t, _, d), e in toggles_kept.items() if e.get("decision") == "copy"}
 
     def new_column(table: str, name: str):
@@ -441,10 +496,13 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     found = problems.entries("type_changes", decisions.get("type_changes"), lambda e: (e["table"], e["column"]))
     types_kept = problems.audit("type_changes", found, required, maybe, type_stale, TYPE_DECISIONS)
     for key, entry in types_kept.items():
-        want = next((t for t in diff.type_changes if (t.table, t.column) == key), None)
-        if want is not None and (entry.get("from_type"), entry.get("to_type")) != (want.old_type, want.new_type):
+        want = next(((t.old_type, t.new_type) for t in diff.type_changes if (t.table, t.column) == key), None)
+        if want is None:
+            want = next(((c.comparison.old_type, c.comparison.new_type) for c in diff.rename_candidates
+                         if (c.table, c.new) == key), None)
+        if want is not None and (entry.get("from_type"), entry.get("to_type")) != want:
             problems.add(f"type_changes entry {_name(key)} says {entry.get('from_type')} -> {entry.get('to_type')} "
-                         f"but the diff has {want.old_type} -> {want.new_type}")
+                         f"but the diff has {want[0]} -> {want[1]}")
     type_new_empty = {k for k, e in types_kept.items() if e.get("decision") == "new_empty"}
 
     # ---- removals
@@ -501,7 +559,7 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     for key, entry in backfills_kept.items():
         value = entry.get("value")
         col = new_column(*key)
-        if value == TODO:
+        if _is_todo(value):
             problems.add(f"TODO value in backfills entry {_name(key)}")
         elif not isinstance(value, str):
             problems.add(f"backfills entry {_name(key)} needs a text value, got {value!r}")
@@ -575,7 +633,7 @@ def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_al
 
 
 __all__ = [
-    "DecisionsError", "ValidatedDecisions", "check_decisions", "draft_decisions", "dumps_decisions",
+    "DecisionsError", "ValidatedDecisions", "check_decisions", "draft_decisions", "dumps_decisions", "implied_fk_renames",
     "load_decisions", "sha256_of", "write_decisions",
 ]
 

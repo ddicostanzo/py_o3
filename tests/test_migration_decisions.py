@@ -253,6 +253,29 @@ class TestAccepted:
         assert result.diff.removed_tables == () and result.diff.added_tables == ()
         assert [(c.table, c.column) for c in result.diff.added_columns] == [("SYNTHETICNew", "Y")]
 
+    def test_table_rename_carries_its_child_fk_column(self):
+        # dev-review-2-1: the child's SYNTHETICOldId -> SYNTHETICNewId is part of the rename, not drop + backfill
+        old = _snap(_ke("SYNTHETICOld", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICOld",)))
+        new = _snap(_ke("SYNTHETICNew", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICNew",)))
+        assert decisions_module.implied_fk_renames(old, new, {"SYNTHETICOld": "SYNTHETICNew"}) == [
+            ("SYNTHETICC", "SYNTHETICOldId", "SYNTHETICNewId")]
+        rename = {"from": "SYNTHETICOld", "to": "SYNTHETICNew", "decision": "rename", "reason": "r"}
+        result = check_decisions(_dec(tables=[rename]), old, new)
+        assert result.diff.removed_columns == () and result.diff.added_columns == ()
+        stale = _rem("SYNTHETICOldId", table="SYNTHETICC")
+        _refused(_dec(tables=[rename], removals=[stale]), old, new, "stale decision: removals entry SYNTHETICC")
+
+    def test_table_rename_candidate_draft_omits_child_fk_columns(self, tmp_path):
+        old = [_ke("SYNTHETICOld", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICOld",))]
+        new = [_ke("SYNTHETICNew", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICNew",))]
+        (tmp_path / "a.json").write_text(json.dumps(old))
+        (tmp_path / "b.json").write_text(json.dumps(new))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            draft = draft_decisions(tmp_path / "a.json", tmp_path / "b.json")
+        assert draft["removals"] == [] and draft["backfills"] == []
+        assert [(e["from"], e["to"]) for e in draft["renames"]["tables"]] == [("SYNTHETICOld", "SYNTHETICNew")]
+
     def test_not_renamed_table_needs_a_removal_entry(self):
         old = _snap(_ke("SYNTHETICOld", "O3_5", []))
         new = _snap(_ke("SYNTHETICNew", "O3_5", []))
@@ -272,6 +295,11 @@ class TestRefusals:
     def test_todo_reason(self):
         old, new = _rename_pair()
         _refused(_dec(columns=[_ren("Old", "New", reason="TODO")]), old, new, "TODO reason", f"{T}.Old -> New")
+
+    @pytest.mark.parametrize("todo", ["todo", " TODO", "Todo "])
+    def test_todo_in_any_case_or_spacing(self, todo):
+        old, new = _rename_pair()
+        _refused(_dec(columns=[_ren("Old", "New", reason=todo)]), old, new, "TODO reason")
 
     def test_todo_backfill_value(self):
         old, new = _pair([_a("K", 1)], [_a("K", 1), _a("P", 2)])
