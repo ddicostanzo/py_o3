@@ -22,6 +22,7 @@ from dicom_ingest.templates import (
     resolve_groups,
     shipped_template_names,
 )
+from dvh_core.metrics import parse_metric
 
 TARGET_METRICS = (
     "D0.03cc[cGy]", "DMean[cGy]", "D100%[cGy]", "DMedian[cGy]", "D99%[cGy]",
@@ -526,3 +527,17 @@ def test_groups_with_no_members_are_kept_in_order():
     result = resolve_groups([Group("A"), Group("B", (_regex("b"),))], ["B"])
     assert [g.name for g in result.groups] == ["A", "B"] and result.members_of("A") == []
     assert result.members_of("nope") == []
+
+
+# --------------------------------------------------------------------------- metric grammar (moved from test_dicom_metrics.py, #55)
+
+def test_every_vendored_objective_parses():
+    seen = set()
+    for name in T.shipped_template_names():
+        template = T.load_shipped_template(name)
+        objectives = [o for group in template.groups for o in group.objectives]
+        objectives += [o for kind in T.TARGET_TYPES for o in template.target_objectives(kind)]
+        for objective in objectives:
+            assert parse_metric(objective).text == objective
+            seen.add(objective)
+    assert len(seen) > 50
