@@ -13,7 +13,7 @@ from dvh_core import accumulator, dose_grid
 from dvh_core import constants as dvh_constants
 from dvh_core.constants import MAX_DOSE_CGY
 from dvh_core.dose_grid import read_dose_grid
-from tests.dicom_ingest_fixtures import build_rtdose, field_dose
+from tests.dvh_core_fixtures import build_rtdose, field_dose
 
 
 def _cube(frames=3, rows=4, cols=5):
