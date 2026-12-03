@@ -12,6 +12,7 @@ from api.workflow import (
     create_tables,
     dvh_ingest_source_table,
     foreign_key_constraints,
+    o3_schema_version_table,
     write_sql_to_text,
 )
 from helpers.enums import SupportedSQLServers
@@ -109,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
         fk_commands = foreign_key_constraints(model, sql_type)
         all_commands.extend(fk_commands)
         all_commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 FKs
+        # the DVHIngestSource FK has no trailing newline, so separate the version table from it
+        all_commands.append("\n")
+        all_commands.extend(o3_schema_version_table(args.input, sql_type))  # last statements of the DDL
 
         output_dir = os.path.dirname(args.output)
         if output_dir:

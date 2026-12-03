@@ -4,7 +4,11 @@ import tempfile
 
 import pytest
 
+from api.workflow import o3_schema_version_table
 from cli import _build_parser, main
+from helpers.enums import SupportedSQLServers
+
+SQL_SERVERS = {"mssql": SupportedSQLServers.MSSQL, "psql": SupportedSQLServers.PSQL}
 
 
 class TestBuildParser:
@@ -165,3 +169,24 @@ class TestMainIntegration:
             assert "FOREIGN KEY" in content
         finally:
             os.unlink(output_path)
+
+
+_FIXED_SCHEMA_PATH = os.path.join(
+    os.path.dirname(__file__), '..', 'src', 'Resources', 'O3_20250128_Fixed.json'
+)
+
+
+class TestSchemaVersionLast:
+    @pytest.mark.parametrize("server", ["mssql", "psql"])
+    def test_schema_version_statements_are_last(self, tmp_path, server):
+        out = tmp_path / "out.sql"
+        assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", server, "--include-lookup"]) == 0
+
+        content = out.read_text()
+        create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server])
+
+        assert content.endswith(create + insert)
+        assert insert.startswith("INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('O3_20250128_Fixed.json'")
+        assert content.count("CREATE TABLE O3SchemaVersion") == 1  # emitted once, never as a CustomTable
+        # after every other statement, including the DVHIngestSource FK
+        assert content.rfind("fk_DVHIngestSource_DVHCurve") < content.rfind("CREATE TABLE O3SchemaVersion")
