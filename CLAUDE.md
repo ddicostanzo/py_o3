@@ -59,10 +59,12 @@ src/
     O3_20261106_Fixed.md       # What the fix script changed and why
     O3_20261106.json           # O3 schema (Nov 2026, raw download)
     migrations/                # Committed decisions files NNNN_<from>_to_<to>.json (only a README ships)
+    O3_20250709.json           # O3 schema (Jul 2025, raw download)
     O3_20250128_Fixed.json     # Fixed O3 schema (Jan 2025)
     O3_20250128.json           # O3 schema (Jan 2025)
     O3_20250119.json           # O3 schema (Jan 2025, earlier)
     O3_20240918.json           # O3 schema (Sep 2024)
+    O3_20240221.json, O3_20220908.json, OORO_20220908.json  # older raw downloads; do not build (see #35)
     cpt_code_list_2025.txt     # CPT code reference data
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
