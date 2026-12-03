@@ -221,3 +221,16 @@ NOTEs:
 - **Coded-values test** now reads the 2026 `_Fixed` file and checks `=` is in `DVHMetric_ComparisonType`.
 - **Left for task-09:** `tests/test_o3_writer_mssql.py` still reads `CummulativeDVH` and the 2025 schema.
 - **Suite:** 1142 passed, 3 skipped.
+
+## review-group-5
+
+PASS: no BLOCKING findings. Mutation tests confirmed that the writer tests catch column and parameter swaps, Rx and
+first-slot errors, and misspelled columns.
+
+Carried to Step 2.9:
+- **W1.** No CLI test checks that `_compute` returns the assigned slots when the DVH is skipped (the CLI side of
+  AC14).
+- **N1.** A template group named PTV/CTV/GTV would be treated as Rx. This is what the spec says.
+- **N2.** The conformance check pools columns across the two tables of the sidecar DELETE.
+- **N3.** A stale test count in findings.
+- **N4.** The integration test is stale until task-09.
