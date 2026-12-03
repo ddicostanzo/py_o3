@@ -81,3 +81,15 @@ Feature B (migrations) is out of scope.
   least one of the two fields has an equal raw value (i.e. the guard changed the outcome).
 - **Counts:** the manifest `r3_*` counts values that rule 3 actually changed, not values it looked at.
 - **Run the script with `python -I`** (the AC2 test does); it only needs the standard library.
+
+## review-group-1
+
+PASS: no BLOCKING findings. Every task-01 and task-02 criterion is met, and the golden fixtures regenerate
+byte-identical from b58a6a8.
+
+Carried to Step 2.9:
+- **W1.** No test proves the rule-2 lookup into the 2025 `_Fixed` uses the NumericCode pair only.
+- **N2.** Duplicate relationship targets are not caught.
+- **N3.** The output is written before the re-parse check.
+- **N4.** 147 rule-2 values are still None-like or untrimmed. This is what the spec asks for.
+- **N5.** Single-entry lists like `None {O3_…}` are kept (10 HCO attributes).
