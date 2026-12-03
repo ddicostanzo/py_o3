@@ -10,7 +10,13 @@ class Patient(Datatable):
     """
     Query executor for patient demographic data from the Aria data warehouse.
 
-    Loads and executes the patient SQL query against the provided connection.
+    Executes a parameterized query filtered by medical record number (MRN).
+    The results are identified PHI.
+
+    Parameters
+    ----------
+    connection : pyodbc.Connection
+        An active pyodbc connection to the Aura data warehouse.
     """
 
     _QUERY_FILE: str = 'Aura/patient.sql'
@@ -18,12 +24,18 @@ class Patient(Datatable):
     def __init__(self, connection: Connection):
         super().__init__(connection, self._QUERY_FILE)
 
-    def get_data(self, num_results: int | None = None) -> Iterable[Row] | Generator[Row, None, None]:
+    def get_data(
+        self, mrn: str, num_results: int | None = None
+    ) -> Iterable[Row] | Generator[Row, None, None]:
         """
-        Execute the patient demographics query.
+        Execute the patient demographics query for a specific MRN.
+
+        The MRN is passed as a bound parameter, never formatted into the SQL.
 
         Parameters
         ----------
+        mrn : str
+            The medical record number to query. Must be non-empty.
         num_results : int, optional
             Maximum number of rows to return. If None, returns a generator.
 
@@ -31,9 +43,15 @@ class Patient(Datatable):
         -------
         Iterable[pyodbc.Row] | Generator[pyodbc.Row, None, None]
             Query results as a list (if num_results specified) or generator.
-        """
-        return self._get_data(num_results=num_results)
 
+        Raises
+        ------
+        ValueError
+            If ``mrn`` is empty or None.
+        """
+        if not mrn:
+            raise ValueError("mrn must be a non-empty string")
+        return self._get_data(num_results=num_results, params=(mrn,))
 
 if __name__ == "__main__":
     pass
