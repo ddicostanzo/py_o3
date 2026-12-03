@@ -14,7 +14,7 @@ from typing import NamedTuple
 import numpy as np
 import pydicom
 
-from dicom_ingest.dvh_constants import GRID_EPS_MM, MAX_DOSE_CGY
+from dvh_core.constants import GRID_EPS_MM, MAX_DOSE_CGY
 
 # Fixed rejection reasons (never interpolate values into these).
 UNREADABLE = "RTDOSE could not be read"

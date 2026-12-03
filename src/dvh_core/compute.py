@@ -1,7 +1,6 @@
-"""Pure DVH computation: scanline rasterization of RTSTRUCT contours, dose sampling and slab volumes.
+"""DVH computation: scanline rasterization of contours, dose sampling and slab volumes.
 
-- ``read_contours(rtstruct, roi_number)`` -> ``ContourSet`` (usable CLOSED_PLANAR contours, dropped count, warnings).
-- ``compute_dvh(contours, grid, objectives)`` -> ``DVHResult`` or ``DVHSkip``.
+``compute_dvh(contours, grid, objectives)`` -> ``DVHResult`` or ``DVHSkip``.
 
 Each plane is filled on a ``sample_mm`` (default 0.5 mm) in-plane lattice (sample points at cell centers, anchored at
 the structure bounding-box minimum). A sample stands for ``sample_mm^2 x slab thickness``. Dose comes from
@@ -9,7 +8,7 @@ the structure bounding-box minimum). A sample stands for ``sample_mm^2 x slab th
 ``DoseAccumulator``, so memory is bounded by one plane's samples.
 
 Nothing here logs: warnings are returned as ``DVHWarning`` values whose text holds counts and fractions only, never
-an ROI name, label or DICOM value. ``dicom_ingest.dvh`` is the adapter that logs them.
+an ROI name, label or DICOM value.
 """
 from __future__ import annotations
 
@@ -21,15 +20,10 @@ from enum import Enum
 
 import numpy as np
 
-from dicom_ingest.dose_grid import DoseGrid
-from dicom_ingest.dvh_constants import (
-    DEFAULT_BIN_WIDTH_CGY,
-    DEFAULT_SAMPLE_MM,
-    MAX_DOSE_CGY,
-    PLANAR_TOL_MM,
-    PLANE_DECIMALS,
-)
-from dicom_ingest.metrics import DoseAccumulator, evaluate_metrics
+from dvh_core.accumulator import DoseAccumulator
+from dvh_core.constants import DEFAULT_BIN_WIDTH_CGY, DEFAULT_SAMPLE_MM, MAX_DOSE_CGY, PLANE_DECIMALS
+from dvh_core.dose_grid import DoseGrid
+from dvh_core.metrics import MetricParseError, evaluate_metrics
 
 
 class SkipReason(str, Enum):
@@ -67,6 +61,13 @@ class DVHWarning:
     count: int | None = None
     fraction: float | None = None
 
+    def __post_init__(self) -> None:
+        if self.code is WarningCode.PARTIAL_GRID_COVERAGE:
+            if self.fraction is None or self.count is not None:
+                raise ValueError("PARTIAL_GRID_COVERAGE needs fraction (and no count)")
+        elif self.count is None or self.count < 0 or self.fraction is not None:
+            raise ValueError(f"{self.code.name} needs a count >= 0 (and no fraction)")
+
     @property
     def message(self) -> str:
         """Fixed text with the count or percentage only (no names, labels or DICOM values)."""
@@ -75,25 +76,6 @@ class DVHWarning:
         if self.code is WarningCode.PARTIAL_GRID_COVERAGE:
             return f"dose grid covers {100.0 * self.fraction:.1f}% of the structure volume; DVH is for the in-grid part"
         return f"{self.count:d} DVH metric(s) have no value (volume too small for a Dxcc)"
-
-
-@dataclass(frozen=True)
-class ContourSet:
-    """Usable contours of one ROI.
-
-    Parameters
-    ----------
-    contours : tuple of numpy.ndarray
-        ``(N, 3)`` float arrays in mm, one per usable CLOSED_PLANAR contour, in file order.
-    dropped : int
-        CLOSED_PLANAR contours that were unusable and are not rasterized.
-    warnings : tuple of DVHWarning
-        ``CONTOURS_DROPPED`` when ``dropped`` is not 0.
-    """
-
-    contours: tuple[np.ndarray, ...]
-    dropped: int
-    warnings: tuple[DVHWarning, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,66 +122,11 @@ class DVHSkip:
     reason : SkipReason
         Why.
     warnings : tuple of DVHWarning
-        Warnings raised before the skip (currently always empty).
+        Conditions found before the structure was skipped (same codes as ``DVHResult.warnings``).
     """
 
     reason: SkipReason
     warnings: tuple[DVHWarning, ...] = ()
-
-
-def read_contours(rtstruct, roi_number: int, *, planar_tol_mm: float = PLANAR_TOL_MM) -> ContourSet:
-    """Usable contours of one ROI of an RTSTRUCT dataset.
-
-    Skipped: any geometric type other than CLOSED_PLANAR, fewer than 3 points, ContourData that is missing, empty or
-    non-numeric or whose length is not 3 x NumberOfContourPoints, non-finite values, and contours spread over more
-    than ``planar_tol_mm`` in z. Skipped CLOSED_PLANAR contours are counted in ``dropped``.
-
-    Parameters
-    ----------
-    rtstruct : pydicom.Dataset
-        RTSTRUCT dataset.
-    roi_number : int
-        ReferencedROINumber of the ROI.
-    planar_tol_mm : float, optional
-        Largest z spread (mm) of a planar contour (keyword only, default 0.01).
-
-    Returns
-    -------
-    ContourSet
-    """
-    out: list[np.ndarray] = []
-    dropped = 0
-    for roi in getattr(rtstruct, "ROIContourSequence", None) or []:
-        if getattr(roi, "ReferencedROINumber", None) != roi_number:
-            continue
-        for item in getattr(roi, "ContourSequence", None) or []:
-            pts = _contour_points(item, planar_tol_mm)
-            if pts is not None:
-                out.append(pts)
-            elif str(getattr(item, "ContourGeometricType", "")).strip().upper() == "CLOSED_PLANAR":
-                dropped += 1
-    warnings = (DVHWarning(WarningCode.CONTOURS_DROPPED, count=dropped),) if dropped else ()
-    return ContourSet(tuple(out), dropped, warnings)
-
-
-def _contour_points(item, planar_tol_mm: float = PLANAR_TOL_MM) -> np.ndarray | None:
-    if str(getattr(item, "ContourGeometricType", "")).strip().upper() != "CLOSED_PLANAR":
-        return None
-    data = getattr(item, "ContourData", None)
-    n = getattr(item, "NumberOfContourPoints", None)
-    if data is None or n is None:
-        return None
-    try:
-        flat = np.asarray(data, dtype=float).ravel()
-        n = int(n)
-    except (TypeError, ValueError):
-        return None
-    if n < 3 or flat.size != 3 * n or not np.all(np.isfinite(flat)):
-        return None
-    pts = flat.reshape(n, 3)
-    if np.ptp(pts[:, 2]) > planar_tol_mm:
-        return None
-    return pts
 
 
 def _fill_mask(polys: list[np.ndarray], x0: float, y0: float, nx: int, ny: int, d: float = DEFAULT_SAMPLE_MM) -> np.ndarray:
@@ -255,7 +182,7 @@ def _slab_thickness(zs: np.ndarray, frame_spacing: float | None) -> np.ndarray |
 
 
 def compute_dvh(
-    contours: ContourSet | Sequence[np.ndarray],
+    contours: Sequence[np.ndarray],
     grid: DoseGrid,
     objectives: Iterable[str] = (),
     *,
@@ -268,7 +195,8 @@ def compute_dvh(
     Parameters
     ----------
     contours : ContourSet or sequence of numpy.ndarray
-        ``(N, 3)`` arrays in mm, normally from ``read_contours``; arrays with fewer than 3 points are ignored.
+        ``(N, 3)`` arrays in mm, normally a ``ContourSet`` from ``read_contours`` (its ``contours`` are used);
+        arrays with fewer than 3 points are ignored.
     grid : DoseGrid
         Accepted dose grid.
     objectives : iterable of str, optional
@@ -288,11 +216,13 @@ def compute_dvh(
     ------
     ValueError
         On an invalid parameter, or a sampled dose above ``max_dose_cgy``.
+    MetricParseError
+        When an objective does not parse. Its ``warnings`` attribute holds the warnings found before the metrics
+        were evaluated (a partial grid coverage), so a caller can still report them.
     """
     if not (math.isfinite(sample_mm) and sample_mm > 0):
         raise ValueError("sample_mm must be positive and finite")
-    if isinstance(contours, ContourSet):
-        contours = contours.contours
+    contours = getattr(contours, "contours", contours)  # a ContourSet (contours.py imports this module)
     contours = [np.asarray(c, dtype=float) for c in contours if len(c) >= 3]
     if not contours:
         return DVHSkip(SkipReason.NO_CONTOURS)
@@ -337,7 +267,12 @@ def compute_dvh(
     warnings: list[DVHWarning] = []
     if excluded:
         warnings.append(DVHWarning(WarningCode.PARTIAL_GRID_COVERAGE, fraction=float(fraction)))
-    metrics = {k: (None if v is None else float(v)) for k, v in evaluate_metrics(objectives, acc).items()}
+    try:
+        values = evaluate_metrics(objectives, acc)
+    except MetricParseError as exc:
+        exc.warnings = tuple(warnings)
+        raise
+    metrics = {k: (None if v is None else float(v)) for k, v in values.items()}
     if (missing := sum(v is None for v in metrics.values())):
         warnings.append(DVHWarning(WarningCode.METRICS_WITHOUT_VALUE, count=missing))
     return DVHResult(
