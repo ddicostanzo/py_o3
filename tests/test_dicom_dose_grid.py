@@ -355,6 +355,18 @@ class TestDosePolicy:
         with pytest.raises(TypeError):
             read_dose_grid(_build(tmp_path), dose_grid.DEFAULT_DOSE_POLICY)  # type: ignore[misc]
 
+    @pytest.mark.parametrize("kw", [{"max_dose_cgy": float("nan")}, {"max_dose_cgy": float("inf")},
+                                    {"max_dose_cgy": 0.0}, {"max_dose_cgy": MAX_DOSE_CGY * 2},
+                                    {"units": ("GY", "CGY")}, {"units": ("CGY",)}, {"units": ()}])
+    def test_unsafe_policy_values_are_rejected(self, kw):
+        # a NaN cap would switch the range check off; a cGy unit would scale the dose 100x (#76 review)
+        with pytest.raises(ValueError):
+            dose_grid.DosePolicy(**kw)
+
+    def test_bare_string_is_rejected(self):
+        with pytest.raises(TypeError):
+            dose_grid.DosePolicy(dose_types="PHYSICAL")  # type: ignore[arg-type]
+
     def test_dose_grid_does_not_import_metrics(self):
         tree = ast.parse(Path(dose_grid.__file__).read_text(encoding="utf-8"))
         imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}

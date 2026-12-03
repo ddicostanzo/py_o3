@@ -6,6 +6,7 @@ Geometry follows DICOM PS3.3 C.8.8.3.2 (see the vault note on GridFrameOffsetVec
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -35,6 +36,8 @@ _EPS = GRID_EPS_MM  # mm tolerance for grid edges and offset comparison
 
 
 def _upper_tuple(values) -> tuple[str, ...]:
+    if isinstance(values, str):
+        raise TypeError("DosePolicy values must be a tuple of strings, not a single string")
     return tuple(str(v).strip().upper() for v in values)
 
 
@@ -49,11 +52,21 @@ class DosePolicy:
     dose_types : tuple of str
         Accepted DoseType values. Default ``("PHYSICAL", "EFFECTIVE")``.
     units : tuple of str
-        Accepted DoseUnits values. Default ``("GY",)``; the dose is converted as Gy to cGy, so only add
-        units that are Gy.
+        Accepted DoseUnits values. Default and only allowed value ``("GY",)``: the reader always converts Gy to
+        cGy, so any other unit would scale the dose wrongly.
     max_dose_cgy : float
-        Grids with any voxel above this dose are rejected with ``DOSE_RANGE``. Default ``MAX_DOSE_CGY``.
+        Grids with any voxel above this dose are rejected with ``DOSE_RANGE``. Finite, above 0 and at most
+        ``MAX_DOSE_CGY`` (the accumulator bound). Default ``MAX_DOSE_CGY``.
 
+    Raises
+    ------
+    TypeError
+        When a value list is a bare string.
+    ValueError
+        When ``units`` holds anything but GY, or ``max_dose_cgy`` is out of range.
+
+    Notes
+    -----
     The rejection reasons stay the fixed strings of this module whatever the policy holds.
     """
 
@@ -65,6 +78,12 @@ class DosePolicy:
     def __post_init__(self) -> None:
         for name in ("summation_types", "dose_types", "units"):
             object.__setattr__(self, name, _upper_tuple(getattr(self, name)))
+        if not self.units or set(self.units) != {"GY"}:
+            raise ValueError("DosePolicy units must be ('GY',): the reader converts Gy to cGy")
+        cap = float(self.max_dose_cgy)
+        if not (math.isfinite(cap) and 0 < cap <= MAX_DOSE_CGY):
+            raise ValueError("DosePolicy max_dose_cgy must be finite, above 0 and at most MAX_DOSE_CGY")
+        object.__setattr__(self, "max_dose_cgy", cap)
 
 
 DEFAULT_DOSE_POLICY = DosePolicy()

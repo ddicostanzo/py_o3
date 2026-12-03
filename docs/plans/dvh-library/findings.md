@@ -54,3 +54,16 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
 - The two curve assertions that stayed in test_dicom_metrics.py were rewritten without the O3 format: chunk
   equality compares `volume_at_dose_pct` at every 1 cGy dose (the curve's sample points, exact floats instead of
   4-decimal text), and the empty-accumulator check uses `volume_at_dose_pct(0.0)`.
+
+## review-tasks-02-04 (PR #76)
+
+- No BLOCKING findings from the reviewer. Two items touch clinical output, so they were fixed before merge (an
+  API restriction, not a numeric change; goldens untouched):
+  - `DosePolicy.max_dose_cgy` must be finite, above 0 and at most `MAX_DOSE_CGY`. A NaN cap would switch the
+    DOSE_RANGE check off, and a higher cap lets grids through that the default accumulator then rejects.
+  - `DosePolicy.units` must be exactly `("GY",)`: the reader always scales Gy to cGy, so "CGY" would give doses
+    100x too high. The field stays, for the planned rtdvh API.
+  - A bare string for a value list raises TypeError (it would have become a tuple of characters).
+- Deferred to https://github.com/ddicostanzo/py_o3/issues/77: lower bounds for `bin_width_cgy` and `sample_mm` (memory only).
+- `dvh.NO_SAMPLES` ("structure encloses no 0.5 mm sample") is fixed O3 text and stays byte-identical, even when a
+  caller passes a non-default `sample_mm`.
