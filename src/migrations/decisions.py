@@ -528,6 +528,10 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
 
     found = problems.entries("removals", decisions.get("removals"), lambda e: (e["table"], e["column"]))
     problems.audit("removals", found, required, maybe, removal_stale, REMOVAL_DECISIONS)
+    for (table, column), entry in found.items():
+        if column is None and table in PROTECTED_TABLES and entry.get("decision") == "drop":
+            problems.add(f"table drop of {table} is refused: py_o3-owned tables reference it (removals entry "
+                         f"{_name((table, column))})")
 
     # ---- backfills
     required, maybe = {}, set()
@@ -535,6 +539,12 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         key = (ref.table, ref.column)
         col = new_column(*key)
         if col is None or col.nullable or key in produced:
+            continue
+        if col.source == "relationship":
+            # any backfill would invent a parent link for every existing row
+            if key not in maybe_new:
+                problems.add(f"change kind 'new NOT NULL foreign key column' has no safe mapping: {ref.table}."
+                             f"{ref.column} (a backfill would point every existing row at one invented parent)")
             continue
         if key in maybe_new:
             maybe.add(key)

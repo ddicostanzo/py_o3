@@ -366,6 +366,22 @@ class TestRefusals:
         entry = {"from": table, "to": table + "Renamed", "decision": "rename", "reason": "r"}
         _refused(_dec(tables=[entry]), old, new, f"table rename of {table} is refused")
 
+    @pytest.mark.parametrize("table", ["Patient", "DVHCurve"])
+    def test_table_drop_of_a_protected_table(self, table):
+        old = _snap(_ke(table, "O3_7", []))
+        new = _snap()
+        _refused(_dec(removals=[_rem(None, table=table)]), old, new, f"table drop of {table} is refused")
+
+    def test_new_not_null_fk_column_is_never_backfilled(self):
+        # cr-1 / dev-review-2-2: parent and child both renamed, or a not_rename parent: no backfill may invent links
+        old = _snap(_ke("SYNTHETICP", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICP",)))
+        new = _snap(_ke("SYNTHETICP2", "O3_5", []), _ke("SYNTHETICC", "O3_6", [], parents=("SYNTHETICP2",)))
+        no = {"from": "SYNTHETICP", "to": "SYNTHETICP2", "decision": "not_rename", "reason": "r"}
+        removals = [_rem(None, table="SYNTHETICP"), _rem("SYNTHETICPId", table="SYNTHETICC")]
+        backfill = {"table": "SYNTHETICC", "column": "SYNTHETICP2Id", "value": "1", "reason": "r"}
+        _refused(_dec(tables=[no], removals=removals, backfills=[backfill]), old, new,
+                 "new NOT NULL foreign key column' has no safe mapping: SYNTHETICC.SYNTHETICP2Id")
+
     def test_change_kind_with_no_ddl_mapping(self, monkeypatch):
         old, new = _pair([_a("A", 1)], [_a("A", 1)])
         odd = MigrationDiff(type_changes=(TypeChange(T, "A", "xml", "geometry", "spatial_remap"),))
