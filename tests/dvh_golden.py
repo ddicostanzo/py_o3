@@ -25,9 +25,11 @@ from pydicom import dcmread
 from pydicom.uid import ExplicitVRBigEndian, JPEG2000Lossless
 
 from dicom_ingest import dvh, templates
-from dicom_ingest.dose_grid import read_dose_grid
-from dicom_ingest.metrics import DoseAccumulator, MetricParseError, evaluate_metrics
 from dicom_ingest.o3_curve import cumulative_dvh_string
+from dvh_core.accumulator import DoseAccumulator
+from dvh_core.dose_grid import read_dose_grid
+from dvh_core.eclipse import accumulator_from_curve, parse_eclipse_export
+from dvh_core.metrics import MetricParseError, evaluate_metrics
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
     DoseRef,
@@ -540,10 +542,10 @@ def build_eclipse_parser(tmp: Path) -> dict:
     """parse_export and curve_accumulator on the synthetic export, plus the script's output on bad and good input."""
     cmp = load_compare_script()
     f = _Files(tmp)
-    structures = cmp.parse_export(ECLIPSE_FIXTURE.read_text(encoding="utf-8"))
+    structures = parse_eclipse_export(ECLIPSE_FIXTURE.read_text(encoding="utf-8"))
     parsed = {}
     for s in structures:
-        acc = cmp.curve_accumulator(s)
+        acc = accumulator_from_curve(s)
         parsed[s.name] = {
             "volume_cc": enc(s.volume_cc), "dose_cgy": enc(s.dose_cgy), "volume_pct": enc(s.volume_pct),
             "stats": enc({"minimum": acc.minimum, "maximum": acc.maximum, "mean": acc.mean, "stdev": acc.stdev,
@@ -551,8 +553,8 @@ def build_eclipse_parser(tmp: Path) -> dict:
                           "sum_wd": acc.sum_wd, "sum_wd2": acc.sum_wd2}),
             "metrics": enc(evaluate_metrics(ECLIPSE_OBJECTIVES, acc)),
         }
-    covered = cmp.parse_export(_BLOCK.replace("10.0", "100.0") + _PCT + "0 80\n1000 80\n2000 0\n")[0]
-    acc = cmp.curve_accumulator(covered)
+    covered = parse_eclipse_export(_BLOCK.replace("10.0", "100.0") + _PCT + "0 80\n1000 80\n2000 0\n")[0]
+    acc = accumulator_from_curve(covered)
     parsed["covered_80_pct"] = {"total_volume_cc": enc(acc.total_volume_cc),
                                 "metrics": enc(evaluate_metrics(ECLIPSE_OBJECTIVES, acc))}
 

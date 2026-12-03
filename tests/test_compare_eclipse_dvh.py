@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from dvh_core.eclipse import ExportError, accumulator_from_curve, parse_eclipse_export
+from dvh_core.metrics import parse_metric
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "compare_eclipse_dvh.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "SYNTHETIC_eclipse_dvh_export.txt"
@@ -101,7 +104,7 @@ def _export(tmp_path, body, name="export.txt"):
 
 class TestParseExport:
     def test_fixture_structures_and_units(self):
-        structs = cmp.parse_export(FIXTURE.read_text(encoding="utf-8"))
+        structs = parse_eclipse_export(FIXTURE.read_text(encoding="utf-8"))
         assert [s.name for s in structs] == ["SYNTHETIC_PTV", "SYNTHETIC_OAR", "SYNTHETIC_EXTRA"]
         ptv, oar, _ = structs
         assert ptv.volume_cc == 100.0 and oar.volume_cc == 40.0
@@ -120,20 +123,20 @@ class TestParseExport:
     ])
     def test_rejects_other_headers(self, header):
         text = f"Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n\n{header}\n0 100\n10 0\n"
-        with pytest.raises(cmp.ExportError, match="column header"):
-            cmp.parse_export(text)
+        with pytest.raises(ExportError, match="column header"):
+            parse_eclipse_export(text)
 
     def test_rejects_no_structure_block(self):
-        with pytest.raises(cmp.ExportError, match="Structure"):
-            cmp.parse_export("Patient Name: SYNTHETIC_PATIENT\nDose [cGy]    Ratio of Total Structure Volume [%]\n")
+        with pytest.raises(ExportError, match="Structure"):
+            parse_eclipse_export("Patient Name: SYNTHETIC_PATIENT\nDose [cGy]    Ratio of Total Structure Volume [%]\n")
 
     def test_rejects_block_without_table(self):
-        with pytest.raises(cmp.ExportError, match="no DVH table"):
-            cmp.parse_export("Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n")
+        with pytest.raises(ExportError, match="no DVH table"):
+            parse_eclipse_export("Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n")
 
     def test_rejects_missing_volume_line(self):
-        with pytest.raises(cmp.ExportError, match="Volume"):
-            cmp.parse_export("Structure: SYNTHETIC_A\n\nDose [cGy]    Ratio of Total Structure Volume [%]\n0 100\n10 0\n")
+        with pytest.raises(ExportError, match="Volume"):
+            parse_eclipse_export("Structure: SYNTHETIC_A\n\nDose [cGy]    Ratio of Total Structure Volume [%]\n0 100\n10 0\n")
 
     @pytest.mark.parametrize("rows", [
         "0 0\n10 50\n20 100\n",      # differential-looking: volume rises
@@ -146,12 +149,12 @@ class TestParseExport:
     def test_rejects_bad_rows(self, rows):
         text = ("Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n\n"
                 f"Dose [cGy]    Ratio of Total Structure Volume [%]\n{rows}")
-        with pytest.raises(cmp.ExportError):
-            cmp.parse_export(text)
+        with pytest.raises(ExportError):
+            parse_eclipse_export(text)
 
     def test_header_block_is_ignored(self):
         text = "Weird: header\nnot a table\n\n" + "\n".join(FIXTURE.read_text(encoding="utf-8").splitlines()[7:])
-        assert len(cmp.parse_export(text)) == 3
+        assert len(parse_eclipse_export(text)) == 3
 
 
 # ---------------------------------------------------------------- metrics from the curve
@@ -160,17 +163,17 @@ class TestParseExport:
 class TestCurveMetrics:
     @pytest.fixture(scope="class")
     def accs(self):
-        structs = {s.name: s for s in cmp.parse_export(FIXTURE.read_text(encoding="utf-8"))}
-        return {n: cmp.curve_accumulator(structs[n]) for n in ("SYNTHETIC_PTV", "SYNTHETIC_OAR")}
+        structs = {s.name: s for s in parse_eclipse_export(FIXTURE.read_text(encoding="utf-8"))}
+        return {n: accumulator_from_curve(structs[n]) for n in ("SYNTHETIC_PTV", "SYNTHETIC_OAR")}
 
     @pytest.mark.parametrize("objective,expected", list(PTV.items()))
     def test_ptv(self, accs, objective, expected):
-        got = cmp.parse_metric(objective).evaluate(accs["SYNTHETIC_PTV"])
+        got = parse_metric(objective).evaluate(accs["SYNTHETIC_PTV"])
         assert got == pytest.approx(expected, abs=0.1 if objective.endswith("[cGy]") else 0.01)
 
     @pytest.mark.parametrize("objective,expected", list(OAR.items()))
     def test_oar(self, accs, objective, expected):
-        got = cmp.parse_metric(objective).evaluate(accs["SYNTHETIC_OAR"])
+        got = parse_metric(objective).evaluate(accs["SYNTHETIC_OAR"])
         if expected is None:
             assert got is None
         else:
@@ -180,11 +183,11 @@ class TestCurveMetrics:
         # 80% of the structure is inside the dose grid; metrics are relative to that covered part (like ingest).
         text = ("Structure: SYNTHETIC_A\nVolume [cm³]: 100.0\n\n"
                 "Dose [cGy]    Ratio of Total Structure Volume [%]\n0 80\n1000 80\n2000 0\n")
-        acc = cmp.curve_accumulator(cmp.parse_export(text)[0])
+        acc = accumulator_from_curve(parse_eclipse_export(text)[0])
         assert acc.total_volume_cc == pytest.approx(80.0)
-        assert cmp.parse_metric("V1500cGy[%]").evaluate(acc) == pytest.approx(50.0, abs=0.01)
-        assert cmp.parse_metric("V1500cGy[cc]").evaluate(acc) == pytest.approx(40.0, abs=0.01)
-        assert cmp.parse_metric("DMean[cGy]").evaluate(acc) == pytest.approx(1500.0, abs=0.1)
+        assert parse_metric("V1500cGy[%]").evaluate(acc) == pytest.approx(50.0, abs=0.01)
+        assert parse_metric("V1500cGy[cc]").evaluate(acc) == pytest.approx(40.0, abs=0.01)
+        assert parse_metric("DMean[cGy]").evaluate(acc) == pytest.approx(1500.0, abs=0.1)
 
 
 # ---------------------------------------------------------------- comparison and exit codes
