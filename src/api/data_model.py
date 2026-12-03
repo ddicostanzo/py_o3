@@ -64,7 +64,7 @@ class O3DataModel:
         """
         self.key_elements: dict[str, O3KeyElement] = {}
         self.key_elements_by_string_code: dict[str, O3KeyElement] = {}
-        self.__standard_value_lists: dict[str, list[O3StandardValue]] | None = None
+        self.__standard_value_lists: dict[tuple[str, str], list[O3StandardValue]] | None = None
         self.__value_data_types: set[str] | None = None
         self.__value_priority: set[str] | None = None
         self.__reference_system_for_standard_values: set[str] | None = None
@@ -157,16 +157,20 @@ class O3DataModel:
 
     def __read_standard_values(self) -> None:
         """
-        Reads the standard value lists from the attributes of each key element and adds to a dictionary
+        Reads the standard value lists from the attributes of each key element and adds to a dictionary.
+
+        Keyed by (key element string code, attribute string code): ValueName is a display label that repeats
+        across key elements, so keying by it dropped lists (#40).
 
         Returns
         -------
             None
         """
         self.__standard_value_lists = {}
-        for ele_attr in self.__attribute_generator():
-            if len(ele_attr.standard_values_list) > 0:
-                self.__standard_value_lists[ele_attr.value_name] = ele_attr.standard_values_list
+        for ke in self.__key_element_generator():
+            for ele_attr in ke.list_attributes:
+                if len(ele_attr.standard_values_list) > 0:
+                    self.__standard_value_lists[(ke.string_code, ele_attr.string_code)] = ele_attr.standard_values_list
 
     def __collect_all_attribute_properties(self) -> None:
         """
@@ -191,14 +195,15 @@ class O3DataModel:
             self.__allow_nulls.add(ele_attr.allow_null_values)
 
     @property
-    def standard_value_lists(self) -> dict[str, list[O3StandardValue]]:
+    def standard_value_lists(self) -> dict[tuple[str, str], list[O3StandardValue]]:
         """
-        Retrieves all standard value lists for the model in a dictionary
+        Retrieves all standard value lists for the model in a dictionary, one entry per coded attribute
 
         Returns
         -------
-            dict[str, list[O3StandardValue]]
-                A dictionary of the standard value lists with name of the list as the key and items as the value
+            dict[tuple[str, str], list[O3StandardValue]]
+                A dictionary keyed by (key element string code, attribute string code) with the attribute's
+                standard values as the value
         """
         if self.__standard_value_lists is None:
             self.__read_standard_values()

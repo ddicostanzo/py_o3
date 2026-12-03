@@ -2,14 +2,19 @@
 
 The allowed delta is (1) the trailing O3SchemaVersion statements (with their BuildFlags column) and (2) the widened
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
-and ``bytea`` either way). The goldens stay
-unedited, so any other change fails. Regeneration follows tests/fixtures/ddl/README.md.
+and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
+attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
+count must equal the model's total standard values. The goldens stay unedited, so any other change fails.
+Regeneration follows tests/fixtures/ddl/README.md.
 """
 import os
+import re
 import warnings
+from collections import Counter
 
 import pytest
 
+from api.data_model import O3DataModel
 from api.workflow import o3_schema_version_table
 from cli import main
 from helpers.enums import SupportedSQLServers
@@ -22,6 +27,24 @@ _OLD_LOOKUP_COLUMN = "StandardValueItemName varchar(256) NOT NULL, \n"
 _NEW_LOOKUP_COLUMN = "StandardValueItemName varchar(1024) NOT NULL, \n"
 _OLD_DICOM_COLUMN = "DICOMIMAGE varbinary NULL,"
 _NEW_DICOM_COLUMN = "DICOMIMAGE varbinary(max) NULL,"
+# one INSERT batch: the header line, then one row per line, the last ending in ");" (#40)
+_LOOKUP_INSERT = re.compile(
+    r"^INSERT INTO StandardValuesLookup \([^\n]*\) VALUES\n(.*?'db_creation'\));\n", re.S | re.M)
+
+
+def _split_lookup_rows(ddl: str) -> tuple[str, Counter]:
+    """The DDL without its StandardValuesLookup INSERT batches, and the multiset of their rows.
+
+    A Counter, not a set, so a duplicate NumericCode row (#20) does not collapse.
+    """
+    rows: Counter = Counter()
+    for batch in _LOOKUP_INSERT.findall(ddl):
+        for line in batch.split("\n"):
+            row = line.removesuffix(",")
+            assert row.startswith("(") and row.endswith(", 'db_creation')"), line
+            rows[row] += 1
+    return _LOOKUP_INSERT.sub("", ddl), rows
+
 
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
 _CASES = [
@@ -38,6 +61,7 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
         warnings.simplefilter("ignore")
         assert main(["-i", _SCHEMA, "-o", str(out), *flags, "--include-lookup"]) == 0
+        model = O3DataModel(_SCHEMA, clean="--clean" in flags)
     with open(out, newline="") as f:
         actual = f.read()
     with open(os.path.join(_GOLDEN_DIR, golden), newline="") as f:
@@ -50,5 +74,11 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     create, insert = o3_schema_version_table(_SCHEMA, server, build_flags)
 
     assert f", '{build_flags}');\n" in insert  # the literal flags, not a value computed by canonical_build_flags
+    expected, golden_rows = _split_lookup_rows(expected)
+    actual, actual_rows = _split_lookup_rows(actual)
+    # #40: every golden lookup row survives, and the lookup now carries every standard value in the model
+    total = sum(len(a.standard_values_list) for ke in model.key_elements.values() for a in ke.list_attributes)
+    assert golden_rows <= actual_rows
+    assert actual_rows.total() == total > golden_rows.total()
     # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n" before the version table
     assert actual == expected + "\n" + create + insert

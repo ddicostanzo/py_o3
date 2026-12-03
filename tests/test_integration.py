@@ -6,11 +6,11 @@ import pathlib
 import pytest
 
 from api.data_model import O3DataModel
+from api.workflow import create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import (
     KeyElementTableCreator,
-    LookupTableCreator,
     StandardListTableCreator,
 )
 
@@ -182,13 +182,13 @@ class TestStandardListIntegration:
     """Generate standard list and lookup tables from real data."""
 
     def test_standard_list_table_creation(self, model):
-        for name, items in model.standard_value_lists.items():
+        for (_, name), items in model.standard_value_lists.items():
             creator = StandardListTableCreator(SupportedSQLServers.MSSQL, name, items)
             sql = creator.sql_table()
             assert "CREATE TABLE" in sql
 
     def test_standard_list_insert_commands(self, model):
-        for name, items in model.standard_value_lists.items():
+        for (_, name), items in model.standard_value_lists.items():
             creator = StandardListTableCreator(SupportedSQLServers.MSSQL, name, items)
             inserts = creator.insert_commands()
             assert isinstance(inserts, list)
@@ -196,25 +196,16 @@ class TestStandardListIntegration:
             break  # one is enough
 
     def test_lookup_table_creation(self, model):
-        all_items = []
-        for items in model.standard_value_lists.values():
-            all_items.extend(items)
-        creator = LookupTableCreator(SupportedSQLServers.MSSQL, all_items)
+        creator = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
         sql = creator.sql_table()
         assert "CREATE TABLE StandardValuesLookup" in sql
 
     def test_lookup_table_psql(self, model):
-        all_items = []
-        for items in model.standard_value_lists.values():
-            all_items.extend(items)
-        creator = LookupTableCreator(SupportedSQLServers.PSQL, all_items)
+        creator = create_standard_value_lookup_table(model, SupportedSQLServers.PSQL)
         sql = creator.sql_table()
         assert "CREATE TABLE StandardValuesLookup" in sql
 
     def test_lookup_insert_commands(self, model):
-        all_items = []
-        for items in model.standard_value_lists.values():
-            all_items.extend(items)
-        creator = LookupTableCreator(SupportedSQLServers.MSSQL, all_items)
+        creator = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
         inserts = creator.insert_commands()
         assert len(inserts) > 1  # index + at least one INSERT batch + trailing newline

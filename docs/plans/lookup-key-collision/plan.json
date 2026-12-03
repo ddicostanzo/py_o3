@@ -1,0 +1,49 @@
+{
+  "metadata": {
+    "issue": 40,
+    "spec": "GitHub issue #40 triage comment and docs/triage/lookup-key-collision.md",
+    "branch": "fix/40-lookup-key-collision",
+    "target": "master"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Key standard_value_lists by (key element string code, attribute string code)",
+      "depends_on": [],
+      "files": ["src/api/data_model.py", "tests/test_standard_value_lists.py", "tests/test_integration.py"],
+      "file_ops": {"src/api/data_model.py": "modify", "tests/test_standard_value_lists.py": "create", "tests/test_integration.py": "modify"},
+      "test_approach": "RED: synthetic schema with a shared ValueName plus every buildable schema (raw and clean) asserting lookup rows == model value count; GREEN: tuple keys in __read_standard_values.",
+      "criteria": [
+        "standard_value_lists has one entry per coded attribute, keyed (key element string code, attribute string code)",
+        "For every buildable schema, raw and clean, lookup row count equals total standard values in the model (2026 _Fixed: 1350)",
+        "test_integration lookup tests use create_standard_value_lookup_table and pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Individual standard value tables named by attribute string code",
+      "depends_on": ["task-01"],
+      "files": ["src/api/workflow.py", "tests/test_standard_value_lists.py", "tests/test_workflow.py", "tests/test_integration.py"],
+      "file_ops": {"src/api/workflow.py": "modify", "tests/test_standard_value_lists.py": "modify", "tests/test_workflow.py": "modify", "tests/test_integration.py": "modify"},
+      "test_approach": "RED: synthetic shared-ValueName schema yields tables SYNTHETIC_Plan_Kind and SYNTHETIC_Plan_Status; update workflow mocks to tuple keys.",
+      "criteria": [
+        "create_individual_standard_value_tables emits one table per coded attribute, named by attribute string code"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Golden DDL test allows the explicit lookup-row delta",
+      "depends_on": ["task-01"],
+      "files": ["tests/test_ddl_golden.py", "tests/fixtures/ddl/README.md"],
+      "file_ops": {"tests/test_ddl_golden.py": "modify", "tests/fixtures/ddl/README.md": "modify"},
+      "test_approach": "Strip StandardValuesLookup INSERT batches from both sides, compare the rest byte for byte, then assert golden rows (Counter) are a subset of generated rows and generated row count equals the model total.",
+      "criteria": [
+        "Golden files are unedited",
+        "Everything outside the lookup INSERT batches is unchanged; golden lookup rows are a subset of the new rows; row count equals model total",
+        "Migration fixtures unchanged; TestLookupMerge still green",
+        "No PHI in fixtures or messages"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02", "task-03"]]
+}

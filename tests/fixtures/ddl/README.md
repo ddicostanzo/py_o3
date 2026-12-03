@@ -6,6 +6,11 @@ Default flags plus `--include-lookup`. Used to prove later generator changes
 leave the 2025 output unchanged apart from the widened lookup `StandardValueItemName`
 and the trailing `O3SchemaVersion` statements (see `tests/test_ddl_golden.py`).
 
+The goldens' `StandardValuesLookup` INSERT rows are incomplete: they were captured
+while attributes sharing a ValueName overwrote each other's standard value lists
+(#40). The test checks that every golden row is still generated and that the row
+count equals the model's total standard values (1056 raw, 1054 with `--clean`).
+
 Run from the repo root:
 
 ```bash
