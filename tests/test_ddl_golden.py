@@ -1,7 +1,8 @@
 """AC8: the 2025 _Fixed DDL equals the goldens captured from master, plus only the allowed delta.
 
 The allowed delta is (1) the trailing O3SchemaVersion statements (with their BuildFlags column) and (2) the widened
-StandardValueItemName column (MSSQL only; PostgreSQL maps it to ``text`` either way). The goldens stay
+StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
+and ``bytea`` either way). The goldens stay
 unedited, so any other change fails. Regeneration follows tests/fixtures/ddl/README.md.
 """
 import os
@@ -19,6 +20,8 @@ _GOLDEN_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "ddl")
 
 _OLD_LOOKUP_COLUMN = "StandardValueItemName varchar(256) NOT NULL, \n"
 _NEW_LOOKUP_COLUMN = "StandardValueItemName varchar(1024) NOT NULL, \n"
+_OLD_DICOM_COLUMN = "DICOMIMAGE varbinary NULL,"
+_NEW_DICOM_COLUMN = "DICOMIMAGE varbinary(max) NULL,"
 
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
 _CASES = [
@@ -42,6 +45,8 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
 
     assert expected.count(_OLD_LOOKUP_COLUMN) == widened
     expected = expected.replace(_OLD_LOOKUP_COLUMN, _NEW_LOOKUP_COLUMN)
+    assert expected.count(_OLD_DICOM_COLUMN) == widened  # one Image.DICOMIMAGE per MSSQL golden (#32)
+    expected = expected.replace(_OLD_DICOM_COLUMN, _NEW_DICOM_COLUMN)
     create, insert = o3_schema_version_table(_SCHEMA, server, build_flags)
 
     assert f", '{build_flags}');\n" in insert  # the literal flags, not a value computed by canonical_build_flags

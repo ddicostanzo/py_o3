@@ -10,7 +10,7 @@ class TestSQLTypeFromO3DataTypeMSSQL:
         assert self.type_map["Boolean"] == "bit"
 
     def test_binary(self):
-        assert self.type_map["Binary"] == "varbinary"
+        assert self.type_map["Binary"] == "varbinary(max)"
 
     def test_date(self):
         assert self.type_map["Date"] == "datetime2"
