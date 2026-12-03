@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "from": {
+    "file": "SYNTHETIC_O3_A.json",
+    "sha256": "43853d8e36593e714c819f050a777cdf4c822c13794b92b50c3c8c92433ad6c1"
+  },
+  "to": {
+    "file": "SYNTHETIC_O3_B.json",
+    "sha256": "ffda28ac7d32c3ecb00707d9bd70847541fd91b0a6ae4aec6a212cd8a0ec1ecf"
+  },
+  "renames": {
+    "tables": [
+      {
+        "from": "SYNTHETIC_Course",
+        "to": "SYNTHETIC_RTCourse",
+        "decision": "rename",
+        "reason": "Same key element NumericCode; the course table was renamed upstream"
+      }
+    ],
+    "columns": [
+      {
+        "table": "SYNTHETIC_RTCourse",
+        "from": "CourseIntent",
+        "to": "RTCourseIntent",
+        "decision": "rename",
+        "reason": "Column follows its table's rename; same NumericCode and definition"
+      }
+    ]
+  },
+  "toggles": [
+    {
+      "table": "SYNTHETIC_Plan",
+      "from": "PlanKindId",
+      "to": "PlanKindCount",
+      "decision": "new_empty",
+      "reason": "Kind (coded plan kind) and KindCount (a count) share a code but not a meaning"
+    }
+  ],
+  "type_changes": [
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanDose",
+      "from_type": "decimal(19,9)",
+      "to_type": "int",
+      "decision": "convert",
+      "note": "",
+      "reason": "In-family narrowing; whole-number doses convert, a fractional one aborts at the pre-check"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanFractions",
+      "from_type": "varchar(max)",
+      "to_type": "int",
+      "decision": "convert",
+      "note": "",
+      "reason": "Fractions were stored as text digits; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanFlagged",
+      "from_type": "varchar(max)",
+      "to_type": "bit",
+      "decision": "new_empty",
+      "note": "",
+      "reason": "Free-text flag cannot become bit without guessing; old text is kept aside"
+    }
+  ],
+  "removals": [
+    {
+      "table": "SYNTHETIC_Legacy",
+      "column": null,
+      "decision": "drop",
+      "reason": "Legacy table retired upstream; exercises a decided table drop"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanOldNote",
+      "decision": "keep",
+      "reason": "Keep the note text; exercises keep (column relaxed to NULL)"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanObsolete",
+      "decision": "drop",
+      "reason": "Obsolete column with no value worth keeping; exercises drop"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanKindId",
+      "decision": "drop",
+      "reason": "Coded kind replaced by KindCount (new_empty toggle); exercises a coded drop"
+    }
+  ],
+  "backfills": [
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanSite",
+      "value": "Unknown",
+      "reason": "Existing plans predate the site field; Unknown marks the gap"
+    },
+    {
+      "table": "SYNTHETIC_Plan",
+      "column": "PlanKindCount",
+      "value": "0",
+      "reason": "NOT NULL count added empty by the new_empty toggle; 0 marks no recorded count"
+    }
+  ]
+}

@@ -1,0 +1,360 @@
+[
+  {
+    "KeyElementName": "Patient",
+    "keyelementdetail": {
+      "ValueName": "Patient",
+      "ValueType": "Key Element",
+      "StringCode": "Patient",
+      "NumericCode": "O3_9000001",
+      "Definition": "Synthetic test key element.",
+      "ValuePriority": "Required",
+      "MoreThanOneValueAllowed": "Yes",
+      "IsLongitudinalKeyElement": false,
+      "SCTID": "_",
+      "NCITC": "_",
+      "NCIMT": "_"
+    },
+    "list_attributes": [
+      {
+        "ValueName": "SYNTHETIC_Label",
+        "ValueType": "Attribute",
+        "StringCode": "Patient_SYNTHETIC_Label",
+        "NumericCode": "O3_9000001_1",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      }
+    ],
+    "list_longitudinalattributes": [],
+    "list_relationships": [
+      {
+        "SubjectElement": "Subject Element",
+        "RelationshipCategory": "Relationship",
+        "PredicateElement": "Predicate Element",
+        "Cardinality": "Cardinality"
+      }
+    ]
+  },
+  {
+    "KeyElementName": "DVHCurve",
+    "keyelementdetail": {
+      "ValueName": "DVHCurve",
+      "ValueType": "Key Element",
+      "StringCode": "DVHCurve",
+      "NumericCode": "O3_9000005",
+      "Definition": "Synthetic test key element.",
+      "ValuePriority": "Required",
+      "MoreThanOneValueAllowed": "Yes",
+      "IsLongitudinalKeyElement": false,
+      "SCTID": "_",
+      "NCITC": "_",
+      "NCIMT": "_"
+    },
+    "list_attributes": [
+      {
+        "ValueName": "SYNTHETIC_Volume",
+        "ValueType": "Attribute",
+        "StringCode": "DVHCurve_SYNTHETIC_Volume",
+        "NumericCode": "O3_9000005_1",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "Decimal",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      }
+    ],
+    "list_longitudinalattributes": [],
+    "list_relationships": [
+      {
+        "SubjectElement": "Subject Element",
+        "RelationshipCategory": "Relationship",
+        "PredicateElement": "Predicate Element",
+        "Cardinality": "Cardinality"
+      }
+    ]
+  },
+  {
+    "KeyElementName": "SYNTHETIC_Course",
+    "keyelementdetail": {
+      "ValueName": "SYNTHETIC_Course",
+      "ValueType": "Key Element",
+      "StringCode": "SYNTHETIC_Course",
+      "NumericCode": "O3_9000002",
+      "Definition": "Synthetic test key element.",
+      "ValuePriority": "Required",
+      "MoreThanOneValueAllowed": "Yes",
+      "IsLongitudinalKeyElement": false,
+      "SCTID": "_",
+      "NCITC": "_",
+      "NCIMT": "_"
+    },
+    "list_attributes": [
+      {
+        "ValueName": "Intent",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Course_Intent",
+        "NumericCode": "O3_9000002_1",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      }
+    ],
+    "list_longitudinalattributes": [],
+    "list_relationships": [
+      {
+        "SubjectElement": "Subject Element",
+        "RelationshipCategory": "Relationship",
+        "PredicateElement": "Predicate Element",
+        "Cardinality": "Cardinality"
+      },
+      {
+        "SubjectElement": "SYNTHETIC_Course",
+        "RelationshipCategory": "ChildElement-Of",
+        "PredicateElement": "Patient",
+        "Cardinality": "ManyToOne"
+      }
+    ]
+  },
+  {
+    "KeyElementName": "SYNTHETIC_Plan",
+    "keyelementdetail": {
+      "ValueName": "SYNTHETIC_Plan",
+      "ValueType": "Key Element",
+      "StringCode": "SYNTHETIC_Plan",
+      "NumericCode": "O3_9000003",
+      "Definition": "Synthetic test key element.",
+      "ValuePriority": "Required",
+      "MoreThanOneValueAllowed": "Yes",
+      "IsLongitudinalKeyElement": false,
+      "SCTID": "_",
+      "NCITC": "_",
+      "NCIMT": "_"
+    },
+    "list_attributes": [
+      {
+        "ValueName": "OldNote",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_OldNote",
+        "NumericCode": "O3_9000003_1",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "No",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Obsolete",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Obsolete",
+        "NumericCode": "O3_9000003_2",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Dose",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Dose",
+        "NumericCode": "O3_9000003_3",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "Decimal",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "No",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Fractions",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Fractions",
+        "NumericCode": "O3_9000003_4",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "No",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Kind",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Kind",
+        "NumericCode": "O3_9000003_5",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [
+          "Primary {O3_9000003_5_0}",
+          "Boost {O3_9000003_5_1}"
+        ],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "No",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Flagged",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Flagged",
+        "NumericCode": "O3_9000003_6",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      },
+      {
+        "ValueName": "Status",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Plan_Status",
+        "NumericCode": "O3_9000003_9",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [
+          "Planned {O3_9000003_9_0}",
+          "Treated {O3_9000003_9_1}",
+          "Retired {O3_9000003_9_2}"
+        ],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      }
+    ],
+    "list_longitudinalattributes": [],
+    "list_relationships": [
+      {
+        "SubjectElement": "Subject Element",
+        "RelationshipCategory": "Relationship",
+        "PredicateElement": "Predicate Element",
+        "Cardinality": "Cardinality"
+      },
+      {
+        "SubjectElement": "SYNTHETIC_Plan",
+        "RelationshipCategory": "ChildElement-Of",
+        "PredicateElement": "SYNTHETIC_Course",
+        "Cardinality": "ManyToOne"
+      }
+    ]
+  },
+  {
+    "KeyElementName": "SYNTHETIC_Legacy",
+    "keyelementdetail": {
+      "ValueName": "SYNTHETIC_Legacy",
+      "ValueType": "Key Element",
+      "StringCode": "SYNTHETIC_Legacy",
+      "NumericCode": "O3_9000004",
+      "Definition": "Synthetic test key element.",
+      "ValuePriority": "Required",
+      "MoreThanOneValueAllowed": "Yes",
+      "IsLongitudinalKeyElement": false,
+      "SCTID": "_",
+      "NCITC": "_",
+      "NCIMT": "_"
+    },
+    "list_attributes": [
+      {
+        "ValueName": "Code",
+        "ValueType": "Attribute",
+        "StringCode": "SYNTHETIC_Legacy_Code",
+        "NumericCode": "O3_9000004_1",
+        "Definition": "Synthetic test attribute.",
+        "ValuePriority": "Required",
+        "MoreThanOneValueAllowed": "No",
+        "ValueDataType": "String",
+        "StandardValuesUse": "None Specified",
+        "StandardValuesList": [],
+        "ReferenceSystemForValues": null,
+        "AllowNullValues": "Yes",
+        "ValueExample": "",
+        "SCTID": null,
+        "NCITC": null,
+        "NCIMT": null
+      }
+    ],
+    "list_longitudinalattributes": [],
+    "list_relationships": [
+      {
+        "SubjectElement": "Subject Element",
+        "RelationshipCategory": "Relationship",
+        "PredicateElement": "Predicate Element",
+        "Cardinality": "Cardinality"
+      },
+      {
+        "SubjectElement": "SYNTHETIC_Legacy",
+        "RelationshipCategory": "ChildElement-Of",
+        "PredicateElement": "Patient",
+        "Cardinality": "ManyToOne"
+      }
+    ]
+  }
+]
