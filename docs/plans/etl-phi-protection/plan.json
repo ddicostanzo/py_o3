@@ -1,0 +1,77 @@
+{
+  "metadata": {
+    "issue": 42,
+    "spec": "docs/triage/etl-phi-protection.md (plus the triage comment on #42)",
+    "branch": "fix/42-etl-phi-protection",
+    "deferred": ["#43: PatientIdentifierHash population / MRN hashing, live-mode connection split, runner.py cursor", "#18: per-key-element routing, identifier escaping"]
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Shared case-insensitive deny predicate that checks column, alias and expression",
+      "depends_on": [],
+      "files": ["src/etl/registry.py", "src/etl/pipeline/extractor.py", "src/etl/mapping/crosswalk.py", "tests/etl/test_registry.py", "tests/etl/test_extractor.py", "tests/etl/test_crosswalk.py"],
+      "file_ops": {"src/etl/registry.py": "modify", "src/etl/pipeline/extractor.py": "modify", "src/etl/mapping/crosswalk.py": "modify", "tests/etl/test_registry.py": "modify", "tests/etl/test_extractor.py": "modify", "tests/etl/test_crosswalk.py": "modify"},
+      "test_approach": "TDD Cycle 2 of the triage: TestDenyListMatching in test_extractor, expression test in test_crosswalk, unit tests for FieldPolicy.denies and ModelRegistry.policy_for",
+      "criteria": [
+        "FieldPolicy.denies(column, alias=None, expr=None) matches case-insensitively against column, alias and every identifier token (dotted segments) in expr; NumPy docstring",
+        "ModelRegistry.policy_for(model_name) merges defaults with the model's list; NumPy docstring",
+        "Extractor and Crosswalk use only the shared predicate; Crosswalk honours per-model deny lists for model selects",
+        "Bare FirstName/LastName/DateOfBirth are not added to any deny list"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Real registry denies HIPAA Safe Harbor patient identifiers end to end",
+      "depends_on": ["task-01"],
+      "files": ["src/Resources/model_registry.json", "tests/etl/test_phi_guard.py"],
+      "file_ops": {"src/Resources/model_registry.json": "modify", "tests/etl/test_phi_guard.py": "create"},
+      "test_approach": "TDD Cycle 1: real registry + manifests, worst-case curator confirms every suggestion, grep generated SQL for identifiers",
+      "criteria": [
+        "No identifier in the Cycle 1 list appears in any entry point's generated SQL",
+        "fieldPolicyDefaults.notes states the Safe Harbor intent and points to #43 for MRN hashing",
+        "DimPatientID stays allowed; PatientAge is blocked via its expression (fail-closed)"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Datatable closes its cursor on success, error and generator abandonment",
+      "depends_on": [],
+      "files": ["src/sql/aria_integration/queried_datatable.py", "tests/test_datatable.py"],
+      "file_ops": {"src/sql/aria_integration/queried_datatable.py": "modify", "tests/test_datatable.py": "modify"},
+      "test_approach": "TDD Cycle 3: TestCursorLifecycle",
+      "criteria": [
+        "cursor.close() called once for batch success, batch error, and abandoned generator",
+        "Error text keeps only the query path plus driver message"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Aura demographics query scoped to one bound MRN with PHI notices",
+      "depends_on": ["task-03"],
+      "files": ["src/sql/aria_integration/patient.py", "src/sql/queries/Aura/patient.sql", "src/sql/queries/Aura/patient_information.sql", "tests/test_patient.py"],
+      "file_ops": {"src/sql/aria_integration/patient.py": "modify", "src/sql/queries/Aura/patient.sql": "modify", "src/sql/queries/Aura/patient_information.sql": "modify", "tests/test_patient.py": "modify"},
+      "test_approach": "TDD Cycle 4: binds MRN param, rejects empty MRN, shipped queries parameterized with PHI notice on line 1",
+      "criteria": [
+        "patient.sql has WHERE dp.PatientId = ? and no TOP 100",
+        "Patient.get_data(mrn, num_results=None) requires a non-empty MRN and passes params=(mrn,)",
+        "Both Aura .sql files carry a PHI notice on line 1",
+        "Synthetic test values use FAKE_/SYNTHETIC_ prefixes"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Repo hygiene: gitignore crosswalk.json, document ETL as experimental",
+      "depends_on": [],
+      "files": [".gitignore", "README.md", "CLAUDE.md"],
+      "file_ops": {".gitignore": "modify", "README.md": "modify", "CLAUDE.md": "modify"},
+      "test_approach": "Verified by git check-ignore -v src/Resources/crosswalk.json",
+      "criteria": [
+        "src/Resources/crosswalk.json is gitignored",
+        "README has an 'ETL (experimental)' section: offline only, live mode unfinished (#43), no MRN hashing, deny list is the only PHI gate, crosswalk.json gitignored",
+        "CLAUDE.md Project Structure lists src/etl/ and etl_main.py as experimental with a pointer to #43"
+      ]
+    }
+  ],
+  "groups": [["task-01", "task-03", "task-05"], ["task-02", "task-04"]]
+}

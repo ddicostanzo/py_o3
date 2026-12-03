@@ -1,3 +1,4 @@
+-- PHI: identified query (MRN, address). It reads columns the ETL registry denies on purpose; run only inside the covered entity, never log, export or commit its output.
 -- Parameterized query: pass (mrn,) as params.
 SELECT
 

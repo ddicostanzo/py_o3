@@ -49,7 +49,7 @@ class TestPatientGetData:
         patient = Patient(mock_conn)
 
         import types
-        result = patient.get_data()
+        result = patient.get_data("FAKE_MRN_001")
         assert isinstance(result, types.GeneratorType)
 
     def test_get_data_forwards_num_results(self, tmp_path, monkeypatch):
@@ -60,28 +60,52 @@ class TestPatientGetData:
 
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
-        mock_cursor.execute.return_value.fetchmany.return_value = [("row1",)]
+        mock_cursor.execute.return_value.fetchmany.return_value = [("SYNTHETIC_ROW",)]
         mock_conn.cursor.return_value = mock_cursor
 
         patient = Patient(mock_conn)
-        result = patient.get_data(num_results=5)
+        result = patient.get_data("FAKE_MRN_001", num_results=5)
 
         assert isinstance(result, list)
         mock_cursor.execute.return_value.fetchmany.assert_called_once_with(5)
 
-    def test_get_data_does_not_pass_params(self, tmp_path, monkeypatch):
+    def test_get_data_binds_mrn_parameter(self, tmp_path, monkeypatch):
         queries_dir = tmp_path / "queries"
         (queries_dir / "Aura").mkdir(parents=True)
-        (queries_dir / "Aura" / "patient.sql").write_text("SELECT 1")
+        (queries_dir / "Aura" / "patient.sql").write_text("SELECT 1 WHERE x = ?")
         monkeypatch.setattr(datatable_module, "_QUERIES_DIR", queries_dir)
 
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
-        mock_cursor.execute.return_value = iter([("row1",)])
+        mock_cursor.execute.return_value = iter([("SYNTHETIC_ROW",)])
         mock_conn.cursor.return_value = mock_cursor
 
         patient = Patient(mock_conn)
-        gen = patient.get_data()
-        list(gen)
+        list(patient.get_data("FAKE_MRN_001"))
 
-        mock_cursor.execute.assert_called_once_with(patient.query)
+        mock_cursor.execute.assert_called_once_with(patient.query, ("FAKE_MRN_001",))
+
+    @pytest.mark.parametrize("mrn", ["", None])
+    def test_get_data_rejects_empty_mrn(self, tmp_path, monkeypatch, mrn):
+        queries_dir = tmp_path / "queries"
+        (queries_dir / "Aura").mkdir(parents=True)
+        (queries_dir / "Aura" / "patient.sql").write_text("SELECT 1 WHERE x = ?")
+        monkeypatch.setattr(datatable_module, "_QUERIES_DIR", queries_dir)
+        with pytest.raises(ValueError):
+            Patient(MagicMock()).get_data(mrn)
+
+
+class TestShippedAuraQueries:
+    """The shipped Aura queries are scoped by a bound MRN and flagged as PHI."""
+
+    @pytest.mark.parametrize("name", ["patient.sql", "patient_information.sql"])
+    def test_query_is_parameterized_and_carries_phi_notice(self, name):
+        path = datatable_module._QUERIES_DIR / "Aura" / name
+        sql = path.read_text()
+        assert "?" in sql
+        assert "PHI" in sql.splitlines()[0]
+
+    def test_patient_query_filters_by_mrn_without_top(self):
+        sql = (datatable_module._QUERIES_DIR / "Aura" / "patient.sql").read_text()
+        assert "WHERE dp.PatientId = ?" in sql
+        assert "TOP" not in sql.upper()

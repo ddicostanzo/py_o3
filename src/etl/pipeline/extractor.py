@@ -67,18 +67,16 @@ class Extractor:
         else:
             lookback = 90
 
-        # Collect deny list
-        deny = set(self.__registry.field_policy_defaults.deny_list)
-        if model_config:
-            deny |= set(model_config.field_policy.deny_list)
+        # Deny list: defaults merged with the model's list; checks column, alias
+        # and expression case-insensitively.
+        policy = self.__registry.policy_for(model_name)
 
         # Filter crosswalk entries for this entry point's base table
         relevant = [
             e
             for e in self.__crosswalk
             if e.is_active
-            and e.dwh_column not in deny
-            and (e.model_alias or e.dwh_column) not in deny
+            and not policy.denies(e.dwh_column, e.model_alias, e.model_expr)
         ]
 
         # Filter to entries related to this model or base table
