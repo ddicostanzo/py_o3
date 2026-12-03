@@ -88,6 +88,10 @@ tests/
   test_o3_attribute.py         # Tests for attribute cleaning logic
   test_o3_standard_value.py    # Tests for standard value parsing
   test_table_generator.py      # Tests for table creation classes
+  dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
+                               #   golden_core.py checks the core API against tests/fixtures/dvh_golden
+  dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
+  dvh_golden.py                # Golden DVH corpus builders (float.hex, exact); DVH_GOLDEN_REGEN=1 rewrites the JSON
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
 Sql_Commands/                  # Generated SQL output (gitignored)
