@@ -175,3 +175,13 @@ NOTEs carried to Step 2.9:
   matches `sha256sum`): the two pinned CREATE statements, then
   `INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('O3_20261106_Fixed.json', '<that hash>');` for both dialects.
 - **Suite:** 1128 passed, 3 skipped.
+
+## review-group-4
+
+PASS: no BLOCKING findings. The DDL loads on SQL Server 2022 (`sqlcmd -b`) and PostgreSQL 16 (`ON_ERROR_STOP`) for
+both 2025 and 2026, with one O3SchemaVersion row and the right hash.
+
+NOTEs:
+- **N1.** The writer test fixture must use the helper. Confirm at the task-09 review.
+- **N2.** The bare `"\n"` item in the CLI `all_commands`.
+- **N3.** The MSSQL `SchemaFile` non-ASCII literal. Deferred as a hardening issue.
