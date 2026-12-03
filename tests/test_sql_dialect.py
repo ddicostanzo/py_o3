@@ -56,6 +56,9 @@ class TestMSSQLDialect:
     def test_history_user_column(self):
         assert self.dialect.history_user_column() == "HistoryUser varchar(max) NOT NULL"
 
+    def test_history_preamble_is_empty(self):
+        assert self.dialect.history_preamble() == ""
+
     def test_table_suffix(self):
         result = self.dialect.table_suffix("Patient")
         assert "SYSTEM_VERSIONING" in result
@@ -143,8 +146,51 @@ class TestPSQLDialect:
     def test_history_user_column(self):
         assert self.dialect.history_user_column() == "HistoryUser text NOT NULL"
 
-    def test_table_suffix(self):
-        assert self.dialect.table_suffix("Patient") == ";"
+    def test_table_suffix_creates_history_table_and_triggers(self):
+        # #44: the PostgreSQL counterpart of SYSTEM_VERSIONING; the history table is passed in, never derived (#80)
+        assert self.dialect.table_suffix("Patient") == (
+            ";\n"
+            "CREATE TABLE PatientHistory (LIKE Patient);\n"
+            "ALTER TABLE PatientHistory ADD COLUMN ValidTo timestamptz NOT NULL;\n"
+            "CREATE TRIGGER o3_history_stamp BEFORE INSERT OR UPDATE ON Patient "
+            "FOR EACH ROW EXECUTE FUNCTION o3_history_stamp();\n"
+            "CREATE TRIGGER o3_history_capture AFTER UPDATE OR DELETE ON Patient "
+            "FOR EACH ROW EXECUTE FUNCTION o3_history_capture('PatientHistory');\n"
+            "CREATE TRIGGER o3_history_no_truncate BEFORE TRUNCATE ON Patient "
+            "FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate();"
+        )
+
+    def test_table_suffix_quotes_a_reserved_table_name(self):
+        suffix = self.dialect.table_suffix("User")
+        assert 'CREATE TABLE UserHistory (LIKE "User");' in suffix
+        assert "ON \"User\" FOR EACH ROW EXECUTE FUNCTION o3_history_capture('UserHistory');" in suffix
+
+    def test_history_preamble_defines_the_shared_trigger_functions(self):
+        sql = self.dialect.history_preamble()
+        assert "CREATE OR REPLACE FUNCTION o3_history_stamp() RETURNS trigger" in sql
+        assert "NEW.HistoryDateTime := now();" in sql
+        assert "CREATE OR REPLACE FUNCTION o3_history_capture() RETURNS trigger" in sql
+        assert "jsonb_populate_record" in sql  # name-based copy, survives column-order drift (#33)
+        # history table passed in, never derived (#80), and looked up in the table's own schema
+        assert "(quote_ident(TG_TABLE_SCHEMA) || '.' || TG_ARGV[0])::regclass" in sql
+        assert "'validto', now()" in sql
+        assert "CREATE OR REPLACE FUNCTION o3_history_no_truncate() RETURNS trigger" in sql
+        assert sql.endswith("\n\n")
+        assert "CREATE TABLE" not in sql and "FOREIGN KEY" not in sql  # the integration script counts these
+
+    def test_history_table_name_is_plain_when_it_fits(self):
+        assert self.dialect.history_table_name("Patient") == "PatientHistory"
+        assert self.dialect.history_table_name("T" * 56) == "T" * 56 + "History"  # exactly 63 bytes
+
+    def test_history_table_name_is_shortened_past_63_bytes(self):
+        long_a, long_b = "A" * 70, "A" * 70 + "B"  # same first 63 characters
+        name_a, name_b = self.dialect.history_table_name(long_a), self.dialect.history_table_name(long_b)
+        assert len(name_a) == len(name_b) == 63
+        assert name_a != name_b  # the hash keeps them apart
+        assert name_a.startswith("A" * 47 + "_") and name_a.endswith("History")
+        assert name_a != long_a[:63] and name_a == self.dialect.history_table_name(long_a)  # deterministic
+        assert f"o3_history_capture('{name_a}')" in self.dialect.table_suffix(long_a)
+        assert f"CREATE TABLE {name_a} (LIKE {long_a});" in self.dialect.table_suffix(long_a)
 
     def test_alter_table_add_column(self):
         result = self.dialect.alter_table_add_column("Patient", "Age", "integer", "NULL")

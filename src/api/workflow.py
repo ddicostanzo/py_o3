@@ -14,6 +14,7 @@ from sql.data_model_to_sql.table_generator import (
     LookupTableCreator,
     StandardListTableCreator,
 )
+from sql.dialects import get_dialect
 
 
 def create_key_element_tables(model: O3DataModel,
@@ -114,6 +115,25 @@ def create_tables(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed
     """
     _tables = create_key_element_tables(model, sql_type, phi_allowed)
     return _tables
+
+
+def history_preamble(sql_type: SupportedSQLServers) -> list[str]:
+    """
+    The statements that must come before the first CREATE TABLE in the DDL: for PSQL, the history trigger functions
+    every table's triggers call (#44); for MSSQL, none
+
+    Parameters
+    ----------
+    sql_type: SupportedSQLServers
+        The sql server type to create the commands for
+
+    Returns
+    -------
+        list[str]
+            The preamble statements, empty for MSSQL
+    """
+    preamble = get_dialect(sql_type).history_preamble()
+    return [preamble] if preamble else []
 
 
 def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:

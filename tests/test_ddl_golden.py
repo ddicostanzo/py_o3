@@ -4,7 +4,10 @@ The allowed delta is (1) the trailing O3SchemaVersion statements (with their Bui
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
 and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
 attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
-count must equal the model's total standard values. The goldens stay unedited, so any other change fails.
+count must equal the model's total standard values, and (5) PostgreSQL trigger-based history (#44): the trigger
+functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
+exactly the dialect's text for that table and exactly 56 of them (every golden table). The goldens stay unedited, so
+any other change fails.
 Regeneration follows tests/fixtures/ddl/README.md.
 """
 import os
@@ -18,6 +21,7 @@ from api.data_model import O3DataModel
 from api.workflow import o3_schema_version_table
 from cli import main
 from helpers.enums import SupportedSQLServers
+from sql.dialects.psql_dialect import PSQLDialect
 
 _ROOT = os.path.join(os.path.dirname(__file__), "..")
 _SCHEMA = os.path.join(_ROOT, "src", "Resources", "O3_20250128_Fixed.json")
@@ -30,6 +34,25 @@ _NEW_DICOM_COLUMN = "DICOMIMAGE varbinary(max) NULL,"
 # one INSERT batch: the header line, then one row per line, the last ending in ");" (#40)
 _LOOKUP_INSERT = re.compile(
     r"^INSERT INTO StandardValuesLookup \([^\n]*\) VALUES\n(.*?'db_creation'\));\n", re.S | re.M)
+
+
+# one PostgreSQL history block (#44): what PSQLDialect.table_suffix adds after a table's ";"
+_HISTORY_BLOCK = re.compile(r"(?<=\n;)\nCREATE TABLE (\w+)History \(LIKE \w+\);\n.*?o3_history_no_truncate\(\);", re.S)
+_GOLDEN_TABLES = 56  # CREATE TABLE statements in each PostgreSQL golden, all carrying HistoryDateTime
+
+
+def _strip_psql_history(ddl: str) -> tuple[str, list[str]]:
+    """The DDL without the history preamble and per-table history blocks, and the tables whose blocks were removed."""
+    dialect = PSQLDialect()
+    assert ddl.startswith(dialect.history_preamble())
+    tables: list[str] = []
+
+    def _remove(match: re.Match) -> str:
+        assert ";" + match.group(0) == dialect.table_suffix(match.group(1))  # exactly the dialect's block
+        tables.append(match.group(1))
+        return ""
+
+    return _HISTORY_BLOCK.sub(_remove, ddl.removeprefix(dialect.history_preamble())), tables
 
 
 def _split_lookup_rows(ddl: str) -> tuple[str, Counter]:
@@ -74,6 +97,10 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     create, insert = o3_schema_version_table(_SCHEMA, server, build_flags)
 
     assert f", '{build_flags}');\n" in insert  # the literal flags, not a value computed by canonical_build_flags
+    if server == SupportedSQLServers.PSQL:
+        assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES
+        actual, history_tables = _strip_psql_history(actual)
+        assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
     expected, golden_rows = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
     # #40: every golden lookup row survives, and the lookup now carries every standard value in the model

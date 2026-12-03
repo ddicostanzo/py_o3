@@ -70,6 +70,9 @@ class MSSQLDialect:
     def history_user_column(self) -> str:
         return 'HistoryUser varchar(max) NOT NULL'
 
+    def history_preamble(self) -> str:
+        return ''  # SYSTEM_VERSIONING needs no shared objects
+
     def table_suffix(self, table_name: str) -> str:
         return f'WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.{table_name}History));\n'
 

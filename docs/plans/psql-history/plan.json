@@ -1,0 +1,83 @@
+{
+  "metadata": {
+    "issue": 44,
+    "spec": "docs/triage/44-psql-history.md (Option A) and the #44 triage comment",
+    "branch": "fix/44-psql-history",
+    "target": "master"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "PSQL dialect: shared history functions and per-table history suffix",
+      "depends_on": [],
+      "files": ["src/sql/dialect.py", "src/sql/dialects/psql_dialect.py", "src/sql/dialects/mssql_dialect.py",
+                "src/sql/data_model_to_sql/table_generator.py", "tests/test_sql_dialect.py", "tests/test_table_generator.py"],
+      "file_ops": {"src/sql/dialect.py": "modify", "src/sql/dialects/psql_dialect.py": "modify",
+                   "src/sql/dialects/mssql_dialect.py": "modify", "src/sql/data_model_to_sql/table_generator.py": "modify",
+                   "tests/test_sql_dialect.py": "modify", "tests/test_table_generator.py": "modify"},
+      "test_approach": "RED unit tests on history_preamble() and table_suffix() for both dialects, then implement.",
+      "criteria": [
+        "PSQLDialect.history_preamble() defines o3_history_stamp() (NEW.HistoryDateTime := now()), o3_history_capture() (name-based jsonb_populate_record copy of OLD plus ValidTo into TG_ARGV[0]) and o3_history_no_truncate()",
+        "MSSQLDialect.history_preamble() returns an empty string and MSSQL table_suffix is unchanged",
+        "PSQL table_suffix(T) is ';' followed by CREATE TABLE THistory (LIKE T), ADD COLUMN ValidTo timestamptz NOT NULL, the stamp, capture and no-truncate triggers; the history table name is passed as the trigger argument",
+        "history_timestamp_columns() unchanged for both dialects"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "CLI emits the preamble once before the first table",
+      "depends_on": ["task-01"],
+      "files": ["src/cli.py", "tests/test_cli.py"],
+      "file_ops": {"src/cli.py": "modify", "tests/test_cli.py": "modify"},
+      "test_approach": "RED CLI test over O3_20261106_Fixed (with and without lookup/patient hash) and an MSSQL byte check.",
+      "criteria": [
+        "PSQL DDL has the functions exactly once, before the first CREATE TABLE",
+        "Every table carrying HistoryDateTime has THistory and all three triggers; O3SchemaVersion has none",
+        "Every generated THistory name is <= 63 bytes for every buildable schema (raw and --clean)",
+        "MSSQL DDL contains no PSQL history objects"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Golden PSQL DDL stays unedited; history blocks are an allowed delta",
+      "depends_on": ["task-02"],
+      "files": ["tests/test_ddl_golden.py", "tests/fixtures/ddl/README.md"],
+      "file_ops": {"tests/test_ddl_golden.py": "modify", "tests/fixtures/ddl/README.md": "modify"},
+      "test_approach": "Golden test fails after task-02 (RED); add the documented delta (strip preamble and each exact history block, assert 56).",
+      "criteria": [
+        "Golden .sql files unedited",
+        "PSQL golden cases strip exactly 56 history blocks, each equal to the dialect's text for its table, and the preamble once",
+        "Delta documented in the module docstring and fixtures README"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Real PostgreSQL parser validation of the emitted PSQL",
+      "depends_on": ["task-02"],
+      "files": ["pyproject.toml", "uv.lock", "tests/test_psql_history_parse.py"],
+      "file_ops": {"pyproject.toml": "modify", "uv.lock": "modify", "tests/test_psql_history_parse.py": "create"},
+      "test_approach": "pglast (libpg_query) as a dev-only dependency: parse the full PSQL DDL for every buildable schema, parse the plpgsql bodies, and parse the dynamic INSERT rendered for a sample table.",
+      "criteria": [
+        "pglast is a dev-only extra; the runtime dependencies are unchanged",
+        "For every buildable schema (raw and --clean, all flags), the full PSQL DDL parses with pglast.parse_sql",
+        "The plpgsql function bodies parse with pglast.parse_plpgsql and their embedded SQL expressions parse",
+        "Statement-kind counts from the parse tree: 3 functions, 1 history table + 3 triggers per history-bearing table"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Integration script lifecycle checks (Docker host) and docs",
+      "depends_on": ["task-02"],
+      "files": ["scripts/mssql_integration.sh", "README.md", "CLAUDE.md"],
+      "file_ops": {"scripts/mssql_integration.sh": "modify", "README.md": "modify", "CLAUDE.md": "modify"},
+      "test_approach": "bash -n syntax check here; the container run happens on a Docker host. Docs test (test_docs_commands) stays green.",
+      "criteria": [
+        "psql loads assert the trigger count (3 per history table) via pg_trigger",
+        "Lifecycle on synthetic values: INSERT with an explicit old HistoryDateTime is overridden; UPDATE in a later transaction writes one history row with the old HistoryDateTime and ValidTo = new HistoryDateTime; DELETE writes a second; TRUNCATE is refused",
+        "README documents the period mapping, the as-of query, and that existing PostgreSQL databases need a rebuild",
+        "CLAUDE.md SQL Generation line updated"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02"], ["task-03", "task-04", "task-05"]]
+}

@@ -86,9 +86,14 @@ class TestColumnQuoting:
 
 @pytest.mark.parametrize("server", [MSSQL, PSQL])
 class TestOrderKeyElement:
-    def test_mssql_history_table_stays_unquoted(self, server):
+    def test_history_table_stays_unquoted(self, server):
         sql = KeyElementTableCreator(server, _key_element("Order")).sql_table()
-        assert "OrderHistory" not in sql or "dbo.OrderHistory)" in sql
+        if server == MSSQL:
+            assert "dbo.OrderHistory)" in sql
+        else:  # #44: the history table copies the quoted table; its own name and the trigger argument stay plain
+            assert 'CREATE TABLE OrderHistory (LIKE "Order");' in sql
+            assert "o3_history_capture('OrderHistory')" in sql
+            assert '"OrderHistory"' not in sql
 
     def test_create_table_quotes_table_name_only(self, server):
         q = _QUOTED[server].format("Order")

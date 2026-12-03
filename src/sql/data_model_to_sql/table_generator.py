@@ -71,7 +71,7 @@ class SQLTable:
     def table_suffix(self) -> str:
         """
         The table creation suffix. For MSSQL this will add the "WITH (SYSTEM VERSIONING ...);" command. For
-        PSQL, it will return just a semicolon.
+        PSQL, a semicolon followed by the <T>History table and its history triggers (#44).
 
         Returns
         -------

@@ -93,6 +93,17 @@ class SQLDialect(Protocol):
         """
         ...
 
+    def history_preamble(self) -> str:
+        """
+        Generate the shared objects the history mechanism needs, emitted once before the first table.
+
+        Returns
+        -------
+        str
+            for PSQL, the history trigger functions (#44); for MSSQL, an empty string
+        """
+        ...
+
     def table_suffix(self, table_name: str) -> str:
         """
         Generate the table creation suffix.
@@ -105,7 +116,8 @@ class SQLDialect(Protocol):
         Returns
         -------
         str
-            the table creation suffix
+            the table creation suffix: for MSSQL the SYSTEM_VERSIONING clause; for PSQL ";" followed by the
+            <T>History table and the history triggers
         """
         ...
 

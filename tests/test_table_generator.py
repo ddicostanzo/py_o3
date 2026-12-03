@@ -33,10 +33,14 @@ class TestSQLTableBase:
         assert "SYSTEM_VERSIONING" in suffix
         assert "PatientHistory" in suffix
 
-    def test_psql_table_suffix_is_semicolon(self):
+    def test_psql_table_suffix_creates_history_table_and_triggers(self):
         table = SQLTable(SupportedSQLServers.PSQL)
         table.table_name = "Patient"
-        assert table.table_suffix == ";"
+        suffix = table.table_suffix
+        assert suffix.startswith(";\n")
+        assert "CREATE TABLE PatientHistory (LIKE Patient);" in suffix
+        assert "ALTER TABLE PatientHistory ADD COLUMN ValidTo timestamptz NOT NULL;" in suffix
+        assert "EXECUTE FUNCTION o3_history_capture('PatientHistory');" in suffix
 
     def test_mssql_identity_column_uses_int_identity(self):
         table = SQLTable(SupportedSQLServers.MSSQL)

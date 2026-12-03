@@ -13,6 +13,7 @@ from api.workflow import (
     create_tables,
     dvh_ingest_source_table,
     foreign_key_constraints,
+    history_preamble,
     o3_schema_version_table,
     write_sql_to_text,
 )
@@ -100,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tables = create_tables(model, sql_type, args.phi_allowed)
 
-        all_commands: list[str] = [v for v in tables.values()]
+        # PSQL history trigger functions (#44) come before the first table; MSSQL has none
+        all_commands: list[str] = history_preamble(sql_type) + list(tables.values())
 
         if args.include_lookup:
             lookup = create_standard_value_lookup_table(model, sql_type)

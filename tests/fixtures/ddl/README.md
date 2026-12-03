@@ -22,3 +22,9 @@ uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtur
 
 Each command was run twice and the outputs were byte-identical (generation is
 deterministic). `--clean` emits a UserWarning on stderr; that is expected.
+
+PostgreSQL history (#44): the PostgreSQL goldens predate trigger-based history, so
+the test strips the trigger functions at the top of the generated DDL and the
+`<T>History` table plus three triggers after each table's `;`, checking each
+block is exactly `PSQLDialect.table_suffix` for that table and that there are 56
+(one per golden table). Do not regenerate the goldens to absorb this.
