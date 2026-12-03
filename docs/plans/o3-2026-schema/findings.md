@@ -157,3 +157,21 @@ NOTEs carried to Step 2.9:
 - **N2.** The PSQL history-table assertion is vacuous.
 - **N3.** AC8 is tested on mocks; task-05 and AC11 cover the real file.
 - **N5.** The PSQL `"References"` identifier is case-sensitive.
+
+## task-05
+
+- **Helper:** `o3_schema_version_table(schema_file, sql_server_type) -> [create, insert]` in `src/api/workflow.py`. Two literal
+  CREATE texts keyed by dialect (the pinned text differs in type names, so no `CustomTable`/dialect attributes). Each statement
+  ends with `\n`, like the other table statements. The hash is read from the file's bytes; the basename has `'` doubled.
+  The CLI passes `args.input`. Task-09's MSSQL fixture should call the same helper (not wired here; that file is task-09's).
+- **Separator:** the golden DDL ends at the `DVHIngestSource` FK, which has no trailing newline, so appending the CREATE
+  directly would glue it onto that line (`...NO ACTION;CREATE TABLE ...`). The CLI appends one `"\n"` before the helper's
+  statements (same trick the lookup writer already uses). The golden test therefore expects `golden + "\n" + create + insert`.
+- **Golden test:** `tests/test_ddl_golden.py` runs `cli.main` in-process for the four README variants (warnings silenced for
+  the `--clean` HPV `UserWarning`) and asserts exact equality with the golden after two allowed edits: the `varchar(256)` ->
+  `varchar(1024)` lookup line (asserted to occur once in each MSSQL golden and zero times in each PSQL golden) and the
+  trailing O3SchemaVersion statements. Goldens untouched.
+- **Emitted for `O3_20261106_Fixed.json`** (SHA-256 `b44d9a0a5f735d7aafa7898b907d4a1f4a8e97eeae4af417346ee190fe7bf79b`,
+  matches `sha256sum`): the two pinned CREATE statements, then
+  `INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('O3_20261106_Fixed.json', '<that hash>');` for both dialects.
+- **Suite:** 1128 passed, 3 skipped.
