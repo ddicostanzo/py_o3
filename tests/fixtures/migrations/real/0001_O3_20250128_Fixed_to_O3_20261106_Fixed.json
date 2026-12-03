@@ -23,7 +23,7 @@
         "from": "AlchoholDrinksPerWeekId",
         "to": "HistoryOfTobaccoUseId",
         "decision": "rename",
-        "reason": "2025 mislabeled the StringCode: value name History of Tobacco Use and the tobacco list are unchanged"
+        "reason": "2025 mislabeled the StringCode: same NumericCode and value name History of Tobacco Use; 2026 adds e-cigarette members, so stored labels stay valid; alcohol is a new code O3_0020310"
       },
       {
         "table": "ProviderReportedToxicity",
@@ -124,7 +124,7 @@
       "from": "SiteUnitUtilizationCountNameOfUnitId",
       "to": "SiteUnitUtilizationCountNameOfUnit",
       "decision": "copy",
-      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+      "reason": "2025 coded list was the single 'None' placeholder; text to text, the value carries over"
     },
     {
       "table": "HCO_SiteUnitUtilizationCount",

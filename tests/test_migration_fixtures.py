@@ -113,6 +113,7 @@ def test_no_phi_shaped_values(path):
     text = re.sub(r'"sha256": "[0-9a-f]{64}"', "", path.read_text())
     assert not re.search(r"\b\d{3}-\d{2}-\d{4}\b", text), "SSN-shaped value"
     assert not re.search(r"\b(19|20)\d{2}-\d{2}-\d{2}\b", text), "date-shaped value"
+    assert not re.search(r"(?<![\d._])\d{7,10}(?!\d)", text), "MRN-shaped value"
 
 
 def test_synthetic_names_carry_the_prefix():

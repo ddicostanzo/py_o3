@@ -198,3 +198,21 @@ Wave review (Opus) of task-03: one BLOCKING, fixed by the orchestrator.
   `_9_1` relabeled Treated->Delivered, `_9_2` removed, `_9_3` added.
 - Gap to file as `hardening`: the draft does not list column rename candidates inside a table-rename candidate; the
   validator asks for them once the table rename is accepted.
+
+## review-group-3
+Wave review (Opus) of task-04: no BLOCKING. Fixed: 3-1 (tobacco rename reason: 2026 adds e-cigarette members; the
+plan criterion's "list is identical" wording is a plan text bug, criteria left frozen), 3-3 (NameOfUnit reason), 3-5
+(MRN-shaped check added to the fixture PHI test).
+**For task-05 and task-07 (seed constraints, dev-review-3-2):** in the real pair, these columns convert to `int` and
+must be seeded with integer text for the happy path (AC6/AC7): the 9 `copy` toggles
+`HCO_SiteCapabilities.SiteCapabilitiesTimePointValueId`, `HCO_SiteCount.SiteCountTimePointValueId`/`SiteCountValueId`,
+`HCO_SiteImgTrtUnitInfo.SiteImgTrtUnitInfoTimePointValueId`, `HCO_SiteStaff.SiteStaffTimePointValueId`,
+`HCO_SiteUnitCount.SiteUnitCountTimePointValueId`/`SiteUnitCountValueId`,
+`HCO_SiteUnitUtilizationCount.SiteUnitUtilizationCountTimePointValueId`/`SiteUnitUtilizationCountValueId`, plus the
+`convert` of `SiteImgTrtUnitInfoYearOfInstallation`. `O3Relationship.KeyElementGUID1/2` need 36-character GUID text.
+`DiagStagingHN.HPVStatus` decimal 1 migrates to `'1.000000000'`. Seeding `'None'` into one of the int targets is a
+ready AC10 "cannot convert" case; a stored e-cigarette-free tobacco label stays in-list, while a label 2026 dropped
+(the reference note) triggers the drift warning on `PatientInformation.HistoryOfTobaccoUseId`.
+To file as `hardening`: 3-4 (coded NOT NULL addition with no sentinel member forces an invented value; draft omits
+column renames inside a table-rename candidate), 3-7 (single-`None` placeholder lists classified coded for some
+columns and plain for others).
