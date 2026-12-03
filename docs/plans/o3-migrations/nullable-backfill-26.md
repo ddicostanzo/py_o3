@@ -99,8 +99,9 @@ Container (`scripts/mssql_integration.sh`, real pair on SQL Server 2022):
 
 ## Deferred
 
-- Snapshots still read the column as NOT NULL, so a later step that alters it (type
-  change, narrowing) meets NULLs at run time and rolls back (safe failure). File as a
-  `hardening` issue.
+- Snapshots still read the column as NOT NULL, so a later step that touches the column
+  (rename, convert, removal, `new_empty`) is refused by its guard before any DDL
+  ("nullability differs from the from schema"). Safe failure, but that step cannot run
+  until the guard knows about the deviation. File as a `hardening` issue.
 - No tool to tighten the column to NOT NULL once real values are filled in.
 - PostgreSQL (#33).
