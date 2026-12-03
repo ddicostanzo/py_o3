@@ -3,7 +3,7 @@
 Task-06 feeds weighted dose samples (dose in cGy, weight = sample volume in cc) chunk by chunk into a
 ``DoseAccumulator``. Samples are never stored: each chunk goes into a histogram (0.1 cGy bins by default) plus running min, max,
 sum(w), sum(w*d) and sum(w*d^2), so memory depends on the dose range, not on the sample count. The accumulator
-then answers every DVH metric and renders the O3 curve string.
+then answers every DVH metric.
 
 Typical use::
 
@@ -11,7 +11,6 @@ Typical use::
     for dose_cgy, weight_cc in chunks:
         acc.add(dose_cgy, weight_cc)
     acc.minimum, acc.maximum, acc.mean, acc.stdev, acc.median, acc.total_volume_cc
-    acc.curve_string()
     evaluate_metrics(template_group.objectives, acc)     # {"D95%[cGy]": 4930.2, "D5cc[cGy]": None, ...}
 
 Every number returned is a plain Python ``float`` (pyodbc rejects numpy scalars). Nothing here logs.
@@ -237,24 +236,6 @@ class DoseAccumulator:
         dose = self.dose_at_volume_cc(percent / 100.0 * self.sum_w)
         assert dose is not None  # percent <= 100 never exceeds the total
         return dose
-
-    # ---- curve -------------------------------------------------------------------------------------------
-
-    def curve_string(self) -> str:
-        """O3 cumulative DVH: ``dose,volume%`` pairs joined by ``;`` at 1 cGy steps from 0.
-
-        Volume is the percent of the accumulated volume with dose >= that dose, to 4 decimals. The list starts at
-        100 and ends at the first pair that prints as 0.0000.
-        """
-        self._require()
-        pairs = []
-        dose = 0
-        while True:
-            volume = f"{self.volume_at_dose_pct(float(dose)):.4f}"
-            pairs.append(f"{dose},{volume}")
-            if float(volume) == 0.0:
-                return ";".join(pairs)
-            dose += 1
 
 
 # ---- metric grammar ------------------------------------------------------------------------------------

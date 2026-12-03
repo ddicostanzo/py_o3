@@ -22,6 +22,7 @@ import numpy as np
 from dicom_ingest.dose_grid import DoseGrid
 from dicom_ingest.dvh_constants import DEFAULT_SAMPLE_MM, PLANAR_TOL_MM, PLANE_DECIMALS
 from dicom_ingest.metrics import DoseAccumulator, evaluate_metrics
+from dicom_ingest.o3_curve import cumulative_dvh_string
 
 log = logging.getLogger(__name__)
 
@@ -199,7 +200,7 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
         "min_dose": float(acc.minimum), "max_dose": float(acc.maximum), "mean_dose": float(acc.mean),
         "stdev_dose": float(acc.stdev), "median_dose": float(acc.median),
         "in_grid_fraction": float(fraction), "total_volume_cc": float(total_cc),
-        "volume_cc": float(acc.total_volume_cc), "curve": acc.curve_string(), "metrics": metrics,
+        "volume_cc": float(acc.total_volume_cc), "curve": cumulative_dvh_string(acc), "metrics": metrics,
     }
 
 
