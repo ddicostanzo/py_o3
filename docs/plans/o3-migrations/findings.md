@@ -20,7 +20,7 @@ Shared notes for every task. Read before exploring; append under `## <task-id>` 
   `noexec-before-throw-suppresses-the-throw.md`, `try-convert-succeeds-while-changing-the-value.md`.
 
 ## Real 2025 -> 2026 pair facts (measured 2026-12-03)
-- 7 renames, all with identical definitions: DVHCurve.CummulativeDVH, PatientInformation.AlchoholDrinksPerWeekId
+- 6 renames (corrected from 7 by task-02), 5 with identical definitions (the relabel differs in its value list): DVHCurve.CummulativeDVH, PatientInformation.AlchoholDrinksPerWeekId
   (-> HistoryOfTobaccoUseId), ProviderReportedToxicity.ToxictyCodingSystemId, RTCourse.InvolvesReirradiation and
   ReirradiationDosesEvaluated (case-only), RTTreatedPlan.AdaptationOrRevisionOPlanName.
 - 12 toggles; 9 change varchar(max) -> int (HCO_* count/time-point columns), 1 decimal -> varchar (coded),
@@ -49,3 +49,58 @@ Shared notes for every task. Read before exploring; append under `## <task-id>` 
 - **Gotcha:** ruff (pre-commit) flags unsorted imports in touched test files; keep `canonical_build_flags` first in
   `from api.workflow import (...)`.
 - Results: unit 1172 passed / 4 skipped; `scripts/mssql_integration.sh` passed (4 DDL loads x BuildFlags check, 4 writer tests).
+## task-02
+Package `src/migrations/` (`__init__.py`, `diff.py`); tests in `tests/test_migration_diff.py` (58). Data only; no SQL.
+- **API** (`from migrations.diff import ...`): `snapshot_schema(path, *, phi_allowed, clean, include_lookup,
+  include_patient_hash)` and `snapshot_model(model, *, same flags)` -> `SchemaSnapshot(tables: dict[name, TableSnapshot],
+  build_flags: sorted tuple, schema_file)`. `TableSnapshot(name, numeric_code, columns, foreign_keys)`;
+  `ColumnDef(name, text, sql_type, family, length, precision, scale, nullable, default, numeric_code, coded, values,
+  source)`; `ForeignKey(name, table, referenced_table, text)`. `classify_diff(old, new) -> MigrationDiff`;
+  `diff_table_pair(old_table, new_table) -> ColumnDiff` (use it for an accepted table rename);
+  `compare_columns(old, new) -> DefinitionDiff`; `parse_sql_type`.
+- **Snapshot = generator text.** `ColumnDef.text` is `column_creation_text` verbatim (`INT` for relationship columns, `int`
+  for attributes, `[Key]` bracketed when reserved); `name` is unquoted. Columns are the generator's FK columns then
+  attribute columns; identity, `HistoryUser` and the period columns are the same everywhere and are left out. Tables are
+  keyed by the creator's `table_name` (sanitized string code). `default` is split from nullability (`NOT NULL DEFAULT '='`
+  gives `nullable=False, default="'='"`). `length == -1` is `max`. `values` are raw `value_name`s (what the writer
+  stores), de-duplicated, schema order. Duplicate table or column names raise `ValueError`.
+- **Diff result** (`MigrationDiff`, all tuples, deterministic order): `added_tables`, `removed_tables`,
+  `table_rename_candidates(numeric_code, old, new)`; `added_columns`, `removed_columns` (`ColumnRef(table, column)`,
+  COMPLETE: candidates and toggles are an overlay, never subtracted); `rename_candidates` and `toggles`
+  (`table, numeric_code, old, new` + `comparison: DefinitionDiff`; toggles also `direction` `plain_to_coded` |
+  `coded_to_plain`); `type_changes(table, column, old_type, new_type, category)` with category `cross_family` |
+  `narrowing` | `widening`; `nullability_changes`; `value_list_changes(added, removed)`; `fk_added`, `fk_removed` over ALL
+  tables (including added/removed ones: filter on `ForeignKey.table`). `has_changes` is a convenience.
+- **One decision per column:** the flat `type_changes`/`nullability_changes`/`value_list_changes` cover only columns that
+  survive under the same name. A rename candidate's or toggle's pair changes live only in its `comparison`
+  (`type_category`, `old_type`/`new_type`, `old_nullable`/`new_nullable`, `values_added`/`values_removed`, `.changed`).
+  Do not draft a second entry from the flat lists. Columns of added/removed tables are not listed individually.
+- **Matching rules:** candidate/toggle pairs are removed x added columns of the SAME surviving table with equal, non-empty
+  attribute NumericCode (cross product when several match); equal coded flag -> rename candidate, differing -> toggle,
+  never both. A column that keeps its name but flips coded (never seen) is emitted as a toggle with `old == new`.
+  Relationship (FK) columns have no NumericCode and never match. Names are case-sensitive. Table candidates match on
+  key element NumericCode. Different build flags between the snapshots raise `ValueError`.
+- **Type families:** `number` = int types and decimal/numeric (spec pre-check text: "number -> narrower number
+  (precision, scale, bigint -> int)"); `int` is precision 10 scale 0. In `number`, widening = neither integer digits nor
+  decimal digits shrink (`int` -> `decimal(19,9)` widens, `decimal(19,9)` -> `int` narrows, `decimal(10,4)` ->
+  `decimal(12,2)` narrows). `text` and `binary` compare length (`max` = infinity). Other same-family pairs with no known
+  order (datetime2 -> date) are reported as `narrowing` so they get a decision. The generator's MSSQL `type_map` has one
+  type per O3 type, so JSON can only produce the Integer <-> Decimal in-family change; varchar/precision cases are unit
+  tested on hand-built `ColumnDef`s.
+- **Real pair (2025-01-28 -> 2026-11-06 `_Fixed`, `phi_allowed=True`):** 19 added / 0 removed tables, no table rename
+  candidates, 44 added / 32 removed columns, 6 rename candidates, 12 toggles (9 `varchar(max)` -> `int`, 1 `decimal` ->
+  `varchar`, 2 `varchar` -> `varchar`), 7 surviving cross-family type changes (HPVStatus decimal -> varchar,
+  LocationOfBiopsyAtDiagnosis, SiteImgTrtUnitInfoYearOfInstallation, SiteStaffCountID, O3Relationship.KeyElementGUID1/2,
+  PerformanceScore.Value), 0 narrowings, 0 nullability changes, 19 value-list changes, 19 FKs added / 0 removed.
+- **Discrepancy with the measured facts above (unresolved):** the classifier finds 6 rename candidates, not 7, under
+  all four flag sets (`phi_allowed` x `clean`), and no NumericCode of a removed column reappears in any other table
+  (no cross-table or added-table matches). The list in those facts names 6 as well. Matches total 18 = 6 + 12 toggles
+  (with `clean=True`: 6 + 11). The source of "7" is not identified. The relabel (`AlchoholDrinksPerWeekId` ->
+  `HistoryOfTobaccoUseId`) is NOT an identical definition: its value list differs (`comparison.values_added/removed`);
+  the other 5 are identical.
+- **Gaps (not in the criteria, not built):** default-only changes on a surviving column are not classified (the default
+  is in `ColumnDef`; the generator emits only `DEFAULT '='`; the real pair has none, including candidate/toggle pairs); a changed FK definition shows as removed + added;
+  `include_lookup`/`include_patient_hash` are only recorded in `build_flags`.
+- **Gotchas:** `column_name_for` drops only up to the FIRST underscore, so synthetic codes must not contain extra
+  underscores (`SYNTHETICT_A`, not `SYNTHETIC_T_A`) or the column is `TA`. `KeyElementTableCreator.columns` is empty until
+  `sql_table()` (or the protected `_create_columns()`) runs; the snapshot calls `sql_table()` since pre-commit blocks private-attribute access on other objects. `src/migrations` needs no `pyproject.toml` change (`packages = ["src"]`).
