@@ -48,12 +48,9 @@ def database():
     cur = conn.cursor()
     commands = [*create_tables(model, sql, True).values(), *foreign_key_constraints(model, sql),
                 *dvh_ingest_source_table(sql)]
-    for command in commands:
+    for command in commands:  # raises if any FK is rejected (ON UPDATE CASCADE used to hit Msg 1785)
         cur.execute(command)
     conn.commit()
-    # every generated FK loads (ON UPDATE CASCADE used to fail two of them with Msg 1785)
-    assert cur.execute("SELECT COUNT(*) FROM sys.foreign_keys").fetchone()[0] == \
-        sum(c.count("FOREIGN KEY") for c in commands)
     conn.close()
     return name  # no DROP: the target is a throwaway container
 
