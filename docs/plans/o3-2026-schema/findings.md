@@ -53,3 +53,14 @@ Feature B (migrations) is out of scope.
   - the conformance regex and GUID columns;
   - the lookup sanitizer blanking operators;
   - the 2025 duplicate NumericCode `O3_0030070_00015`.
+
+## task-01
+
+- Precondition `git diff --quiet b58a6a8 HEAD -- src` passed; no file under `src/` changed.
+- Generated the four golden 2025 `_Fixed` DDL files (MSSQL/PSQL, with and without `--clean`, all with
+  `--include-lookup`) into `tests/fixtures/ddl/`. Each command was run twice into a `mktemp -d` dir and `cmp`
+  showed identical bytes, so output is deterministic.
+- `--clean` prints a UserWarning on stderr ("Setting value data type to string for attribute: ...HPV status");
+  harmless, but redirect stderr if a later test compares CLI output streams.
+- Clean and non-clean files differ (first diff at line 84 of the MSSQL file), so both variants are worth keeping.
+- Commands and source commit are recorded in `tests/fixtures/ddl/README.md`.
