@@ -1,10 +1,12 @@
 """Tests for AttributeToSQLColumn class."""
 
 import warnings
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from api.data_model import O3DataModel
 from base.o3_attribute import O3Attribute
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import (
@@ -297,17 +299,72 @@ class TestNullableAnonPatIDOverride:
         assert col.column_nullable == "NOT NULL"
 
 
-class TestNullableFallbackWarning:
-    """Unknown allow_null value should warn and default to NULL."""
+class TestNullableUnknownWording:
+    """Unrecognised AllowNullValues wording must fail the build, never default to NULL (#46)."""
 
-    def test_unknown_allow_null_warns(self):
+    @pytest.mark.parametrize("phi_allowed", [True, False])
+    def test_unknown_wording_raises_naming_attribute(self, phi_allowed):
+        attr = _make_attribute(string_code="Patient_Name",
+                               allow_null="No for systems that allow PHI. Yes otherwise")
+        with pytest.raises(ValueError, match=r"Unrecognised AllowNullValues wording .* for attribute 'Patient_Name'"):
+            AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL)
+
+    def test_unknown_wording_does_not_warn(self):
         attr = _make_attribute(allow_null="SomeUnknownValue")
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-            null_warnings = [x for x in w if "Defaulting to NULL" in str(x.message)]
-            assert len(null_warnings) == 1
-        assert col.column_nullable == "NULL"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ValueError, match="SomeUnknownValue"):
+                AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+
+
+_PATIENT_ID_RULE = ("There must be either a PatIDAnon value, a PatientMRN value or both. "
+                    "Both cannot be blank.")
+
+
+class TestNullablePatientIdentifierRule:
+    """The patient-identifier rule wording is resolved only by the string-code overrides (#46)."""
+
+    @pytest.mark.parametrize("code, phi_allowed, expected", [
+        ("Patient_MRN", True, "NOT NULL"), ("Patient_MRN", False, "NULL"),
+        ("Patient_AnonPatID", True, "NULL"), ("Patient_AnonPatID", False, "NOT NULL"),
+    ])
+    def test_override_resolves_rule_wording(self, code, phi_allowed, expected):
+        attr = _make_attribute(string_code=code, allow_null=_PATIENT_ID_RULE)
+        assert AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
+
+    def test_rule_wording_on_renamed_mrn_code_raises(self):  # 2022-era string code
+        attr = _make_attribute(string_code="PatientMRN", allow_null=_PATIENT_ID_RULE)
+        with pytest.raises(ValueError, match="PatientMRN"):
+            AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
+
+
+_RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
+# Raw releases from 2025-01-19 on plus the _Fixed variants; earlier releases do not build (see test_migration_releases).
+_BUILDABLE = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106", "O3_20261106_Fixed"]
+
+
+@pytest.fixture(scope="module", params=[(s, c) for s in _BUILDABLE for c in (False, True)],
+                ids=[f"{s}-{'clean' if c else 'raw'}" for s in _BUILDABLE for c in (False, True)])
+def buildable_model(request):
+    schema, clean = request.param
+    return O3DataModel(str(_RESOURCES / f"{schema}.json"), clean=clean)
+
+
+class TestBuildableSchemasNullability:
+    """Every AllowNullValues wording in every buildable schema resolves (#46)."""
+
+    def test_every_allow_null_value_is_recognised(self, buildable_model):
+        for ke in buildable_model.key_elements.values():
+            for attr in ke.list_attributes:
+                for phi_allowed in (True, False):
+                    col = AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL)  # raises if unknown
+                    assert col.column_nullable in {"NULL", "NOT NULL", "NOT NULL DEFAULT '='"}
+
+    @pytest.mark.parametrize("phi_allowed, expected", [(True, "NOT NULL"), (False, "NULL")])
+    def test_mrn_nullability_follows_phi(self, buildable_model, phi_allowed, expected):
+        mrn = next(a for ke in buildable_model.key_elements.values() for a in ke.list_attributes
+                   if a.string_code == "Patient_MRN")
+        assert AttributeToSQLColumn(mrn, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
 
 
 # ---------------------------------------------------------------------------

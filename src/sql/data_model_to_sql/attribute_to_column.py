@@ -1,7 +1,6 @@
 """Mapping of O3 attributes to SQL column definitions with data type resolution."""
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING
 
 from helpers.enums import SupportedSQLServers
@@ -120,8 +119,15 @@ class AttributeToSQLColumn:
         Sets the column's nullable flag based on different logic associated with PHI and the attribute setting.
 
         Uses module-level mappings ``_ALWAYS_NULLABLE``, ``_ALWAYS_NOT_NULL``,
-        and ``_PHI_DEPENDENT`` for the main lookup, with explicit post-map
-        overrides for Patient_MRN and Patient_AnonPatID.
+        ``_NOT_NULL_DEFAULT_EQUALS`` and ``_PHI_DEPENDENT`` for the main lookup,
+        with explicit post-map overrides for Patient_MRN and Patient_AnonPatID.
+
+        Raises
+        ------
+        ValueError
+            If the AllowNullValues wording matches no mapping and no string-code
+            override applies. The build fails rather than defaulting to NULL, so a
+            reworded upstream sentence cannot silently flip a PHI-dependent column.
         """
         allow_val = self.attribute.allow_null_values
 
@@ -142,8 +148,10 @@ class AttributeToSQLColumn:
             self.column_nullable = 'NULL' if self.allow_phi else 'NOT NULL'
 
         if self.column_nullable is None:
-            warnings.warn(f"No SQL nullable field set using logic. Defaulting to NULL for {self}", stacklevel=2)
-            self.column_nullable = 'NULL'
+            raise ValueError(
+                f"Unrecognised AllowNullValues wording {allow_val!r} for attribute "
+                f"'{self.attribute.string_code}'; add it to the nullability sets in attribute_to_column.py"
+            )
 
     def __set_date_for_iso8601(self) -> None:
         """
