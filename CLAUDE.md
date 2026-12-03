@@ -75,7 +75,8 @@ src/
                                #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
-                               #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py
+                               #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
+                               #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
   main.py                      # Script entry point — full workflow demo
 tests/
   conftest.py                  # Adds src/ to sys.path

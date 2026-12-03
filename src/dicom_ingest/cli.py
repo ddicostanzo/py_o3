@@ -6,11 +6,11 @@ optional ``--report`` CSV (RTPLAN directories) and ``--json-out`` file (ROI name
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import dataclasses
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from dicom_ingest.dose_grid import read_dose_grid
 from dicom_ingest.metrics import MetricParseError, parse_metric
 from dicom_ingest.models import PlanOutcome, PlanStatus
 from dicom_ingest.o3_writer import O3Writer
+from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
 from helpers.enums import ServerToConnect
 
@@ -31,6 +32,8 @@ EXIT_REFUSED = 1  # at least one plan refused, or nothing to ingest
 EXIT_ABORT = 2  # bad template, delivery map, folder, or an unexpected error: nothing was ingested
 SCHEMA_VERSION = 1
 REPORT_HEADER = ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
+PRIVATE_OUTPUT_REFUSAL = ("Error: cannot make the --report/--json-out file readable by its owner only; "
+                          "nothing was written to it")
 
 
 class _QuietArgumentParser(argparse.ArgumentParser):
@@ -89,32 +92,34 @@ def _compute(dp, template: templates.Template) -> list:
 
 
 def _dry_outcome(facts, slots) -> PlanOutcome:
+    """The outcome ``O3Writer.write_plan`` would report if the DB matched the plan (same reasons, same order)."""
     reasons = list(facts.skip_reasons)
-    skipped = sum(1 for s in slots if s.skip_reason)
-    if skipped:
-        reasons.append(f"{skipped} slot(s) skipped")
+    if facts.structure_set is None:
+        reasons.append("no structure set read")
+    write_slots = [s for s in slots if s.skip_reason is None] if facts.dvh_status == "ok" else []
+    if facts.dvh_status == "ok" and not write_slots:
+        reasons.append("no DVH slots to write")
+    elif facts.dvh_status == "ok":
+        if len(write_slots) < len(slots):
+            reasons.append(f"{len(slots) - len(write_slots)} slot(s) skipped")
+    else:
+        reasons.append("dvh not written")
     return PlanOutcome(PlanStatus.PARTIAL if reasons else PlanStatus.WRITTEN, reasons)
 
 
-def _open_private(path: str):
-    """Open a PHI-bearing output file for text writing, readable by the owner only."""
-
-    def opener(p, flags):
-        fd = os.open(p, flags, 0o600)
-        os.fchmod(fd, 0o600)  # os.open's mode applies only on create; an existing file keeps its old mode
-        return fd
-
-    return open(path, "w", encoding="utf-8", newline="", opener=opener)
-
-
-def _write_report(path: str, rows: list[list]) -> None:
-    with _open_private(path) as fh:
-        w = csv.writer(fh)
-        w.writerow(REPORT_HEADER)
-        w.writerows(sorted(rows, key=lambda r: r[0]))
+def _write_report(fh, rows: list[list]) -> None:
+    fh.truncate(0)
+    w = csv.writer(fh)
+    w.writerow(REPORT_HEADER)
+    w.writerows(sorted(rows, key=lambda r: r[0]))
 
 
 def _run(args: argparse.Namespace) -> int:
+    with contextlib.ExitStack() as outputs:
+        return _run_with_outputs(args, outputs)
+
+
+def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
     run_log.configure_pydicom()
     try:
         template = _validate_template(args.template)
@@ -126,17 +131,27 @@ def _run(args: argparse.Namespace) -> int:
     if not folder.is_dir():
         print("Error: input folder is not a directory", file=sys.stderr)
         return EXIT_ABORT
+    found = discover(folder)
+    if not found.plans and not found.refused:
+        print("Error: No RTPLAN found in the input folder", file=sys.stderr)
+        return EXIT_REFUSED
+
+    # Claim the PHI outputs before any DB write, so a refusal or an unwritable path never follows a commit.
+    # Each is emptied only when it is written: a refusal of the other output, a connection failure or an
+    # aborted run leaves an existing file's content as it was.
+    try:
+        report_fh = outputs.enter_context(open_private(args.report, truncate=False)) if args.report else None
+        json_fh = outputs.enter_context(open_private(args.json_out, truncate=False)) if args.json_out else None
+    except PrivateOutputError:
+        print(PRIVATE_OUTPUT_REFUSAL, file=sys.stderr)
+        return EXIT_ABORT
+
     writer = None
     if not args.dry_run:
         from sql.connection.mssql import MSSQLConnection  # lazy: pyodbc needs the ODBC driver, a dry run does not
 
         conn = MSSQLConnection.create_connection(ServerToConnect.O3)
         writer = O3Writer(conn.connection, template.name, machine_map)
-
-    found = discover(folder)
-    if not found.plans and not found.refused:
-        print("Error: No RTPLAN found in the input folder", file=sys.stderr)
-        return EXIT_REFUSED
 
     rows: list[list] = []  # [ordinal, directory, outcome, reason]
     plans_json: dict[int, dict] = {}
@@ -170,13 +185,13 @@ def _run(args: argparse.Namespace) -> int:
             "plan_ordinal": facts.plan_ordinal, "outcome": label, "reasons": outcome.reasons,
             "dvh_status": facts.dvh_status, "slots": [dataclasses.asdict(s) for s in slots]}
 
-    if args.report:
-        _write_report(args.report, rows)
-    if args.json_out:
+    if report_fh is not None:
+        _write_report(report_fh, rows)
+    if json_fh is not None:
         doc = {"schema_version": SCHEMA_VERSION, "template": template.name, "dry_run": bool(args.dry_run),
                "plans": [plans_json[k] for k in sorted(plans_json)]}
-        with _open_private(args.json_out) as fh:
-            json.dump(doc, fh, indent=2)
+        json_fh.truncate(0)
+        json.dump(doc, json_fh, indent=2)
     print(f"{len(rows)} plan(s): {counts[PlanStatus.WRITTEN]} written, {counts[PlanStatus.PARTIAL]} partial, "
           f"{counts[PlanStatus.REFUSED]} refused" + (" (dry run)" if args.dry_run else ""))
     return EXIT_REFUSED if counts[PlanStatus.REFUSED] else 0

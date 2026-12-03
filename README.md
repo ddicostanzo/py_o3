@@ -78,7 +78,12 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 ### PHI output files
 
 `--report` and `--json-out` are the only outputs that hold PHI (RTPLAN directories, ROI names). Write them
-where PHI is allowed; they are created readable by the owner only.
+where PHI is allowed; they are made readable by the owner only, whether new or overwritten: mode 0600 on
+POSIX, and on Windows a protected ACL with a single full-control entry for the running user (no inherited
+entries). The restriction is read back before anything is written. Both files are opened before the
+database connection, so if either cannot be made owner-only (for example on FAT/exFAT, a NAS share
+without ACL support, or a CIFS mount that ignores chmod) the run stops with exit 2 before any DB write,
+and an existing file is left unchanged.
 
 - `--report`: CSV with columns `plan_ordinal, rtplan_directory, outcome, reason`.
 - `--json-out` schema (version 1):
