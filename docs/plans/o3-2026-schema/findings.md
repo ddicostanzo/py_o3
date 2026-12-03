@@ -142,3 +142,18 @@ Carried to Step 2.9:
   quote it. Unquoted identifiers still fold to lowercase.
 - **Lists are written from memory** (no network check). "WITHIN GROUP" is omitted from the T-SQL list (two words).
   The 2025 no-hit result and the single 2026 hit are the only empirical check on them.
+
+## review-group-3
+
+PASS: no BLOCKING findings and no WARNINGs.
+- Both keyword lists were checked on 2026-12-02 against the official pages and match exactly:
+  - T-SQL: 184 entries, from Microsoft's "Reserved Keywords" first table.
+  - PostgreSQL 16: 101 entries, from Table C.1 "reserved*".
+- 2025 output is unquoted.
+- 2026 quotes only `References`.
+
+NOTEs carried to Step 2.9:
+- **N1.** The FK, PK and fk_name quoting can never fire.
+- **N2.** The PSQL history-table assertion is vacuous.
+- **N3.** AC8 is tested on mocks; task-05 and AC11 cover the real file.
+- **N5.** The PSQL `"References"` identifier is case-sensitive.
