@@ -1,0 +1,58 @@
+{
+  "metadata": {
+    "topic": "phi-outputs-windows-acl",
+    "issues": [52, 11],
+    "spec": "docs/triage/phi-outputs-windows-acl.md plus the #52 triage comment and #11",
+    "branch": "fix/52-phi-outputs-windows-acl"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Owner-only private output primitive (POSIX 0600, Windows protected DACL), verified, fail closed",
+      "depends_on": [],
+      "files": ["src/dicom_ingest/private_output.py", "tests/test_private_output.py"],
+      "file_ops": {"src/dicom_ingest/private_output.py": "create", "tests/test_private_output.py": "create"},
+      "test_approach": "TDD; icacls as the independent oracle on Windows, st_mode on POSIX; monkeypatch _restrict to simulate denied and silently ignored restriction",
+      "criteria": [
+        "open_private(path) returns a utf-8 text handle with newline='' and the file is owner-only (POSIX 0600; Windows protected DACL with exactly one allow ACE for the token user SID)",
+        "Order: open without truncate -> restrict -> verify -> truncate; on any failure the fd is closed, an existing file is byte-for-byte unchanged and a file it created is removed",
+        "PrivateOutputError has a fixed message with no path or exception text",
+        "os.fchmod is never referenced on Windows; stdlib ctypes only, argtypes/restype declared (GetCurrentProcess restype HANDLE)",
+        "Windows verification parses the ACEs instead of comparing SDDL strings"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "ingest-dicom CLI: open PHI outputs before the DB connection, fixed refusal message, dry-run labels match the writer",
+      "depends_on": ["task-01"],
+      "files": ["src/dicom_ingest/cli.py", "tests/test_dicom_ingest_cli.py"],
+      "file_ops": {"src/dicom_ingest/cli.py": "modify", "tests/test_dicom_ingest_cli.py": "modify"},
+      "test_approach": "CLI tests with the no_db Sentinel and the fake DB; dry-run vs real parity test",
+      "criteria": [
+        "--report and --json-out are opened before MSSQLConnection.create_connection; a PrivateOutputError exits 2 and MSSQLConnection is never constructed",
+        "Refusal prints 'Error: cannot make the --report/--json-out file readable by its owner only; nothing was written to it' with no path",
+        "test_phi_outputs_are_owner_only_even_when_overwriting is platform-aware and passes on Windows",
+        "Dry run labels and reasons match what O3Writer would report (PARTIAL for dvh ok with no slots)"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "pydicom warnings-filter test that depends on the filter",
+      "depends_on": [],
+      "files": ["tests/test_dicom_ingest_run_log.py"],
+      "file_ops": {"tests/test_dicom_ingest_run_log.py": "modify"},
+      "test_approach": "Bogus SpecificCharacterSet triggers pydicom/charset.py 'Unknown encoding' warnings even in IGNORE mode; control with the filter disabled warns, configured run is silent",
+      "criteria": ["Removing the warnings.filterwarnings line from configure_pydicom makes the new test fail"]
+    },
+    {
+      "id": "task-04",
+      "title": "Docs: README PHI output files, CLAUDE.md structure",
+      "depends_on": ["task-01", "task-02"],
+      "files": ["README.md", "CLAUDE.md"],
+      "file_ops": {"README.md": "modify", "CLAUDE.md": "modify"},
+      "test_approach": "n/a (docs)",
+      "criteria": ["README describes the Windows owner-only ACL and the refusal; CLAUDE.md lists private_output.py"]
+    }
+  ],
+  "groups": [["task-01", "task-03"], ["task-02"], ["task-04"]]
+}

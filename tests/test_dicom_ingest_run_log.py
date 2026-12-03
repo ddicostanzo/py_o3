@@ -53,6 +53,31 @@ def _read_invalid_tags(path):
     return ds.FrameOfReferenceUID, ds.PatientName
 
 
+@pytest.fixture
+def bogus_charset_file(tmp_path):
+    """A file whose SpecificCharacterSet is unknown: decoding a text element warns from pydicom/charset.py.
+
+    pydicom emits that warning in every reading validation mode, IGNORE included, so only the warnings
+    filter in ``configure_pydicom`` keeps it (and the value it quotes) off stderr.
+    """
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.SOPClassUID = generate_uid()
+    ds.SOPInstanceUID = generate_uid()
+    path = tmp_path / "SYNTHETIC_bogus_charset"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # building the file is not under test
+        ds.SpecificCharacterSet = "SYNTHETIC_BOGUS"
+        ds.StudyDescription = "SYNTHETIC_STUDY"
+        ds.save_as(path, enforce_file_format=True)
+    return path
+
+
+def _read_text(path):
+    return str(pydicom.dcmread(path).StudyDescription)
+
+
 class TestConfigurePydicom:
     def test_default_pydicom_does_warn_and_log(self, pydicom_defaults, invalid_vr_file, recwarn, caplog):
         # Control: without configure_pydicom the fixture is noisy, so the quiet test below is not vacuous.
@@ -68,6 +93,25 @@ class TestConfigurePydicom:
         recwarn.clear()
         caplog.clear()
         _read_invalid_tags(invalid_vr_file)
+        assert len(recwarn) == 0
+        assert caplog.records == []
+
+    def test_charset_warning_survives_ignore_mode_without_the_filter(self, pydicom_defaults, bogus_charset_file,
+                                                                     recwarn, monkeypatch):
+        # Control: everything configure_pydicom does except the warnings filter still lets pydicom warn.
+        monkeypatch.setattr(run_log.warnings, "filterwarnings", lambda *a, **k: None)
+        run_log.configure_pydicom()
+        recwarn.clear()
+        _read_text(bogus_charset_file)
+        assert any("Unknown encoding" in str(w.message) for w in recwarn.list)
+        assert all("pydicom" in w.filename for w in recwarn.list)
+
+    def test_warnings_filter_silences_charset_warning(self, pydicom_defaults, bogus_charset_file, recwarn, caplog):
+        caplog.set_level(logging.DEBUG)
+        run_log.configure_pydicom()
+        recwarn.clear()
+        caplog.clear()
+        assert _read_text(bogus_charset_file)
         assert len(recwarn) == 0
         assert caplog.records == []
 
