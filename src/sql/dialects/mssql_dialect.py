@@ -36,7 +36,7 @@ class MSSQLDialect:
 
     type_map: dict[str, str] = {
         "Boolean": "bit",
-        "Binary": "varbinary",
+        "Binary": "varbinary(max)",  # bare varbinary is varbinary(1) in SQL Server
         "Date": "datetime2",
         "Decimal": "decimal(19,9)",
         "Guid": "uniqueidentifier",

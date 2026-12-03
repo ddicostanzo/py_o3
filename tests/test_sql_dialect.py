@@ -29,7 +29,7 @@ class TestMSSQLDialect:
         assert self.dialect.type_map["Boolean"] == "bit"
 
     def test_type_map_binary(self):
-        assert self.dialect.type_map["Binary"] == "varbinary"
+        assert self.dialect.type_map["Binary"] == "varbinary(max)"
 
     def test_type_map_date(self):
         assert self.dialect.type_map["Date"] == "datetime2"
