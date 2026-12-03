@@ -151,11 +151,14 @@ class TestAC18ColumnNamesMatchDDL:
         loader = Loader(model)
         checked = 0
         for ke_name, ke in model.key_elements.items():
-            for attr in ke.list_attributes:
+            # KeyElementTableCreator emits: identity, child-of FK columns, attributes in order, then history
+            first_attr = 1 + len(ke.child_of_relationships)
+            for i, attr in enumerate(ke.list_attributes):
                 entry = _make_entry(o3_key_element=ke_name, o3_attribute=attr.value_name)
                 cmd = loader.generate_insert(_make_extract_query([entry]))
                 (col,) = cmd.column_map
-                assert col in ddl_columns[ke_name], (ke_name, attr.value_name, col)
+                expected = ddl_columns[ke_name][first_attr + i]
+                assert col == expected, (ke_name, attr.value_name, col, expected)
                 checked += 1
         assert checked > 100
 
