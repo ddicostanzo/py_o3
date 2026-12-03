@@ -25,16 +25,16 @@ class Crosswalk:
         self.__o3_model = o3_model
         self.__engine = match_engine or MatchEngine()
         self.__min_confidence = min_confidence
-        self.__deny_list = set(registry.field_policy_defaults.deny_list)
 
     def generate_suggestions(self) -> list[CrosswalkEntry]:
         """Auto-suggest crosswalk entries by scoring all DWH columns against O3 attributes."""
         suggestions: list[CrosswalkEntry] = []
 
         # Score DWH table columns against O3 attributes
+        default_policy = self.__registry.policy_for(None)
         for table in self.__manifest.tables.values():
             for col in table.columns:
-                if col.name in self.__deny_list:
+                if default_policy.denies(col.name):
                     continue
                 self.__score_against_o3(
                     suggestions,
@@ -49,8 +49,9 @@ class Crosswalk:
 
         # Score conceptual model selects against O3 attributes
         for model in self.__manifest.models:
+            model_policy = self.__registry.policy_for(model.name)
             for select in model.selects:
-                if select.alias in self.__deny_list:
+                if model_policy.denies(select.alias, select.alias, select.expr):
                     continue
                 self.__score_against_o3(
                     suggestions,

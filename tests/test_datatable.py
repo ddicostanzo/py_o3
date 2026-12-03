@@ -244,3 +244,49 @@ class TestPathResolution:
         mock_conn = MagicMock()
         dt = Datatable(mock_conn, str(query_file))
         assert dt.query_location == str(query_file)
+
+
+class TestCursorLifecycle:
+    """Datatable closes its cursor on success, on error and when a generator is abandoned."""
+
+    def _datatable(self, tmp_path):
+        query_file = tmp_path / "q.sql"
+        query_file.write_text("SELECT 1")
+        conn = MagicMock()
+        cursor = conn.cursor.return_value
+        cursor.execute.return_value = MagicMock(
+            __iter__=lambda self: iter([("SYNTHETIC_ROW",)]),
+            fetchmany=lambda n: [("SYNTHETIC_ROW",)],
+        )
+        return Datatable(conn, str(query_file)), cursor
+
+    def test_batch_closes_cursor(self, tmp_path):
+        dt, cursor = self._datatable(tmp_path)
+        dt._get_data(num_results=1)
+        cursor.close.assert_called_once()
+
+    def test_generator_closes_cursor_when_exhausted(self, tmp_path):
+        dt, cursor = self._datatable(tmp_path)
+        list(dt._get_data(num_results=None))
+        cursor.close.assert_called_once()
+
+    def test_generator_closes_cursor_when_abandoned(self, tmp_path):
+        dt, cursor = self._datatable(tmp_path)
+        gen = dt._get_data(num_results=None)
+        next(gen)
+        gen.close()
+        cursor.close.assert_called_once()
+
+    def test_batch_closes_cursor_on_error(self, tmp_path):
+        dt, cursor = self._datatable(tmp_path)
+        cursor.execute.side_effect = sys.modules["pyodbc"].Error("boom")
+        with pytest.raises(RuntimeError):
+            dt._get_data(num_results=1)
+        cursor.close.assert_called_once()
+
+    def test_generator_closes_cursor_on_error(self, tmp_path):
+        dt, cursor = self._datatable(tmp_path)
+        cursor.execute.side_effect = sys.modules["pyodbc"].Error("boom")
+        with pytest.raises(RuntimeError):
+            list(dt._get_data(num_results=None))
+        cursor.close.assert_called_once()

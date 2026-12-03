@@ -163,3 +163,23 @@ class TestGenerateAllQueries:
         extractor = Extractor(entries, _make_manifest(), _make_registry())
         with pytest.raises(RuntimeError, match="entry point.*failed"):
             extractor.generate_all_queries()
+
+
+class TestDenyListMatching:
+    def test_alias_whose_expression_reads_a_denied_column_is_excluded(self):
+        entries = [
+            _make_entry(),
+            _make_entry(dwh_column="Ident", model_alias="Ident",
+                        model_expr="UPPER(dp.PatientSSN)"),
+        ]
+        query = Extractor(entries, _make_manifest(), _make_registry()).generate_query("billing")
+        assert "PatientSSN" not in query.sql
+        assert "[Ident]" not in query.sql
+
+    def test_deny_match_is_case_insensitive(self):
+        entries = [
+            _make_entry(),
+            _make_entry(dwh_column="patientssn", model_alias="patientssn", model_expr="patientssn"),
+        ]
+        query = Extractor(entries, _make_manifest(), _make_registry()).generate_query("billing")
+        assert "patientssn" not in query.sql.lower()

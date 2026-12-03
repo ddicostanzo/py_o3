@@ -1,5 +1,6 @@
--- Production usage should add WHERE clauses to limit results to specific patients
-SELECT TOP 100
+-- PHI: identified query (MRN, name, dates). Run only inside the covered entity; never log, export or commit its output.
+-- Parameterized query: pass (mrn,) as params.
+SELECT
 
 dp.PatientId,
 dp.PatientLastName,
@@ -18,5 +19,7 @@ INNER JOIN DWH.DimPatient dp ON dp.DimPatientID = fp.DimPatientID
 INNER JOIN AuraStaging.dbo.Patient pat ON pat.PatientSer = dp.ctrPatientSer
 INNER JOIN DWH.DimNationality dn ON dn.DimNationalityID = fp.DimNationalityID
 INNER JOIN DWH.DimLookup race ON race.DimLookupID = fp.DimLookupID_Race
+
+WHERE dp.PatientId = ?
 
 ORDER BY dp.DimPatientID DESC;

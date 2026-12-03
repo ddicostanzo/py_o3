@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -97,6 +98,9 @@ class JoinPolicy:
         )
 
 
+_IDENTIFIER_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 @dataclass
 class FieldPolicy:
     """Deny list of columns that must never appear in queries."""
@@ -106,6 +110,40 @@ class FieldPolicy:
     @classmethod
     def from_dict(cls, data: dict) -> FieldPolicy:
         return cls(deny_list=data.get("denyList", []))
+
+    def denies(
+        self, column: str | None, alias: str | None = None, expr: str | None = None
+    ) -> bool:
+        """
+        Check whether a column, its alias or its expression touches a denied name.
+
+        Matching is case-insensitive. The expression is split into identifier
+        tokens (dotted names yield one token per segment), so an alias whose
+        expression reads a denied column is denied too, e.g. ``PatientAge``
+        computed from ``PatientDateOfBirth``. Tokens match whole identifiers
+        only: denying ``PatientId`` does not deny ``DimPatientID``.
+
+        Parameters
+        ----------
+        column : str or None
+            Source column name.
+        alias : str, optional
+            Output alias, if different from the column.
+        expr : str, optional
+            SQL expression the alias is computed from.
+
+        Returns
+        -------
+        bool
+            True if any of the three inputs references a denied name.
+        """
+        denied = {name.lower() for name in self.deny_list}
+        if not denied:
+            return False
+        names = [n for n in (column, alias) if n]
+        if expr:
+            names.extend(_IDENTIFIER_TOKEN.findall(expr))
+        return any(n.lower() in denied for n in names)
 
 
 @dataclass
@@ -231,6 +269,27 @@ class ModelRegistry:
                 data.get("fieldPolicyDefaults", {"denyList": []})
             ),
         )
+
+    def policy_for(self, model_name: str | None) -> FieldPolicy:
+        """
+        Return the effective field policy for a conceptual model.
+
+        Parameters
+        ----------
+        model_name : str or None
+            Conceptual model name. None, or a name not in the registry, yields
+            the defaults only.
+
+        Returns
+        -------
+        FieldPolicy
+            The default deny list merged with the model's own deny list.
+        """
+        deny = list(self.field_policy_defaults.deny_list)
+        model_config = self.models.get(model_name) if model_name else None
+        if model_config is not None:
+            deny.extend(model_config.field_policy.deny_list)
+        return FieldPolicy(deny_list=deny)
 
 
 def load_model_registry(path: str) -> ModelRegistry:

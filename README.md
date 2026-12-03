@@ -118,6 +118,21 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
    `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
 3. Run without `--dry-run` once the comparison agrees.
 
+## ETL (experimental)
+
+`src/etl/` and `src/etl_main.py` map the Variance DWH onto O3: they suggest a DWH-to-O3 crosswalk, build a
+lineage report, and export extract SQL. Treat it as experimental and offline only.
+
+- Only the offline path is supported: crosswalk, lineage and SQL export. Live mode (running the extract and load
+  against databases) is unfinished; see #43.
+- MRNs are not hashed yet. `PatientIdentifierHash` is DDL only; populating it is tracked in #43.
+- The registry deny list (`fieldPolicyDefaults` in `src/Resources/model_registry.json`, merged with each model's
+  `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor direct patient identifiers and is
+  matched case-insensitively against the column, the alias and every identifier in a model select's expression. Treatment and activity dates are
+  still emitted, so the output is a limited data set, not de-identified data.
+- `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is gitignored. Do not
+  commit it.
+
 ## Architecture
 
 ### Parsing pipeline

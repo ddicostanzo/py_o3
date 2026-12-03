@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from api.data_model import O3DataModel
 from etl.mapping.crosswalk import Crosswalk
 from etl.mapping.mapping_store import CrosswalkEntry
+from etl.registry import FieldPolicy, ModelRegistry
 
 
 def _mock_o3_model():
@@ -78,8 +79,11 @@ def _mock_registry():
     ep.base_table = "DWH.FactPatientPayor"
     ep.preferred_conceptual_model = "dwPatientModel"
     registry.entry_points = {"patient": ep}
-    registry.field_policy_defaults = MagicMock()
-    registry.field_policy_defaults.deny_list = ["PatientSSN"]
+    registry.field_policy_defaults = FieldPolicy(deny_list=["PatientSSN"])
+    registry.models = {}
+    registry.policy_for.side_effect = lambda model_name=None: ModelRegistry.policy_for(
+        registry, model_name
+    )
     return registry
 
 
@@ -105,6 +109,46 @@ class TestGenerateSuggestions:
         cw = Crosswalk(manifest, _mock_registry(), _mock_o3_model())
         suggestions = cw.generate_suggestions()
         assert not any(s.dwh_column == "PatientSSN" for s in suggestions)
+
+    def test_model_select_whose_expression_reads_denied_column_excluded(self):
+        manifest = _mock_manifest()
+        select = MagicMock()
+        select.alias = "PatientIdentifierText"  # scores well against the mock attribute
+        select.from_table = "Patient"
+        select.expr = "dbo.Patient.PatientSSN"
+        select.data_type = "varchar"
+        manifest.models[0].selects.append(select)
+
+        suggestions = Crosswalk(
+            manifest, _mock_registry(), _mock_o3_model(), min_confidence=0.0
+        ).generate_suggestions()
+        assert not any(s.model_alias == "PatientIdentifierText" for s in suggestions)
+
+    def test_model_select_denied_by_per_model_list_excluded(self):
+        manifest = _mock_manifest()
+        registry = _mock_registry()
+        model_config = MagicMock()
+        model_config.field_policy = FieldPolicy(deny_list=["PatientId"])
+        registry.models = {"dwPatientModel": model_config}
+
+        suggestions = Crosswalk(
+            manifest, registry, _mock_o3_model(), min_confidence=0.0
+        ).generate_suggestions()
+        assert not any(s.model_name == "dwPatientModel" for s in suggestions)
+        # The per-model list does not leak into plain table columns.
+        assert any(s.model_name is None and s.dwh_column == "PatientId" for s in suggestions)
+
+    def test_denied_column_match_is_case_insensitive(self):
+        manifest = _mock_manifest()
+        col = MagicMock()
+        col.name = "patientssn"
+        col.data_type = "varchar"
+        manifest.tables["DWH.DimPatient"].columns.append(col)
+
+        suggestions = Crosswalk(
+            manifest, _mock_registry(), _mock_o3_model(), min_confidence=0.0
+        ).generate_suggestions()
+        assert not any(s.dwh_column.lower() == "patientssn" for s in suggestions)
 
     def test_suggestions_sorted_by_confidence(self):
         cw = Crosswalk(_mock_manifest(), _mock_registry(), _mock_o3_model())

@@ -24,7 +24,9 @@ class Datatable:
     resolves it to an absolute path automatically.
 
     The caller is responsible for managing the connection lifecycle.
-    This class does not close or otherwise manage the provided connection.
+    This class does not close or otherwise manage the provided connection,
+    but it closes every cursor it opens, including when a result generator
+    is abandoned before it is exhausted.
 
     Parameters
     ----------
@@ -71,10 +73,15 @@ class Datatable:
     def __data_generator(
         self, params: tuple[str, ...] | None = None
     ) -> Generator[pyodbc.Row, None, None]:
+        execute_args = (self.query, params) if params is not None else (self.query,)
         try:
             cursor = self.connection.cursor()
-            execute_args = (self.query, params) if params is not None else (self.query,)
-            yield from cursor.execute(*execute_args)
+            # The finally also runs when a caller abandons the generator
+            # (gen.close() raises GeneratorExit at the yield).
+            try:
+                yield from cursor.execute(*execute_args)
+            finally:
+                cursor.close()
         except pyodbc.Error as e:
             raise RuntimeError(
                 f"Error executing query from '{self.query_location}': {e}"
@@ -83,10 +90,13 @@ class Datatable:
     def __data_rows(
         self, num_results: int, params: tuple[str, ...] | None = None
     ) -> list[pyodbc.Row]:
+        execute_args = (self.query, params) if params is not None else (self.query,)
         try:
             cursor = self.connection.cursor()
-            execute_args = (self.query, params) if params is not None else (self.query,)
-            rows = cursor.execute(*execute_args).fetchmany(num_results)
+            try:
+                rows = cursor.execute(*execute_args).fetchmany(num_results)
+            finally:
+                cursor.close()
         except pyodbc.Error as e:
             raise RuntimeError(
                 f"Error executing query from '{self.query_location}': {e}"
