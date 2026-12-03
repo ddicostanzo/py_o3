@@ -1,0 +1,583 @@
+"""Decisions file for O3 migrations: draft writer and validator (data only, no SQL emission).
+
+A migration is a curated JSON decisions file (spec: ``docs/specs/2026-12-03-o3-schema-migrations.md``). This module
+
+* drafts one from two schema files (``draft_decisions``; every decision starts ``"TODO"``),
+* dumps it byte-stably (``dumps_decisions`` / ``write_decisions``), and
+* validates a curated file against the diff recomputed from the two schema files (``load_decisions`` for a path or
+  dict plus the schemas directory, ``check_decisions`` for a dict plus two snapshots, which needs no file I/O).
+
+Validation raises ``DecisionsError`` listing every problem; each names the offending entry or the entry to add.
+
+Keying conventions: a column entry names its table by the NEW table name, and a rename's ``type_changes`` entry
+names the NEW column. The decision ``not_rename`` is the spec's ``not_renames`` list.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+
+from migrations.diff import (
+    CROSS_FAMILY,
+    NARROWING,
+    WIDENING,
+    ColumnDiff,
+    ColumnRef,
+    MigrationDiff,
+    SchemaSnapshot,
+    classify_diff,
+    diff_table_pair,
+    parse_sql_type,
+    snapshot_schema,
+)
+
+VERSION = 1
+TODO = "TODO"
+# Tables py_o3-owned tables reference (spec premise 3): generation refuses to rename them.
+PROTECTED_TABLES = ("Patient", "DVHCurve")
+# The decision words per section.
+TABLE_DECISIONS = COLUMN_DECISIONS = ("rename", "not_rename", TODO)
+TOGGLE_DECISIONS = ("copy", "new_empty", TODO)
+TYPE_DECISIONS = ("convert", "new_empty", TODO)
+REMOVAL_DECISIONS = ("drop", "keep", TODO)
+# Type-change categories the DDL mapping covers (widening needs no decision but is ALTER COLUMN).
+DDL_TYPE_CATEGORIES = (CROSS_FAMILY, NARROWING, WIDENING)
+# A type change needs a decision only in these categories.
+_DECIDED_CATEGORIES = (CROSS_FAMILY, NARROWING)
+# Sentinel values for a coded backfill, in priority order.
+_SENTINELS = ("unknown", "not documented", "not specified", "other")
+
+
+class DecisionsError(ValueError):
+    """
+    A decisions file is not valid for its schema pair.
+
+    Attributes
+    ----------
+    problems : list[str]
+        One message per problem; each names the offending item or the entry to add.
+    """
+
+    def __init__(self, problems: list[str]):
+        self.problems = list(problems)
+        super().__init__(f"{len(self.problems)} problem(s) in decisions file:\n- " + "\n- ".join(self.problems))
+
+
+@dataclass(frozen=True)
+class ValidatedDecisions:
+    """
+    A decisions file that passed validation.
+
+    Attributes
+    ----------
+    decisions : dict
+        The decisions as loaded.
+    old, new : SchemaSnapshot
+        The snapshots of the ``from`` and ``to`` schemas.
+    diff : MigrationDiff
+        The diff with accepted table renames applied: a renamed table is in neither ``removed_tables`` nor
+        ``added_tables``, and its column changes (``diff_table_pair``) are merged in under the NEW table name.
+    """
+
+    decisions: dict
+    old: SchemaSnapshot
+    new: SchemaSnapshot
+    diff: MigrationDiff
+
+
+# ---------------------------------------------------------------- draft
+
+
+def sha256_of(path: str | Path) -> str:
+    """
+    Lowercase hex SHA-256 of a file's bytes (the same as ``O3SchemaVersion.SchemaSha256``).
+
+    Parameters
+    ----------
+    path : str | Path
+        The file.
+
+    Returns
+    -------
+    str
+        The digest.
+    """
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _text_form_note(old_type: str, new_type: str) -> str:
+    """The CONVERT text form a convert-to-text change stores; empty when the target is not text."""
+    new_family, _, _, _ = parse_sql_type(new_type)
+    old_family, _, _, scale = parse_sql_type(old_type)
+    if new_family != "text" or old_family == "text":
+        return ""
+    if old_family == "number":
+        shown = "1" if not scale else "1." + "0" * scale
+        return f"convert to text stores CONVERT(varchar, x): {old_type} 1 -> '{shown}'"
+    return f"convert to text stores the CONVERT(varchar, x) text form of the {old_type} value"
+
+
+def _column(snapshot: SchemaSnapshot, table: str, column: str):
+    return next((c for c in snapshot.tables[table].columns if c.name == column), None)
+
+
+def _sentinel(values: tuple[str, ...]) -> str:
+    """First list member equal (case-insensitively, whole string) to Unknown, Not documented, Not specified, Other."""
+    for sentinel in _SENTINELS:
+        for value in values:
+            if value.lower() == sentinel:
+                return value
+    return TODO
+
+
+def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: bool = False, clean: bool = False,
+                    include_lookup: bool = False, include_patient_hash: bool = False) -> dict:
+    """
+    Draft a decisions file for a schema pair; every decision is ``"TODO"`` unless pre-filled.
+
+    Lists every NumericCode match (rename candidate or toggle), every cross-family type change and in-family
+    narrowing, every removal and every NOT NULL addition needing a backfill; nothing that needs no decision. A pair
+    sharing a NumericCode appears only in ``renames`` / ``toggles``, never as a removal or backfill (validation asks
+    for those entries once the pair is decided). A coded backfill is pre-filled with the first target-list member
+    matching Unknown, Not documented, Not specified, then Other, with reason ``"TODO"``.
+
+    Parameters
+    ----------
+    from_path, to_path : str | Path
+        The old and new O3 JSON schema files.
+    phi_allowed, clean, include_lookup, include_patient_hash : bool
+        The build flags the database is built with.
+
+    Returns
+    -------
+    dict
+        The draft, in the key order of the decisions file shape.
+    """
+    flags = dict(phi_allowed=phi_allowed, clean=clean, include_lookup=include_lookup,
+                 include_patient_hash=include_patient_hash)
+    old = snapshot_schema(from_path, **flags)
+    new = snapshot_schema(to_path, **flags)
+    diff = classify_diff(old, new)
+
+    paired_old = {(r.table, r.old) for r in (*diff.rename_candidates, *diff.toggles)}
+    paired_new = {(r.table, r.new) for r in (*diff.rename_candidates, *diff.toggles)}
+    paired_tables = {c.old for c in diff.table_rename_candidates}
+
+    removals = [{"table": t, "column": None, "decision": TODO, "reason": TODO}
+                for t in diff.removed_tables if t not in paired_tables]
+    removals += [{"table": r.table, "column": r.column, "decision": TODO, "reason": TODO}
+                 for r in diff.removed_columns if (r.table, r.column) not in paired_old]
+
+    backfills = []
+    for ref in diff.added_columns:
+        col = _column(new, ref.table, ref.column)
+        if col.nullable or (ref.table, ref.column) in paired_new:
+            continue
+        value = _sentinel(col.values) if col.coded else TODO
+        backfills.append({"table": ref.table, "column": ref.column, "value": value, "reason": TODO})
+
+    return {
+        "version": VERSION,
+        "from": {"file": Path(from_path).name, "sha256": sha256_of(from_path)},
+        "to": {"file": Path(to_path).name, "sha256": sha256_of(to_path)},
+        "renames": {
+            "tables": [{"from": c.old, "to": c.new, "decision": TODO, "reason": TODO}
+                       for c in diff.table_rename_candidates],
+            "columns": [{"table": c.table, "from": c.old, "to": c.new, "decision": TODO, "reason": TODO}
+                        for c in diff.rename_candidates],
+        },
+        "toggles": [{"table": t.table, "from": t.old, "to": t.new, "decision": TODO, "reason": TODO}
+                    for t in diff.toggles],
+        "type_changes": [{"table": t.table, "column": t.column, "from_type": t.old_type, "to_type": t.new_type,
+                          "decision": TODO, "note": _text_form_note(t.old_type, t.new_type), "reason": TODO}
+                         for t in diff.type_changes if t.category in _DECIDED_CATEGORIES],
+        "removals": removals,
+        "backfills": backfills,
+    }
+
+
+def dumps_decisions(decisions: dict) -> str:
+    """
+    Serialize decisions byte-stably: insertion key order, ``indent=2``, a trailing newline.
+
+    Parameters
+    ----------
+    decisions : dict
+        A decisions dict (as ``draft_decisions`` returns it).
+
+    Returns
+    -------
+    str
+        The JSON text.
+    """
+    return json.dumps(decisions, indent=2, ensure_ascii=False) + "\n"
+
+
+def write_decisions(decisions: dict, path: str | Path) -> None:
+    """
+    Write decisions to ``path`` as UTF-8 with ``\\n`` line ends (see ``dumps_decisions``).
+
+    Parameters
+    ----------
+    decisions : dict
+        The decisions.
+    path : str | Path
+        The file to create or overwrite.
+    """
+    Path(path).write_bytes(dumps_decisions(decisions).encode("utf-8"))
+
+
+# ---------------------------------------------------------------- validation
+
+
+class _Problems:
+    """Collects problems; ``entries`` indexes a section by key, flagging malformed and duplicate entries."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def add(self, message: str) -> None:
+        self.items.append(message)
+
+    def entries(self, section: str, items, keyfn) -> dict:
+        found: dict = {}
+        for item in items or []:
+            try:
+                key = keyfn(item)
+            except (KeyError, TypeError):
+                self.add(f"malformed {section} entry (missing key fields): {item!r}")
+                continue
+            if key in found:
+                self.add(f"duplicate {section} entry {_name(key)}")
+                continue
+            found[key] = item
+        return found
+
+    def audit(self, section: str, found: dict, required: dict, maybe=(), stale_why=None, decisions=None) -> dict:
+        """
+        Compare indexed entries with the required keys.
+
+        ``required`` maps key to the message for a missing entry; ``maybe`` keys are allowed but not required.
+        Returns the found entries that are required or allowed. ``decisions`` (allowed words) turns on the
+        decision and reason checks.
+        """
+        kept = {}
+        for key, entry in found.items():
+            if key not in required and key not in maybe:
+                why = stale_why(key) if stale_why else "it is not in the diff"
+                self.add(f"stale decision: {section} entry {_name(key)}: {why}")
+                continue
+            kept[key] = entry
+            if decisions is not None:
+                decision = entry.get("decision")
+                if decision == TODO:
+                    self.add(f"TODO decision in {section} entry {_name(key)}")
+                elif decision not in decisions:
+                    self.add(f"invalid decision {decision!r} in {section} entry {_name(key)}; "
+                             f"use one of {', '.join(d for d in decisions if d != TODO)}")
+            if entry.get("reason") == TODO:
+                self.add(f"TODO reason in {section} entry {_name(key)}")
+        for key, message in required.items():
+            if key not in found:
+                self.add(f"missing decision: {message}")
+        return kept
+
+
+def _name(key: tuple) -> str:
+    """Human name of an entry key: ``T.C``, ``A -> B``, or ``T.C -> D`` (a trailing ``None`` is a table)."""
+    if len(key) == 3:
+        return f"{key[0]}.{key[1]} -> {key[2]}"
+    if len(key) == 2 and key[1] is None:
+        return f"table {key[0]}"
+    return ".".join(str(k) for k in key)
+
+
+def _effective_diff(old: SchemaSnapshot, new: SchemaSnapshot, raw: MigrationDiff,
+                    accepted: dict[str, str]) -> MigrationDiff:
+    """Apply accepted table renames: drop the pair from the table lists, merge its column diff under the new name."""
+    merged = {f.name: list(getattr(raw, f.name)) for f in fields(ColumnDiff)}
+    for old_name, new_name in accepted.items():
+        part = diff_table_pair(old.tables[old_name], new.tables[new_name])
+        part = replace(part, removed_columns=tuple(ColumnRef(new_name, r.column) for r in part.removed_columns))
+        for name in merged:
+            merged[name].extend(getattr(part, name))
+    return replace(
+        raw,
+        removed_tables=tuple(t for t in raw.removed_tables if t not in accepted),
+        added_tables=tuple(t for t in raw.added_tables if t not in accepted.values()),
+        **{name: tuple(v) for name, v in merged.items()},
+    )
+
+
+def _conflicts(problems: _Problems, accepted: list[tuple[str, tuple, tuple]]) -> None:
+    """Two accepted renames/copies sharing a source or a target (``accepted``: label, source key, target key)."""
+    for index in (1, 2):
+        seen: dict = {}
+        for label, source, target in accepted:
+            key = (source, target)[index - 1]
+            if key in seen:
+                kind = "source" if index == 1 else "target"
+                problems.add(f"conflicting decisions share a {kind} ({_name(key)}): {seen[key]} and {label}")
+            else:
+                seen[key] = label
+
+
+def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -> ValidatedDecisions:
+    """
+    Validate decisions against two snapshots (no file I/O; SHA-256 is checked by ``load_decisions``).
+
+    Refuses, naming the item: a ``"TODO"`` decision, value or reason; a change that needs a decision but has none; a
+    decision naming a change not in the diff; a rename of ``Patient`` or ``DVHCurve``; two accepted renames or copy
+    toggles sharing a source or target; a change kind with no DDL mapping; a missing removal entry (for a removed
+    column or table not carried over by a rename or copy) or backfill (for a NOT NULL addition not carried over, and
+    for a ``new_empty`` type change on a NOT NULL column); a removal, backfill or type_changes entry that is stale; a
+    coded backfill outside the target value list.
+
+    Parameters
+    ----------
+    decisions : dict
+        The decisions file content.
+    old, new : SchemaSnapshot
+        Snapshots of the ``from`` and ``to`` schemas under the same build flags.
+
+    Returns
+    -------
+    ValidatedDecisions
+        The decisions with both snapshots and the effective diff.
+
+    Raises
+    ------
+    DecisionsError
+        With every problem found.
+    """
+    problems = _Problems()
+    raw = classify_diff(old, new)
+    renames = decisions.get("renames") or {}
+
+    # ---- table renames
+    found = problems.entries("renames.tables", renames.get("tables"), lambda e: (e["from"], e["to"]))
+    required = {(c.old, c.new): f"add a renames.tables entry for {c.old} -> {c.new} (rename or not_rename)"
+                for c in raw.table_rename_candidates}
+    for key, entry in found.items():
+        if entry.get("decision") == "rename" and key[0] in PROTECTED_TABLES:
+            problems.add(f"table rename of {key[0]} is refused: py_o3-owned tables reference it "
+                         f"(renames.tables entry {_name(key)})")
+    kept = problems.audit("renames.tables", found, required, decisions=TABLE_DECISIONS,
+                          stale_why=lambda k: "it is not a table NumericCode match in the diff")
+    accepted_tables = {k[0]: k[1] for k, e in kept.items() if e.get("decision") == "rename"}
+    # A protected rename never reaches the effective diff: it is already refused above.
+    accepted_tables = {a: b for a, b in accepted_tables.items() if a not in PROTECTED_TABLES}
+    undecided_tables = {k[0] for k, e in kept.items() if e.get("decision") not in ("rename", "not_rename")}
+    _conflicts(problems, [(f"table rename {_name(k)}", (k[0],), (k[1],)) for k, e in kept.items()
+                          if e.get("decision") == "rename"])
+
+    diff = _effective_diff(old, new, raw, accepted_tables)
+
+    # ---- change kinds with no DDL mapping
+    for t in diff.type_changes:
+        if t.category not in DDL_TYPE_CATEGORIES:
+            problems.add(f"change kind '{t.category}' has no DDL mapping: type change {t.table}.{t.column}")
+    for item in (*diff.rename_candidates, *diff.toggles):
+        category = item.comparison.type_category
+        if category is not None and category not in DDL_TYPE_CATEGORIES:
+            problems.add(f"change kind '{category}' has no DDL mapping: {item.table}.{item.old} -> {item.new}")
+    for t in diff.toggles:
+        if t.old == t.new:
+            problems.add(f"change kind 'same-name toggle' has no DDL mapping: {t.table}.{t.old} "
+                         f"changes its coded flag without a new name")
+
+    # ---- column renames and toggles
+    found = problems.entries("renames.columns", renames.get("columns"), lambda e: (e["table"], e["from"], e["to"]))
+    required = {(c.table, c.old, c.new): f"add a renames.columns entry for {c.table}.{c.old} -> {c.new} "
+                                         f"(rename or not_rename)" for c in diff.rename_candidates}
+    renames_kept = problems.audit("renames.columns", found, required, decisions=COLUMN_DECISIONS,
+                                  stale_why=lambda k: "it is not a NumericCode match in the diff")
+    found = problems.entries("toggles", decisions.get("toggles"), lambda e: (e["table"], e["from"], e["to"]))
+    required = {(t.table, t.old, t.new): f"add a toggles entry for {t.table}.{t.old} -> {t.new} (copy or new_empty)"
+                for t in diff.toggles}
+    toggles_kept = problems.audit("toggles", found, required, decisions=TOGGLE_DECISIONS,
+                                  stale_why=lambda k: "it is not a coded/plain toggle in the diff")
+
+    carried = []  # (label, source key, target key) of accepted renames and copy toggles
+    undecided = []
+    for section, kept, accept in (("rename", renames_kept, "rename"), ("copy toggle", toggles_kept, "copy")):
+        for (table, src, dst), entry in kept.items():
+            if entry.get("decision") == accept:
+                carried.append((f"{section} {table}.{src} -> {dst}", (table, src), (table, dst)))
+            elif entry.get("decision") not in ("not_rename", "new_empty"):
+                undecided.append(((table, src), (table, dst)))
+    _conflicts(problems, carried)
+    consumed = {src for _, src, _ in carried}
+    produced = {dst for _, _, dst in carried}
+    maybe_old = {s for s, _ in undecided}
+    maybe_new = {d for _, d in undecided}
+    produced_by_copy = {(t, d) for (t, _, d), e in toggles_kept.items() if e.get("decision") == "copy"}
+
+    def new_column(table: str, name: str):
+        return _column(new, table, name) if table in new.tables else None
+
+    # ---- type changes: flat cross-family changes and narrowings, plus accepted renames whose definition changes
+    required = {(t.table, t.column): f"add a type_changes entry for {t.table}.{t.column} "
+                                     f"({t.old_type} -> {t.new_type}; convert or new_empty)"
+                for t in diff.type_changes if t.category in _DECIDED_CATEGORIES}
+    maybe = set()
+    for (table, src, dst), entry in renames_kept.items():
+        cmp = next(c.comparison for c in diff.rename_candidates if (c.table, c.old, c.new) == (table, src, dst))
+        if cmp.type_category not in _DECIDED_CATEGORIES:
+            continue
+        if entry.get("decision") == "rename":
+            required[(table, dst)] = (f"add a type_changes entry for {table}.{dst} (the accepted rename from {src} "
+                                      f"changes {cmp.old_type} -> {cmp.new_type}; convert or new_empty)")
+        elif entry.get("decision") not in ("not_rename",):
+            maybe.add((table, dst))
+
+    def type_stale(key):
+        if key in produced_by_copy:
+            return "a copy toggle implies convert and needs no type_changes entry"
+        return "it is not a cross-family change or narrowing on a surviving column"
+
+    found = problems.entries("type_changes", decisions.get("type_changes"), lambda e: (e["table"], e["column"]))
+    types_kept = problems.audit("type_changes", found, required, maybe, type_stale, TYPE_DECISIONS)
+    for key, entry in types_kept.items():
+        want = next((t for t in diff.type_changes if (t.table, t.column) == key), None)
+        if want is not None and (entry.get("from_type"), entry.get("to_type")) != (want.old_type, want.new_type):
+            problems.add(f"type_changes entry {_name(key)} says {entry.get('from_type')} -> {entry.get('to_type')} "
+                         f"but the diff has {want.old_type} -> {want.new_type}")
+    type_new_empty = {k for k, e in types_kept.items() if e.get("decision") == "new_empty"}
+
+    # ---- removals
+    required, maybe = {}, set()
+    for r in diff.removed_columns:
+        key = (r.table, r.column)
+        if key in consumed:
+            continue
+        if key in maybe_old:
+            maybe.add(key)
+        else:
+            required[key] = (f"add a removals entry for {r.table}.{r.column} (drop or keep)")
+    for table in diff.removed_tables:
+        if table in undecided_tables:
+            maybe.add((table, None))
+        else:
+            required[(table, None)] = f"add a removals entry for table {table} (drop or keep)"
+
+    def removal_stale(key):
+        if key in consumed:
+            return "its values carry over through the accepted rename or copy, so it is not removed"
+        return "it is not a removed column or table in the diff"
+
+    found = problems.entries("removals", decisions.get("removals"), lambda e: (e["table"], e["column"]))
+    problems.audit("removals", found, required, maybe, removal_stale, REMOVAL_DECISIONS)
+
+    # ---- backfills
+    required, maybe = {}, set()
+    for ref in diff.added_columns:
+        key = (ref.table, ref.column)
+        col = new_column(*key)
+        if col is None or col.nullable or key in produced:
+            continue
+        if key in maybe_new:
+            maybe.add(key)
+        else:
+            required[key] = f"add a backfills entry for {ref.table}.{ref.column} (NOT NULL; value and reason)"
+    for key in type_new_empty:
+        col = new_column(*key)
+        if col is not None and not col.nullable:
+            required[key] = (f"add a backfills entry for {key[0]}.{key[1]} (NOT NULL; the new_empty type change "
+                             f"adds the column empty)")
+
+    def backfill_stale(key):
+        if key in produced:
+            return "its values carry over through the accepted rename or copy, so it needs no backfill"
+        col = new_column(*key)
+        if col is not None and col.nullable:
+            return "the target is nullable and needs no backfill"
+        return "it is not a new NOT NULL column (or a new_empty type change) in the diff"
+
+    found = problems.entries("backfills", decisions.get("backfills"), lambda e: (e["table"], e["column"]))
+    backfills_kept = problems.audit("backfills", found, required, maybe, backfill_stale)
+    for key, entry in backfills_kept.items():
+        value = entry.get("value")
+        col = new_column(*key)
+        if value == TODO:
+            problems.add(f"TODO value in backfills entry {_name(key)}")
+        elif not isinstance(value, str):
+            problems.add(f"backfills entry {_name(key)} needs a text value, got {value!r}")
+        elif col is not None and col.coded and value not in col.values:
+            problems.add(f"backfills entry {_name(key)}: value {value!r} is not in the target value list")
+
+    if problems.items:
+        raise DecisionsError(problems.items)
+    return ValidatedDecisions(decisions, old, new, diff)
+
+
+def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_allowed: bool = False,
+                   clean: bool = False, include_lookup: bool = False,
+                   include_patient_hash: bool = False) -> ValidatedDecisions:
+    """
+    Load decisions (a dict or a JSON file path), check both schema files' SHA-256, and validate.
+
+    The diff is recomputed from the two schema files named in the decisions, looked up in ``schemas_dir``; the files
+    are read, never written.
+
+    Parameters
+    ----------
+    source : dict | str | Path
+        The decisions content or the path of the decisions file.
+    schemas_dir : str | Path
+        Directory holding the schema files named in ``from`` / ``to``.
+    phi_allowed, clean, include_lookup, include_patient_hash : bool
+        The build flags (see ``draft_decisions``).
+
+    Returns
+    -------
+    ValidatedDecisions
+        The validated decisions with snapshots and effective diff.
+
+    Raises
+    ------
+    DecisionsError
+        On a malformed file, a missing schema file, a SHA-256 mismatch, or any validation problem.
+    """
+    if isinstance(source, dict):
+        decisions = source
+    else:
+        try:
+            decisions = json.loads(Path(source).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DecisionsError([f"cannot read decisions file {Path(source).name}: {exc}"]) from exc
+    if not isinstance(decisions, dict) or decisions.get("version") != VERSION:
+        raise DecisionsError([f"unsupported decisions file: expected a JSON object with version {VERSION}"])
+
+    paths, problems = {}, []
+    for side in ("from", "to"):
+        info = decisions.get(side) or {}
+        name = info.get("file")
+        if not isinstance(name, str) or Path(name).name != name or not name:
+            problems.append(f"'{side}' needs a schema file basename, got {name!r}")
+            continue
+        path = Path(schemas_dir) / name
+        if not path.is_file():
+            problems.append(f"'{side}' schema file {name} not found in the schemas directory")
+        elif sha256_of(path) != info.get("sha256"):
+            problems.append(f"SHA-256 mismatch for '{side}' schema file {name}: the decisions file records "
+                            f"{str(info.get('sha256'))[:12]}..., the file is {sha256_of(path)[:12]}...")
+        else:
+            paths[side] = path
+    if problems:
+        raise DecisionsError(problems)
+
+    flags = dict(phi_allowed=phi_allowed, clean=clean, include_lookup=include_lookup,
+                 include_patient_hash=include_patient_hash)
+    return check_decisions(decisions, snapshot_schema(paths["from"], **flags), snapshot_schema(paths["to"], **flags))
+
+
+__all__ = [
+    "DecisionsError", "ValidatedDecisions", "check_decisions", "draft_decisions", "dumps_decisions",
+    "load_decisions", "sha256_of", "write_decisions",
+]
+
+if __name__ == "__main__":
+    pass

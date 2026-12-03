@@ -112,3 +112,54 @@ To file as `hardening` at the review round: 1-2 (`_type_category` returns None f
 as varchar(n)<->nvarchar(n); the generator cannot emit these today), 1-4 (default-only changes not classified),
 generator emits bare `varbinary` for Image.DICOMIMAGE (a 1-byte column; pre-existing). Notes: 1-6 int->decimal(19,9)
 classified as widening (lossless); 1-7 fresh-build test could use `create_tables`.
+
+## task-03
+`src/migrations/decisions.py`; tests `tests/test_migration_decisions.py` (67); fixture
+`tests/fixtures/migrations/expected_draft_20250128_to_20261106.json` (MSSQL, `phi_allowed` only).
+- **API** (`from migrations.decisions import ...`): `draft_decisions(from_path, to_path, *, phi_allowed, clean,
+  include_lookup, include_patient_hash) -> dict`; `dumps_decisions(d) -> str` / `write_decisions(d, path)` (insertion key
+  order, `indent=2`, `ensure_ascii=False`, trailing `\n`, UTF-8 bytes); `load_decisions(dict | path, schemas_dir, *, flags)
+  -> ValidatedDecisions` (checks both files exist, are plain basenames, and match the recorded SHA-256, then validates);
+  `check_decisions(decisions, old_snapshot, new_snapshot) -> ValidatedDecisions` (pure, no file I/O; what the tests use);
+  `sha256_of(path)` (lowercase hex of the bytes, same as `O3SchemaVersion.SchemaSha256`); `DecisionsError(ValueError)` with
+  `.problems: list[str]` (one message per problem, all reported together, each naming the entry as `Table.Col`,
+  `Table.Old -> New`, or `table X`). `ValidatedDecisions(decisions, old, new, diff)`: `diff` is the EFFECTIVE diff (accepted
+  table renames applied: the pair is in neither table list and its `diff_table_pair` column changes are merged in).
+- **JSON shape** is exactly the plan's. Every draft entry has `decision: "TODO"` and `reason: "TODO"` (the curator writes a
+  reason). Backfill entries: `value` + `reason` only. `type_changes[].note` is always present: the CONVERT text form for a
+  to-text change (`... decimal(19,9) 1 -> '1.000000000'`, `int 1 -> '1'`), else `""`. Removal of a table has `column: null`.
+  Toggle entries have no `note`, so the real pair's decimal -> varchar coded toggle carries no text-form hint (the shape
+  criterion fixes the fields); its membership pre-check (task-04) is what protects it.
+- **What the draft lists:** table rename candidates; column rename candidates; toggles; flat `type_changes` with category
+  `cross_family` or `narrowing`; removals = removed columns NOT in any candidate/toggle as old + removed tables not in a table
+  candidate; backfills = added NOT NULL columns NOT in any candidate/toggle as new. Real pair: 0 table / 6 column renames, 12
+  toggles, 7 type changes (all cross-family, 4 with a text note), 14 removals, 10 backfills (2 pre-filled `Unknown`: both
+  `IsBaselineId`; 8 `TODO`).
+- **Hand check of the fixture** (done independently of the draft code from `classify_diff` + `ColumnDef.nullable`): 6 renames
+  and 12 toggles equal the task-02 candidates; 32 removed columns - 18 paired = 14 removals; of 44 added - 18 paired = 26
+  unpaired additions exactly 10 are NOT NULL and these are the 10 backfills, no nullable one listed; the 7 flat type changes
+  are all `cross_family` (no widening listed); 0 nullability changes; no entry names any of the 19 added tables; no paired
+  column appears in removals or backfills; coded backfill lists checked by eye (`IsBaselineId` has `Unknown`; `ComparisonTypeId`
+  `>=,<=,...` and `MarginStatusId` Negative/Positive have no sentinel -> `TODO`).
+- **Validation semantics** (task-04/05 may rely on them): a column entry names its table by the NEW table name (matters only
+  after a table rename); a rename's `type_changes` entry names the NEW column. Computed per column, not per entry:
+  `consumed` = old columns of accepted renames/copies, `produced` = their new columns. Removal required for every removed
+  column/table not consumed; backfill required for every added NOT NULL column not produced, plus for a `new_empty` type
+  change on a NOT NULL column; entries for consumed/produced columns are stale. `type_changes` entry required for flat
+  cross-family/narrowing changes and for an accepted rename whose comparison is cross-family/narrowing; a copy toggle or a
+  widening with an entry is stale. A pair still undecided (TODO) does not produce downstream "missing" problems for its
+  removal, backfill or type change. The entry's `from_type`/`to_type` must equal the diff's. A backfill on a nullable target
+  is stale. Coded backfill membership is exact against `ColumnDef.values`.
+- **Decision: "change kind with no DDL mapping"** (the plan names no list): refused kinds are a type-change category outside
+  `cross_family|narrowing|widening` and a same-name toggle (old == new; cannot be a `sp_rename`). `DDL_TYPE_CATEGORIES` is the
+  module constant to extend. The current classifier produces neither, so tests inject them by monkeypatching `classify_diff`.
+- **Open question for the planner (plan gap):** the criteria say nothing about what an accepted table rename implies for its
+  columns. Implemented: the pair is classified with `diff_table_pair`, its column changes are validated with the same rules
+  under the new table name, and `renames.tables` entries need `rename|not_rename` (not_rename -> removal entry for the old
+  table; Patient/DVHCurve rename refused; shared source/target refused). Not handled: child tables' `<Table>Id` FK columns
+  show up as removed + added columns needing their own entries; the real pair has no table candidates. The draft cannot list
+  the renamed pair's column entries in advance (validation names what to add).
+- **Gotchas:** `tests.test_migration_diff` builders (`_attr`, `_ke`) import fine from other tests (`tests` is a package).
+  Synthetic codes need one underscore (`SYNTHETICT_A`). `Integer` -> `Decimal` is a widening (not listed), `Decimal` ->
+  `Integer` a narrowing.
+- Not built (deferred, not in criteria): validating `note`; checking decision files for unknown extra keys.

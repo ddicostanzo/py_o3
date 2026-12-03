@@ -1,0 +1,357 @@
+{
+  "version": 1,
+  "from": {
+    "file": "O3_20250128_Fixed.json",
+    "sha256": "0667d2cd418e39cd8df93f11d38d06dc180cc737f7e458efce6b1235b06d4a03"
+  },
+  "to": {
+    "file": "O3_20261106_Fixed.json",
+    "sha256": "62aa5cc777ad1bec6bc141569baeff707776559c90e55495f4278dfba86c4111"
+  },
+  "renames": {
+    "tables": [],
+    "columns": [
+      {
+        "table": "DVHCurve",
+        "from": "CummulativeDVH",
+        "to": "CumulativeDVH",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
+        "table": "PatientInformation",
+        "from": "AlchoholDrinksPerWeekId",
+        "to": "HistoryOfTobaccoUseId",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
+        "table": "ProviderReportedToxicity",
+        "from": "ToxictyCodingSystemId",
+        "to": "ToxicityCodingSystemId",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
+        "table": "RTCourse",
+        "from": "InvolvesReirradiation",
+        "to": "InvolvesReIrradiation",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
+        "table": "RTCourse",
+        "from": "ReirradiationDosesEvaluated",
+        "to": "ReIrradiationDosesEvaluated",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
+        "table": "RTTreatedPlan",
+        "from": "AdaptationOrRevisionOPlanName",
+        "to": "AdaptationOrRevisionOfPlanName",
+        "decision": "TODO",
+        "reason": "TODO"
+      }
+    ]
+  },
+  "toggles": [
+    {
+      "table": "DiagStaging",
+      "from": "PrimaryICDCodesWhenTreatingSecondaryId",
+      "to": "PrimaryICDCodesWhenTreatingSecondary",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteCapabilities",
+      "from": "SiteCapabilitiesTimePointValueId",
+      "to": "SiteCapabilitiesTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteCount",
+      "from": "SiteCountTimePointValueId",
+      "to": "SiteCountTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteCount",
+      "from": "SiteCountValueId",
+      "to": "SiteCountValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "from": "SiteImgTrtUnitInfoTimePointValueId",
+      "to": "SiteImgTrtUnitInfoTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "from": "SiteStaffTimePointValueId",
+      "to": "SiteStaffTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "from": "SiteStaffSubspecialization",
+      "to": "SiteStaffSubspecializationId",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteUnitCount",
+      "from": "SiteUnitCountTimePointValueId",
+      "to": "SiteUnitCountTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteUnitCount",
+      "from": "SiteUnitCountValueId",
+      "to": "SiteUnitCountValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountNameOfUnitId",
+      "to": "SiteUnitUtilizationCountNameOfUnit",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountTimePointValueId",
+      "to": "SiteUnitUtilizationCountTimePointValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountValueId",
+      "to": "SiteUnitUtilizationCountValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    }
+  ],
+  "type_changes": [
+    {
+      "table": "DiagStagingHN",
+      "column": "HPVStatus",
+      "from_type": "decimal(19,9)",
+      "to_type": "varchar(max)",
+      "decision": "TODO",
+      "note": "convert to text stores CONVERT(varchar, x): decimal(19,9) 1 -> '1.000000000'",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "LocationOfBiopsyAtDiagnosis",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "TODO",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "column": "SiteImgTrtUnitInfoYearOfInstallation",
+      "from_type": "varchar(max)",
+      "to_type": "int",
+      "decision": "TODO",
+      "note": "",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "column": "SiteStaffCountID",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "TODO",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "TODO"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "KeyElementGUID1",
+      "from_type": "varchar(max)",
+      "to_type": "uniqueidentifier",
+      "decision": "TODO",
+      "note": "",
+      "reason": "TODO"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "KeyElementGUID2",
+      "from_type": "varchar(max)",
+      "to_type": "uniqueidentifier",
+      "decision": "TODO",
+      "note": "",
+      "reason": "TODO"
+    },
+    {
+      "table": "PerformanceScore",
+      "column": "Value",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "TODO",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "TODO"
+    }
+  ],
+  "removals": [
+    {
+      "table": "DiagStaging",
+      "column": "PathologyMolecularTestNameId",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "PathologyMolecularTestResult",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "DistanceToClosestMargin",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "MarginStatusId",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "NLymphNodesExamined",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "NLymphNodesPositive",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "HadExtranodalExtension",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "HadExtranodalExtensionDistance",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "DateOfRecord",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "AgeAtRecord",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "StructureNameId",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "DVHMetric",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "AlphaBeta",
+      "decision": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "DVHMetricValue",
+      "decision": "TODO",
+      "reason": "TODO"
+    }
+  ],
+  "backfills": [
+    {
+      "table": "DVHMetric",
+      "column": "ComparisonTypeId",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "IsBaselineId",
+      "value": "Unknown",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDOSystem",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDOCode",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDODescription",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "MarginStatusId",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "column": "SiteImgTrtUnitInfoMLCModel",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "PatientTreatmentOutcome",
+      "column": "IsBaselineId",
+      "value": "Unknown",
+      "reason": "TODO"
+    },
+    {
+      "table": "RTPlanningStructure",
+      "column": "LocInstName",
+      "value": "TODO",
+      "reason": "TODO"
+    },
+    {
+      "table": "RTTreatedPlan",
+      "column": "ReasonForAdaptationOrRevision",
+      "value": "TODO",
+      "reason": "TODO"
+    }
+  ]
+}
