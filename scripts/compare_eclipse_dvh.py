@@ -21,126 +21,23 @@ from an input; messages are fixed text plus structure names.
 import argparse
 import json
 import math
-import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dicom_ingest.metrics import DoseAccumulator, MetricParseError, parse_metric  # noqa: E402
-
-_SUB_SAMPLE_CGY = 0.1  # the accumulator's bin width: each curve interval is spread in samples no wider than this
-_RISE_TOL_PCT = 0.001  # Eclipse prints a few decimals; a cumulative curve may rise by rounding noise this much
-_HEADER = re.compile(r"(Relative dose \[%\]\s+)?Dose \[(cGy|Gy)\]\s+Ratio of Total Structure Volume \[%\]")
-_VOLUME = re.compile(r"Volume \[cm[^\]]*\]\s*:\s*(\S+)")
+from dvh_core.accumulator import DoseAccumulator  # noqa: E402
+from dvh_core.eclipse import EclipseStructure, ExportError, accumulator_from_curve, parse_eclipse_export  # noqa: E402
+from dvh_core.metrics import MetricParseError, parse_metric  # noqa: E402
 
 
 class BadInput(Exception):
     """Fixed-text message for exit code 2 (never quotes input)."""
 
 
-class ExportError(BadInput):
-    """The Eclipse export is not the supported cumulative DVH layout."""
-
-
-@dataclass
-class Structure:
-    name: str
-    volume_cc: float  # whole structure, from the `Volume [cm3]` line
-    dose_cgy: np.ndarray
-    volume_pct: np.ndarray  # percent of the whole structure with dose >= dose_cgy
-
-
-def _parse_block(lines: list[str]) -> Structure:
-    name = lines[0].split(":", 1)[1].strip()
-    if not name:
-        raise ExportError("a 'Structure:' line has no name")
-    head = next((i for i, ln in enumerate(lines) if ln.strip().startswith(("Dose [", "Relative dose ["))), None)
-    if head is None:
-        raise ExportError(f"structure {name!r}: no DVH table (cumulative export with a 'Dose [cGy]' header expected)")
-    m = _HEADER.fullmatch(lines[head].strip())
-    if m is None:
-        raise ExportError(
-            f"structure {name!r}: unsupported column header; only 'Dose [cGy|Gy]' with "
-            "'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, "
-            "absolute volumes are not")
-    volume = None
-    for ln in lines[1:head]:
-        v = _VOLUME.match(ln.strip())
-        if v:
-            try:
-                volume = float(v.group(1))
-            except ValueError:
-                volume = None
-            break
-    if volume is None or not math.isfinite(volume) or volume <= 0:
-        raise ExportError(f"structure {name!r}: missing or invalid 'Volume [cm3]' line")
-    ncols, dose_col = (3, 1) if m.group(1) else (2, 0)
-    rows = []
-    for ln in lines[head + 1:]:
-        if not ln.strip():
-            if rows:
-                break
-            continue
-        parts = ln.split()
-        try:
-            values = [float(p) for p in parts]
-        except ValueError:
-            raise ExportError(f"structure {name!r}: a table row is not numeric") from None
-        if len(values) != ncols:
-            raise ExportError(f"structure {name!r}: a table row has the wrong number of columns")
-        rows.append(values)
-    if len(rows) < 2:
-        raise ExportError(f"structure {name!r}: the DVH table needs at least two rows")
-    table = np.array(rows, dtype=float)
-    dose = table[:, dose_col] * (100.0 if m.group(2) == "Gy" else 1.0)
-    vol = table[:, -1]
-    if not (np.isfinite(dose).all() and np.isfinite(vol).all()):
-        raise ExportError(f"structure {name!r}: non-finite value in the DVH table")
-    if dose[0] < 0 or np.any(np.diff(dose) <= 0):
-        raise ExportError(f"structure {name!r}: dose must be non-negative and strictly increasing")
-    if vol.min() < 0 or vol.max() > 100 + _RISE_TOL_PCT or vol[0] <= 0:
-        raise ExportError(f"structure {name!r}: volume ratio must lie within 0..100 and start above 0")
-    if np.any(np.diff(vol) > _RISE_TOL_PCT):
-        raise ExportError(f"structure {name!r}: not a cumulative DVH (volume rises with dose)")
-    return Structure(name, volume, dose, np.minimum.accumulate(vol))
-
-
-def parse_export(text: str) -> list[Structure]:
-    """Parse an Eclipse cumulative DVH export; everything before the first `Structure:` line is ignored."""
-    lines = text.splitlines()
-    starts = [i for i, ln in enumerate(lines) if ln.strip().startswith("Structure:")]
-    if not starts:
-        raise ExportError("no 'Structure:' block found; not an Eclipse cumulative DVH export")
-    ends = [*starts[1:], len(lines)]
-    return [_parse_block(lines[s:e]) for s, e in zip(starts, ends, strict=True)]
-
-
-def curve_accumulator(s: Structure) -> DoseAccumulator:
-    """Feed the ingest's accumulator from the piecewise-linear cumulative curve.
-
-    The volume that leaves the curve between two rows is spread evenly over that dose interval in samples <= 0.1
-    cGy wide, so D/V/mean/median are evaluated with exactly the ingest's definitions (a nonzero last row is a tail
-    at its dose). The accumulated total is the covered volume, `Volume x first ratio`.
-    """
-    d0, d1 = s.dose_cgy[:-1], s.dose_cgy[1:]
-    drop = (s.volume_pct[:-1] - s.volume_pct[1:]) / 100.0 * s.volume_cc
-    keep = drop > 0
-    d0, d1, drop = d0[keep], d1[keep], drop[keep]
-    n = np.maximum(np.ceil((d1 - d0) / _SUB_SAMPLE_CGY - 1e-9), 1).astype(np.int64)
-    idx = np.repeat(np.arange(len(n)), n)
-    k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
-    dose = d0[idx] + (k + 0.5) * ((d1 - d0) / n)[idx]
-    weight = (drop / n)[idx]
-    tail = s.volume_pct[-1] / 100.0 * s.volume_cc
-    acc = DoseAccumulator()
-    try:
-        acc.add(np.append(dose, s.dose_cgy[-1]), np.append(weight, tail))
-    except ValueError:
-        raise ExportError(f"structure {s.name!r}: dose or volume outside the supported range") from None
-    return acc
+def _export_message(e: ExportError) -> str:
+    """The script's message for a parser error: the core keeps the structure name out of its text, the script
+    (which prints structure names anyway) puts it in front."""
+    return e.message if e.structure is None else f"structure {e.structure!r}: {e.message}"
 
 
 def _compare(metric, acc, expected, tol_pct, tol_cgy):
@@ -181,10 +78,12 @@ def _load_json(path: str, ordinal: int) -> dict:
 def run(args) -> int:
     try:
         with open(args.export, encoding="utf-8", errors="replace") as f:
-            structures = parse_export(f.read())
+            structures = parse_eclipse_export(f.read())
     except OSError:
         raise BadInput("cannot read the Eclipse export file") from None
-    by_name: dict[str, Structure] = {}
+    except ExportError as e:
+        raise BadInput(_export_message(e)) from None
+    by_name: dict[str, EclipseStructure] = {}
     for s in structures:
         if s.name in by_name:
             raise BadInput(f"structure {s.name!r} appears more than once in the export")
@@ -209,7 +108,10 @@ def run(args) -> int:
             skipped += 1
             continue
         if roi not in accs:
-            accs[roi] = curve_accumulator(by_name[roi])
+            try:
+                accs[roi] = accumulator_from_curve(by_name[roi])
+            except ExportError as e:
+                raise BadInput(_export_message(e)) from None
         total = slot.get("total_volume_cc")
         if roi not in volume_checked and total is not None:
             volume_checked.add(roi)

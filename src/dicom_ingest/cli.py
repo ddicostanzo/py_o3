@@ -18,12 +18,12 @@ from pydicom import dcmread
 
 from dicom_ingest import coded_values, dvh, run_log, templates
 from dicom_ingest.discover import discover
-from dicom_ingest.dose_grid import read_dose_grid
-from dicom_ingest.metrics import MetricParseError, parse_metric
 from dicom_ingest.models import PlanOutcome, PlanStatus
 from dicom_ingest.o3_writer import O3Writer
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
+from dvh_core.dose_grid import read_dose_grid
+from dvh_core.metrics import MetricParseError, parse_metric
 from helpers.enums import ServerToConnect
 
 logger = logging.getLogger(__name__)
