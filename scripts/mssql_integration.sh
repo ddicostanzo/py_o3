@@ -113,12 +113,15 @@ load() { # <schema file> <server> <sql file>
   check "version" "$schema $want_hash" "$row"
   check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
   if [ "$server" = psql ]; then  # trigger-based history (#44): every table but O3SchemaVersion
-    local want_history
-    want_history=$(occurrences 'History (LIKE ' "$file")
-    check "history tbls" "$(( (want_tables - 1) / 2 ))" "$want_history"
-    check "validto cols" "$want_history" \
-      "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND column_name='validto'")"
-    check "triggers" "$(( 3 * want_history ))" "$(q "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    # counted in the database, not the file: every base table but O3SchemaVersion has exactly one history table
+    local history tracked
+    history=$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND column_name='validto'")
+    check "history tbls" "$(( tables - 1 - history ))" "$history"
+    check "history file" "$(occurrences 'History (LIKE ' "$file")" "$history"
+    tracked=$(q "SELECT COUNT(DISTINCT c.relname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal")
+    check "tracked tbls" "$history" "$tracked"
+    check "triggers" "$(( 3 * history ))" "$(q "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal
       AND t.tgname IN ('o3_history_stamp', 'o3_history_capture', 'o3_history_no_truncate')")"
     if [ "$schema" = O3_20261106_Fixed.json ]; then
@@ -157,7 +160,26 @@ psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the histor
   check "delete period" t "$(hq "SELECT HistoryDateTime = '$t2' AND ValidTo > '$t2' FROM StandardValuesLookupHistory
       WHERE $key AND StandardValueItemName = 'SYNTHETIC_ITEM_2'")"
   check "as of t2" SYNTHETIC_ITEM_2 "$(asof "$t2")"
-  check "as of now" "" "$(asof "$(hq 'SELECT now()::text')")"
+  local now gone
+  now=$(hq 'SELECT now()::text')  # assigned first, so a psql failure stops the script here
+  gone=$(asof "$now")
+  check "as of now" "" "$gone"
+  # A transaction that started before the version it changes was written is refused (SQL Server: error 13535):
+  # "late" begins, sleeps, then updates; meanwhile a later-starting UPDATE commits a newer version of the same row
+  psql_ -d "$db" -c "INSERT INTO StandardValuesLookup (KeyElement, Attribute, StandardValueItemName, NumericCode,
+      HistoryUser) VALUES ('SYNTHETIC_KE', 'SYNTHETIC_ATTR', 'SYNTHETIC_ITEM_A', 'SYNTHETIC_45', 'SYNTHETIC_USER')" >/dev/null
+  psql_ -d "$db" -c "BEGIN; SELECT pg_sleep(4); UPDATE StandardValuesLookup SET StandardValueItemName = 'SYNTHETIC_LATE'
+      WHERE NumericCode = 'SYNTHETIC_45'; COMMIT;" >"$WORK/late.out" 2>&1 &
+  local late=$!
+  sleep 2
+  psql_ -d "$db" -c "UPDATE StandardValuesLookup SET StandardValueItemName = 'SYNTHETIC_ITEM_B'
+      WHERE NumericCode = 'SYNTHETIC_45'" >/dev/null
+  if wait "$late"; then fail "an UPDATE from an older transaction wrote a backwards history period"; fi
+  grep -q "would end" "$WORK/late.out" || { cat "$WORK/late.out" >&2; fail "late UPDATE failed for another reason"; }
+  check "late refused" SYNTHETIC_ITEM_B "$(hq "SELECT StandardValueItemName FROM StandardValuesLookup
+      WHERE NumericCode = 'SYNTHETIC_45'")"
+  check "no backwards" 0 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE ValidTo < HistoryDateTime")"
+  psql_ -d "$db" -c "DELETE FROM StandardValuesLookup WHERE NumericCode = 'SYNTHETIC_45'" >/dev/null
   # TRUNCATE is refused, as SQL Server refuses it on a temporal table; the lookup rows survive
   local out
   if out=$(psql_ -d "$db" -c "TRUNCATE StandardValuesLookup" 2>&1); then fail "TRUNCATE on a history table succeeded"; fi
@@ -166,7 +188,7 @@ psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the histor
     *) echo "$out" >&2; fail "TRUNCATE failed, but not by the o3_history_no_truncate trigger" ;;
   esac
   check "truncate" t "$(hq "SELECT COUNT(*) > 0 FROM StandardValuesLookup")"
-  psql_ -d "$db" -c "DELETE FROM StandardValuesLookupHistory WHERE $key" >/dev/null  # leave no synthetic rows behind
+  psql_ -d "$db" -c "DELETE FROM StandardValuesLookupHistory WHERE NumericCode IN ('SYNTHETIC_44', 'SYNTHETIC_45')" >/dev/null  # leave no synthetic rows behind
 }
 
 for v in "${VARIANTS[@]}"; do

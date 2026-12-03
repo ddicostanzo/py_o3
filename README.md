@@ -51,7 +51,10 @@ fk_commands = foreign_key_constraints(model, sql_type)
 ```python
 from api.workflow import write_sql_to_text
 
-write_sql_to_text("output.sql", [v for v in tables.values()], write_mode="w")
+from api.workflow import history_preamble
+
+# PostgreSQL: the history trigger functions must come before the first table (empty for MSSQL)
+write_sql_to_text("output.sql", history_preamble(sql_type) + [v for v in tables.values()], write_mode="w")
 write_sql_to_text("output.sql", insert_commands)
 write_sql_to_text("output.sql", fk_commands)
 ```
@@ -169,8 +172,17 @@ Every table that MSSQL makes system-versioned (all but `O3SchemaVersion`) gets, 
 - an `o3_history_no_truncate` trigger that refuses `TRUNCATE` (row triggers never see it, and SQL Server refuses
   `TRUNCATE` on a temporal table).
 
-The three trigger functions are created once at the top of the DDL. `now()` is the transaction start time, as for
-SQL Server's period columns, so every row changed in one transaction gets the same time.
+The three trigger functions are created once at the top of the DDL (with the Python API, write
+`history_preamble(sql_type)` first). `now()` is the transaction start time, as for SQL Server's period columns, so
+every row changed in one transaction gets the same time. A transaction that started before the row version it updates
+or deletes was written would store a period that ends before it starts; it fails with `serialization_failure`
+(retry it), as SQL Server refuses the same case (error 13535). The capture trigger looks the history table up in the
+changed table's own schema, never through `search_path`. A `<T>History` name over PostgreSQL's 63-byte limit is
+shortened to 47 characters of `<T>`, `_`, 8 hex digits of its SHA-256 and `History`.
+
+Unlike SQL Server, the history tables themselves accept UPDATE, DELETE and TRUNCATE; restrict them with privileges.
+Restore data-only dumps with `pg_restore --data-only --disable-triggers`, or the stamp trigger replaces every
+restored `HistoryDateTime` with the restore time.
 
 | MSSQL | PostgreSQL |
 |---|---|

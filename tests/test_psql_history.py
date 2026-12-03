@@ -6,6 +6,7 @@ host. These tests prove, for every buildable schema, that the emitted PostgreSQL
 tables that carry HistoryDateTime.
 """
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -14,9 +15,10 @@ import pytest
 from pglast import ast
 
 from api.data_model import O3DataModel
-from api.workflow import create_individual_standard_value_tables
+from api.workflow import create_individual_standard_value_tables, create_model, create_tables, history_preamble
 from cli import main
 from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.dialects.psql_dialect import PSQLDialect
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
@@ -134,8 +136,11 @@ class TestEveryBuildableSchema:
             assert (truncate.timing, truncate.events, truncate.row, truncate.args) == (before, trunc, False, None)
 
     def test_history_names_fit_in_a_postgresql_identifier(self, built):
-        _, tree = built
-        for name in [*tree.like, *tree.columns]:
+        # measured on the DDL text: the parser has already truncated names to 63 bytes in the tree
+        ddl, tree = built
+        names = re.findall(r'^CREATE TABLE "?(\w+)"? \(', ddl, re.M)
+        assert {n.lower() for n in names} == set(tree.like) | set(tree.columns)  # every table, as written
+        for name in names:
             assert len(name.encode()) <= _PG_NAMEDATALEN, name
 
 
@@ -179,28 +184,57 @@ class TestPreamblePlpgsql:
         assert "TG_TABLE_NAME" in seen  # the RAISE parameter
 
     def test_the_dynamic_insert_parses_for_a_history_table(self):
-        # format('...%1$s...', regclass) substitutes the quoted history table name; $1 is the USING value
-        template = "INSERT INTO %1$s SELECT (jsonb_populate_record(NULL::%1$s, $1)).*"
-        assert f"format('{template}', TG_ARGV[0]::regclass)" in PSQLDialect().history_preamble()
-        (raw,) = pglast.parse_sql(template.replace("%1$s", '"patienthistory"'))
+        # format('...%1$s...', regclass) substitutes the history table name, schema-qualified when it is not the
+        # first match on search_path; $1 is the USING value (one jsonb_populate_record call in FROM; "(f(...)).*"
+        # would evaluate it once per column)
+        template = "INSERT INTO %1$s SELECT * FROM jsonb_populate_record(NULL::%1$s, $1)"
+        # resolved in the triggering table's schema, never through search_path (pg_temp is searched first)
+        target = "(quote_ident(TG_TABLE_SCHEMA) || '.' || TG_ARGV[0])::regclass"
+        assert f"format('{template}',\n                   {target})" in PSQLDialect().history_preamble()
+        (raw,) = pglast.parse_sql(template.replace("%1$s", 'public."patienthistory"'))
         assert isinstance(raw.stmt, ast.InsertStmt)
-        assert raw.stmt.relation.relname == "patienthistory"
+        assert (raw.stmt.relation.schemaname, raw.stmt.relation.relname) == ("public", "patienthistory")
+
+    def test_capture_refuses_a_period_that_would_end_before_it_starts(self):
+        # SQL Server refuses this too (error 13535); serialization_failure tells the client to retry
+        preamble = PSQLDialect().history_preamble()
+        capture = preamble[preamble.index("o3_history_capture()"):preamble.index("o3_history_no_truncate()")]
+        assert "IF now() < OLD.HistoryDateTime THEN" in capture
+        assert "USING ERRCODE = 'serialization_failure'" in capture
+        assert capture.index("RAISE EXCEPTION") < capture.index("EXECUTE format(")
 
 
 class TestOtherHistoryTables:
     def test_individual_standard_value_tables_parse_with_history(self):
-        # API only (the CLI never emits these). Their names are attribute string codes of up to 69 characters, so
-        # some names, and more <T>History names, pass 63 bytes and PostgreSQL truncates them: the open #80, pinned
-        # here so the shortener's fix shows up as a change. The rest get the full history set.
+        # API only (the CLI never emits these). Their names are attribute string codes of up to 69 characters, so 8
+        # plain <T>History names would pass 63 bytes, and 3 would truncate to their own base table's name. The
+        # shortened history names keep every history table distinct. (Base names over 63 bytes are #80: PostgreSQL
+        # truncates them, consistently, so the tree holds their first 63 characters.)
+        dialect = PSQLDialect()
         model = O3DataModel(str(_RESOURCES / "O3_20261106_Fixed.json"), clean=False)
-        tables = create_individual_standard_value_tables(model, SupportedSQLServers.PSQL)
-        too_long = {t for t in tables if len(f"{t}History".encode()) > _PG_NAMEDATALEN}
-        assert len(too_long) == 8  # 3 of them are over 63 bytes before the suffix too (#80)
-        fits = "".join(sql for t, sql in tables.items() if t not in too_long)
-        tree = _Tree(PSQLDialect().history_preamble() + fits)
-        assert len(tree.columns) == len(tables) - len(too_long)
+        sql = create_individual_standard_value_tables(model, SupportedSQLServers.PSQL)
+        tables = [leave_only_letters_numbers_or_underscore(t) for t in sql]  # the names CustomTable writes
+        shortened = {t for t in tables if dialect.history_table_name(t) != f"{t}History"}
+        assert len(shortened) == 8
+        tree = _Tree(dialect.history_preamble() + "".join(sql.values()))
+        assert len(tree.columns) == len(tree.like) == len(tables)
         assert tree.history_bearing() == set(tree.columns) == set(tree.triggers)
-        assert tree.like == {f"{t}history": t for t in tree.columns}
+        assert tree.like == {dialect.history_table_name(t).lower(): t[:_PG_NAMEDATALEN].lower() for t in tables}
+        for table, triggers in tree.triggers.items():
+            (argument,) = _names(triggers["o3_history_capture"].args)
+            assert tree.like[argument.lower()] == table
+        for t in tables:
+            assert len(dialect.history_table_name(t).encode()) <= _PG_NAMEDATALEN, t
+
+    def test_the_api_preamble_defines_every_function_the_api_tables_call(self):
+        # the README's Python API path: history_preamble(sql_type) + create_tables(...), as write_sql_to_text gets it
+        model = create_model(str(_RESOURCES / "O3_20261106_Fixed.json"), clean=False)
+        assert history_preamble(SupportedSQLServers.MSSQL) == []
+        tree = _Tree("".join(history_preamble(SupportedSQLServers.PSQL)
+                             + list(create_tables(model, SupportedSQLServers.PSQL, phi_allowed=True).values())))
+        called = {_names(t.funcname)[-1] for triggers in tree.triggers.values() for t in triggers.values()}
+        assert called == _FUNCTIONS == set(tree.functions)
+        assert set(tree.triggers) == tree.history_bearing() == set(tree.columns)
 
     def test_without_optional_tables_the_ddl_still_has_history(self, tmp_path):
         tree = _Tree(_psql_ddl(tmp_path, "O3_20261106_Fixed.json", False, []))
