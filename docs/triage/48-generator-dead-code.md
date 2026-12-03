@@ -1,15 +1,15 @@
 # #48 Dead code in the DDL generator: triage notes
 
-Worktree `py_o3-generator-dead-code`, branch `fix/48-generator-dead-code`, base origin/master 1557cf1.
+Base origin/master 1557cf1.
 Master baseline: `uv run --extra dev pytest -q` -> 1642 passed, 32 skipped, 0 failures.
 
 ## Pass 0: feedback loop
 
 This is a chore, not a bug, so the loop is a byte-identity check on generated DDL rather than a red symptom.
-`snap.sh <worktree> <outdir>` (session scratchpad, not committed) runs `src/cli.py` for 4 buildable schemas
+A throwaway script ran `src/cli.py` for 4 buildable schemas
 (O3_20250128_Fixed, O3_20250709, O3_20261106, O3_20261106_Fixed) x {mssql, psql} x {no flags,
-`--clean --phi-allowed --include-lookup --include-patient-hash`} = 16 files. Baseline captured from master.
-After the change: rerun into a second directory and `diff -r baseline after`; it must be empty.
+`--clean --phi-allowed --include-lookup --include-patient-hash`} = 16 files, once on master and once after the change; `diff -r` of the two
+directories must be empty (it was, see PR #87).
 `tests/test_ddl_golden.py` covers only the 2025 _Fixed schema via the CLI; the 16-file diff covers the rest.
 
 ## Item-by-item verification (grep of src/, tests/, scripts/, tools/, README.md, pyproject.toml)
@@ -50,7 +50,3 @@ supported. Only MSSQL and PSQL are supported.")` from `check_sql_server_type` (a
   (DVHIngestSource, O3SchemaVersion), which the CLI currently appends by hand. Another reason to keep it.
   Server-type validation is now one place (`check_sql_server_type`, reached via `get_dialect`); owned tables
   moved behind the dialect layer get it for free.
-
-## advisor
-
-No `advisor` tool in this session; step skipped.

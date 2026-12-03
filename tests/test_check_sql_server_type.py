@@ -30,7 +30,6 @@ class TestCheckSQLServerType:
             check_sql_server_type(None)
 
 
-
 class TestGeneratorsShareTheServerTypeError:
     """Every DDL generator rejects an unknown server type with check_sql_server_type's message (#48)."""
 
