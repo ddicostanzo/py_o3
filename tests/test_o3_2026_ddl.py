@@ -81,7 +81,7 @@ def _columns(ddl: str) -> dict[str, dict[str, str]]:
     return tables
 
 
-# (table, column, MSSQL definition, PSQL definition) of the 20 columns that change from ``<name>Id`` to a plain column
+# (table, column, MSSQL definition, PSQL definition) of the 30 columns that change from ``<name>Id`` to a plain column
 _CHANGED = [
     ("DiagStaging", "ICDCode", "varchar(max) NOT NULL", "text NOT NULL"),
     ("DiagStaging", "HistologyICDOSystem", "varchar(max) NOT NULL", "text NOT NULL"),
@@ -105,6 +105,20 @@ _CHANGED = [
     ("DVHCurve", "StructureName", "varchar(max) NOT NULL", "text NOT NULL"),
     ("DVHMetric", "StructureName", "varchar(max) NOT NULL", "text NOT NULL"),
     ("ReirradiationEvaluation_DVHMetric", "DVHMetricStructureName", "varchar(max) NOT NULL", "text NOT NULL"),
+    # rule 5 "None" placeholders (HCO counts): typed columns instead of ...Id lookups
+    *[
+        (t, c, "int NOT NULL", "integer NOT NULL")
+        for t, c in (
+            ("HCO_SiteCount", "SiteCountTimePointValue"), ("HCO_SiteCount", "SiteCountValue"),
+            ("HCO_SiteUnitCount", "SiteUnitCountTimePointValue"), ("HCO_SiteUnitCount", "SiteUnitCountValue"),
+            ("HCO_SiteUnitUtilizationCount", "SiteUnitUtilizationCountTimePointValue"),
+            ("HCO_SiteUnitUtilizationCount", "SiteUnitUtilizationCountValue"),
+            ("HCO_SiteCapabilities", "SiteCapabilitiesTimePointValue"),
+            ("HCO_SiteStaff", "SiteStaffTimePointValue"),
+            ("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoTimePointValue"),
+        )
+    ],
+    ("HCO_SiteUnitUtilizationCount", "SiteUnitUtilizationCountNameOfUnit", "varchar(max) NOT NULL", "text NOT NULL"),
 ]
 
 
@@ -114,8 +128,8 @@ def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
 
 
 @pytest.mark.parametrize("server", _SERVERS)
-def test_raw_plus_edits_vs_fixed_differ_in_exactly_the_20_columns(gen, raw_plus_edits, server):  # AC5a
-    assert len(_CHANGED) == 20
+def test_raw_plus_edits_vs_fixed_differ_in_exactly_the_30_columns(gen, raw_plus_edits, server):  # AC5a
+    assert len(_CHANGED) == 30
     raw = _columns(gen(raw_plus_edits, server, False)[0])
     fixed = _columns(gen(_FIXED, server, False)[0])
     assert raw.keys() == fixed.keys()

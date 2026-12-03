@@ -196,11 +196,12 @@ def test_rule5_copies_placeholder_without_suffix(entry, expected):
     assert report["stats"]["r5"] == 1 and report["stats"]["r5_filled"] == 1
 
 
-def test_rule5_never_copies_none_specified():
-    data, report = _fix([_attr("N1", "A", StandardValuesList=["None specified {O3_1_1}"])])
+@pytest.mark.parametrize("entry", ["None specified {O3_1_1}", "None {O3_1_1}", "None"])
+def test_rule5_empties_but_never_copies_none_placeholders(entry):
+    data, report = _fix([_attr("N1", "A", StandardValuesList=[entry])])
     a = _attrs(data)["A"]
     assert a["StandardValuesList"] == [] and a["ReferenceSystemForValues"] is None
-    assert report["uncarried"] == ['- `K.A` rule 5: "None specified {O3_1_1}"']
+    assert report["uncarried"] == [f'- `K.A` rule 5: "{entry}"']
 
 
 def test_rule5_leaves_longer_lists_alone():
