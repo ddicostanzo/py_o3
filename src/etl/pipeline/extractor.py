@@ -2,11 +2,29 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from etl.mapping.mapping_store import CrosswalkEntry
 from etl.manifest import SemanticManifest
-from etl.registry import ModelRegistry, JoinSpec
+from etl.mapping.mapping_store import CrosswalkEntry
+from etl.registry import JoinSpec, ModelRegistry
+
+
+def bracket(name: str) -> str:
+    """Bracket-quote an MSSQL identifier, doubling any ``]`` (#18).
+
+    Args:
+        name: The identifier, for example a DWH column or alias from the crosswalk.
+
+    Returns:
+        ``[name]`` with every ``]`` doubled.
+
+    Raises:
+        ValueError: If the name contains a control character. A line break would also end a ``--``
+            comment in the exported SQL. The name itself is not echoed.
+    """
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("Identifier contains a control character; fix the crosswalk or registry entry.")
+    return "[" + name.replace("]", "]]") + "]"
 
 
 @dataclass
@@ -110,9 +128,10 @@ class Extractor:
         for entry in model_entries:
             alias = entry.model_alias or entry.dwh_column
             if entry.model_expr and entry.model_expr != entry.dwh_column:
-                select_columns.append(f"  {entry.model_expr} AS [{alias}]")
+                # model_expr is an opaque manifest expression, emitted as written.
+                select_columns.append(f"  {entry.model_expr} AS {bracket(alias)}")
             else:
-                select_columns.append(f"  base.[{entry.dwh_column}]")
+                select_columns.append(f"  base.{bracket(entry.dwh_column)}")
 
         # Build SQL
         row_limit = self.__registry.global_policy.query_safety.default_row_limit
@@ -121,9 +140,10 @@ class Extractor:
 
         join_clauses = []
         for join in needed_joins:
+            join_alias = bracket(join.table.split(".")[-1])
             join_clauses.append(
-                f"LEFT JOIN {join.table} AS [{join.table.split('.')[-1]}]\n"
-                f"  ON base.[{join.from_column}] = [{join.table.split('.')[-1]}].[{join.to_column}]"
+                f"LEFT JOIN {join.table} AS {join_alias}\n"
+                f"  ON base.{bracket(join.from_column)} = {join_alias}.{bracket(join.to_column)}"
             )
 
         # Date filter
@@ -134,7 +154,7 @@ class Extractor:
         where_clause = ""
         if date_key and requires_date:
             where_clause = (
-                f"WHERE base.[{date_key}] >= "
+                f"WHERE base.{bracket(date_key)} >= "
                 f"(SELECT DimDateID FROM DWH.DimDate WHERE FullDate = CAST(DATEADD(DAY, -{lookback}, GETDATE()) AS DATE))"
             )
 

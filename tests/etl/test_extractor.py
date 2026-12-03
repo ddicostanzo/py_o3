@@ -1,13 +1,24 @@
 # tests/etl/test_extractor.py
 from unittest.mock import MagicMock
+
 import pytest
-from etl.pipeline.extractor import ExtractQuery, Extractor
+
+from etl.manifest import Column, DWHTable, SemanticManifest
 from etl.mapping.mapping_store import CrosswalkEntry
+from etl.pipeline.extractor import Extractor, ExtractQuery
 from etl.registry import (
-    DateBasis, EntryPoint, FieldPolicy, GlobalPolicy, DateRangePolicy,
-    JoinPolicy, JoinSpec, ModelConfig, ModelRegistry, QuerySafety, TimePolicy,
+    DateBasis,
+    DateRangePolicy,
+    EntryPoint,
+    FieldPolicy,
+    GlobalPolicy,
+    JoinPolicy,
+    JoinSpec,
+    ModelConfig,
+    ModelRegistry,
+    QuerySafety,
+    TimePolicy,
 )
-from etl.manifest import SemanticManifest, DWHTable, Column, ConceptualModel, ModelSelect
 
 
 def _make_entry(**overrides) -> CrosswalkEntry:
@@ -183,3 +194,23 @@ class TestDenyListMatching:
         ]
         query = Extractor(entries, _make_manifest(), _make_registry()).generate_query("billing")
         assert "patientssn" not in query.sql.lower()
+
+
+class TestIdentifierQuoting:
+    """#18: names from the crosswalk and registry are bracket-quoted, never interpolated raw."""
+
+    def test_closing_bracket_in_alias_is_doubled(self):
+        entry = _make_entry(model_alias="Pat]Id", model_expr="base.[Other]")
+        query = Extractor([entry], _make_manifest(), _make_registry()).generate_query("billing")
+        assert "AS [Pat]]Id]" in query.sql
+
+    def test_closing_bracket_in_column_is_doubled(self):
+        entry = _make_entry(dwh_column="Dim]PatientID", model_expr="Dim]PatientID")
+        query = Extractor([entry], _make_manifest(), _make_registry()).generate_query("billing")
+        assert "base.[Dim]]PatientID]" in query.sql
+
+    @pytest.mark.parametrize("name", ["Pat\nId", "Pat\rId", "Pat\x00Id"])
+    def test_control_character_in_name_raises(self, name):
+        entry = _make_entry(model_alias=name, model_expr="base.[Other]")
+        with pytest.raises(ValueError, match="control character"):
+            Extractor([entry], _make_manifest(), _make_registry()).generate_query("billing")

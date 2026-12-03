@@ -62,14 +62,14 @@ def main() -> None:
     report.to_markdown(lineage_md)
     print(f"  Lineage exported to {lineage_json} and {lineage_md}")
 
-    # 4. Export ETL SQL (offline mode)
-    print("Generating ETL SQL...")
+    # 4. Export extract SQL + O3 target mapping (offline-only; nothing is loaded, #43)
+    print("Generating extract SQL and target mapping...")
     active_entries = [e for e in entries if e.is_active]
     extractor = Extractor(active_entries, manifest, registry)
     loader = Loader(o3)
     runner = ETLRunner(extractor, loader)
     runner.export_sql(OUTPUT)
-    print(f"  ETL SQL files written to {OUTPUT}")
+    print(f"  Extract SQL files written to {OUTPUT}")
 
     print("Done.")
 

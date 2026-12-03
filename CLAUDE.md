@@ -70,7 +70,7 @@ src/
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
                                #   mssql_script.py (MSSQL migration and adopt scripts), cli.py
-  etl/                         # EXPERIMENTAL, offline only: Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
+  etl/                         # EXPERIMENTAL, offline only (#43): Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)

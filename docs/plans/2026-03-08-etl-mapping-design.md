@@ -1,13 +1,14 @@
 # ETL Mapping Design — DWH → O3
 
 **Date:** 2026-03-08
-**Status:** Approved
+**Status:** Approved. Amended 2026-12-03 (#43): the ETL is offline-only. Live execution and load SQL
+(`ETLRunner.run`, `Loader.generate_insert`/`generate_merge`) were removed; see the Layer 4 amendment below.
 
 ## Goals
 
 1. **Crosswalk mapping** — Auto-suggest and curate column-level mappings from Varian ARIA DWH tables to O3 ontology attributes
 2. **Data lineage** — Trace the flow from DWH source columns through model transformations to O3 targets, with coverage reporting
-3. **ETL generation** — Produce executable Python + SQL pipelines that extract from DWH models and load into O3 tables, supporting both live execution and offline SQL export
+3. **ETL generation** — Produce executable Python + SQL pipelines that extract from DWH models and load into O3 tables, supporting both live execution and offline SQL export. *(Amended, #43: offline extract SQL export only.)*
 
 ## Source Files
 
@@ -140,7 +141,14 @@ Three output formats:
 5. Excludes PHI columns per field policy
 6. Enforces query safety (row limit, select-only)
 
-### `loader.py` — INSERT/MERGE Generation
+> **Amendment (#43, 2026-12-03).** Live mode was removed and the loader no longer generates load SQL.
+> The INSERT could never run: every O3 child key-element table has a NOT NULL parent FK and `AgeAtRecord`, and
+> under the #42 PHI gate the extract cannot carry the patient identifier or date of birth needed to fill them.
+> The ETL now ends at an exported file: the extract SELECT plus a commented target mapping from
+> `Loader.target_map(extract)`, one `TargetMapping` per O3 key-element table, which raises on a duplicate target
+> column. `ETLRunner` takes no connection and has no `run`. The sections below describe the original design.
+
+### `loader.py` — INSERT/MERGE Generation (removed, #43)
 
 `Loader` generates load SQL targeting O3 tables:
 - `generate_insert(extract)` — simple INSERT
@@ -238,4 +246,4 @@ O3 JSON schema ────→ O3DataModel ─────┤
 | ETL output | Python orchestration + raw SQL | Fits existing Datatable/MSSQLConnection patterns; SQL stays visible and auditable |
 | SQL dialect | MSSQL only | DWH is ARIA/MSSQL; no need for PSQL ETL |
 | O3 scope | Full ontology | All key elements mapped, not just entry-point models |
-| Execution modes | Live + offline | Develop offline, run live; both supported by runner |
+| Execution modes | Offline only (amended, #43) | Live mode removed: the extract cannot carry the patient identity O3 needs |

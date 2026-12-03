@@ -1,0 +1,75 @@
+{
+  "metadata": {
+    "issue": 43,
+    "spec": "docs/triage/etl-live-mode.md (Option C, plus the triage comment on #43)",
+    "branch": "fix/43-etl-live-mode",
+    "also_fixes": ["#18 (all three bullets: per-table routing, identifier escaping, duplicate columns)"],
+    "deferred": ["#73, #74, #75: unaffected by this change", "CLI subcommand for the offline export"]
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Delete live mode: ETLRunner.run, its connection argument, ETLResult and EntryPointResult",
+      "depends_on": [],
+      "files": ["src/etl/pipeline/runner.py", "tests/etl/test_runner.py", "tests/etl/test_etl_offline_only.py"],
+      "file_ops": {"src/etl/pipeline/runner.py": "modify", "tests/etl/test_runner.py": "modify", "tests/etl/test_etl_offline_only.py": "create"},
+      "test_approach": "Triage cycle 1: AST guard over every module under src/etl plus a signature check on ETLRunner",
+      "criteria": [
+        "ETLRunner has no run method and no connection parameter",
+        "No module under src/etl imports pyodbc, sql.connection or sql.aria_integration, or calls cursor, execute, executemany, commit, rollback or fetch* methods"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Loader.target_map: one TargetMapping per key-element table; duplicate target column raises",
+      "depends_on": [],
+      "files": ["src/etl/pipeline/loader.py", "tests/etl/test_loader.py"],
+      "file_ops": {"src/etl/pipeline/loader.py": "modify", "tests/etl/test_loader.py": "modify"},
+      "test_approach": "Triage cycle 2: TestTargetMap; port TestColumnResolution and TestAC18ColumnNamesMatchDDL to target_map",
+      "criteria": [
+        "generate_insert, generate_merge and LoadCommand are deleted",
+        "target_map groups columns per O3 key-element table, sorted by key element name, NumPy docstring",
+        "Two entries targeting one column raise ValueError naming the table, column and both aliases, and nothing else"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "export_sql writes extract SQL plus a commented target mapping and no DML; identifiers are bracket-quoted",
+      "depends_on": ["task-01", "task-02"],
+      "files": ["src/etl/pipeline/runner.py", "src/etl/pipeline/extractor.py", "tests/etl/test_runner.py", "tests/etl/test_extractor.py"],
+      "file_ops": {"src/etl/pipeline/runner.py": "modify", "src/etl/pipeline/extractor.py": "modify", "tests/etl/test_runner.py": "modify", "tests/etl/test_extractor.py": "modify"},
+      "test_approach": "Triage cycle 3, plus #18 bullet 2: ] doubled and control characters rejected in every bracketed identifier and mapping comment",
+      "criteria": [
+        "Exported file has the extract SELECT and a TARGET MAPPING block, and no INSERT, MERGE, UPDATE or DELETE outside comments",
+        "A failing entry point is reported and does not block the others",
+        "A name with a line break cannot leave a -- comment or a bracketed identifier"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Real-artifact export test",
+      "depends_on": ["task-03"],
+      "files": ["tests/etl/test_etl_offline_only.py"],
+      "file_ops": {"tests/etl/test_etl_offline_only.py": "modify"},
+      "test_approach": "Triage cycle 4: real O3 model, registry and manifests, every suggestion confirmed, curated per entry point",
+      "criteria": [
+        "All 4 entry points export; every mapped table and column exists in the generated MSSQL DDL",
+        "No Safe Harbor identifier from test_phi_guard.PATIENT_IDENTIFIERS appears in any exported file",
+        "Uncurated suggestions are rejected as duplicate target columns"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Docs: README, CLAUDE.md, design doc status, etl_main wording",
+      "depends_on": ["task-03"],
+      "files": ["README.md", "CLAUDE.md", "docs/plans/2026-03-08-etl-mapping-design.md", "src/etl_main.py"],
+      "file_ops": {"README.md": "modify", "CLAUDE.md": "modify", "docs/plans/2026-03-08-etl-mapping-design.md": "modify", "src/etl_main.py": "modify"},
+      "test_approach": "Review only",
+      "criteria": [
+        "README, CLAUDE.md and the design doc describe the ETL as offline-only",
+        "Nothing points to #43 for MRN hashing"
+      ]
+    }
+  ],
+  "groups": [["task-01", "task-02"], ["task-03"], ["task-04", "task-05"]]
+}
