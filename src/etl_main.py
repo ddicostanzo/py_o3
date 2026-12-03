@@ -44,7 +44,10 @@ def main() -> None:
         entries = cw.generate_suggestions()
         cw.save_curated(entries, CROSSWALK_PATH)
         print(f"  {len(entries)} suggestions saved to {CROSSWALK_PATH}")
-        print("  Review and edit crosswalk.json, then re-run.")
+        # Uncurated suggestions map several DWH columns to one O3 column, which
+        # Loader.target_map rejects; export only from a curated crosswalk.
+        print("  Review and edit crosswalk.json (one confirmed entry per O3 attribute), then re-run.")
+        return
 
     # 3. Build lineage
     print("Building lineage graph...")

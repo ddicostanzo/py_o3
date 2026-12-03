@@ -141,8 +141,8 @@ lineage report, and export extract SQL. Treat it as experimental.
   `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor direct patient identifiers and is
   matched case-insensitively against the column, the alias and every identifier in a model select's expression. Treatment and activity dates are
   still emitted, so the output is a limited data set, not de-identified data.
-- `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is gitignored. Do not
-  commit it.
+- On its first run `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is
+  gitignored, and stops. Curate it (one confirmed entry per O3 attribute) and re-run to export. Do not commit it.
 
 ## Architecture
 

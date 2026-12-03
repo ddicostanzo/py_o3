@@ -72,7 +72,7 @@ src/
                                #   mssql_script.py (MSSQL migration and adopt scripts), cli.py
   etl/                         # EXPERIMENTAL, offline only (#43): Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
-                               #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
+                               #   Exports extract SQL + commented O3 target mapping; never loads O3 or hashes MRNs. Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
