@@ -114,3 +114,12 @@ Carried to Step 2.9:
   for task-03) rather than `tests/test_o3_attribute.py`, which is not in the task's file list.
 - **Priority:** `__set_guid_data_type` runs before the Int check; `standard_values_list` still wins (-> String),
   as for every other type.
+
+## review-group-2
+
+PASS: no BLOCKING findings, no WARNINGs.
+
+Carried to Step 2.9:
+- **N1.** `--clean` matches `uniqueidentifier` case-sensitively.
+- **N2.** The PSQL half of the 1024-width test is vacuous.
+- **N3.** The task-05 golden diff at line 1020 is expected.
