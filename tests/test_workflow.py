@@ -94,15 +94,14 @@ class TestCreateIndividualStandardValueTables:
     def test_creates_table_per_standard_value_list(self):
         sv1 = [MagicMock()]
         sv2 = [MagicMock()]
-        model = _mock_model(standard_value_lists={"Gender": sv1, "Laterality": sv2})
+        model = _mock_model(standard_value_lists={("Patient", "Patient_Gender"): sv1,
+                                                  ("Tumor", "Tumor_Laterality"): sv2})
 
         with patch("api.workflow.StandardListTableCreator") as mock_creator:
             mock_creator.return_value.sql_table.return_value = "SQL"
             result = create_individual_standard_value_tables(model, SupportedSQLServers.PSQL)
 
-        assert len(result) == 2
-        assert "Gender" in result
-        assert "Laterality" in result
+        assert sorted(result) == ["Patient_Gender", "Tumor_Laterality"]  # named by attribute string code (#40)
 
     def test_empty_standard_values_returns_empty(self):
         model = _mock_model(standard_value_lists={})
@@ -113,7 +112,7 @@ class TestCreateIndividualStandardValueTables:
 class TestCreateStandardValueLookupTable:
     def test_returns_lookup_table_creator(self):
         sv = [MagicMock(), MagicMock()]
-        model = _mock_model(standard_value_lists={"Gender": sv})
+        model = _mock_model(standard_value_lists={("Patient", "Patient_Gender"): sv})
 
         with patch("api.workflow.LookupTableCreator") as mock_creator:
             mock_creator.return_value = MagicMock()
@@ -124,7 +123,7 @@ class TestCreateStandardValueLookupTable:
     def test_passes_all_standard_values(self):
         sv1 = [MagicMock(), MagicMock()]
         sv2 = [MagicMock()]
-        model = _mock_model(standard_value_lists={"A": sv1, "B": sv2})
+        model = _mock_model(standard_value_lists={("KE", "KE_A"): sv1, ("KE", "KE_B"): sv2})
 
         with patch("api.workflow.LookupTableCreator") as mock_creator:
             create_standard_value_lookup_table(model, SupportedSQLServers.PSQL)

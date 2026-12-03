@@ -46,7 +46,8 @@ def create_individual_standard_value_tables(model: O3DataModel,
                                             sql_type: SupportedSQLServers) -> dict[str, str]:
 
     """
-    Creates individual tables for each standard value list in the model
+    Creates individual tables for each standard value list in the model, one per coded attribute and named by the
+    attribute string code (ValueName repeats across key elements, #40)
 
     Parameters
     ----------
@@ -61,7 +62,7 @@ def create_individual_standard_value_tables(model: O3DataModel,
             A dictionary with key of table name and value as sql command
     """
     _tables: dict = {}
-    for table_name, data in model.standard_value_lists.items():
+    for (_, table_name), data in model.standard_value_lists.items():
         _tables[table_name] = StandardListTableCreator(sql_type, table_name, data).sql_table()
 
     return _tables
