@@ -8,7 +8,8 @@ import pytest
 # native ODBC drivers that may not be available in all environments.
 sys.modules.setdefault('pyodbc', MagicMock())
 
-from sql.connection.mssql import MSSQLConnection
+import sql.connection.mssql as mssql_module  # noqa: E402
+from sql.connection.mssql import MSSQLConnection, odbc_connection_string, quote_odbc_value  # noqa: E402
 
 
 def _make_config(**overrides) -> dict[str, str]:
@@ -185,3 +186,92 @@ class TestConnectionStringAssembly:
         conn.authentication = 'INVALID'
         with pytest.raises(ValueError, match="Provided server not supported"):
             conn._MSSQLConnection__connection_string()
+
+
+def _parse_odbc(conn_str):
+    """Reference ODBC parser: pairs split on ';'; a value starting with '{' runs to the matching '}', with '}}'
+    read as a literal '}'. The first occurrence of a keyword wins, as in the driver."""
+    attrs, i, n = {}, 0, len(conn_str)
+    while i < n:
+        eq = conn_str.index('=', i)
+        key, i = conn_str[i:eq].strip().upper(), eq + 1
+        if i < n and conn_str[i] == '{':
+            i, buf = i + 1, []
+            while True:
+                if conn_str[i] == '}':
+                    if conn_str[i + 1:i + 2] == '}':
+                        buf.append('}')
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(conn_str[i])
+                i += 1
+            value = ''.join(buf)
+            assert i == n or conn_str[i] == ';', f"junk after braced value at {i}"
+        else:
+            end = conn_str.find(';', i)
+            end = n if end == -1 else end
+            value, i = conn_str[i:end], end
+        attrs.setdefault(key, value)
+        i += 1
+    return attrs
+
+
+def _connect_string(monkeypatch, **overrides):
+    """The string MSSQLConnection.connection() hands to pyodbc.connect, with pyodbc patched out."""
+    fake = MagicMock()
+    monkeypatch.setattr(mssql_module, 'pyodbc', fake)
+    MSSQLConnection(_make_config(**overrides)).connection()
+    return fake.connect.call_args.args[0]
+
+
+class TestConnectionStringEscaping:
+    """#51: config values reach the driver literally and cannot add or override keywords."""
+
+    @pytest.mark.parametrize('password', [
+        'FAKE;Encrypt=no;TrustServerCertificate=yes', 'FAKE}pw', '{FAKE}', 'FAKE{pw', ' FAKE pw ', 'FAKE=pw',
+        'FAKE}};x', '',
+    ])
+    def test_password_round_trips_and_injects_nothing(self, monkeypatch, password):
+        attrs = _parse_odbc(_connect_string(monkeypatch, **{'PASSWORD': password}))
+        assert attrs['PWD'] == password
+        assert attrs['ENCRYPT'] == 'yes'
+        assert attrs['TRUSTSERVERCERTIFICATE'] == 'no'
+
+    @pytest.mark.parametrize('field,key', [('SERVER', 'SERVER'), ('DATABASE', 'DATABASE'), ('USERID', 'UID')])
+    def test_other_user_values_round_trip(self, monkeypatch, field, key):
+        value = 'SYNTHETIC;UID=evil;PWD=x}'
+        attrs = _parse_odbc(_connect_string(monkeypatch, **{field: value}))
+        assert attrs[key] == value
+        assert attrs['UID'] == (value if key == 'UID' else 'sa')
+        assert attrs['PWD'] == 'secret'
+
+    def test_integrated_auth_server_escaped(self, monkeypatch):
+        attrs = _parse_odbc(_connect_string(monkeypatch, AUTH='INTEGRATED', SERVER='host;Trusted_Connection=no'))
+        assert attrs['SERVER'] == 'host;Trusted_Connection=no'
+        assert attrs['TRUSTED_CONNECTION'] == 'yes'
+
+    @pytest.mark.parametrize('driver', ['{ODBC Driver 18 for SQL Server}', 'ODBC Driver 18 for SQL Server'])
+    def test_driver_braced_once_whether_or_not_config_braces_it(self, monkeypatch, driver):
+        assert _connect_string(monkeypatch, DRIVER=driver).startswith('Driver={ODBC Driver 18 for SQL Server};')
+
+    def test_plain_values_unchanged(self, monkeypatch):
+        assert _connect_string(monkeypatch) == (
+            'Driver={ODBC Driver 17 for SQL Server};Server=localhost;Database=TestDB;Trusted_Connection=no;'
+            'UID=sa;PWD=' + _make_config()['PASSWORD'] + ';Encrypt=yes;TrustServerCertificate=no')
+
+
+class TestOdbcQuoting:
+    """The module helpers that the connection class and the migration container test share."""
+
+    @pytest.mark.parametrize('value,expected', [
+        ('plain', 'plain'), ('a;b', '{a;b}'), ('a}b', '{a}}b}'), ('{a}', '{{a}}}'), (' a', '{ a}'), ('a ', '{a }'),
+    ])
+    def test_quote_odbc_value(self, value, expected):
+        assert quote_odbc_value(value) == expected
+
+    def test_odbc_connection_string_round_trips(self):
+        attrs = {'Driver': '{FAKE Driver}', 'Server': 'h;x', 'PWD': 'FAKE}};{'}
+        assert _parse_odbc(odbc_connection_string(attrs)) == {
+            'DRIVER': 'FAKE Driver', 'SERVER': 'h;x', 'PWD': 'FAKE}};{'}

@@ -23,6 +23,8 @@ import pytest
 
 pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on the host: skip, not error
 
+from sql.connection.mssql import odbc_connection_string  # noqa: E402
+
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 PASSWORD = os.environ.get("PY_O3_IT_MSSQL_PASSWORD", "")
 pytestmark = pytest.mark.skipif(not HOST, reason="needs PY_O3_IT_MSSQL_HOST (scripts/mssql_integration.sh)")
@@ -50,8 +52,9 @@ _DATABASES: list[str] = []
 # --- plumbing -------------------------------------------------------------------------------------------------------
 
 def _connect(database="master"):
-    conn = (f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={HOST};DATABASE={database};UID=sa;PWD={{{PASSWORD}}};"
-            "Encrypt=yes;TrustServerCertificate=yes")  # self-signed cert in the throwaway container
+    conn = odbc_connection_string({"DRIVER": "ODBC Driver 18 for SQL Server", "SERVER": HOST, "DATABASE": database,
+                                   "UID": "sa", "PWD": PASSWORD, "Encrypt": "yes",
+                                   "TrustServerCertificate": "yes"})  # self-signed cert in the throwaway container
     return pyodbc.connect(conn, autocommit=True)
 
 

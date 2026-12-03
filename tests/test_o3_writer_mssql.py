@@ -128,6 +128,26 @@ def test_factory_connection_is_not_autocommit(database):
     conn.close()
 
 
+@pytest.mark.parametrize("password", ["SYNTHETIC;Pw{1}}=x}", "{SYNTHETIC;Encrypt=no}"])
+def test_connection_escapes_special_character_password(password):
+    """#51: a SQL login whose password holds ';', '{', '}' and '=' connects through MSSQLConnection. The second
+    password is wrapped in braces itself, which must be read as part of the password (values are literal)."""
+    login = f"py_o3_it_{uuid.uuid4().hex[:8]}"
+    escaped = password.replace("'", "''")
+    master = MSSQLConnection(_config("master")).connection()
+    master.autocommit = True
+    master.cursor().execute(f"CREATE LOGIN [{login}] WITH PASSWORD = N'{escaped}', CHECK_POLICY = OFF")
+    try:
+        conn = MSSQLConnection(_config("master") | {"USERID": login, "PASSWORD": password}).connection()
+        try:
+            assert conn.cursor().execute("SELECT SUSER_SNAME()").fetchval() == login
+        finally:
+            conn.close()
+    finally:
+        master.cursor().execute(f"DROP LOGIN [{login}]")
+        master.close()
+
+
 def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     folder = tmp_path / "in"

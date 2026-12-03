@@ -7,11 +7,59 @@ from dotenv import dotenv_values
 from helpers.enums import ServerToConnect, SQLAuthentication
 
 _REQUIRED_KEYS = ['DRIVER', 'SERVER', 'DATABASE', 'SCHEMA', 'AUTH', 'USERID', 'PASSWORD']
+_NEEDS_BRACES = frozenset(';{}')
+
+
+def quote_odbc_value(value: str) -> str:
+    """Quote one ODBC connection string value so the driver reads it back literally.
+
+    A value that contains ``;``, ``{`` or ``}``, or has leading or trailing whitespace, is wrapped in braces with
+    each ``}`` doubled (the msodbcsql / unixODBC rule). Any other value is returned unchanged, so plain values
+    produce the same string as before.
+
+    Args:
+        value: The raw value, taken literally (hand-written braces are part of the value).
+
+    Returns:
+        The value as it should appear after ``keyword=``.
+    """
+    if any(c in _NEEDS_BRACES for c in value) or value != value.strip():
+        return '{' + value.replace('}', '}}') + '}'
+    return value
+
+
+def _quote_odbc_driver(value: str) -> str:
+    """Brace a driver name exactly once; ``{Name}`` and ``Name`` give the same result."""
+    if len(value) >= 2 and value[0] == '{' and value[-1] == '}':
+        value = value[1:-1]
+    return '{' + value.replace('}', '}}') + '}'
+
+
+def odbc_connection_string(attributes: dict[str, str]) -> str:
+    """Serialise ``keyword: value`` pairs into an ODBC connection string.
+
+    Parameters
+    ----------
+    attributes: dict[str, str]
+        Keywords and raw values. ``Driver`` (any case) may be given with or without one surrounding brace pair
+        and is always braced once; every other value is quoted with :func:`quote_odbc_value`.
+
+    Returns
+    ----------
+    str
+        ``keyword=value`` pairs joined with ``;``. No value can add or override another keyword.
+    """
+    return ';'.join(f'{k}={_quote_odbc_driver(v) if k.upper() == "DRIVER" else quote_odbc_value(v)}'
+                    for k, v in attributes.items())
 
 
 class MSSQLConnection:
     """
     Class holds the MS SQL connections for the O3 and Aura databases.
+
+    Config values are taken literally and quoted for ODBC when the connection string is built, so they must not be
+    pre-braced (``PASSWORD={abc;def}`` is the password ``{abc;def}``). ``DRIVER`` is the exception: it may be
+    given as ``{ODBC Driver 18 for SQL Server}`` or without the braces.
     """
 
     @classmethod
@@ -109,7 +157,7 @@ class MSSQLConnection:
         connection string of the object. That connection string is generated from the .env
         file and which server is being connected to.
         """
-        return pyodbc.connect(';'.join([f'{k}={v}' for k, v in self.__connection_string().items()]))
+        return pyodbc.connect(odbc_connection_string(self.__connection_string()))
 
 
 if __name__ == "__main__":
