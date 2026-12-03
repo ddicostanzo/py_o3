@@ -66,7 +66,7 @@ class SQLTable:
             str
                 the table creation prefix
         """
-        return f'CREATE TABLE {self.table_name}'
+        return f'CREATE TABLE {self.dialect.quote_identifier(self.table_name)}'
 
     @property
     def table_suffix(self) -> str:
@@ -274,7 +274,7 @@ class StandardListTableCreator(CustomTable):
         static_columns = {
             "key_element": f"KeyElement {dialect.string_type_short(256)} NOT NULL",
             "attribute": f"Attribute {dialect.string_type_short(256)} NOT NULL",
-            "standard_value_item": f"StandardValueItemName {dialect.string_type_short(256)} NOT NULL",
+            "standard_value_item": f"StandardValueItemName {dialect.string_type_short(1024)} NOT NULL",
             "numeric_code": f"NumericCode {dialect.string_type_short(32)} NOT NULL",
             "active_flag": f"ActiveFlag {dialect.boolean_type} NOT NULL {dialect.boolean_default_true}",
             "unique_constraint": dialect.unique_constraint("AK_NumericCode", "NumericCode"),

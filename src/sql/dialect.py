@@ -36,6 +36,25 @@ class SQLDialect(Protocol):
         """The SQL boolean type for this dialect (e.g., 'bit', 'boolean')."""
         ...
 
+    def quote_identifier(self, name: str) -> str:
+        """
+        Quote an identifier only when it is a reserved word of this dialect.
+
+        Matching is case-insensitive against a pinned reserved-keyword set. MSSQL quotes as ``[name]``, PSQL as
+        ``"name"``. Any other identifier is returned unchanged.
+
+        Parameters
+        ----------
+        name : str
+            the whole identifier (table, column or constraint name)
+
+        Returns
+        -------
+        str
+            the quoted identifier if reserved, otherwise ``name``
+        """
+        ...
+
     def identity_column(self, table_name: str) -> str:
         """
         Generate the identity/primary key column definition for a table.

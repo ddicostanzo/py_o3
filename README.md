@@ -12,10 +12,13 @@ uv sync --dev
 
 ### Parse the O3 JSON schema
 
+The current schema is `O3_20261106_Fixed.json` (the 2026-11-06 release after `tools/fix_o3_schema.py`).
+The 2025 files stay in `src/Resources` for reference.
+
 ```python
 from api.data_model import O3DataModel
 
-model = O3DataModel("Resources/O3_20250128.json", clean=True)
+model = O3DataModel("Resources/O3_20261106_Fixed.json", clean=True)
 
 # Inspect key elements
 for name, element in model.key_elements.items():
@@ -28,7 +31,7 @@ for name, element in model.key_elements.items():
 from api.workflow import create_model, create_tables, create_standard_value_lookup_table, foreign_key_constraints
 from helpers.enums import SupportedSQLServers
 
-model = create_model("Resources/O3_20250128.json", clean=True)
+model = create_model("Resources/O3_20261106_Fixed.json", clean=True)
 sql_type = SupportedSQLServers.MSSQL  # or SupportedSQLServers.PSQL
 
 # Generate CREATE TABLE statements for all key elements
@@ -98,9 +101,10 @@ list; a plan the writer refuses (patient or plan not matched, DB error) keeps it
 
 ### One-time DDL step
 
-`DVHIngestSource` is a py_o3-owned table that is not part of O3. The `py-o3 -i ... -o ...` DDL command now appends
-its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 foreign keys. An existing deployment
-applies only those last two statements to its O3 database, once, before the first real run.
+`DVHIngestSource` is a py_o3-owned table that is not part of O3. The `py-o3 -i ... -o ...` DDL command appends
+its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 foreign keys, followed by the
+`O3SchemaVersion` CREATE and INSERT (the schema file's name and SHA-256). An existing deployment applies the two
+`DVHIngestSource` statements to its O3 database, once, before the first real run.
 
 ### Validation workflow
 

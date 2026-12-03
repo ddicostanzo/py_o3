@@ -39,6 +39,7 @@ class ForeignKeysConstraints:
         self.sql_server_type = sql_server_type
         self._on_delete = on_delete if on_delete is not None else dialect.on_delete_restrict
         self._on_update = dialect.on_update
+        self._quote = dialect.quote_identifier
         self.subject_element = relationship.subject_element
         self.subject_table_name = leave_only_letters_numbers_or_underscore(relationship.subject_element)
         self.predicate_element = relationship.predicate_element
@@ -56,7 +57,7 @@ class ForeignKeysConstraints:
             str
                 the command prefix
         """
-        return f"ALTER TABLE {self.subject_table_name} ADD CONSTRAINT {self.fk_name}"
+        return f"ALTER TABLE {self._quote(self.subject_table_name)} ADD CONSTRAINT {self._quote(self.fk_name)}"
 
     def __command_body(self) -> str:
         """
@@ -68,8 +69,9 @@ class ForeignKeysConstraints:
             str
                 the command body
         """
-        return (f"FOREIGN KEY ({self.predicate_table_name}Id) "
-                f"REFERENCES {self.predicate_table_name} ({self.predicate_table_name}Id)")
+        _pk = self._quote(f"{self.predicate_table_name}Id")
+        return (f"FOREIGN KEY ({_pk}) "
+                f"REFERENCES {self._quote(self.predicate_table_name)} ({_pk})")
 
     def __command_suffix(self) -> str:
         """

@@ -6,6 +6,7 @@ from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.table_generator import (
     CustomTable,
     KeyElementTableCreator,
+    LookupTableCreator,
     PatientIdentifierHash,
     SQLTable,
 )
@@ -228,3 +229,13 @@ class TestPatientIdentifierHash:
         table = PatientIdentifierHash(SupportedSQLServers.MSSQL, "PatientHash")
         assert "MRNHash" in table.static_columns
         assert "MRN" not in table.static_columns
+
+
+class TestLookupTableValueColumn:
+    """The lookup table's StandardValueItemName is 1024 wide (PostgreSQL text is unbounded)."""
+
+    @pytest.mark.parametrize("server, col_type", [(SupportedSQLServers.MSSQL, "varchar(1024)"),
+                                                   (SupportedSQLServers.PSQL, "text")])
+    def test_standard_value_item_name_is_1024(self, server, col_type):
+        sql = LookupTableCreator(server, []).sql_table()
+        assert f"StandardValueItemName {col_type} NOT NULL" in sql

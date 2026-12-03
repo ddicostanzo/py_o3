@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 _ALWAYS_NULLABLE = {'Yes', 'True', True, 'Yes, if diagnosis is for secondary cancer',
                     'Yes, except when intervention is TURP'}
 _ALWAYS_NOT_NULL = {'No'}
+_NOT_NULL_DEFAULT_EQUALS = {'No, Default to EqualTo'}
 # Note: "alloing" is a known typo in the upstream O3 schema; both the typo and
 # the corrected spelling are included to handle either version.
 _PHI_DEPENDENT = {
@@ -22,6 +23,30 @@ _PHI_DEPENDENT = {
     'No for systems allowing PHI. Yes for systems not allowing PHI': ('NOT NULL', 'NULL'),
     'Yes for systems allowing PHI. No for systems not allowing PHI': ('NULL', 'NOT NULL'),
 }
+
+
+def column_name_for(string_code: str, has_standard_values: bool) -> str:
+    """
+    The DDL column name of an attribute.
+
+    The key element prefix of the string code (everything up to the first underscore) is dropped,
+    ``Id`` is appended when the attribute has standard values, and characters other than letters,
+    numbers and underscores are removed. The name is never quoted; dialects quote at emission.
+
+    Parameters
+    ----------
+    string_code: str
+        The attribute's string code, e.g. ``Patient_MRN``.
+    has_standard_values: bool
+        Whether the attribute has a non-empty standard values list.
+
+    Returns
+    -------
+    str
+        The unquoted column name, e.g. ``MRN`` or ``SexAtBirthId``.
+    """
+    name = ''.join(string_code.split('_')[1:]) + ('Id' if has_standard_values else '')
+    return leave_only_letters_numbers_or_underscore(name)
 
 
 class AttributeToSQLColumn:
@@ -59,6 +84,7 @@ class AttributeToSQLColumn:
                                         self.__set_standard_values_data_type,
                                         self.__set_empty_value_types,
                                         self.__set_string_data_type,
+                                        self.__set_guid_data_type,
                                         self.__set_int_data_type,
                                         self.__set_decimal_data_type,
                                         self.__set_bool_data_type,
@@ -72,16 +98,14 @@ class AttributeToSQLColumn:
         """
         The column name of this attribute
         """
-        if len(self.attribute.standard_values_list) > 0:
-            return leave_only_letters_numbers_or_underscore(''.join(self.attribute.string_code.split('_')[1:]) + 'Id')
-        return leave_only_letters_numbers_or_underscore(''.join(self.attribute.string_code.split('_')[1:]))
+        return column_name_for(self.attribute.string_code, len(self.attribute.standard_values_list) > 0)
 
     @property
     def column_creation_text(self) -> str:
         """
         The SQL command to create the column.
         """
-        return f'{self.column_name} {self.__sql_field_type} {self.column_nullable}'
+        return f'{self.dialect.quote_identifier(self.column_name)} {self.__sql_field_type} {self.column_nullable}'
 
     @property
     def __sql_field_type(self) -> str:
@@ -105,6 +129,8 @@ class AttributeToSQLColumn:
             self.column_nullable = 'NULL'
         elif allow_val in _ALWAYS_NOT_NULL:
             self.column_nullable = 'NOT NULL'
+        elif allow_val in _NOT_NULL_DEFAULT_EQUALS:
+            self.column_nullable = "NOT NULL DEFAULT '='"
         elif allow_val in _PHI_DEPENDENT:
             phi_result, non_phi_result = _PHI_DEPENDENT[allow_val]
             self.column_nullable = phi_result if self.allow_phi else non_phi_result
@@ -158,6 +184,13 @@ class AttributeToSQLColumn:
         """
         if self.attribute.value_data_type.lower() == "string":
             self.column_data_type = "String"
+
+    def __set_guid_data_type(self) -> None:
+        """
+        If the value data type of the attribute is uniqueidentifier, set the column_data_type to Guid
+        """
+        if self.attribute.value_data_type.lower() == "uniqueidentifier":
+            self.column_data_type = "Guid"
 
     def __set_binary_data_type(self) -> None:
         """

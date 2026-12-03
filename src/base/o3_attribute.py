@@ -17,7 +17,7 @@ class O3Attribute(O3Element):
     """
 
     _POSSIBLE_VALUE_DATA_TYPES: frozenset[str] = frozenset(
-        {'Boolean', 'Binary', 'Date', 'Decimal', 'Integer', 'String'}
+        {'Boolean', 'Binary', 'Date', 'Decimal', 'Integer', 'String', 'uniqueidentifier'}
     )
 
     def __init__(self, key_element: O3KeyElement, item_dict: dict, **kwargs):

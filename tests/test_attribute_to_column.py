@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from base.o3_attribute import O3Attribute
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import (
     AttributeToSQLColumn,
@@ -137,6 +138,39 @@ class TestSetBinaryDataType:
         assert col.column_data_type == "Binary"
 
 
+class TestSetGuidDataType:
+    """O3 'uniqueidentifier' maps to the Guid column type."""
+
+    def test_guid_mssql(self):
+        attr = _make_attribute(value_data_type="uniqueidentifier", allow_null="No")
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_data_type == "Guid"
+        assert col.column_creation_text == "Name uniqueidentifier NOT NULL"
+
+    def test_guid_psql(self):
+        attr = _make_attribute(value_data_type="uniqueidentifier")
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.PSQL)
+        assert col.column_data_type == "Guid"
+        assert " uuid " in col.column_creation_text
+
+    @pytest.mark.parametrize("clean", [False, True])
+    def test_o3_attribute_recognizes_uniqueidentifier(self, clean):
+        item_dict = {
+            "ValueName": "Guid Attr", "ValueType": "Attribute", "StringCode": "KE_GuidAttr",
+            "NumericCode": "1", "Definition": "", "ValuePriority": "1", "MoreThanOneValueAllowed": "No",
+            "SCTID": "", "NCITC": "", "NCIMT": "", "ValueDataType": "uniqueidentifier",
+            "StandardValuesUse": "", "StandardValuesList": [], "ReferenceSystemForValues": None,
+            "AllowNullValues": "No", "ValueExample": "",
+        }
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            attr = O3Attribute(MagicMock(), item_dict, clean=clean)
+        assert not [x for x in w if "unrecognized data type" in str(x.message)]
+        assert attr.value_data_type == "uniqueidentifier"
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_data_type == "Guid"
+
+
 class TestSetDateDataType:
     """Date in value name or value_data_type should produce Date type."""
 
@@ -180,6 +214,13 @@ class TestNullableAlwaysNotNull:
         attr = _make_attribute(allow_null="No")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
         assert col.column_nullable == "NOT NULL"
+
+    @pytest.mark.parametrize("server", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    def test_default_to_equalto_is_not_null_default_equals(self, server):
+        attr = _make_attribute(allow_null="No, Default to EqualTo")
+        col = AttributeToSQLColumn(attr, False, server)
+        assert col.column_nullable == "NOT NULL DEFAULT '='"
+        assert col.column_creation_text.endswith("NOT NULL DEFAULT '='")
 
 
 class TestNullablePHIDependent:

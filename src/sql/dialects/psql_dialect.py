@@ -1,6 +1,21 @@
 """PostgreSQL dialect implementation for SQL type mappings and syntax."""
 from __future__ import annotations
 
+# PostgreSQL 16, Appendix C (SQL Key Words): keywords whose PostgreSQL column says "reserved" or
+# "reserved (can be function or type)". Non-reserved and "non-reserved (cannot be function or type)" are excluded.
+_RESERVED_KEYWORDS = frozenset(
+    """
+    ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC BOTH CASE CAST CHECK COLLATE COLUMN CONSTRAINT CREATE
+    CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEFAULT DEFERRABLE DESC
+    DISTINCT DO ELSE END EXCEPT FALSE FETCH FOR FOREIGN FROM GRANT GROUP HAVING IN INITIALLY INTERSECT INTO
+    LATERAL LEADING LIMIT LOCALTIME LOCALTIMESTAMP NOT NULL OFFSET ON ONLY OR ORDER PLACING PRIMARY REFERENCES
+    RETURNING SELECT SESSION_USER SOME SYMMETRIC SYSTEM_USER TABLE THEN TO TRAILING TRUE UNION UNIQUE USER USING
+    VARIADIC WHEN WHERE WINDOW WITH
+    AUTHORIZATION BINARY COLLATION CONCURRENTLY CROSS CURRENT_SCHEMA FREEZE FULL ILIKE INNER IS ISNULL JOIN LEFT
+    LIKE NATURAL NOTNULL OUTER OVERLAPS RIGHT SIMILAR TABLESAMPLE VERBOSE
+    """.split()  # noqa: SIM905
+)
+
 
 class PSQLDialect:
     """
@@ -17,6 +32,7 @@ class PSQLDialect:
         "Binary": "bytea",
         "Date": "timestamptz",
         "Decimal": "numeric(19,9)",
+        "Guid": "uuid",
         "Integer": "integer",
         "String": "text",
     }
@@ -32,6 +48,9 @@ class PSQLDialect:
     @property
     def boolean_type(self) -> str:
         return "boolean"
+
+    def quote_identifier(self, name: str) -> str:
+        return f'"{name}"' if name.upper() in _RESERVED_KEYWORDS else name
 
     def identity_column(self, table_name: str) -> str:
         return f'{table_name}Id SERIAL PRIMARY KEY'

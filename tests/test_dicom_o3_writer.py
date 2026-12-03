@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from api.workflow import create_model, dvh_ingest_source_table
+from api.workflow import create_model, create_tables, dvh_ingest_source_table
 from dicom_ingest import coded_values
 from dicom_ingest.coded_values import (
     DELIVERY_DEVICES,
@@ -27,10 +27,10 @@ from dicom_ingest.models import (
     StructureSetFacts,
 )
 from dicom_ingest.o3_writer import O3Writer
+from dicom_ingest.slots import RX_TYPES
 from helpers.enums import SupportedSQLServers
-from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 
-O3_JSON = Path(__file__).resolve().parent.parent / "src" / "Resources" / "O3_20250128_Fixed.json"
+O3_JSON = Path(__file__).resolve().parent.parent / "src" / "Resources" / "O3_20261106_Fixed.json"
 MRN = "FAKE_MRN_0001"
 PLAN_UID = "FAKE_PLAN_UID"
 DOSE_UID = "FAKE_DOSE_UID"
@@ -211,6 +211,7 @@ class TestCodedValues:
         assert set(coded_values.POSITION_MAP.values()) <= lists["RTTreatedPlan_PatientPosition"]
         assert set(coded_values.STRUCTURE_TYPE_MAP.values()) <= lists["RTPlanningStructure_Type"]
         assert coded_values.DOSE_UNITS in lists["DVHCurve_DoseUnits"]
+        assert coded_values.COMPARISON_EQUAL == "=" and "=" in lists["DVHMetric_ComparisonType"]
         assert set(DELIVERY_DEVICES) <= lists["RTTreatedPlanDetailsXRT_DeliveryDevice"]
         assert {"Supine", "Prone", "Decubitus"} == set(coded_values.POSITION_MAP.values())
         assert {"Target", "Organ At Risk", "Image Guidance", "Dose Tuning"} == set(
@@ -279,12 +280,24 @@ class TestTransaction:
 # --- plan, EBRT ------------------------------------------------------------------------------------------------
 
 class TestPlanUpdate:
-    def test_updates_only_the_three_columns(self):
+    def test_updates_only_the_four_columns(self):
         _, conn = run()
         (upd,) = sql_starting(conn, "UPDATE RTTreatedPlan SET")
         assert upd[1] == ("UPDATE RTTreatedPlan SET DicomDoseUID = ?, DoseCalculationVoxelSize = ?, "
-                          "PatientPositionId = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?")
-        assert upd[2] == (DOSE_UID, 2.5, "Supine", "py-o3 ingest-dicom", 11)
+                          "DicomStructureSetUID = ?, PatientPositionId = ?, HistoryUser = ? "
+                          "WHERE RTTreatedPlanId = ?")
+        assert upd[2] == (DOSE_UID, 2.5, RS_UID, "Supine", "py-o3 ingest-dicom", 11)
+
+    def test_structure_set_uid_untouched_without_structure_set(self):
+        _, conn = run(make_facts(structure_set=None))
+        (upd,) = sql_starting(conn, "UPDATE RTTreatedPlan SET")
+        assert "DicomStructureSetUID" not in upd[1] and RS_UID not in upd[2]
+
+    def test_structure_set_uid_is_set_even_when_nothing_else_is(self):
+        _, conn = run(make_facts(rtdose_uid=None, patient_position=None))
+        (upd,) = sql_starting(conn, "UPDATE RTTreatedPlan SET")
+        assert upd[1] == "UPDATE RTTreatedPlan SET DicomStructureSetUID = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?"
+        assert upd[2] == (RS_UID, "py-o3 ingest-dicom", 11)
 
     @pytest.mark.parametrize("kw", [dict(rtdose_uid=None), dict(dose_pixel_spacing=None),
                                     dict(rtdose_uid=None, dose_pixel_spacing=None)])
@@ -292,7 +305,7 @@ class TestPlanUpdate:
         _, conn = run(make_facts(**kw))
         (upd,) = sql_starting(conn, "UPDATE RTTreatedPlan SET")
         assert "DicomDoseUID" not in upd[1] and "DoseCalculationVoxelSize" not in upd[1]
-        assert None not in upd[2]
+        assert None not in upd[2] and "DicomStructureSetUID = ?" in upd[1]
 
     def test_unmapped_position_left_unchanged_with_warning(self, caplog):
         caplog.set_level(logging.WARNING)
@@ -302,7 +315,7 @@ class TestPlanUpdate:
         assert any(r.levelno == logging.WARNING for r in caplog.records)
 
     def test_nothing_to_update_means_no_plan_update(self):
-        _, conn = run(make_facts(rtdose_uid=None, patient_position=None))
+        _, conn = run(make_facts(rtdose_uid=None, patient_position=None, structure_set=None))
         assert sql_starting(conn, "UPDATE RTTreatedPlan SET") == []
 
 
@@ -342,15 +355,104 @@ class TestStructures:
         _, conn = run()
         (ss,) = sql_starting(conn, "INSERT INTO RTPlanningStructureSet")
         assert ss[2] == (11, "FAKE_LABEL", RS_UID, "py-o3 ingest-dicom")
+        (ins,) = {e[1] for e in sql_starting(conn, "INSERT INTO RTPlanningStructure (")}
+        assert ins == ("INSERT INTO RTPlanningStructure (RTPlanningStructureSetId, Name, LocInstName, TypeId, "
+                       "HistoryUser) VALUES (?, ?, ?, ?, ?)")
         rows = [e[2] for e in sql_starting(conn, "INSERT INTO RTPlanningStructure (")]
-        assert rows == [(101, "FAKE_ROI_A", "Target", "py-o3 ingest-dicom"),
-                        (101, "FAKE_ROI_B", "Organ At Risk", "py-o3 ingest-dicom"),
-                        (101, "FAKE_ROI_C", None, "py-o3 ingest-dicom")]
+        # the default slot is an Rx slot on ROI 3, so every Name falls back to the ROI name
+        assert rows == [(101, "FAKE_ROI_A", "FAKE_ROI_A", "Target", "py-o3 ingest-dicom"),
+                        (101, "FAKE_ROI_B", "FAKE_ROI_B", "Organ At Risk", "py-o3 ingest-dicom"),
+                        (101, "FAKE_ROI_C", "FAKE_ROI_C", None, "py-o3 ingest-dicom")]
 
     def test_no_structure_set_means_no_structure_statements_and_partial(self):
         outcome, conn = run(make_facts(structure_set=None))
         assert not [e for e in conn.statements if "RTPlanningStructure" in e[1]]
         assert outcome.status is PlanStatus.PARTIAL
+
+
+def structure_facts(**kw):
+    rois = [RoiFacts(1, "FAKE_RECTUM", "ORGAN"), RoiFacts(2, "FAKE_RECTUM1", "ORGAN"),
+            RoiFacts(3, "FAKE_RX_PTV", "PTV"), RoiFacts(4, "FAKE_UNMATCHED", "ORGAN")]
+    return make_facts(structure_set=StructureSetFacts("FAKE_LABEL", RS_UID, rois), **kw)
+
+
+def group_slots():
+    return [make_slot("Rectum", 1, group_name="Rectum"), make_slot("Rectum #2", 2, group_name="Rectum"),
+            make_slot("FAKE_RX_PTV", 3, group_name="PTV")]
+
+
+def name_rows(conn):
+    """{LocInstName: Name} from the RTPlanningStructure inserts (params: set id, Name, LocInstName, ...)."""
+    rows = sql_starting(conn, "INSERT INTO RTPlanningStructure (")
+    out = {e[2][2]: e[2][1] for e in rows}
+    assert len(out) == len(rows)
+    return out
+
+
+EXPECTED_NAMES = {"FAKE_RECTUM": "Rectum", "FAKE_RECTUM1": "Rectum", "FAKE_RX_PTV": "FAKE_RX_PTV",
+                  "FAKE_UNMATCHED": "FAKE_UNMATCHED"}
+
+
+class TestStructureNames:
+    """AC14: Name = group name of the first non-Rx slot on the ROI number, else the ROI name."""
+
+    def test_matched_duplicate_rx_and_unmatched(self):
+        _, conn = run(structure_facts(), group_slots())
+        assert name_rows(conn) == EXPECTED_NAMES
+
+    def test_name_is_group_name_not_slot_name(self):
+        _, conn = run(structure_facts(), group_slots())
+        assert "Rectum #2" not in name_rows(conn).values()
+
+    def test_dvh_skipped_for_the_plan_still_maps_names(self):
+        outcome, conn = run(structure_facts(dvh_status="skipped"), group_slots())
+        assert name_rows(conn) == EXPECTED_NAMES
+        assert not [e for e in conn.statements if "DVH" in e[1]]
+        assert outcome.status is PlanStatus.PARTIAL
+
+    def test_pending_dvh_status_still_maps_names(self):
+        _, conn = run(structure_facts(dvh_status="pending"), group_slots())
+        assert name_rows(conn) == EXPECTED_NAMES
+
+    def test_single_skipped_slot_still_maps_its_roi(self):
+        slots = group_slots()
+        slots[1] = make_slot("Rectum #2", 2, group_name="Rectum", skip_reason="outside dose grid",
+                             min_dose=None, curve=None, volume_cc=None)
+        _, conn = run(structure_facts(), slots)
+        assert name_rows(conn) == EXPECTED_NAMES
+        assert [e[2][1] for e in sql_starting(conn, "INSERT INTO DVHCurve")] == ["Rectum", "FAKE_RX_PTV"]
+
+    def test_all_slots_skipped_still_maps_names(self):
+        skipped = dict(skip_reason="outside dose grid", min_dose=None, curve=None, volume_cc=None)
+        slots = [make_slot("Rectum", 1, group_name="Rectum", **skipped),
+                 make_slot("Rectum #2", 2, group_name="Rectum", **skipped)]
+        _, conn = run(structure_facts(), slots)
+        assert name_rows(conn)["FAKE_RECTUM1"] == "Rectum"
+
+    def test_no_slots_means_roi_names(self):
+        _, conn = run(structure_facts(), [])
+        assert name_rows(conn) == {r.name: r.name for r in structure_facts().structure_set.rois}
+
+    def test_first_slot_in_order_wins_and_rx_slots_are_ignored(self):
+        assert RX_TYPES == ("PTV", "CTV", "GTV")
+        slots = [make_slot("FAKE_RECTUM", 1, group_name="PTV"), make_slot("Rectum", 1, group_name="Rectum"),
+                 make_slot("Other", 1, group_name="Bowel")]
+        _, conn = run(structure_facts(), slots)
+        assert name_rows(conn)["FAKE_RECTUM"] == "Rectum"
+
+    def test_no_log_line_carries_names_or_uids(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        slots = group_slots()
+        slots[1] = make_slot("Rectum #2", 2, group_name="Rectum", skip_reason="outside dose grid",
+                             min_dose=None, curve=None, volume_cc=None)
+        run(structure_facts(), slots)
+        assert caplog.records
+        for secret in ("FAKE_RECTUM", "FAKE_RX_PTV", "FAKE_UNMATCHED", "Rectum", RS_UID, PLAN_UID, DOSE_UID, MRN):
+            assert secret not in caplog.text
+
+    def test_locinstname_is_always_the_roi_name(self):
+        _, conn = run(structure_facts(), group_slots())
+        assert set(name_rows(conn)) == {r.name for r in structure_facts().structure_set.rois}
 
 
 # --- DVH -------------------------------------------------------------------------------------------------------
@@ -365,12 +467,24 @@ class TestDvh:
     def test_row_values(self):
         _, conn = run()
         (curve,) = sql_starting(conn, "INSERT INTO DVHCurve")
+        assert curve[1] == ("INSERT INTO DVHCurve (RTTreatedPlanId, StructureName, Volume, DoseUnitsId, AlphaBeta, "
+                            "MinDose, MaxDose, MeanDose, STDevDose, MedianDose, CumulativeDVH, HistoryUser) "
+                            "OUTPUT INSERTED.DVHCurveId VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         assert curve[2] == (11, "PTV", 12.0, "cGy", 0, 1.0, 9.0, 5.0, 0.5, 5.0, "0,100.0000;900,0.0000;",
                             "py-o3 ingest-dicom")
         (side,) = sql_starting(conn, "INSERT INTO DVHIngestSource")
         assert side[2] == (conn.next_id, "FAKE_TEMPLATE", ROI_NAME, 3, 1.0, 12.0, "py-o3 ingest-dicom")
         (metric,) = sql_starting(conn, "INSERT INTO DVHMetric")
-        assert metric[2] == (11, "PTV", "D95%[cGy]", 4800.0, "py-o3 ingest-dicom")
+        assert metric[1] == ("INSERT INTO DVHMetric (RTTreatedPlanId, StructureName, Name, Value, ComparisonTypeId, "
+                             "HistoryUser) VALUES (?, ?, ?, ?, ?, ?)")
+        assert metric[2] == (11, "PTV", "D95%[cGy]", 4800.0, "=", "py-o3 ingest-dicom")
+
+    def test_every_metric_row_is_equal_comparison_including_unknown_forms(self):
+        slots = [make_slot("A", 1, metrics={"D95%[cGy]": 1.0, "V20Gy[%]": 2.0, "WEIRD": 3.0}),
+                 make_slot("B", 2, metrics={"Mean[cGy]": 4.0})]
+        _, conn = run(slots=slots)
+        rows = sql_starting(conn, "INSERT INTO DVHMetric")
+        assert len(rows) == 4 and {e[2][4] for e in rows} == {"="}
 
     def test_history_user_on_every_write(self):
         _, conn = run()
@@ -420,13 +534,13 @@ SQL_WORDS = {
 
 
 def ddl_schema():
-    """{table: {column: not_null}} from the generated O3 DDL plus the DVHIngestSource DDL."""
+    """{table: {column: not_null}} from the 2026 _Fixed MSSQL DDL (workflow functions) plus DVHIngestSource."""
     model = create_model(str(O3_JSON), clean=False)
-    ddls = [KeyElementTableCreator(SupportedSQLServers.MSSQL, ke, phi_allowed=True).sql_table()
-            for ke in model.key_elements.values()]
+    ddls = list(create_tables(model, SupportedSQLServers.MSSQL, phi_allowed=True).values())
     ddls.append(dvh_ingest_source_table(SupportedSQLServers.MSSQL)[0])
     schema = {}
     for ddl in ddls:
+        ddl = ddl.replace("[", "").replace("]", "")  # reserved words are bracket-quoted (e.g. [References])
         table = re.match(r"CREATE TABLE (\w+)", ddl).group(1)
         cols = {}
         for line in ddl.splitlines():
@@ -438,14 +552,25 @@ def ddl_schema():
 
 
 class TestSchemaConformance:
+    def test_2026_column_names_are_what_the_ddl_has(self):
+        schema = ddl_schema()
+        assert "CumulativeDVH" in schema["DVHCurve"] and "CummulativeDVH" not in schema["DVHCurve"]
+        assert schema["DVHMetric"]["ComparisonTypeId"] is True
+        assert schema["RTPlanningStructure"]["LocInstName"] is True
+        assert "DicomStructureSetUID" in schema["RTTreatedPlan"]
+
     def test_every_name_exists_and_not_null_columns_are_filled(self):
         schema = ddl_schema()
-        known = set(schema) | {c for cols in schema.values() for c in cols}
-        _, conn = run()
+        _, conn = run(structure_facts(), group_slots())
         assert conn.statements
         inserted = set()
         for _, sql, _p in conn.statements:
-            unknown = set(re.findall(r"[A-Za-z_]\w*", sql)) - SQL_WORDS - known
+            words = set(re.findall(r"[A-Za-z_]\w*", sql)) - SQL_WORDS
+            tables = words & set(schema)
+            assert tables, sql
+            # each column must belong to a table the same statement names
+            columns = {c for t in tables for c in schema[t]}
+            unknown = words - tables - columns
             assert not unknown, (sql, unknown)
             m = re.match(r"INSERT INTO (\w+) \(([^)]*)\)", sql)
             if m:

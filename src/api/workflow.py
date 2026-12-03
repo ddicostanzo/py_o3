@@ -1,7 +1,9 @@
 """Workflow functions for O3 model creation, SQL generation, and file output."""
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
@@ -129,6 +131,48 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
     """
     _table = DVHIngestSource(sql_server_type)
     return [_table.sql_table(), _table.foreign_key]
+
+
+_SCHEMA_VERSION_CREATE = {
+    SupportedSQLServers.MSSQL: (
+        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
+        "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, "
+        "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
+    ),
+    SupportedSQLServers.PSQL: (
+        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
+        "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, "
+        "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
+    ),
+}
+
+
+def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServers) -> list[str]:
+    """
+    Creates the DDL for the O3SchemaVersion table and the INSERT that records the schema file it was built from
+
+    A plain table (no system versioning, no foreign key). The file name goes into the INSERT as a SQL string
+    literal with single quotes doubled: a DDL file cannot carry parameters, so this is the one place a literal is
+    unavoidable.
+
+    Parameters
+    ----------
+    schema_file: str
+        Path to the O3 JSON schema file the DDL is generated from
+    sql_server_type: SupportedSQLServers
+        The sql server type to create the commands for
+
+    Returns
+    -------
+        list[str]
+            The CREATE TABLE statement followed by the INSERT statement (SchemaFile is the file's basename,
+            SchemaSha256 the lowercase hex SHA-256 of the file's bytes)
+    """
+    with open(schema_file, "rb") as file:
+        sha256 = hashlib.sha256(file.read()).hexdigest()
+    basename = os.path.basename(schema_file).replace("'", "''")
+    insert = f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('{basename}', '{sha256}');\n"
+    return [_SCHEMA_VERSION_CREATE[sql_server_type], insert]
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:

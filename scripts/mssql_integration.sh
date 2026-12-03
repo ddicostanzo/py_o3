@@ -1,30 +1,123 @@
 #!/usr/bin/env bash
-# Run tests/test_o3_writer_mssql.py against a throwaway SQL Server container (issue #8).
-# The server image ships ODBC Driver 18 and python3, so it doubles as the test client.
-# Nothing is published on a host port; both containers and the network are removed on exit.
+# Container harness for the generated O3 DDL and the DICOM writer (issue #8, task-09).
+#  1. Generates the CLI DDL on the host for 2025 and 2026 _Fixed, both dialects.
+#  2. Loads each file into a fresh SQL Server 2022 / PostgreSQL 16 database (sqlcmd -b / psql ON_ERROR_STOP=1) and
+#     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row.
+#  3. Runs tests/test_o3_writer_mssql.py (pyodbc, the server image doubles as the client) and fails on any skip.
+# One private network, --rm containers, no published ports; the trap removes every container and the network.
+# Passwords are random and travel by environment variable only (never as a command-line value).
 set -euo pipefail
 
-IMAGE=mcr.microsoft.com/mssql/server:2022-latest
+MSSQL_IMAGE=mcr.microsoft.com/mssql/server:2022-latest
+PG_IMAGE=postgres:16-alpine
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 TAG=py-o3-it-$$
-SA_PASSWORD="It$(openssl rand -hex 16)!"
 UV=$(command -v uv) || { echo "uv not found on PATH" >&2; exit 1; }
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT  # replaced by the full cleanup below
+
+export MSSQL_SA_PASSWORD="It$(openssl rand -hex 16)!"
+export POSTGRES_PASSWORD="pg$(openssl rand -hex 16)"
+export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" PGPASSWORD="$POSTGRES_PASSWORD"  # read by sqlcmd / psql in docker exec -e
+export PY_O3_IT_MSSQL_PASSWORD="$MSSQL_SA_PASSWORD"  # read by the pyodbc test client via docker run -e
+
+cleanup() {
+  docker rm -f "$TAG-db" "$TAG-pg" "$TAG-client" >/dev/null 2>&1 || true
+  docker network rm "$TAG" >/dev/null 2>&1 || true
+  rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
 
 docker network create "$TAG" >/dev/null
-trap 'docker rm -f "$TAG-db" >/dev/null 2>&1; docker network rm "$TAG" >/dev/null 2>&1' EXIT
-docker run -d --rm --name "$TAG-db" --network "$TAG" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$SA_PASSWORD" \
-  "$IMAGE" >/dev/null
+docker run -d --rm --name "$TAG-db" --network "$TAG" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD "$MSSQL_IMAGE" >/dev/null
+docker run -d --rm --name "$TAG-pg" --network "$TAG" -e POSTGRES_PASSWORD "$PG_IMAGE" >/dev/null
 
-for i in $(seq 60); do  # bounded: ~2 min for the server to accept logins
-  docker exec "$TAG-db" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$SA_PASSWORD" -Q "SELECT 1" \
-    >/dev/null 2>&1 && break
-  [ "$i" = 60 ] && { echo "SQL Server did not start" >&2; exit 1; }
+sqlcmd_() { docker exec -e SQLCMDPASSWORD "$TAG-db" /opt/mssql-tools18/bin/sqlcmd -b -C -S localhost -U sa "$@"; }
+# -h 127.0.0.1: the image's temporary init server listens on the socket only, so this waits for the real one
+psql_() { docker exec -e PGPASSWORD "$TAG-pg" psql -h 127.0.0.1 -U postgres -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
+
+# 1. DDL on the host (flags as in the README: 2026 adds the lookup; 2025 _Fixed has a duplicate NumericCode)
+gen() { # <schema file> <server> <out> [extra flags]
+  local schema=$1 server=$2 out=$3; shift 3
+  (cd "$REPO" && uv run python src/cli.py -i "src/Resources/$schema" -o "$out" -s "$server" --phi-allowed \
+    --include-patient-hash "$@" >/dev/null)
+}
+VARIANTS=("O3_20250128_Fixed.json:" "O3_20261106_Fixed.json:--include-lookup")
+for v in "${VARIANTS[@]}"; do
+  for server in mssql psql; do
+    gen "${v%%:*}" "$server" "$WORK/${v%%:*}.$server.sql" ${v#*:}
+  done
+done
+
+# 2. wait for the servers (bounded)
+for i in $(seq 60); do  # ~2 min
+  sqlcmd_ -Q "SELECT 1" >/dev/null 2>&1 && break
+  [ "$i" = 60 ] && fail "SQL Server did not start"
+  sleep 2
+done
+for i in $(seq 30); do  # ~1 min
+  psql_ -c "SELECT 1" >/dev/null 2>&1 && break
+  [ "$i" = 30 ] && fail "PostgreSQL did not start"
   sleep 2
 done
 
-# Read-only repo mount; the copy leaves out .env, .venv and .git so the host venv and secrets stay untouched.
-docker run --rm --network "$TAG" --user root --entrypoint bash \
+check() { # <label> <expected> <actual>
+  [ "$2" = "$3" ] || fail "$1: expected $2, got $3"
+  printf '  %-12s expected %-6s actual %s\n' "$1" "$2" "$3"
+}
+occurrences() { { grep -o "$1" "$2" || true; } | wc -l | tr -d '[:space:]'; }
+
+load() { # <schema file> <server> <sql file>
+  local schema=$1 server=$2 file=$3 db out tables fks row
+  db="o3_${schema:3:8}_$server"  # e.g. o3_20261106_mssql
+  local want_tables want_fks want_hash
+  want_tables=$(occurrences 'CREATE TABLE' "$file")
+  want_fks=$(occurrences 'FOREIGN KEY' "$file")
+  want_hash=$(sha256sum "$REPO/src/Resources/$schema" | cut -d' ' -f1)
+  echo "== $schema on $server (database $db)"
+  # a non-zero exit fails the script: a failed statement in a GO-less batch does not stop the later ones
+  if [ "$server" = mssql ]; then
+    sqlcmd_ -Q "CREATE DATABASE $db" >/dev/null || fail "create database $db"
+    docker cp "$file" "$TAG-db:/tmp/$db.sql"
+    out=$(sqlcmd_ -d "$db" -i "/tmp/$db.sql" 2>&1) || { echo "$out" | head -20 >&2; fail "sqlcmd -b load of $schema"; }
+    q() { sqlcmd_ -d "$db" -h -1 -W -Q "SET NOCOUNT ON; $1" | tr -d '\r' | head -1; }
+    tables=$(q "SELECT COUNT(*) FROM sys.tables WHERE temporal_type <> 1")
+    fks=$(q "SELECT COUNT(*) FROM sys.foreign_keys")
+  else
+    psql_ -c "CREATE DATABASE $db" >/dev/null || fail "create database $db"
+    docker cp "$file" "$TAG-pg:/tmp/$db.sql"
+    out=$(psql_ -d "$db" -f "/tmp/$db.sql" 2>&1) || { echo "$out" | head -20 >&2; fail "psql load of $schema"; }
+    q() { psql_ -d "$db" -c "$1" | head -1; }
+    tables=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
+    fks=$(q "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema='public' AND constraint_type='FOREIGN KEY'")
+  fi
+  check "base tables" "$want_tables" "$tables"
+  check "foreign keys" "$want_fks" "$fks"
+  check "version rows" 1 "$(q 'SELECT COUNT(*) FROM O3SchemaVersion')"
+  if [ "$server" = mssql ]; then
+    row=$(q "SELECT RTRIM(SchemaFile) + ' ' + SchemaSha256 FROM O3SchemaVersion")
+  else
+    row=$(q "SELECT SchemaFile || ' ' || SchemaSha256 FROM O3SchemaVersion")
+  fi
+  check "version" "$schema $want_hash" "$row"
+}
+
+for v in "${VARIANTS[@]}"; do
+  for server in mssql psql; do
+    load "${v%%:*}" "$server" "$WORK/${v%%:*}.$server.sql"
+  done
+done
+
+# 3. pyodbc writer test. Read-only repo mount; the copy leaves out .env, .venv and .git so the host venv and secrets
+# stay untouched. Any skipped test fails the run (a missing driver would otherwise skip silently).
+echo "== writer test (2026 _Fixed, Pelvis - Prostate)"
+docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$REPO":/src:ro -v "$UV":/usr/local/bin/uv:ro \
-  -e PY_O3_IT_MSSQL_HOST="$TAG-db" -e PY_O3_IT_MSSQL_PASSWORD="$SA_PASSWORD" \
-  "$IMAGE" -c 'mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
-    && cd /work && uv run -q --extra dev pytest -q --tb=short -rs tests/test_o3_writer_mssql.py "$@"' bash "$@"
+  -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
+  "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
+    && cd /work && uv run -q --extra dev pytest -q --tb=short -rs tests/test_o3_writer_mssql.py "$@" | tee /tmp/pytest.out \
+    && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
+
+echo "OK: all loads and writer tests passed"

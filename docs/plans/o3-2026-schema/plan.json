@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Capture golden 2025 DDL from master before any generator change",
+      "depends_on": [],
+      "files": [
+        "tests/fixtures/ddl/README.md",
+        "tests/fixtures/ddl/o3_20250128_fixed_mssql.sql",
+        "tests/fixtures/ddl/o3_20250128_fixed_mssql_clean.sql",
+        "tests/fixtures/ddl/o3_20250128_fixed_psql.sql",
+        "tests/fixtures/ddl/o3_20250128_fixed_psql_clean.sql"
+      ],
+      "file_ops": {
+        "tests/fixtures/ddl/README.md": "create",
+        "tests/fixtures/ddl/o3_20250128_fixed_mssql.sql": "create",
+        "tests/fixtures/ddl/o3_20250128_fixed_mssql_clean.sql": "create",
+        "tests/fixtures/ddl/o3_20250128_fixed_psql.sql": "create",
+        "tests/fixtures/ddl/o3_20250128_fixed_psql_clean.sql": "create"
+      },
+      "test_approach": "Assert `git diff --quiet b58a6a8 HEAD -- src` (src/ unchanged from master), then run `uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o <file> -s <mssql|psql> --include-lookup [--clean]` for the four variants in the task worktree. No code change in this task.",
+      "criteria": [
+        "Four golden DDL files exist under tests/fixtures/ddl/ for 2025 _Fixed: MSSQL and PSQL, each with and without --clean, all with default flags plus --include-lookup, generated from master b58a6a8 source",
+        "tests/fixtures/ddl/README.md records the exact commands and the source commit b58a6a8",
+        "No file under src/ is changed by this task"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Add raw 2026 schema, the fix script, the _Fixed copy and its manifest",
+      "depends_on": [],
+      "files": [
+        "src/Resources/O3_20261106.json",
+        "tools/fix_o3_schema.py",
+        "src/Resources/O3_20261106_Fixed.json",
+        "src/Resources/O3_20261106_Fixed.md",
+        "tests/test_fix_o3_schema.py"
+      ],
+      "file_ops": {
+        "src/Resources/O3_20261106.json": "create",
+        "tools/fix_o3_schema.py": "create",
+        "src/Resources/O3_20261106_Fixed.json": "create",
+        "src/Resources/O3_20261106_Fixed.md": "create",
+        "tests/test_fix_o3_schema.py": "create"
+      },
+      "test_approach": "Copy the upload byte-for-byte to src/Resources/O3_20261106.json. TDD the script against the spec's edits 1-5 and output steps 6-7 (spec 'Schema files'), then run it to produce _Fixed + manifest. Tests compare parsed raw vs _Fixed, re-run the script into a tmp dir and diff bytes, and load both files through O3DataModel. The upload is at /home/dominic/.claude/uploads/409a8019-ba3a-44dd-996d-d032cbb73d9c/546ceb95-O3_20261106.json; copy it byte-for-byte (cp, never re-serialize). Reference only: /tmp/claude-1000/-home-dominic/409a8019-ba3a-44dd-996d-d032cbb73d9c/scratchpad/tmp.GHAs4tVCtg/spec_rules.py has a raw-file round-trip encoder; its rule 4/5 overwrite guard is outdated (follow the spec's 'not matched by rule 2' guard).",
+      "criteria": [
+        "AC1. src/Resources/O3_20261106.json is byte-identical to the upload; its SHA-256 is in the manifest",
+        "AC2. tools/fix_o3_schema.py regenerates O3_20261106_Fixed.json and its manifest byte-identical to the committed copies. The script is tracked in git (tools/ is not gitignored) and the AC2 test fails, never skips, when it is missing",
+        "AC3. Parsed raw vs _Fixed differ only in: the 3 relationship edits; removed StandardValuesList entries (rules 4 and 5); attribute ReferenceSystemForValues / StandardValuesUse values. Every other key and value is equal (test)",
+        "AC4. Loaded through O3DataModel(file), _Fixed and raw have identical standard value names for every attribute apart from rule 4/5 removals (catches lost \\u002B escapes); the _Fixed file keeps CRLF line endings and the raw file's \\u002B count (178)",
+        "The script fails when an expected relationship edit target is missing, asserts its encoder reproduces the raw file byte for byte before editing, and writes a deterministic manifest (no timestamps, no absolute paths) listing input SHA-256s, relationship edits, counts per rule, StringCode-guard skips, removed list entries not carried into ReferenceSystemForValues, and values over 200 characters",
+        "Rules 4/5 never overwrite a ReferenceSystemForValues matched by rule 2; rule 5 copies placeholder text without its {O3_...} suffix and never copies 'None specified'",
+        "The manifest is written next to --out with the .json suffix replaced by .md; inputs appear in it by basename only. The AC2 test runs --out <tmp>/O3_20261106_Fixed.json and byte-compares both files in the temp folder with the committed copies",
+        "Unit tests on tiny synthetic JSON cover: rule 2 copies the 2025 _Fixed value only when the key-element NumericCode, attribute NumericCode and StringCode all match and the raw values are equal (a StringCode mismatch is skipped and listed in the manifest); rule 3 maps None / None specified / None Specified to \"\", collapses whitespace and keeps JSON null; a raw file whose SHA-256 is not the hard-coded value is processed and the manifest is headed 'unexpected input'; the script re-parses its output and compares it to the edited data",
+        "New public functions have NumPy-style docstrings (profile review rule)",
+        "The raw 2026 file's SHA-256 is bafaadd982df07f76fc5085165b328b5ebaaf2c490eb5cd76f364c3ba7f75433; the script's hard-coded expected SHA-256 equals it"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Generator: Guid type, 'No, Default to EqualTo' nullability, wider lookup value column",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/base/o3_attribute.py",
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/sql/dialects/mssql_dialect.py",
+        "src/sql/dialects/psql_dialect.py",
+        "src/sql/data_model_to_sql/table_generator.py",
+        "tests/test_sql_type_mapping.py",
+        "tests/test_attribute_to_column.py",
+        "tests/test_table_generator.py"
+      ],
+      "file_ops": {
+        "src/base/o3_attribute.py": "modify",
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/sql/dialects/mssql_dialect.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "tests/test_sql_type_mapping.py": "modify",
+        "tests/test_attribute_to_column.py": "modify",
+        "tests/test_table_generator.py": "modify"
+      },
+      "test_approach": "Unit tests with MagicMock attributes per existing _make_* helpers: an attribute with ValueDataType 'uniqueidentifier' maps to uniqueidentifier/uuid (clean and non-clean, no warning); AllowNullValues 'No, Default to EqualTo' emits NOT NULL DEFAULT '='; the lookup table's StandardValueItemName uses string_type_short(1024). Commit in batches of at most 5 files (pre-commit limit).",
+      "criteria": [
+        "AC7. Each GUID attribute column is uniqueidentifier (MSSQL) / uuid (PSQL)",
+        "O3Attribute recognizes 'uniqueidentifier' (in _POSSIBLE_VALUE_DATA_TYPES handling and the clean path) so neither path emits an 'unrecognized data type' warning for it",
+        "AC9. ReirradiationEvaluation_DVHMetric.DVHMetricComparisonTypeId is emitted NOT NULL DEFAULT '='",
+        "The lookup table's StandardValueItemName is string_type_short(1024) in both dialects",
+        "The full unit suite passes"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Generator: quote reserved-word identifiers per dialect",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/sql/dialect.py",
+        "src/sql/dialects/mssql_dialect.py",
+        "src/sql/dialects/psql_dialect.py",
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "tests/test_reserved_words.py",
+        "src/sql/data_model_to_sql/relationship_to_column.py"
+      ],
+      "file_ops": {
+        "src/sql/dialect.py": "modify",
+        "src/sql/dialects/mssql_dialect.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "tests/test_reserved_words.py": "create",
+        "src/sql/data_model_to_sql/relationship_to_column.py": "modify"
+      },
+      "test_approach": "Add a quote_identifier method to the SQLDialect protocol and both dialects, backed by pinned reserved-keyword sets (T-SQL reserved keywords for SQL Server 2022, not ODBC/future lists; PostgreSQL 16 'reserved' and 'reserved (can be function or type)'). Apply it where identifiers are emitted (column definitions, table names, constraint names), never inside column_name. Tests: 'References' column quoted as [References] / \"References\"; a non-reserved name unchanged; column_name itself never quoted. Commit in batches of at most 5 files.",
+      "criteria": [
+        "AC8 (part). RTTreatedPlanQAMeasurement emits [References] (MSSQL) / \"References\" (PSQL)",
+        "Only identifiers in the dialect's pinned reserved set are quoted; AttributeToSQLColumn.column_name never contains quote characters",
+        "The full unit suite passes",
+        "A mock key element with StringCode Order emits its table name as [Order] (MSSQL) / \"Order\" (PSQL) in its CREATE TABLE and in ALTER TABLE ... REFERENCES [Order] (OrderId) / REFERENCES \"Order\" (OrderId); derived identifiers (OrderId, fk_<Child>_Order, OrderHistory) are checked as whole identifiers and stay unquoted",
+        "New public functions have NumPy-style docstrings (profile review rule)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "O3SchemaVersion table via one workflow helper used by the CLI; 2025 golden comparison",
+      "depends_on": [
+        "task-01",
+        "task-04"
+      ],
+      "files": [
+        "src/api/workflow.py",
+        "src/cli.py",
+        "tests/test_workflow.py",
+        "tests/test_cli.py",
+        "tests/test_ddl_golden.py"
+      ],
+      "file_ops": {
+        "src/api/workflow.py": "modify",
+        "src/cli.py": "modify",
+        "tests/test_workflow.py": "modify",
+        "tests/test_cli.py": "modify",
+        "tests/test_ddl_golden.py": "create"
+      },
+      "test_approach": "Add a workflow helper taking the schema file path and dialect that returns the O3SchemaVersion CREATE plus one INSERT (plain table, not CustomTable, no system versioning, no FK; SchemaFile = basename as an escaped literal; SchemaSha256 char(64) of the file bytes; AppliedAt defaults to SYSUTCDATETIME() on MSSQL and timestamp DEFAULT (now() at time zone 'utc') on PostgreSQL). The CLI appends it after every other statement. Golden test regenerates the four 2025 variants and compares to tests/fixtures/ddl/, allowing only the O3SchemaVersion statements and the widened StandardValueItemName.",
+      "criteria": [
+        "AC10. The DDL ends with the O3SchemaVersion CREATE plus one INSERT whose SchemaFile and SchemaSha256 match the input file; the table is not system-versioned and has no FK",
+        "AC8. RTTreatedPlanQAMeasurement emits [References] (MSSQL) / \"References\" (PSQL). For 2025 _Fixed, the MSSQL and PSQL DDL (with and without --clean, default flags plus --include-lookup) equals golden files captured from master (b58a6a8) and committed under tests/fixtures/ddl/, except the added O3SchemaVersion statements and the widened StandardValueItemName",
+        "The CLI and any test fixture that builds a database use the same workflow helper for O3SchemaVersion",
+        "The full unit suite passes",
+        "MSSQL emits `CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());`; PSQL emits `CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));`; then `INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('<basename>', '<lowercase hex SHA-256>');`. The helper returns list[str] [create, insert]",
+        "A single quote in the basename is doubled (test with a temp file named FAKE_o3'x.json -> 'FAKE_o3''x.json'); a DDL file cannot carry parameters, so this literal is the spec's stated exception to profile review rule 2",
+        "New public functions have NumPy-style docstrings (profile review rule)"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "2026 DDL equivalence and generation tests (clean vs non-clean, raw vs _Fixed)",
+      "depends_on": [
+        "task-02",
+        "task-05"
+      ],
+      "files": [
+        "tests/test_o3_2026_ddl.py"
+      ],
+      "file_ops": {
+        "tests/test_o3_2026_ddl.py": "create"
+      },
+      "test_approach": "Generate DDL in-process via the workflow functions for 2026 _Fixed and for raw-plus-the-3-relationship-edits (built in the test from the raw file), MSSQL and PSQL, clean and non-clean; capture warnings with pytest.warns/recwarn.",
+      "criteria": [
+        "AC5. For MSSQL and PSQL, 2026 _Fixed generates identical DDL with and without --clean",
+        "AC5a. Without --clean and with default flags, the CREATE TABLE column definitions generated from raw (plus the 3 relationship edits) and from _Fixed differ in exactly these 20 columns, each now a plain or typed column instead of ...Id: DiagStaging ICDCode, HistologyICDOSystem, HistologyICDOCode, HistologyICDODescription, PrimaryICDCodesWhenTreatingSecondary; DiagStagingBreast HER2, G, ODXRS (int); DistanceToPatientPrimaryResidenceDriving (decimal) in RTCourse, SysTherCourse, InterventionalProcedure, PatientEncounter; RTTreatedPlan.UsedFiducialsInIGRT (bit / boolean); Energy in RTTreatedPlanDetailsXRT, ...Brachytherapy, ...Radiopharmaceutical; HCO_SiteImgTrtUnitQA.SiteImgTrtUnitQAEnergy; StructureName in DVHCurve and DVHMetric; ReirradiationEvaluation_DVHMetric.DVHMetricStructureName",
+        "AC6. Generation from 2026 _Fixed completes for both dialects, with and without --clean, with no 'Could not determine SQL data type' error and no 'No SQL nullable field set' or 'unrecognized data type' warning",
+        "In 2026 _Fixed DDL (both dialects, clean and non-clean): all 9 attributes with ValueDataType uniqueidentifier emit uniqueidentifier / uuid; ReirradiationEvaluation_DVHMetric.DVHMetricComparisonTypeId emits NOT NULL DEFAULT '='; RTTreatedPlanQAMeasurement emits [References] / \"References\""
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "ETL: shared column-name rule, loader uses DDL column names, 2026 defaults and docs",
+      "depends_on": [
+        "task-02",
+        "task-03",
+        "task-08"
+      ],
+      "files": [
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/etl/pipeline/loader.py",
+        "tests/etl/test_loader.py",
+        "src/etl_main.py",
+        "src/main.py",
+        "README.md",
+        "CLAUDE.md",
+        "tests/etl/test_crosswalk.py"
+      ],
+      "file_ops": {
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/etl/pipeline/loader.py": "modify",
+        "tests/etl/test_loader.py": "modify",
+        "src/etl_main.py": "modify",
+        "src/main.py": "modify",
+        "README.md": "modify",
+        "CLAUDE.md": "modify",
+        "tests/etl/test_crosswalk.py": "modify"
+      },
+      "test_approach": "Extract the column-naming rule (string code + standard-values presence -> column name) into one plain function used by AttributeToSQLColumn.column_name and the loader. Loader resolves the attribute by key element and ValueName, asserting ValueName is unique per key element; missing attribute raises the existing ValueError. Test all 2026 attributes; fix loader mocks to use real attributes. Commit in batches of at most 5 files. AC18 expected column names are parsed from the create_tables(model, MSSQL, True) CREATE TABLE text, not computed by the shared function. Strip dialect quoting ([x] / \"x\") when parsing expected names from DDL text; never quote inside column_name.",
+      "criteria": [
+        "AC18. For every attribute of every key element in the 2026 model, the loader's column name equals the DDL column name; a unit test covers a coded column (...Id), a renamed-StringCode column (MRN) and a plain column",
+        "AC19. etl_main.py, main.py, README/CLAUDE.md and coded_values.py name O3_20261106_Fixed.json; the ETL suite passes and Crosswalk.generate_suggestions() runs on the 2026 model",
+        "merge_key values in the loader are DDL column names",
+        "The full unit suite passes",
+        "A crosswalk entry whose ValueName is not in its key element raises ValueError matching 'does not exist in the data model'",
+        "A test builds Crosswalk(mock manifest, mock registry, O3DataModel(2026 _Fixed, clean=True)) and generate_suggestions() returns a list without raising",
+        "New public functions have NumPy-style docstrings (profile review rule)"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "Writer: 2026 columns (CumulativeDVH, ComparisonTypeId, LocInstName/Name, DicomStructureSetUID)",
+      "depends_on": [
+        "task-02",
+        "task-05"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "src/dicom_ingest/coded_values.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_dicom_ingest_cli.py",
+        "src/dicom_ingest/models.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "src/dicom_ingest/coded_values.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify",
+        "src/dicom_ingest/models.py": "modify"
+      },
+      "test_approach": "TDD against the recording fake cursor: update the conformance test to the 2026 _Fixed MSSQL DDL; add tests for Name/LocInstName per ROI (matched, duplicate Rectum+Rectum1, Rx target, unmatched, DVH skipped for plan, slot skipped), ComparisonTypeId '=' on every metric, DicomStructureSetUID set only when a structure set was read. Keep PHI tests green.",
+      "criteria": [
+        "AC12. Conformance: every table and column the writer's SQL names exists in the 2026 _Fixed MSSQL DDL, and every NOT NULL column of each table it inserts into gets a value (supersedes AC12 of the 2026-12-02 DICOM ingest spec)",
+        "AC13. Each written slot's DVHCurve row has StructureName = slot name and CumulativeDVH = curve string; each DVHMetric row has StructureName = slot name and ComparisonTypeId = '='",
+        "AC14. RTPlanningStructure has one row per ROI with LocInstName = ROI name and Name = the group name of the first non-Rx slot matched to that ROI by ROI number (Rectum + Rectum1 -> both Rectum), including when the plan's DVH or that slot was skipped; otherwise Name = ROI name (Rx PTV, unmatched ROI)",
+        "AC15. RTTreatedPlan.DicomStructureSetUID = RTSTRUCT UID when a structure set was read; unchanged otherwise",
+        "AC17. The DICOM ingest PHI tests stay green; no new log line carries an ROI name, UID or MRN",
+        "coded_values.py gains COMPARISON_EQUAL = '=' and its docstring names O3_20261106_Fixed.json",
+        "The full unit suite passes"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Container harness: 2025/2026 DDL loads on SQL Server and PostgreSQL; 2026 writer end to end",
+      "depends_on": [
+        "task-06",
+        "task-07",
+        "task-08"
+      ],
+      "files": [
+        "scripts/mssql_integration.sh",
+        "tests/test_o3_writer_mssql.py"
+      ],
+      "file_ops": {
+        "scripts/mssql_integration.sh": "modify",
+        "tests/test_o3_writer_mssql.py": "modify"
+      },
+      "test_approach": "Extend the script: SQL Server 2022 (sqlcmd -b) and postgres:16-alpine (psql -v ON_ERROR_STOP=1 inside the container) load the CLI DDL for 2025 _Fixed (--phi-allowed --include-patient-hash) and 2026 _Fixed (same plus --include-lookup) into fresh databases; assert base-table count (MSSQL temporal_type <> 1) and FK count equal generated CREATE TABLE / FOREIGN KEY occurrence counts (per occurrence, not per line), and O3SchemaVersion has one row with the right basename and hash. Switch the writer test SCHEMA to 2026 _Fixed, build its DB via the same workflow helpers incl. O3SchemaVersion, run with --template 'Pelvis - Prostate' on fixture ROIs: matched ROI, Rectum + Rectum1, unmatched ROI, Rx PTV. Containers: --rm, private network, no published port, bounded waits, trap cleanup; scripts/ is gitignored so `git add -f`. Temp files only in mktemp -d dirs; never delete under /tmp/claude-<uid> except your own files (tmp-guard hook).",
+      "criteria": [
+        "AC11. Containers load the CLI DDL (flags as in the harness) for 2025 and 2026 _Fixed on SQL Server 2022 and PostgreSQL without error; base-table and FK counts equal the generated statement counts; O3SchemaVersion holds one row with the right file name and hash",
+        "AC16. The MSSQL end-to-end test on the 2026 database, run with Pelvis - Prostate, reads back: the plan update (dose UID, voxel size, position, structure set UID); RTPlanningStructure Name/LocInstName for the matched, duplicate, unmatched and Rx PTV ROIs; DVH values, curve, sidecar, metrics and comparison type; and a rerun leaving exactly one generation of rows. #8's checks are kept, adapted to the 2026 columns and the new fixture",
+        "scripts/mssql_integration.sh exits 0 and the writer tests report 0 skipped",
+        "Each load's sqlcmd -b / psql ON_ERROR_STOP=1 exit status fails the script; a failed statement in a GO-less batch does not stop later ones and counts can still match ([[on-update-cascade-multiple-cascade-paths-msg-1785]]); base tables are counted with temporal_type <> 1 ([[temporal-history-table-test-and-teardown-traps]])"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Final gate: full unit suite and container harness green on the integrated branch",
+      "depends_on": [
+        "task-09"
+      ],
+      "files": [
+        "docs/plans/o3-2026-schema/findings.md"
+      ],
+      "file_ops": {
+        "docs/plans/o3-2026-schema/findings.md": "modify"
+      },
+      "test_approach": "Run `uv run --extra dev pytest -q --tb=short` and `scripts/mssql_integration.sh` on feat/o3-2026-schema after all merges; record counts and outcome under ## task-10 in findings.md.",
+      "criteria": [
+        "AC20. The full unit suite (uv run --extra dev pytest -q) passes, integration tests skipped without containers",
+        "scripts/mssql_integration.sh exits 0 on the integrated branch with zero skipped integration tests, and the result is recorded in findings.md"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-05"
+    ],
+    [
+      "task-06",
+      "task-08"
+    ],
+    [
+      "task-07"
+    ],
+    [
+      "task-09"
+    ],
+    [
+      "task-10"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-02",
+    "spec": "docs/specs/2026-12-02-o3-2026-schema.md",
+    "profile": "project-profile.yml",
+    "vault_guardrails": [
+      "[[same-batch-alter-add-column-invisible-to-later-statement]]: the CLI DDL has no ALTER ... ADD column, so load the file unmodified as one batch",
+      "[[temporal-history-table-test-and-teardown-traps]]: count base tables only (temporal_type <> 1)",
+      "[[on-update-cascade-multiple-cascade-paths-msg-1785]]: load with sqlcmd -b so the first error fails loudly",
+      "[[mssql-server-image-doubles-as-pyodbc-test-client]]: reuse the server image as the pyodbc client"
+    ]
+  }
+}

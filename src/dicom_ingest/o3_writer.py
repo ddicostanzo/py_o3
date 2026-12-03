@@ -13,12 +13,14 @@ from typing import Any
 
 from dicom_ingest import run_log
 from dicom_ingest.coded_values import (
+    COMPARISON_EQUAL,
     DOSE_UNITS,
     HISTORY_USER,
     position_to_o3,
     structure_type_to_o3,
 )
 from dicom_ingest.models import PlanFacts, PlanOutcome, PlanStatus, SlotResult
+from dicom_ingest.slots import RX_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,10 @@ _INSERT_STRUCTURE_SET = (
     "INSERT INTO RTPlanningStructureSet (RTTreatedPlanId, Name, DICOMRS, HistoryUser) "
     "OUTPUT INSERTED.RTPlanningStructureSetId VALUES (?, ?, ?, ?)"
 )
-_INSERT_STRUCTURE = "INSERT INTO RTPlanningStructure (RTPlanningStructureSetId, Name, TypeId, HistoryUser) VALUES (?, ?, ?, ?)"
+_INSERT_STRUCTURE = (
+    "INSERT INTO RTPlanningStructure (RTPlanningStructureSetId, Name, LocInstName, TypeId, HistoryUser) "
+    "VALUES (?, ?, ?, ?, ?)"
+)
 _DELETE_SIDECAR = (
     "DELETE FROM DVHIngestSource WHERE DVHCurveId IN (SELECT DVHCurveId FROM DVHCurve WHERE RTTreatedPlanId = ?)"
 )
@@ -45,14 +50,17 @@ _DELETE_METRICS = "DELETE FROM DVHMetric WHERE RTTreatedPlanId = ?"
 _DELETE_CURVES = "DELETE FROM DVHCurve WHERE RTTreatedPlanId = ?"
 _INSERT_CURVE = (
     "INSERT INTO DVHCurve (RTTreatedPlanId, StructureName, Volume, DoseUnitsId, AlphaBeta, MinDose, MaxDose, "
-    "MeanDose, STDevDose, MedianDose, CummulativeDVH, HistoryUser) OUTPUT INSERTED.DVHCurveId "
+    "MeanDose, STDevDose, MedianDose, CumulativeDVH, HistoryUser) OUTPUT INSERTED.DVHCurveId "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 _INSERT_SIDECAR = (
     "INSERT INTO DVHIngestSource (DVHCurveId, Template, ROIName, ROINumber, InGridFraction, TotalVolumeCC, "
     "HistoryUser) VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
-_INSERT_METRIC = "INSERT INTO DVHMetric (RTTreatedPlanId, StructureName, Name, Value, HistoryUser) VALUES (?, ?, ?, ?, ?)"
+_INSERT_METRIC = (
+    "INSERT INTO DVHMetric (RTTreatedPlanId, StructureName, Name, Value, ComparisonTypeId, HistoryUser) "
+    "VALUES (?, ?, ?, ?, ?, ?)"
+)
 
 # Fields a written slot must carry; every matching DVHCurve / DVHIngestSource column is NOT NULL.
 _REQUIRED_SLOT_FIELDS = (
@@ -90,7 +98,8 @@ class O3Writer:
 
         Args:
             facts: Discovery facts for the plan.
-            slots: DVH slots for the plan; used only when ``facts.dvh_status == "ok"``.
+            slots: DVH slots for the plan. DVH rows are written only when ``facts.dvh_status == "ok"``; the
+                RTPlanningStructure names use every slot given, written or not.
 
         Returns:
             WRITTEN, PARTIAL (something was skipped with a reason) or REFUSED (nothing written).
@@ -159,7 +168,7 @@ class O3Writer:
         self._update_ebrt(cur, facts, plan_id)
 
         if facts.structure_set is not None:
-            self._write_structures(cur, facts, plan_id)
+            self._write_structures(cur, facts, plan_id, slots)
         else:
             reasons.append("no structure set read")
 
@@ -180,6 +189,9 @@ class O3Writer:
         if facts.rtdose_uid is not None and facts.dose_pixel_spacing is not None:
             sets += ["DicomDoseUID = ?", "DoseCalculationVoxelSize = ?"]
             params += [facts.rtdose_uid, sum(facts.dose_pixel_spacing) / len(facts.dose_pixel_spacing)]
+        if facts.structure_set is not None:
+            sets.append("DicomStructureSetUID = ?")
+            params.append(facts.structure_set.uid)
         position = position_to_o3(facts.patient_position)
         if position is not None:
             sets.append("PatientPositionId = ?")
@@ -199,14 +211,21 @@ class O3Writer:
         if cur.rowcount == 0:
             self._warn(facts, "no EBRT row for plan, skipped")
 
-    def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any) -> None:
+    def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult]) -> None:
         ss = facts.structure_set
+        # Name = template group of the first non-Rx slot on the ROI (so Rectum + Rectum1 are both "Rectum"),
+        # whether or not that slot's DVH was written; otherwise the ROI name (LocInstName always is).
+        group_by_roi: dict[int, str] = {}
+        for s in slots:
+            if s.group_name not in RX_TYPES:
+                group_by_roi.setdefault(s.roi_number, s.group_name)
         cur.execute(_DELETE_STRUCTURES, plan_id)
         cur.execute(_DELETE_STRUCTURE_SET, plan_id)
         cur.execute(_INSERT_STRUCTURE_SET, plan_id, ss.label, ss.uid, HISTORY_USER)
         set_id = cur.fetchone()[0]
         for roi in ss.rois:
-            cur.execute(_INSERT_STRUCTURE, set_id, roi.name, structure_type_to_o3(roi.interpreted_type), HISTORY_USER)
+            cur.execute(_INSERT_STRUCTURE, set_id, group_by_roi.get(roi.number, roi.name), roi.name,
+                        structure_type_to_o3(roi.interpreted_type), HISTORY_USER)
 
     def _write_dvh(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult]) -> None:
         cur.execute(_DELETE_SIDECAR, plan_id)
@@ -225,7 +244,7 @@ class O3Writer:
                 if value is None:
                     self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} metric has no value, row not written")
                     continue
-                cur.execute(_INSERT_METRIC, plan_id, s.slot_name, objective, value, HISTORY_USER)
+                cur.execute(_INSERT_METRIC, plan_id, s.slot_name, objective, value, COMPARISON_EQUAL, HISTORY_USER)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Tests for the workflow orchestration functions in api/workflow.py."""
+import hashlib
 import os
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -13,6 +14,7 @@ from api.workflow import (
     create_tables,
     foreign_key_constraints,
     get_table_names_from_relationships,
+    o3_schema_version_table,
     validate_names_in_relationships,
     write_sql_to_text,
 )
@@ -265,3 +267,60 @@ class TestValidateNamesInRelationships:
         with patch.object(logging, 'warning') as mock_warn:
             validate_names_in_relationships({"Patient"}, {"Treatment"}, model)
             mock_warn.assert_any_call("String Code Treatment not in subject table names")
+
+
+_MSSQL_CREATE = (
+    "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
+    "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, "
+    "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
+)
+_PSQL_CREATE = (
+    "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
+    "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, "
+    "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
+)
+
+
+class TestO3SchemaVersionTable:
+    @pytest.mark.parametrize("server, create", [
+        (SupportedSQLServers.MSSQL, _MSSQL_CREATE),
+        (SupportedSQLServers.PSQL, _PSQL_CREATE),
+    ])
+    def test_exact_ddl_text(self, tmp_path, server, create):
+        schema = tmp_path / "FAKE_o3.json"
+        schema.write_bytes(b"synthetic bytes\r\n")
+        sha = hashlib.sha256(b"synthetic bytes\r\n").hexdigest()
+
+        result = o3_schema_version_table(str(schema), server)
+
+        assert result == [
+            create,
+            f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('FAKE_o3.json', '{sha}');\n",
+        ]
+
+    def test_plain_table_without_versioning_or_fk(self, tmp_path):
+        schema = tmp_path / "FAKE_o3.json"
+        schema.write_bytes(b"{}")
+        for server in SupportedSQLServers:
+            create = o3_schema_version_table(str(schema), server)[0]
+            assert "SYSTEM_VERSIONING" not in create
+            assert "FOREIGN KEY" not in create and "REFERENCES" not in create
+
+    def test_single_quote_in_basename_is_doubled(self, tmp_path):
+        schema = tmp_path / "FAKE_o3'x.json"
+        schema.write_bytes(b"{}")
+
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL)[1]
+
+        assert "VALUES ('FAKE_o3''x.json', " in insert
+
+    def test_basename_only_and_lowercase_hash(self, tmp_path):
+        schema = tmp_path / "FAKE_dir" / "FAKE_o3.json"
+        schema.parent.mkdir()
+        schema.write_bytes(b"{}")
+
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.PSQL)[1]
+
+        assert "('FAKE_o3.json', '" in insert and "FAKE_dir" not in insert
+        sha = insert.split(", '")[1].split("'")[0]
+        assert sha == sha.lower() and len(sha) == 64

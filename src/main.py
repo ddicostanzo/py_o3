@@ -16,7 +16,7 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
 if __name__ == "__main__":
 
-    o3_schema: str = './Resources/O3_20250128.json'
+    o3_schema: str = './Resources/O3_20261106_Fixed.json'
     clean_file: bool = True
     o3_model = create_model(file_location=o3_schema, clean=clean_file)
     # sub, pred, cat = get_table_names_from_relationships(o3_model)

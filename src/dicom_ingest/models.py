@@ -136,7 +136,7 @@ class SlotResult:
     volume_cc : float | None
         In-grid volume, the value stored as ``DVHCurve.Volume``.
     curve : str | None
-        ``CummulativeDVH`` string, ``dose,volume%`` pairs separated by ``;``.
+        ``CumulativeDVH`` string, ``dose,volume%`` pairs separated by ``;``.
     metrics : dict[str, float | None]
         Objective string -> value; None when it has no value (e.g. Dxcc larger than the volume).
     skip_reason : str | None
