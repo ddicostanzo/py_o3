@@ -1,7 +1,7 @@
 """O3 coded values the ingest stores, and the DICOM-to-O3 maps that produce them.
 
 Every constant here must appear in the matching O3 StandardValuesList (a test checks this against
-``O3_20250128_Fixed.json``). Coded columns store the plain O3 value name.
+``O3_20261106_Fixed.json``). Coded columns store the plain O3 value name.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 
 HISTORY_USER = "py-o3 ingest-dicom"
 DOSE_UNITS = "cGy"
+COMPARISON_EQUAL = "="  # DVHMetric.ComparisonTypeId: every metric is a measured value on the plan's DVH
 
 # RTTreatedPlan.PatientPositionId, from the DICOM PatientPosition code.
 POSITION_MAP: dict[str, str] = {
