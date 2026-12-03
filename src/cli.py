@@ -18,6 +18,7 @@ from api.workflow import (
 )
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.table_generator import PatientIdentifierHash
+from sql.dialects import get_dialect
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -100,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tables = create_tables(model, sql_type, args.phi_allowed)
 
-        all_commands: list[str] = [v for v in tables.values()]
+        # PSQL history trigger functions (#44) come before the first table; MSSQL has none
+        preamble = get_dialect(sql_type).history_preamble()
+        all_commands: list[str] = ([preamble] if preamble else []) + list(tables.values())
 
         if args.include_lookup:
             lookup = create_standard_value_lookup_table(model, sql_type)

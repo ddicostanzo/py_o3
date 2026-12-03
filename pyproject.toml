@@ -36,7 +36,7 @@ dependencies = [
 Repository = "https://github.com/ddicostanzo/py_o3"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "ruff>=0.8"]
+dev = ["pytest>=7.0", "ruff>=0.8", "pglast>=7.0"]  # pglast: libpg_query, the real PostgreSQL parser (#44 DDL tests)
 
 [project.scripts]
 py-o3 = "cli:main"

@@ -1,6 +1,36 @@
 """PostgreSQL dialect implementation for SQL type mappings and syntax."""
 from __future__ import annotations
 
+# Trigger-based history, the PostgreSQL counterpart of SQL Server SYSTEM_VERSIONING (#44). Emitted once, before the
+# first table. o3_history_stamp sets the row-start time on every INSERT and UPDATE (a client value is overwritten,
+# as GENERATED ALWAYS AS ROW START refuses one). o3_history_capture copies the old row plus ValidTo into the history
+# table named by its trigger argument; the copy matches columns by name (jsonb), so column order in <T>History never
+# matters (#33). now() is the transaction start time, as for SQL Server period columns. o3_history_no_truncate
+# refuses TRUNCATE, which row triggers never see (SQL Server refuses TRUNCATE on a temporal table too).
+_HISTORY_PREAMBLE = """\
+CREATE OR REPLACE FUNCTION o3_history_stamp() RETURNS trigger LANGUAGE plpgsql AS $o3$
+BEGIN
+    NEW.HistoryDateTime := now();
+    RETURN NEW;
+END;
+$o3$;
+
+CREATE OR REPLACE FUNCTION o3_history_capture() RETURNS trigger LANGUAGE plpgsql AS $o3$
+BEGIN
+    EXECUTE format('INSERT INTO %1$s SELECT (jsonb_populate_record(NULL::%1$s, $1)).*', TG_ARGV[0]::regclass)
+        USING to_jsonb(OLD) || jsonb_build_object('validto', now());
+    RETURN NULL;
+END;
+$o3$;
+
+CREATE OR REPLACE FUNCTION o3_history_no_truncate() RETURNS trigger LANGUAGE plpgsql AS $o3$
+BEGIN
+    RAISE EXCEPTION 'TRUNCATE is not allowed on history-tracked table %', TG_TABLE_NAME;
+END;
+$o3$;
+
+"""
+
 # PostgreSQL 16, Appendix C (SQL Key Words): keywords whose PostgreSQL column says "reserved" or
 # "reserved (can be function or type)". Non-reserved and "non-reserved (cannot be function or type)" are excluded.
 _RESERVED_KEYWORDS = frozenset(
@@ -61,8 +91,23 @@ class PSQLDialect:
     def history_user_column(self) -> str:
         return 'HistoryUser text NOT NULL'
 
+    def history_preamble(self) -> str:
+        return _HISTORY_PREAMBLE
+
     def table_suffix(self, table_name: str) -> str:
-        return ';'
+        # The history table name is passed to the capture trigger, never derived in SQL, so a later identifier
+        # shortener (#80) can rename it. Trigger names are per table in PostgreSQL, so fixed names cannot collide.
+        table = self.quote_identifier(table_name)
+        history = f'{table_name}History'
+        return (f';\n'
+                f'CREATE TABLE {history} (LIKE {table});\n'
+                f'ALTER TABLE {history} ADD COLUMN ValidTo timestamptz NOT NULL;\n'
+                f'CREATE TRIGGER o3_history_stamp BEFORE INSERT OR UPDATE ON {table} '
+                f'FOR EACH ROW EXECUTE FUNCTION o3_history_stamp();\n'
+                f'CREATE TRIGGER o3_history_capture AFTER UPDATE OR DELETE ON {table} '
+                f"FOR EACH ROW EXECUTE FUNCTION o3_history_capture('{history}');\n"
+                f'CREATE TRIGGER o3_history_no_truncate BEFORE TRUNCATE ON {table} '
+                f'FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate();')
 
     def string_type_short(self, max_length: int = 256) -> str:
         return "text"

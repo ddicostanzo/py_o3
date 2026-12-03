@@ -154,7 +154,41 @@ lineage report, and export extract SQL. Treat it as experimental and offline onl
 
 ### SQL dialect support
 
-SQL generation supports both MSSQL and PostgreSQL via the `SQLDialect` protocol (`src/sql/dialect.py`) with concrete implementations in `src/sql/dialects/`. MSSQL uses temporal tables with `SYSTEM_VERSIONING`; PostgreSQL uses a simple timestamp column.
+SQL generation supports both MSSQL and PostgreSQL via the `SQLDialect` protocol (`src/sql/dialect.py`) with concrete implementations in `src/sql/dialects/`. MSSQL uses temporal tables with `SYSTEM_VERSIONING`; PostgreSQL gets the same history from triggers (#44).
+
+#### PostgreSQL history
+
+Every table that MSSQL makes system-versioned (all but `O3SchemaVersion`) gets, in the PostgreSQL DDL:
+
+- a `HistoryDateTime timestamptz` column, set to `now()` on every INSERT and UPDATE by the `o3_history_stamp`
+  trigger (a value the client supplies is overwritten);
+- a `<T>History` table, `CREATE TABLE <T>History (LIKE <T>)` plus `ValidTo timestamptz NOT NULL`, with no primary
+  key, so one row can have many versions;
+- an `o3_history_capture` trigger that, after each UPDATE or DELETE, copies the old row into `<T>History` with
+  `ValidTo = now()`. Columns are matched by name, so column order in the two tables never matters;
+- an `o3_history_no_truncate` trigger that refuses `TRUNCATE` (row triggers never see it, and SQL Server refuses
+  `TRUNCATE` on a temporal table).
+
+The three trigger functions are created once at the top of the DDL. `now()` is the transaction start time, as for
+SQL Server's period columns, so every row changed in one transaction gets the same time.
+
+| MSSQL | PostgreSQL |
+|---|---|
+| `ValidFrom` | `HistoryDateTime` (current and history tables) |
+| `ValidTo` | `ValidTo` (history table only; a current row is open-ended) |
+| `FOR SYSTEM_TIME AS OF @t` | the query below |
+
+The rows of `Patient` as of time `t`:
+
+```sql
+SELECT PatientId, HistoryDateTime /* , ...columns */ FROM Patient WHERE HistoryDateTime <= :t
+UNION ALL
+SELECT PatientId, HistoryDateTime /* , ...columns */ FROM PatientHistory WHERE HistoryDateTime <= :t AND :t < ValidTo;
+```
+
+PostgreSQL databases built before this change have neither the history tables nor the triggers, and no adopt script
+ships: rebuild them from the current DDL. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
+will have to change `<T>` and `<T>History` together.
 
 ## Environment setup
 
@@ -208,6 +242,8 @@ file's working-tree bytes differ from the commit.
 - `pyodbc` -- database connectivity (optional, only needed for Aria integration)
 - `python-dotenv` -- `.env` file parsing
 - `pytest` -- testing (dev dependency)
+- `pglast` -- the PostgreSQL parser (libpg_query), used by the tests to parse the generated PostgreSQL DDL (dev
+  dependency)
 
 ## License
 

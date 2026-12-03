@@ -3,7 +3,9 @@
 #  1. Generates the CLI DDL on the host for 2025 and 2026 _Fixed, both dialects.
 #  2. Loads each file into a fresh SQL Server 2022 / PostgreSQL 16 database (sqlcmd -b / psql ON_ERROR_STOP=1) and
 #     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row
-#     (file, hash and the literal BuildFlags of each load).
+#     (file, hash and the literal BuildFlags of each load). On PostgreSQL it also counts the <T>History tables and
+#     the history triggers (#44) and, for 2026 _Fixed, runs one synthetic row through INSERT, UPDATE, DELETE and
+#     TRUNCATE on StandardValuesLookup to check the trigger-based history periods.
 #  3. Runs tests/test_o3_writer_mssql.py and tests/test_migration_mssql.py (pyodbc and sqlcmd; the server image doubles
 #     as the client) in one pytest run and fails on any skip in either file.
 # One private network, --rm containers, no published ports; the trap removes every container and the network.
@@ -110,6 +112,61 @@ load() { # <schema file> <server> <sql file>
   fi
   check "version" "$schema $want_hash" "$row"
   check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
+  if [ "$server" = psql ]; then  # trigger-based history (#44): every table but O3SchemaVersion
+    local want_history
+    want_history=$(occurrences 'History (LIKE ' "$file")
+    check "history tbls" "$(( (want_tables - 1) / 2 ))" "$want_history"
+    check "validto cols" "$want_history" \
+      "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND column_name='validto'")"
+    check "triggers" "$(( 3 * want_history ))" "$(q "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal
+      AND t.tgname IN ('o3_history_stamp', 'o3_history_capture', 'o3_history_no_truncate')")"
+    if [ "$schema" = O3_20261106_Fixed.json ]; then
+      psql_history_lifecycle "$db"
+    fi
+  fi
+}
+
+psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the history triggers on StandardValuesLookup
+  local db=$1 t1 t2 key="NumericCode = 'SYNTHETIC_44'"
+  hq() { psql_ -d "$db" -c "$1" | head -1; }  # each call is its own transaction, so now() moves between calls
+  asof() { # <timestamptz text>: the row's name as of that time, by the README's as-of query
+    hq "SELECT StandardValueItemName FROM (SELECT NumericCode, StandardValueItemName FROM StandardValuesLookup
+        WHERE HistoryDateTime <= '$1' UNION ALL SELECT NumericCode, StandardValueItemName FROM StandardValuesLookupHistory
+        WHERE HistoryDateTime <= '$1' AND '$1' < ValidTo) s WHERE $key"
+  }
+  echo "  -- history lifecycle on StandardValuesLookup"
+  # INSERT with an explicit old HistoryDateTime: the stamp trigger replaces it with the transaction time
+  t1=$(hq "INSERT INTO StandardValuesLookup (KeyElement, Attribute, StandardValueItemName, NumericCode, HistoryUser,
+      HistoryDateTime) VALUES ('SYNTHETIC_KE', 'SYNTHETIC_ATTR', 'SYNTHETIC_ITEM_1', 'SYNTHETIC_44', 'SYNTHETIC_USER',
+      '2000-01-01T00:00:00Z') RETURNING HistoryDateTime::text")
+  check "insert stamp" t "$(hq "SELECT '$t1'::timestamptz > '2000-01-02'::timestamptz")"
+  check "history rows" 0 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE $key")"
+  # UPDATE (a later transaction): HistoryDateTime moves on; the old version is kept with the period [t1, t2)
+  t2=$(hq "UPDATE StandardValuesLookup SET StandardValueItemName = 'SYNTHETIC_ITEM_2', HistoryDateTime = '2000-01-01'
+      WHERE $key RETURNING HistoryDateTime::text")
+  check "update stamp" t "$(hq "SELECT '$t2'::timestamptz > '$t1'::timestamptz")"
+  check "history rows" 1 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE $key")"
+  check "update period" t "$(hq "SELECT StandardValueItemName = 'SYNTHETIC_ITEM_1' AND HistoryDateTime = '$t1'
+      AND ValidTo = '$t2' AND HistoryUser = 'SYNTHETIC_USER' AND ActiveFlag FROM StandardValuesLookupHistory WHERE $key")"
+  check "as of t1" SYNTHETIC_ITEM_1 "$(asof "$t1")"
+  check "as of t2" SYNTHETIC_ITEM_2 "$(asof "$t2")"
+  # DELETE: the last version goes to history with the period [t2, delete time)
+  psql_ -d "$db" -c "DELETE FROM StandardValuesLookup WHERE $key" >/dev/null
+  check "history rows" 2 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE $key")"
+  check "delete period" t "$(hq "SELECT HistoryDateTime = '$t2' AND ValidTo > '$t2' FROM StandardValuesLookupHistory
+      WHERE $key AND StandardValueItemName = 'SYNTHETIC_ITEM_2'")"
+  check "as of t2" SYNTHETIC_ITEM_2 "$(asof "$t2")"
+  check "as of now" "" "$(asof "$(hq 'SELECT now()::text')")"
+  # TRUNCATE is refused, as SQL Server refuses it on a temporal table; the lookup rows survive
+  local out
+  if out=$(psql_ -d "$db" -c "TRUNCATE StandardValuesLookup" 2>&1); then fail "TRUNCATE on a history table succeeded"; fi
+  case "$out" in
+    *"TRUNCATE is not allowed on history-tracked table"*) ;;
+    *) echo "$out" >&2; fail "TRUNCATE failed, but not by the o3_history_no_truncate trigger" ;;
+  esac
+  check "truncate" t "$(hq "SELECT COUNT(*) > 0 FROM StandardValuesLookup")"
+  psql_ -d "$db" -c "DELETE FROM StandardValuesLookupHistory WHERE $key" >/dev/null  # leave no synthetic rows behind
 }
 
 for v in "${VARIANTS[@]}"; do

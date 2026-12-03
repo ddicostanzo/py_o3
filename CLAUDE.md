@@ -7,7 +7,8 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 - **Python 3.10+** with **hatchling** build system
 - **uv** for package management (`uv.lock` tracked)
 - **Dependencies**: `pyodbc` (DB connectivity), `python-dotenv` (env config from `.env` files)
-- **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively
+- **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
+  libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
 - Lint: `ruff` (configured in `pyproject.toml`; the pre-commit hook runs it on changed files)
 
 ## Commands
@@ -129,7 +130,10 @@ SQLTable (base: table_name, columns, sql_server_type)
   - Identity column (INT IDENTITY for MSSQL, SERIAL for PSQL)
   - Attribute columns via `AttributeToSQLColumn` (data type mapping chain)
   - Foreign key columns via `ChildRelationshipToColumn` (from "ChildElement-Of" relationships)
-  - History columns (MSSQL: temporal tables with SYSTEM_VERSIONING; PSQL: timestamp column)
+  - History columns (MSSQL: temporal tables with SYSTEM_VERSIONING; PSQL: HistoryDateTime plus, via
+    `PSQLDialect.table_suffix`, a `<T>History (LIKE <T>)` table with `ValidTo` and the `o3_history_stamp` /
+    `o3_history_capture` / `o3_history_no_truncate` triggers, whose functions `history_preamble()` emits once at the
+    top of the DDL; see README "PostgreSQL history", #44)
 - `ForeignKeysConstraints` generates ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY commands
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with INSERT commands
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient
