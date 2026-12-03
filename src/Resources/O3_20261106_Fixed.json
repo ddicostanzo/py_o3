@@ -14756,9 +14756,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0490040_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",
@@ -14805,9 +14803,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0490060_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "3057",
@@ -14916,9 +14912,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0500040_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",
@@ -14969,9 +14963,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0500060_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "6",
@@ -15058,9 +15050,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "String",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0510030_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "TB4",
@@ -15100,9 +15090,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0510050_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",
@@ -15143,9 +15131,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0510070_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "3586",
@@ -15254,9 +15240,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0520040_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",
@@ -15440,9 +15424,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0530040_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",
@@ -15727,9 +15709,7 @@
         "MoreThanOneValueAllowed": "No",
         "ValueDataType": "Int",
         "StandardValuesUse": "None",
-        "StandardValuesList": [
-          "None {O3_0540040_00001}"
-        ],
+        "StandardValuesList": [],
         "ReferenceSystemForValues": "",
         "AllowNullValues": "No",
         "ValueExample": "2023",

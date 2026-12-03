@@ -31,7 +31,7 @@ RELATIONSHIP_REMOVALS = [("O3Measurement", "An O3 Key Element")]
 TEXT_FIELDS = ("ReferenceSystemForValues", "StandardValuesUse")
 NONE_TEXT = {"None", "None specified", "None Specified"}
 REFERENCE_PREFIXES = ("Reference System", "Current ICD standard")
-PLACEHOLDER = re.compile(r"(TG263|Boolean|None specified)(?: ?\{O3_[^}]*\})?")
+PLACEHOLDER = re.compile(r"(TG263|Boolean|None specified|None)(?: ?\{O3_[^}]*\})?")
 LONG_VALUE = 200
 STAT_KEYS = (
     "r1_rename", "r1_remove",
@@ -215,7 +215,7 @@ def fix_schema(raw: list[dict], prior_raw: list[dict], prior_fixed: list[dict]) 
             attr["StandardValuesList"] = []
             stats["r5"] += 1
             text = placeholder.group(1)
-            if text != "None specified" and _fillable(attr, matched):
+            if text not in NONE_TEXT and _fillable(attr, matched):  # a None-like placeholder is never reference text
                 attr["ReferenceSystemForValues"] = text
                 stats["r5_filled"] += 1
             else:
