@@ -32,8 +32,8 @@ Feature B (migrations) is out of scope.
 - **Tests:** `uv run --extra dev pytest -q --tb=short`. Integration tests skip unless `PY_O3_IT_MSSQL_HOST` is set;
   `scripts/mssql_integration.sh` sets it inside the containers.
 - **Facts verified during design** (ephemeral containers, 2026-12-02):
-  - SQL Server 2022 loads the 2025 `_Fixed` DDL: 56 tables, 55 FKs.
-  - SQL Server 2022 loads the stubbed 2026 `_Fixed` DDL with the lookup: 76 tables, 74 FKs, 1127 lookup rows. This
+  - SQL Server 2022 loads the 2025 `_Fixed` DDL: 56 tables, 55 FKs (57 once O3SchemaVersion exists).
+  - SQL Server 2022 loads the stubbed 2026 `_Fixed` DDL with the lookup: 76 tables, 74 FKs, 1127 lookup rows (77 with O3SchemaVersion). This
     holds once `StandardValueItemName` is 1024 wide; no `sqlcmd -I` is needed.
   - Lookup INSERTs are chunked at 100 rows.
   - The CLI emits the PatientIdentifierHash FK and the next FK on one line, so count occurrences, not lines.
@@ -285,7 +285,7 @@ Carried to Step 2.9:
   Slots: `Rectum`, `Rectum #2`, `Bladder`, Rx PTV (4); the unmatched ROI gets a structure row but no slot.
   `LocInstName` is the ROI name in every case (spec AC14); `Name` is the group name for matched/duplicate ROIs.
   `_insert` also fills `uniqueidentifier` (not needed by any writer table today).
-- **Not mutation-tested:** the `sqlcmd -b` / `psql ON_ERROR_STOP` failure path (relies on exit status; counts alone
+- **Mutation-tested later in review-group-7:** the `sqlcmd -b` / `psql ON_ERROR_STOP` failure path (relies on exit status; counts alone
   could still match after a GO-less batch error).
 
 ## review-group-7

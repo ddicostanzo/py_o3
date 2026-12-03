@@ -14,10 +14,12 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 TAG=py-o3-it-$$
 UV=$(command -v uv) || { echo "uv not found on PATH" >&2; exit 1; }
 WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT  # replaced by the full cleanup below
 
 export MSSQL_SA_PASSWORD="It$(openssl rand -hex 16)!"
 export POSTGRES_PASSWORD="pg$(openssl rand -hex 16)"
 export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" PGPASSWORD="$POSTGRES_PASSWORD"  # read by sqlcmd / psql in docker exec -e
+export PY_O3_IT_MSSQL_PASSWORD="$MSSQL_SA_PASSWORD"  # read by the pyodbc test client via docker run -e
 
 cleanup() {
   docker rm -f "$TAG-db" "$TAG-pg" "$TAG-client" >/dev/null 2>&1 || true
@@ -113,7 +115,7 @@ done
 echo "== writer test (2026 _Fixed, Pelvis - Prostate)"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$REPO":/src:ro -v "$UV":/usr/local/bin/uv:ro \
-  -e PY_O3_IT_MSSQL_PASSWORD="$MSSQL_SA_PASSWORD" -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
+  -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
   "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
     && cd /work && uv run -q --extra dev pytest -q --tb=short -rs tests/test_o3_writer_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"

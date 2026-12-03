@@ -8,13 +8,13 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 - **uv** for package management (`uv.lock` tracked)
 - **Dependencies**: `pyodbc` (DB connectivity), `python-dotenv` (env config from `.env` files)
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively
-- No linter/formatter configured
+- Lint: `ruff` (configured in `pyproject.toml`; the pre-commit hook runs it on changed files)
 
 ## Commands
 ```bash
-uv run pytest                     # Run all tests
-uv run pytest tests/<file>.py     # Run specific test file
-uv run pytest -v                  # Verbose test output
+uv run --extra dev pytest                  # Run all tests (container integration tests skip)
+uv run --extra dev pytest tests/<file>.py  # Run specific test file
+scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads and writer end to end
 uv run python src/main.py         # Run main script (requires .env with DB config)
 uv sync --dev                     # Install all dependencies
 ```
