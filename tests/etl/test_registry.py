@@ -217,3 +217,54 @@ class TestLoadModelRegistry:
                 require_date_filter_for_tables=(),
                 cross_fact_joins="disallow_unless_bridge",
             )
+
+
+class TestFieldPolicyDenies:
+    def test_denies_column_case_insensitively(self):
+        policy = FieldPolicy(deny_list=["PatientSSN"])
+        assert policy.denies("patientssn")
+        assert policy.denies("PATIENTSSN")
+
+    def test_allows_unlisted_column(self):
+        assert not FieldPolicy(deny_list=["PatientSSN"]).denies("DimPatientID")
+
+    def test_denies_alias(self):
+        assert FieldPolicy(deny_list=["PatientDOB"]).denies("Other", alias="patientdob")
+
+    def test_denies_expression_reading_denied_column(self):
+        policy = FieldPolicy(deny_list=["PatientDateOfBirth"])
+        expr = "FLOOR(datediff(dd, PatientDateOfBirth, getdate()) / 365.25)"
+        assert policy.denies("PatientAge", alias="PatientAge", expr=expr)
+
+    def test_denies_dotted_name_segment(self):
+        policy = FieldPolicy(deny_list=["PatientSSN"])
+        assert policy.denies("Ident", expr="dbo.Patient.PatientSSN")
+
+    def test_token_match_is_whole_identifier(self):
+        policy = FieldPolicy(deny_list=["PatientId"])
+        assert not policy.denies("DimPatientID", expr="fp.DimPatientID")
+
+    def test_empty_deny_list_denies_nothing(self):
+        assert not FieldPolicy(deny_list=[]).denies("PatientSSN", "PatientSSN", "PatientSSN")
+
+
+class TestPolicyFor:
+    def _registry(self):
+        data = _make_minimal_registry()
+        return ModelRegistry.from_dict(data)
+
+    def test_merges_defaults_with_model_list(self):
+        registry = self._registry()
+        model_name = next(iter(registry.models))
+        registry.models[model_name].field_policy = FieldPolicy(deny_list=["ModelOnly"])
+        registry.field_policy_defaults = FieldPolicy(deny_list=["DefaultOnly"])
+        policy = registry.policy_for(model_name)
+        assert policy.denies("ModelOnly")
+        assert policy.denies("DefaultOnly")
+
+    def test_unknown_or_none_model_uses_defaults(self):
+        registry = self._registry()
+        registry.field_policy_defaults = FieldPolicy(deny_list=["DefaultOnly"])
+        assert registry.policy_for(None).denies("DefaultOnly")
+        assert registry.policy_for("NoSuchModel").denies("DefaultOnly")
+        assert not registry.policy_for(None).denies("ModelOnly")
