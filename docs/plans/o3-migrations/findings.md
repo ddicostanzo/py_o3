@@ -104,3 +104,11 @@ Package `src/migrations/` (`__init__.py`, `diff.py`); tests in `tests/test_migra
 - **Gotchas:** `column_name_for` drops only up to the FIRST underscore, so synthetic codes must not contain extra
   underscores (`SYNTHETICT_A`, not `SYNTHETIC_T_A`) or the column is `TA`. `KeyElementTableCreator.columns` is empty until
   `sql_table()` (or the protected `_create_columns()`) runs; the snapshot calls `sql_table()` since pre-commit blocks private-attribute access on other objects. `src/migrations` needs no `pyproject.toml` change (`packages = ["src"]`).
+
+## review-group-1
+Wave review (Opus): no BLOCKING. Fixed in 85d3a09: dev-review-1-1 (diff.py `_flags` now derives from
+`canonical_build_flags`), 1-3 (bare `varbinary` parses with length 1, SQL Server's default), 1-5 (NumPy docstring).
+To file as `hardening` at the review round: 1-2 (`_type_category` returns None for same-size base-type changes such
+as varchar(n)<->nvarchar(n); the generator cannot emit these today), 1-4 (default-only changes not classified),
+generator emits bare `varbinary` for Image.DICOMIMAGE (a 1-byte column; pre-existing). Notes: 1-6 int->decimal(19,9)
+classified as widening (lossless); 1-7 fresh-build test could use `create_tables`.
