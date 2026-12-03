@@ -53,7 +53,8 @@
         "The diff classifies: added and removed tables; added and removed columns; NumericCode rename candidates for both tables (key-element NumericCode) and columns (attribute NumericCode); coded/plain toggles; cross-family type changes; in-family narrowings; in-family widenings; nullability changes; FK additions and removals; value-list changes per coded column; a NumericCode pair whose coded flag differs is a toggle only, never also a rename candidate",
         "Rename candidates are only ever candidates: the diff never decides a rename on its own",
         "On the real 2025 -> 2026 pair the classifier reports 19 added tables, 0 removed tables, 0 in-family narrowings, the CummulativeDVH -> CumulativeDVH and AlchoholDrinksPerWeekId -> HistoryOfTobaccoUseId candidates, the SiteCountValueId -> SiteCountValue toggle, and the DiagStagingHN.HPVStatus decimal -> varchar cross-family change",
-        "Name comparison is case-sensitive, so case-only renames (InvolvesReirradiation -> InvolvesReIrradiation) are detected"
+        "Name comparison is case-sensitive, so case-only renames (InvolvesReirradiation -> InvolvesReIrradiation) are detected",
+        "When a NumericCode matches more than one added column (or table), the classifier lists every pair as a candidate; after a rename or copy toggle is applied, the old/new pair is compared as a surviving column (type family, length, precision, nullability) so its definition change is classified like any surviving column's"
       ]
     },
     {
@@ -83,7 +84,9 @@
         "The decisions file has this JSON shape (the README in task-06 copies this example): {\"version\": 1, \"from\": {\"file\": \"<basename>\", \"sha256\": \"<hex>\"}, \"to\": {...}, \"renames\": {\"tables\": [{\"from\": \"A\", \"to\": \"B\", \"decision\": \"rename|not_rename|TODO\", \"reason\": \"...\"}], \"columns\": [{\"table\": \"T\", \"from\": \"A\", \"to\": \"B\", \"decision\": \"rename|not_rename|TODO\", \"reason\": \"...\"}]}, \"toggles\": [{\"table\": \"T\", \"from\": \"AId\", \"to\": \"A\", \"decision\": \"copy|new_empty|TODO\", \"reason\": \"...\"}], \"type_changes\": [{\"table\": \"T\", \"column\": \"C\", \"from_type\": \"...\", \"to_type\": \"...\", \"decision\": \"convert|new_empty|TODO\", \"note\": \"<text form for convert-to-text>\", \"reason\": \"...\"}], \"removals\": [{\"table\": \"T\", \"column\": \"C or null for a table\", \"decision\": \"drop|keep|TODO\", \"reason\": \"...\"}], \"backfills\": [{\"table\": \"T\", \"column\": \"C\", \"value\": \"...|TODO\", \"reason\": \"...\"}]}; undecided rename candidates are rename entries with decision \"TODO\" (not_renames is the decision value, not a separate section); the not_rename decision value satisfies the spec's not_renames list, and the README states this mapping",
         "A convert-to-text type-change item in the draft states the CONVERT text form in its note (e.g. decimal(19,9) 1 -> '1.000000000')",
         "Validation refuses a classified change kind that has no DDL mapping, naming the kind and the item",
-        "The draft lists a NumericCode pair only in its renames or toggles entry, never as a removal or backfill. Validation then requires: for not_rename, a removal entry for the old column and a backfill if the new column is NOT NULL; for a new_empty toggle, a removal entry for the old column and a backfill if the target is NOT NULL; for rename or copy, neither (such an entry present is refused as stale). Each refusal names the entry to add; one validator test per case"
+        "The draft lists a NumericCode pair only in its renames or toggles entry, never as a removal or backfill. Validation then requires: for not_rename, a removal entry for the old column and a backfill if the new column is NOT NULL; for a new_empty toggle, a removal entry for the old column and a backfill if the target is NOT NULL; for rename or copy, neither (such an entry present is refused as stale). Each refusal names the entry to add; one validator test per case",
+        "An accepted rename whose definition also changes needs the decisions a surviving column with that change would need (a type_changes entry for a cross-family change or narrowing); a copy toggle implies convert and needs no separate type_changes entry",
+        "Validation refuses two accepted renames (or copy toggles) that share a source or a target, naming both entries"
       ]
     },
     {
@@ -144,7 +147,9 @@
         "The adopt-build-flags script THROWs unless O3SchemaVersion exists without a BuildFlags column, then in one transaction adds BuildFlags NOT NULL with a temporary default of the canonical flags WITH VALUES and drops that default",
         "A missing O3SchemaVersion table or BuildFlags column produces the guard's own THROW message, not a SQL Server name-resolution error (check via sys.tables/sys.columns or dynamic SQL before reading them)",
         "Any statement naming a column added or renamed earlier in the script is in a later GO batch (vault: same-batch-alter-add-column-invisible-to-later-statement)",
-        "Every inlined SQL literal (value lists, backfill values, flags, names in messages) doubles single quotes, as o3_schema_version_table does"
+        "Every inlined SQL literal (value lists, backfill values, flags, names in messages) doubles single quotes, as o3_schema_version_table does",
+        "A renamed or copy-toggled column whose definition changes gets the same ALTER COLUMN and pre-checks (current and history) as a surviving column with that change, after its sp_rename, in a later batch",
+        "Both fixture scripts (2025 -> 2026 and synthetic) apply with exit 0 under sqlcmd -b to a freshly built, unseeded from-database in a throwaway SQL Server 2022 container (pattern of scripts/mssql_integration.sh); the command and result are recorded in findings.md"
       ]
     },
     {
@@ -186,13 +191,19 @@
       ],
       "files": [
         "tests/test_migration_mssql.py",
-        "scripts/mssql_integration.sh"
+        "scripts/mssql_integration.sh",
+        "src/migrations/diff.py",
+        "src/migrations/decisions.py",
+        "src/migrations/mssql_script.py"
       ],
       "file_ops": {
         "tests/test_migration_mssql.py": "create",
-        "scripts/mssql_integration.sh": "modify"
+        "scripts/mssql_integration.sh": "modify",
+        "src/migrations/diff.py": "modify",
+        "src/migrations/decisions.py": "modify",
+        "src/migrations/mssql_script.py": "modify"
       },
-      "test_approach": "Env-gated pytest file run by scripts/mssql_integration.sh in the pyodbc client container (the server image doubles as the client: vault note mssql-server-image-doubles-as-pyodbc-test-client). It builds databases from CLI DDL, seeds SYNTHETIC_ rows (with history from updates and deletes), runs generated scripts with the image's sqlcmd (-b and, where the AC says, without -b and with :on error exit removed), and compares catalogs as sets with case-sensitive names. Extend the script's skip check to this file. Follow vault notes temporal-history-table-test-and-teardown-traps (history writes are refused; tear down with OFF/DELETE/ON in separate batches) and same-batch-alter-add-column-invisible-to-later-statement.",
+      "test_approach": "Env-gated pytest file run by scripts/mssql_integration.sh in the pyodbc client container (the server image doubles as the client: vault note mssql-server-image-doubles-as-pyodbc-test-client). It builds databases from CLI DDL, seeds SYNTHETIC_ rows (with history from updates and deletes), runs generated scripts with the image's sqlcmd (-b and, where the AC says, without -b and with :on error exit removed), and compares catalogs as sets with case-sensitive names. Extend the script's skip check to this file. Follow vault notes temporal-history-table-test-and-teardown-traps (history writes are refused; tear down with OFF/DELETE/ON in separate batches) and same-batch-alter-add-column-invisible-to-later-statement. A generator defect found here is fixed in src/migrations/ with a unit regression test in the matching unit test file.",
       "criteria": [
         "AC6: 2025 _Fixed built with --phi-allowed --include-patient-hash, seeded, migrated with the generated 2025 -> 2026 script: its catalog equals a fresh 2026 build under the same flags (tables, columns, types, lengths, nullability, defaults, FKs, temporal pairing of every history table; column order and all constraint names masked; case-sensitive names), except kept tables and columns including _pre_ side columns",
         "AC7: after AC6, renamed and copy-toggled columns keep their values in current and history rows; converted columns hold the converted form; _pre_ side columns hold the old values; backfilled columns hold the backfill value in current and history rows; for every surviving temporal O3 table other than StandardValuesLookup, the number of current and history rows and every row's ValidFrom/ValidTo are unchanged",
@@ -202,7 +213,8 @@
         "AC11: the synthetic pair migrates and meets AC6 and AC7 against its fresh build, and an INSERT omitting the kept column succeeds",
         "AC13: a 2026 database whose O3SchemaVersion lacks BuildFlags, given the adopt-build-flags script, ends with O3SchemaVersion's catalog equal to a fresh build's and every row's BuildFlags equal to the canonical flags given; re-running the script stops at its guard with its message and changes nothing",
         "AC12: scripts/mssql_integration.sh passes end to end (existing 2025 and 2026 loads, writer test, and the new migration tests) with zero skipped tests",
-        "Seeding and teardown never write to history tables directly; any OFF, DELETE and ON run as separate batches (vault: temporal-history-table-test-and-teardown-traps)"
+        "Seeding and teardown never write to history tables directly; any OFF, DELETE and ON run as separate batches (vault: temporal-history-table-test-and-teardown-traps)",
+        "The real-pair seed set has current and history rows (history from updates and deletes) in at least DVHCurve (rename), HCO_SiteCount (copy toggle), DiagStagingHN (convert), RTCourse (case-only rename) and one table with a backfilled NOT NULL column; every seeded text value carries the SYNTHETIC_ prefix where the column is text"
       ]
     }
   ],
@@ -238,6 +250,7 @@
       "mssql-server-image-doubles-as-pyodbc-test-client",
       "on-update-cascade-multiple-cascade-paths-msg-1785"
     ],
-    "commit_rule": "pre-commit refuses more than 5 staged files: split commits"
+    "commit_rule": "pre-commit refuses more than 5 staged files: split commits",
+    "routing": "task-04 (curated fixtures) is judgment work, written by the orchestrator (Opus), not sonnet-implementer; the completion report names the 2025->2026 fixture path for the user's skim"
   }
 }

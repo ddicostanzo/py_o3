@@ -40,3 +40,13 @@ All nine round-1 BLOCKING findings were confirmed resolved.
 | Scope | task-03 | `not_renames` section vs `not_rename` value | WARNING | Mapping stated in the plan, the spec and the README |
 
 The open finding count fell from 9 to 2, both fixed; no third review round was needed.
+
+## Advisor gate (2026-12-03)
+
+- Rename plus definition change: checked on the real pair (all 7 accepted renames keep their definition; toggles change
+  type and are covered by `copy` pre-checks). Criteria added to tasks 02, 03 and 05 for the general case.
+- Generated SQL first runs in task-07: task-05 gains a container smoke criterion; task-07 may modify `src/migrations/`
+  with unit regression tests.
+- AC7 vacuity: task-07 names the minimum seed set.
+- Conflicting renames: validator refuses shared source/target; classifier lists every multi-match pair.
+- task-04 routed to the orchestrator (judgment work).
