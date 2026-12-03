@@ -268,3 +268,22 @@ Carried to Step 2.9:
   - duplicate columns silently overwriting each other in `column_map`.
 - **N4.** CLAUDE.md:11 says "No linter/formatter configured" (ruff is configured). Its Commands block lacks
   `--extra dev`. Trivial.
+
+## task-09
+
+- **Files:** `scripts/mssql_integration.sh` (force-added, gitignored), `tests/test_o3_writer_mssql.py`; no `src/` change.
+- **Script:** one private network, `--rm` containers (`-db`, `-pg`, `-client`), no published ports, random passwords by
+  env only (`-e NAME` inherits the value, `SQLCMDPASSWORD`/`PGPASSWORD` for the exec calls), trap removes all three
+  containers, the network and the `mktemp -d` dir. Bounded waits (60x2s SQL Server, 30x2s PostgreSQL via
+  `-h 127.0.0.1`, since the image's init server listens on the socket only).
+- **Counts observed (expected = actual):** 2025 `_Fixed` 57 tables / 55 FKs; 2026 `_Fixed` + lookup 77 tables / 74 FKs,
+  both dialects. (Design notes said 56/76: they did not count the `O3SchemaVersion` table.) Counts are per
+  `grep -o` occurrence; version row checked for basename and lowercase `sha256sum`.
+- **Skip guard:** the client run tees pytest `-rs` output and fails on any `N skipped`.
+- **Writer test:** DB built with `create_tables`, `foreign_key_constraints`, `dvh_ingest_source_table` and
+  `o3_schema_version_table` (review-group-4 N1 done). Fixture: Rx PTV, Bladder, Rectum, Rectum1, unmatched ROI.
+  Slots: `Rectum`, `Rectum #2`, `Bladder`, Rx PTV (4); the unmatched ROI gets a structure row but no slot.
+  `LocInstName` is the ROI name in every case (spec AC14); `Name` is the group name for matched/duplicate ROIs.
+  `_insert` also fills `uniqueidentifier` (not needed by any writer table today).
+- **Not mutation-tested:** the `sqlcmd -b` / `psql ON_ERROR_STOP` failure path (relies on exit status; counts alone
+  could still match after a GO-less batch error).
