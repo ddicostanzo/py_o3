@@ -628,6 +628,14 @@ class TestDdlMapping:
         with pytest.raises(MigrationScriptError, match="SHA-256"):
             migration_script(validated, ",".join(validated.new.build_flags), schemas_dir=tmp_path)
 
+    def test_schema_file_with_converted_line_endings_is_refused_with_a_hint(self, tmp_path):
+        validated, _ = _generated("syn")
+        committed = (SYN_DIR / validated.new.schema_file).read_bytes()
+        converted = committed.replace(b"\n", b"\r\n") if b"\r\n" not in committed else committed.replace(b"\r\n", b"\n")
+        (tmp_path / validated.new.schema_file).write_bytes(converted)
+        with pytest.raises(MigrationScriptError, match="SHA-256.*line endings differ"):
+            migration_script(validated, ",".join(validated.new.build_flags), schemas_dir=tmp_path)
+
     def test_flags_must_be_canonical_and_equal_the_validated_flags(self):
         validated, _ = _generated("syn")
         with pytest.raises(ValueError, match="not canonical"):

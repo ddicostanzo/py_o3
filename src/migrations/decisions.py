@@ -107,6 +107,34 @@ def sha256_of(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def line_ending_hint(path: str | Path, recorded_sha256: object) -> str:
+    """
+    Explain a SHA-256 mismatch that is caused only by converted line endings.
+
+    The comparison that decides the mismatch stays on the raw bytes; this only adds a hint to the message when the
+    file with CRLF turned into LF (or LF into CRLF) hashes to the recorded SHA-256.
+
+    Parameters
+    ----------
+    path : str | Path
+        The schema file whose SHA-256 did not match.
+    recorded_sha256 : object
+        The SHA-256 the decisions file records.
+
+    Returns
+    -------
+    str
+        A sentence starting with "; " to append to the mismatch message, or "" when the content itself differs.
+    """
+    data = Path(path).read_bytes()
+    lf = data.replace(b"\r\n", b"\n")
+    for variant in (lf, lf.replace(b"\n", b"\r\n")):
+        if variant != data and hashlib.sha256(variant).hexdigest() == recorded_sha256:
+            return ("; the file's line endings differ from the committed file (check .gitattributes / "
+                    "core.autocrlf and re-checkout it, see the README)")
+    return ""
+
+
 def _text_form_note(old_type: str, new_type: str) -> str:
     """The CONVERT text form a convert-to-text change stores; empty when the target is not text."""
     new_family, _, _, _ = parse_sql_type(new_type)
@@ -644,7 +672,8 @@ def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_al
             problems.append(f"'{side}' schema file {name} not found in the schemas directory")
         elif sha256_of(path) != info.get("sha256"):
             problems.append(f"SHA-256 mismatch for '{side}' schema file {name}: the decisions file records "
-                            f"{str(info.get('sha256'))[:12]}..., the file is {sha256_of(path)[:12]}...")
+                            f"{str(info.get('sha256'))[:12]}..., the file is {sha256_of(path)[:12]}..."
+                            f"{line_ending_hint(path, info.get('sha256'))}")
         else:
             paths[side] = path
     if problems:
@@ -657,7 +686,7 @@ def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_al
 
 __all__ = [
     "DecisionsError", "ValidatedDecisions", "check_decisions", "draft_decisions", "dumps_decisions", "implied_fk_renames",
-    "load_decisions", "sha256_of", "write_decisions",
+    "line_ending_hint", "load_decisions", "sha256_of", "write_decisions",
 ]
 
 if __name__ == "__main__":

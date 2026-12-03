@@ -552,6 +552,25 @@ class TestLoad:
         with pytest.raises(DecisionsError, match="SHA-256 mismatch for 'from'"):
             load_decisions(dec, tmp_path)
 
+    @pytest.mark.parametrize("committed_eol, checked_out_eol", [("\n", "\r\n"), ("\r\n", "\n")],
+                             ids=["lf_blob_checked_out_crlf", "crlf_blob_checked_out_lf"])
+    def test_line_ending_only_mismatch_is_explained(self, tmp_path, committed_eol, checked_out_eol):
+        dec = self._schemas(tmp_path)
+        old = tmp_path / "O3_A.json"
+        lines = json.dumps(json.loads(old.read_text(encoding="utf-8")), indent=2).split("\n")
+        old.write_bytes((committed_eol.join(lines) + committed_eol).encode("utf-8"))
+        dec["from"]["sha256"] = sha256_of(old)
+        old.write_bytes((checked_out_eol.join(lines) + checked_out_eol).encode("utf-8"))
+        with pytest.raises(DecisionsError, match="SHA-256 mismatch for 'from'.*line endings differ"):
+            load_decisions(dec, tmp_path)
+
+    def test_content_mismatch_has_no_line_ending_hint(self, tmp_path):
+        dec = self._schemas(tmp_path)
+        (tmp_path / "O3_A.json").write_text(json.dumps([_ke(T, "O3_1", [])]), encoding="utf-8")
+        with pytest.raises(DecisionsError) as info:
+            load_decisions(dec, tmp_path)
+        assert "line endings" not in str(info.value)
+
     def test_missing_schema_file_and_path_traversal_are_refused(self, tmp_path):
         dec = self._schemas(tmp_path)
         dec["from"]["file"] = "missing.json"

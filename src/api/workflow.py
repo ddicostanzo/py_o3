@@ -327,7 +327,8 @@ def write_sql_to_text(file_location: str, commands: list[str], write_mode: str =
     if write_mode not in ('w', 'a'):
         raise ValueError(f"write_mode must be 'w' or 'a', got {write_mode!r}")
 
-    with open(file_location, write_mode) as file:
+    # LF on every OS: generated DDL is byte-compared with the goldens (#41)
+    with open(file_location, write_mode, encoding='utf-8', newline='\n') as file:
         file.write(''.join(commands))
 
 

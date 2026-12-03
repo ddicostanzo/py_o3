@@ -148,6 +148,27 @@ uv run pytest -v        # Verbose output
 uv run pytest tests/test_table_generator.py  # Run a specific test file
 ```
 
+## Line endings
+
+Schema SHA-256s (decisions files, `O3SchemaVersion.SchemaSha256`, the migration guard), the fix-script pin, the DVH
+template pins and the DDL goldens are all computed over raw file bytes. `.gitattributes` therefore marks the schemas,
+`src/Resources/`, `tests/fixtures/` and the plan reference files `-text`: Git checks them out exactly as committed on
+every OS (some are committed with CRLF on purpose). Every other text file is checked out with LF.
+
+A Windows clone made before `.gitattributes` existed (with `core.autocrlf=true`) still holds CRLF copies of the LF
+files and gives SHA-256 mismatches. Fix it once, with no uncommitted changes, from the repository root:
+
+```bash
+git status                        # must be clean
+git ls-files -z | xargs -0 rm -f  # delete the tracked files from the working tree only
+git checkout -- .                 # check them out again under .gitattributes
+git status                        # still clean
+```
+
+Do **not** run `git add --renormalize .` before re-checking out: on a CRLF working tree it re-adds the LF schemas as
+CRLF and changes their SHA-256s. A fresh clone needs none of this. `tests/test_line_endings.py` fails if a pinned
+file's working-tree bytes differ from the commit.
+
 ## Dependencies
 
 - **Python 3.10+**

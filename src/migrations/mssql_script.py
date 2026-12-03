@@ -23,7 +23,7 @@ from helpers.string_helpers import (
     leave_letters_numbers_spaces_underscores_dashes,
     leave_only_letters_numbers_or_underscore,
 )
-from migrations.decisions import ValidatedDecisions, implied_fk_renames, sha256_of
+from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint, sha256_of
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
 from sql.data_model_to_sql.table_generator import DVHIngestSource, KeyElementTableCreator, PatientIdentifierHash
 
@@ -457,9 +457,11 @@ class _Builder:
                 raise MigrationScriptError("the 'to' schema file is needed (new tables, StandardValuesLookup) but "
                                            "schemas_dir was not given")
             path = Path(self.schemas_dir) / name
-            if not path.is_file() or sha256_of(path) != self.v.decisions["to"]["sha256"]:
+            recorded = self.v.decisions["to"]["sha256"]
+            if not path.is_file() or sha256_of(path) != recorded:
+                hint = line_ending_hint(path, recorded) if path.is_file() else ""
                 raise MigrationScriptError(f"schema file {name} in schemas_dir is missing or differs from the "
-                                           f"decisions file's SHA-256")
+                                           f"decisions file's SHA-256{hint}")
             self._model = O3DataModel(str(path), clean="clean" in self.flag_set)
         return self._model
 

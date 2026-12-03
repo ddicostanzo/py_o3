@@ -221,6 +221,12 @@ class TestWriteSqlToText:
         finally:
             os.unlink(path)
 
+    def test_writes_lf_line_endings_on_every_os(self, tmp_path):
+        out = tmp_path / "out.sql"
+        write_sql_to_text(str(out), ["CREATE TABLE t1;\n"], write_mode="w")
+        write_sql_to_text(str(out), ["CREATE TABLE t2;\n"], write_mode="a")
+        assert out.read_bytes() == b"CREATE TABLE t1;\nCREATE TABLE t2;\n"
+
 
 class TestWriteSqlToTextValidation:
     def test_rejects_read_mode(self):
