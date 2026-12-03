@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from pydicom import dcmread
 
-from dicom_ingest import dvh
+from dicom_ingest import dvh, dvh_compute
 from dicom_ingest.dose_grid import read_dose_grid
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
@@ -92,13 +92,13 @@ class TestFillMask:
         island = rect_xy((-3.3, 3.1), (1.37, 1.21))
         polys = [star + 0.013, hole, island]
         x0, y0, nx, ny = -10.0, -10.0, 40, 40
-        assert np.array_equal(dvh._fill_mask(polys, x0, y0, nx, ny), _brute_force_mask(polys, x0, y0, nx, ny))
+        assert np.array_equal(dvh_compute._fill_mask(polys, x0, y0, nx, ny), _brute_force_mask(polys, x0, y0, nx, ny))
 
     def test_vertex_on_sample_row_is_not_double_counted(self):
         # diamond whose top/bottom/left/right vertices sit exactly on sample-row centers
         diamond = np.array([[0.0, -5.25], [5.25, 0.25], [0.0, 5.75], [-5.25, 0.25]])
         x0, y0, nx, ny = -6.0, -6.0, 24, 24
-        mask = dvh._fill_mask([diamond], x0, y0, nx, ny)
+        mask = dvh_compute._fill_mask([diamond], x0, y0, nx, ny)
         assert np.array_equal(mask, _brute_force_mask([diamond], x0, y0, nx, ny))
         area = 0.5 * 10.5 * 11.0
         assert abs(mask.sum() * 0.25 - area) / area < 0.06  # boundary error ~ perimeter x 0.25 mm; the exact check is above
@@ -106,15 +106,15 @@ class TestFillMask:
     def test_horizontal_edges_and_repeated_closing_vertex(self):
         sq = rect_xy((0, 0), (4, 4))
         closed = np.vstack([sq, sq[:1]])  # first point repeated at the end
-        a = dvh._fill_mask([closed], -3.0, -3.0, 12, 12)
-        b = dvh._fill_mask([sq], -3.0, -3.0, 12, 12)
+        a = dvh_compute._fill_mask([closed], -3.0, -3.0, 12, 12)
+        b = dvh_compute._fill_mask([sq], -3.0, -3.0, 12, 12)
         assert np.array_equal(a, b) and a.sum() == 64
 
     def test_polygon_outside_window_is_clipped(self):
         sq = rect_xy((100, 100), (4, 4))
-        assert dvh._fill_mask([sq], -3.0, -3.0, 12, 12).sum() == 0
+        assert dvh_compute._fill_mask([sq], -3.0, -3.0, 12, 12).sum() == 0
         big = rect_xy((0, 0), (100, 100))
-        assert dvh._fill_mask([big], -3.0, -3.0, 12, 12).all()
+        assert dvh_compute._fill_mask([big], -3.0, -3.0, 12, 12).all()
 
 
 # --------------------------------------------------------------------------------------------
@@ -123,21 +123,21 @@ class TestFillMask:
 
 class TestThickness:
     def test_uniform_planes_end_planes_use_full_gap(self):
-        t = dvh._slab_thickness(np.array([1.5, 4.5, 7.5, 10.5]), frame_spacing=2.0)
+        t = dvh_compute._slab_thickness(np.array([1.5, 4.5, 7.5, 10.5]), frame_spacing=2.0)
         assert np.allclose(t, [3, 3, 3, 3])
 
     def test_two_planes(self):
-        assert np.allclose(dvh._slab_thickness(np.array([0.0, 4.0]), 2.0), [4, 4])
+        assert np.allclose(dvh_compute._slab_thickness(np.array([0.0, 4.0]), 2.0), [4, 4])
 
     def test_half_gaps_capped_at_half_median_spacing(self):
         # gaps 2 and 6, median 4: half-gaps 1 and 2; end planes double their single half-gap
-        assert np.allclose(dvh._slab_thickness(np.array([0.0, 2.0, 8.0]), 2.0), [2, 3, 4])
+        assert np.allclose(dvh_compute._slab_thickness(np.array([0.0, 2.0, 8.0]), 2.0), [2, 3, 4])
 
     def test_single_plane_uses_frame_spacing(self):
-        assert np.allclose(dvh._slab_thickness(np.array([5.0]), 2.5), [2.5])
+        assert np.allclose(dvh_compute._slab_thickness(np.array([5.0]), 2.5), [2.5])
 
     def test_single_plane_without_frame_spacing_is_undefined(self):
-        assert dvh._slab_thickness(np.array([5.0]), None) is None
+        assert dvh_compute._slab_thickness(np.array([5.0]), None) is None
 
 
 # --------------------------------------------------------------------------------------------
