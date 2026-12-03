@@ -220,9 +220,9 @@ class TestPatientIdentifierHash:
         table = PatientIdentifierHash(SupportedSQLServers.PSQL, "PatientHash")
         assert "ON DELETE RESTRICT" in table.foreign_key
 
-    def test_foreign_key_uses_cascade_on_update(self):
+    def test_mssql_foreign_key_uses_no_action_on_update(self):
         table = PatientIdentifierHash(SupportedSQLServers.MSSQL, "PatientHash")
-        assert "ON UPDATE CASCADE" in table.foreign_key
+        assert "ON UPDATE NO ACTION" in table.foreign_key
 
     def test_static_columns_key_is_mrnhash(self):
         table = PatientIdentifierHash(SupportedSQLServers.MSSQL, "PatientHash")
