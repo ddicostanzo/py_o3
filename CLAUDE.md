@@ -14,7 +14,7 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 ```bash
 uv run --extra dev pytest                  # Run all tests (container integration tests skip)
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
-scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads and writer end to end
+scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
 uv run python src/main.py         # Run main script (requires .env with DB config)
 uv run python src/cli.py migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run python src/cli.py migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
