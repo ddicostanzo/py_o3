@@ -65,6 +65,10 @@ class PSQLDialect:
     def on_delete_restrict(self) -> str:
         return "RESTRICT"
 
+    @property
+    def on_update(self) -> str:
+        return "CASCADE"
+
     def alter_table_add_column(self, table: str, col_name: str, col_type: str, nullable: str) -> str:
         return f'ALTER TABLE {table} ADD COLUMN {col_name} {col_type} {nullable};'
 

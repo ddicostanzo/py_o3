@@ -398,7 +398,7 @@ class PatientIdentifierHash(CustomTable):
         self.foreign_key = (f'ALTER TABLE {self.table_name} '
                             f'ADD CONSTRAINT fk_{self.table_name}_Patient '
                             f'FOREIGN KEY (PatientId) REFERENCES Patient (PatientId) '
-                            f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE CASCADE;')
+                            f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE {self.dialect.on_update};')
 
 
 class DVHIngestSource(CustomTable):
@@ -444,7 +444,7 @@ class DVHIngestSource(CustomTable):
         self.foreign_key = (f'ALTER TABLE {self.table_name} '
                             f'ADD CONSTRAINT fk_{self.table_name}_DVHCurve '
                             f'FOREIGN KEY (DVHCurveId) REFERENCES DVHCurve (DVHCurveId) '
-                            f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE CASCADE;')
+                            f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE {self.dialect.on_update};')
 
 
 if __name__ == "__main__":

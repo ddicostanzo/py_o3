@@ -179,6 +179,21 @@ class SQLDialect(Protocol):
         """
         ...
 
+    @property
+    def on_update(self) -> str:
+        """
+        The ON UPDATE action for generated foreign keys.
+
+        MSSQL rejects CASCADE where a table has more than one cascade path (Msg 1785), so it uses NO ACTION.
+        PostgreSQL uses CASCADE.
+
+        Returns
+        -------
+        str
+            the ON UPDATE clause
+        """
+        ...
+
     def alter_table_add_column(self, table: str, col_name: str, col_type: str, nullable: str) -> str:
         """
         Generate an ALTER TABLE ADD COLUMN statement.

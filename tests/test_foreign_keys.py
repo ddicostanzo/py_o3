@@ -30,9 +30,14 @@ class TestForeignKeysConstraintsDefaults:
         fk = ForeignKeysConstraints(rel, SupportedSQLServers.PSQL)
         assert "ON DELETE RESTRICT" in fk.column_creation_text
 
-    def test_default_on_update_is_cascade(self):
+    def test_mssql_on_update_is_no_action(self):
         rel = _mock_relationship()
         fk = ForeignKeysConstraints(rel, SupportedSQLServers.MSSQL)
+        assert "ON UPDATE NO ACTION" in fk.column_creation_text
+
+    def test_psql_on_update_is_cascade(self):
+        rel = _mock_relationship()
+        fk = ForeignKeysConstraints(rel, SupportedSQLServers.PSQL)
         assert "ON UPDATE CASCADE" in fk.column_creation_text
 
     def test_default_does_not_use_delete_cascade(self):
@@ -59,10 +64,10 @@ class TestForeignKeysConstraintsCustomOnDelete:
         fk = ForeignKeysConstraints(rel, SupportedSQLServers.PSQL, on_delete="SET NULL")
         assert "ON DELETE SET NULL" in fk.column_creation_text
 
-    def test_on_update_always_cascade_regardless_of_on_delete(self):
+    def test_on_update_follows_dialect_regardless_of_on_delete(self):
         rel = _mock_relationship()
         fk = ForeignKeysConstraints(rel, SupportedSQLServers.MSSQL, on_delete="SET NULL")
-        assert "ON UPDATE CASCADE" in fk.column_creation_text
+        assert "ON UPDATE NO ACTION" in fk.column_creation_text
 
 
 class TestForeignKeysConstraintsOutput:
