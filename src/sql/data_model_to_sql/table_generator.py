@@ -254,7 +254,8 @@ class StandardListTableCreator(CustomTable):
     Base class to create Standard List tables
     """
 
-    def __init__(self, sql_server_type: SupportedSQLServers, title: str, items: list[O3StandardValue]):
+    def __init__(self, sql_server_type: SupportedSQLServers, title: str, items: list[O3StandardValue],
+                 unique_constraint_name: str | None = None, index_name: str | None = None):
         """
         Instantiates a new Standard List Table Creator class used for generating a table for the standard value lists
 
@@ -266,10 +267,20 @@ class StandardListTableCreator(CustomTable):
             the table name
         items: list[O3StandardValue]
             the items to include in the table
+        unique_constraint_name: str | None
+            name of the unique constraint on NumericCode; defaults to ``AK_<table>_NumericCode`` so that
+            constraint names stay unique when one table is built per standard value list
+        index_name: str | None
+            name of the NumericCode index emitted by ``insert_commands``; defaults to
+            ``IX_<table>_NumericCode``
         """
 
         table_name = leave_only_letters_numbers_or_underscore(title)
         dialect = get_dialect(sql_server_type)
+        if unique_constraint_name is None:
+            unique_constraint_name = f"AK_{table_name}_NumericCode"
+        if index_name is None:
+            index_name = f"IX_{table_name}_NumericCode"
 
         static_columns = {
             "key_element": f"KeyElement {dialect.string_type_short(256)} NOT NULL",
@@ -277,9 +288,9 @@ class StandardListTableCreator(CustomTable):
             "standard_value_item": f"StandardValueItemName {dialect.string_type_short(1024)} NOT NULL",
             "numeric_code": f"NumericCode {dialect.string_type_short(32)} NOT NULL",
             "active_flag": f"ActiveFlag {dialect.boolean_type} NOT NULL {dialect.boolean_default_true}",
-            "unique_constraint": dialect.unique_constraint("AK_NumericCode", "NumericCode"),
+            "unique_constraint": dialect.unique_constraint(unique_constraint_name, "NumericCode"),
             "index": dialect.create_index(
-                "IX_StandardValueLookup_NumericCode", table_name,
+                index_name, table_name,
                 "NumericCode", ["KeyElement", "Attribute"],
             ),
         }
@@ -351,7 +362,10 @@ class LookupTableCreator(StandardListTableCreator):
         items: list[O3StandardValue]
             the items to include in the table
         """
-        super().__init__(sql_server_type, "StandardValuesLookup", items)
+        # legacy names, kept so existing databases and the DDL goldens are unchanged (#45)
+        super().__init__(sql_server_type, "StandardValuesLookup", items,
+                         unique_constraint_name="AK_NumericCode",
+                         index_name="IX_StandardValueLookup_NumericCode")
 
 
 class PatientIdentifierHash(CustomTable):
