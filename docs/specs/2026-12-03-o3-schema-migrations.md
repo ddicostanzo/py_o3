@@ -86,7 +86,9 @@ A migration is a curated JSON file `NNNN_<from-stem>_to_<to-stem>.json` in a mig
 
 - `from` / `to`: schema file basenames and their SHA-256.
 - `renames`: accepted column renames (`Table.OldColumn` → `NewColumn`) and table renames (`OldTable` → `NewTable`).
-- `not_renames`: NumericCode matches rejected as renames (they become a removal plus an addition).
+- `not_renames`: NumericCode matches rejected as renames (they become a removal plus an addition). In the file
+  format these are rename entries whose decision is `not_rename`; the curator then adds the removal entry and, if the
+  new column is NOT NULL, a backfill (validation names what is missing).
 - `toggles`: per coded↔plain column pair, `copy` (same meaning: rename and retype, value preserved) or `new_empty`
   (new column added empty; the old column follows the removals rule).
 - `type_changes`: per cross-family type change or in-family narrowing (shorter length, lower decimal precision or
