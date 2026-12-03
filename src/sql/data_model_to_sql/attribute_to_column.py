@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
+from helpers.validate_sql_server_type import check_sql_server_type
 from sql.dialects import get_dialect
 
 if TYPE_CHECKING:
@@ -66,9 +67,7 @@ class AttributeToSQLColumn:
         sql_server_type: SupportedSQLServers
             the SQL server type
         """
-        if not isinstance(sql_server_type, SupportedSQLServers):
-            raise ValueError(f"Provided SQL server {sql_server_type} is not supported. "
-                           f"Only MSSQL and PSQL are supported.")
+        check_sql_server_type(sql_server_type)
 
         self.attribute = attribute
         self.allow_phi = phi_allowed

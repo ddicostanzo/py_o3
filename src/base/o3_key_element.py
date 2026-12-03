@@ -84,25 +84,6 @@ class O3KeyElement(O3Element):
 
         return _child_of_relationships
 
-    @cached_property
-    def instance_of_relationships(self):
-        """
-        The relationships of this Key Element where the subject element matches this string code and the
-        relationship category is "InstanceAssociated-with".
-
-        Returns
-        -------
-            list[O3Relationship]
-                the InstanceAssociated-with relationships for this key element
-        """
-        _instance_of_relationships = []
-        for this_relationship in self.relationships:
-            if (this_relationship.relationship_category == "InstanceAssociated-with"
-                    and this_relationship.predicate_element == self.string_code):
-                _instance_of_relationships.append(this_relationship)
-
-        return _instance_of_relationships
-
 
 if __name__ == "__main__":
     pass

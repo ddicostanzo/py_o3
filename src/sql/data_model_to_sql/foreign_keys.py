@@ -31,8 +31,7 @@ class ForeignKeysConstraints:
         on_delete: str | None
             the ON DELETE action to use; defaults to the dialect's restrict equivalent
         """
-        if not check_sql_server_type(sql_server_type):
-            raise ValueError("Unsupported SQL Server Type")
+        check_sql_server_type(sql_server_type)
 
         dialect = get_dialect(sql_server_type)
         self._relationship = relationship
