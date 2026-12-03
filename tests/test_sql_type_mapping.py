@@ -24,6 +24,9 @@ class TestSQLTypeFromO3DataTypeMSSQL:
     def test_string(self):
         assert self.type_map["String"] == "varchar(max)"
 
+    def test_guid(self):
+        assert self.type_map["Guid"] == "uniqueidentifier"
+
 
 class TestSQLTypeFromO3DataTypePSQL:
     def setup_method(self):
@@ -46,3 +49,6 @@ class TestSQLTypeFromO3DataTypePSQL:
 
     def test_string(self):
         assert self.type_map["String"] == "text"
+
+    def test_guid(self):
+        assert self.type_map["Guid"] == "uuid"

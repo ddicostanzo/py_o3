@@ -93,3 +93,24 @@ Carried to Step 2.9:
 - **N3.** The output is written before the re-parse check.
 - **N4.** 147 rule-2 values are still None-like or untrimmed. This is what the spec asks for.
 - **N5.** Single-entry lists like `None {O3_…}` are kept (10 HCO attributes).
+
+## task-03
+
+- **Files:** `o3_attribute.py` (adds `uniqueidentifier` to `_POSSIBLE_VALUE_DATA_TYPES`), `attribute_to_column.py`
+  (`__set_guid_data_type`, `_NOT_NULL_DEFAULT_EQUALS`), both dialects (`"Guid"` in `type_map`), `table_generator.py`
+  (1024), and tests in `test_sql_type_mapping.py`, `test_attribute_to_column.py`, `test_table_generator.py`.
+- **Real 2026 `_Fixed` file**, `clean=False` and `clean=True`, MSSQL and PSQL: no "unrecognized data type" warning;
+  9 GUID columns; 73 key-element tables; exactly one `NOT NULL DEFAULT '='`
+  (`DVHMetricComparisonTypeId varchar(max) NOT NULL DEFAULT '=',`); lookup column `varchar(1024)` / `text`.
+- **Regenerated 2025 DDL vs the golden fixtures:** the only diff is line 1020 of both MSSQL goldens
+  (`StandardValueItemName varchar(256)` -> `varchar(1024)`). PSQL goldens are byte-identical, because PSQL
+  `string_type_short` always returns `text`. **Task-05 must expect this one-line change in the MSSQL goldens**
+  (the goldens were not edited here).
+- **Gotcha:** the width change is in `StandardListTableCreator`, shared with `LookupTableCreator`. The per-list
+  tables (`create_individual_standard_value_tables`) share it, but the CLI never emits them, so the goldens are unaffected.
+- **Gotcha:** the "unrecognized data type" warning exists only in the clean path; the non-clean path never warns.
+  The test covers both anyway.
+- **Test placement:** the `O3Attribute` recognition test lives in `tests/test_attribute_to_column.py` (a file listed
+  for task-03) rather than `tests/test_o3_attribute.py`, which is not in the task's file list.
+- **Priority:** `__set_guid_data_type` runs before the Int check; `standard_values_list` still wins (-> String),
+  as for every other type.
