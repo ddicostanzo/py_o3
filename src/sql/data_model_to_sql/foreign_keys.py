@@ -38,6 +38,7 @@ class ForeignKeysConstraints:
         self._relationship = relationship
         self.sql_server_type = sql_server_type
         self._on_delete = on_delete if on_delete is not None else dialect.on_delete_restrict
+        self._on_update = dialect.on_update
         self.subject_element = relationship.subject_element
         self.subject_table_name = leave_only_letters_numbers_or_underscore(relationship.subject_element)
         self.predicate_element = relationship.predicate_element
@@ -79,7 +80,7 @@ class ForeignKeysConstraints:
             str
                 the SQL command suffix
         """
-        return f"ON DELETE {self._on_delete} ON UPDATE CASCADE"
+        return f"ON DELETE {self._on_delete} ON UPDATE {self._on_update}"
 
     @property
     def column_creation_text(self) -> str:
