@@ -883,3 +883,19 @@ class TestTextConversionPredicates:
         name, predicate = mssql_script._convert_check(self._col("varchar(max)", "text"), self._col("bit", "bit"))
         assert name == "convert-text-to-bit"
         assert "NOT IN ('0', '1', 'TRUE', 'FALSE')" in predicate and "OR TRY_CONVERT(bit, [C]) IS NULL" in predicate
+
+
+class TestPreCheckLocks:
+    """Codex P1 on PR #25: a concurrent writer must not slip a value in between a pre-check and its ALTER."""
+
+    def test_every_pre_checked_current_table_is_locked_before_its_checks(self, both):
+        _, _, b = both
+        pre = _precheck(b)
+        aborts = r"SELECT @n = COUNT\(\*\) FROM \[dbo\]\.\[(\w+)\] WHERE [^\n]*\nIF @n > 0 BEGIN SET @msg = CONCAT\('pre-check"
+        checked = set(re.findall(aborts, pre))
+        current = {t for t in checked if not t.endswith("History")}
+        assert current
+        for table in current:
+            lock = f"SELECT @n = COUNT(*) FROM [dbo].[{table}] WITH (TABLOCKX, HOLDLOCK);"
+            assert lock in pre, table
+            assert pre.index(lock) < pre.index(f"FROM [dbo].[{table}] WHERE"), table

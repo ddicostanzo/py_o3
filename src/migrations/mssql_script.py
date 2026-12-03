@@ -204,6 +204,7 @@ class _Builder:
         self.guard_columns: dict[tuple[str, str], ColumnDef] = {}
         self.touched: set[str] = set()  # old and new names of every table the script changes
         self.checks: list[str] = []
+        self.locked: list[str] = []  # current tables the pre-checks read, locked until COMMIT
         self.warnings: list[str] = []
         self.rename_tables: list[str] = []
         self.rename_columns: list[str] = []
@@ -244,6 +245,8 @@ class _Builder:
     # -- pre-check emission
 
     def _count(self, table: str, column: str, check: str, cond: str) -> None:
+        if table not in self.locked:
+            self.locked.append(table)
         for scope, name in (("current", table), ("history", f"{table}History")):
             message = _lit(f"pre-check {check} failed: {table}.{column} ({scope}): ")
             self.checks.append(f"SELECT @n = COUNT(*) FROM {_t(name)} WHERE {cond};")
@@ -550,7 +553,10 @@ class _Builder:
         """Every batch after the guard, in order, without the ``@@TRANCOUNT`` prefix."""
         out: list[list[str]] = []
         if self.checks or self.warnings:
-            out.append(["DECLARE @n int, @msg nvarchar(2048);", *self.checks, *self.warnings])
+            # exclusive table locks held to COMMIT: no other session can write a value between a pre-check and
+            # the ALTER that converts it (history rows only change through the current table)
+            locks = [f"SELECT @n = COUNT(*) FROM {_t(t)} WITH (TABLOCKX, HOLDLOCK);" for t in self.locked]
+            out.append(["DECLARE @n int, @msg nvarchar(2048);", *locks, *self.checks, *self.warnings])
         drops, adds = self.foreign_keys()
         if drops:
             out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops])

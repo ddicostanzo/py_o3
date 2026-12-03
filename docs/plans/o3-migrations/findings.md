@@ -400,3 +400,7 @@ full diff, and the spec axis against plan.json (all Opus). No reviewer reported 
 - Plan text bugs (criteria left frozen): task-04 "tobacco list is identical" (2026 adds e-cigarette members);
   task-07 "every seeded text value carries SYNTHETIC_" (int/GUID conversion targets must hold numeric/GUID text).
 - Deferred to `hardening` issues (filed below in the PR body): cr-2 and every "to file" item above.
+- Codex P1 on PR #25 (same as dev-review-4-3, filed as #28): fixed in this PR. The pre-check batch first takes
+  `TABLOCKX, HOLDLOCK` on every current table it checks, held to COMMIT, so no concurrent writer can slip a value
+  between a pre-check and its ALTER (history rows only change through the current table). Test
+  `TestPreCheckLocks`; container suite green. Codex P2 (DF_mig names across steps) deferred: #27.
