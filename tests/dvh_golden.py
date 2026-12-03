@@ -27,6 +27,7 @@ from pydicom.uid import ExplicitVRBigEndian, JPEG2000Lossless
 from dicom_ingest import dvh, templates
 from dicom_ingest.dose_grid import read_dose_grid
 from dicom_ingest.metrics import DoseAccumulator, MetricParseError, evaluate_metrics
+from dicom_ingest.o3_curve import cumulative_dvh_string
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
     DoseRef,
@@ -452,7 +453,7 @@ def _acc_case(doses, weights, chunks) -> dict:
         "dose_at_volume_cc": enc([acc.dose_at_volume_cc(v * total / 10.0) for v in ACC_VOLUMES_CC]
                                  + [acc.dose_at_volume_cc(total * 1.5)]),
         "dose_at_volume_pct": enc([acc.dose_at_volume_pct(p) for p in ACC_PERCENTS]),
-        "curve": acc.curve_string(),
+        "curve": cumulative_dvh_string(acc),
     }
 
 
