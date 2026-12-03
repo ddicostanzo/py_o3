@@ -383,7 +383,8 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     toggles sharing a source or target; a change kind with no DDL mapping; a missing removal entry (for a removed
     column or table not carried over by a rename or copy) or backfill (for a NOT NULL addition not carried over, and
     for a ``new_empty`` type change on a NOT NULL column); a removal, backfill or type_changes entry that is stale; a
-    coded backfill outside the target value list.
+    coded backfill outside the target value list; a nullable backfill that is not exactly ``true``, that also has
+    a value, or that is on a column that is not coded or whose list has an Unknown-like member.
 
     Parameters
     ----------
@@ -569,8 +570,20 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     for key, entry in backfills_kept.items():
         value = entry.get("value")
         col = new_column(*key)
+        if "nullable" in entry:
+            if entry["nullable"] is not True:
+                problems.add(f"backfills entry {_name(key)}: nullable must be true, got {entry['nullable']!r}")
+            if "value" in entry:
+                problems.add(f"backfills entry {_name(key)}: set value or nullable, not both")
+            if col is None or not col.coded or _sentinel(col.values) != TODO:
+                problems.add(f"backfills entry {_name(key)}: nullable is only for a coded column whose value list "
+                             f"has no Unknown, Not documented, Not specified or Other member")
+            continue
         if _is_todo(value):
-            problems.add(f"TODO value in backfills entry {_name(key)}")
+            hint = ""
+            if col is not None and col.coded and _sentinel(col.values) == TODO:
+                hint = ' (the list has no Unknown-like member: pick a value or set "nullable": true)'
+            problems.add(f"TODO value in backfills entry {_name(key)}{hint}")
         elif not isinstance(value, str):
             problems.add(f"backfills entry {_name(key)} needs a text value, got {value!r}")
         elif col is not None and col.coded and value not in col.values:

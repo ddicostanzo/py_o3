@@ -103,7 +103,10 @@ A migration is a curated JSON file `NNNN_<from-stem>_to_<to-stem>.json` in a mig
   history). For a coded column the value must be a member of the target value list; the draft pre-fills the first
   member matching, case-insensitively and exactly, `Unknown`, then `Not documented`, then `Not specified`, then
   `Other`, with its `reason` set to `"TODO"` so the curator must sign it off; with no match the value is `"TODO"`. A
-  plain column always starts `"TODO"`.
+  plain column always starts `"TODO"`. A coded column whose list has none of those members may instead carry
+  `"nullable": true` in place of `value` (with a reason; never both): the column is added NULL, existing current and
+  history rows hold NULL, and the migrated database differs from the fresh build on that column's nullability (as a
+  `keep` removal does). New writes still supply a value (#26).
 
 Each decision may carry a one-line `reason`; a `"TODO"` reason blocks generation like a `"TODO"` value. Valid
 combinations:
@@ -147,7 +150,9 @@ database is up to date and writes nothing; a `--from` that is neither a step's `
 
 Generation refuses (non-zero exit, no file written) when: a decision is `"TODO"`; a change that needs a decision has
 none; a decision names a change the diff does not contain; a combination is invalid (e.g. `new_empty` on a NOT NULL
-target without a backfill; a coded backfill outside the target list); a schema file's SHA-256 differs from the
+target without a backfill; a coded backfill outside the target list; a nullable backfill on a column that is not
+coded or whose list has an Unknown-like member; an entry with both `value` and `nullable`, or `nullable` not `true`);
+a schema file's SHA-256 differs from the
 decisions file; the chain is broken (a step's `from` is not the previous step's `to`); or the diff contains a change
 kind the generator cannot express.
 
@@ -157,7 +162,8 @@ Everything except the `StandardValuesLookup` MERGE changes the schema by DDL onl
 data row, so periods and history rows are left alone. Each data-carrying change maps to DDL: rename → `sp_rename`;
 `copy` toggle → `sp_rename` + `ALTER COLUMN` to the new type; `convert` → `ALTER COLUMN`; backfill → `ADD … NOT NULL
 CONSTRAINT <tmp> DEFAULT <v> WITH VALUES`, then drop the temporary default from the current table (unless the fresh
-build has the same default) and from the history table if versioning was OFF; `keep` → `ALTER COLUMN … NULL`; drop →
+build has the same default) and from the history table if versioning was OFF; nullable backfill → `ADD … NULL` (no
+`WITH VALUES`, no temporary default; the fresh build's default, if any, is added as a separate constraint); `keep` → `ALTER COLUMN … NULL`; drop →
 `DROP COLUMN`. All of these run with system versioning ON; versioning is turned OFF only to drop a table. Statements
 that depend on a column added earlier go in a later batch (vault:
 `same-batch-alter-add-column-invisible-to-later-statement`).
@@ -264,10 +270,11 @@ Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
   history (via updates and deletes before migrating), apply the generated 2025 → 2026 script: the catalog equals a
   fresh 2026 build under the same flags, compared as sets with case-sensitive names (tables, columns, types, lengths,
   nullability, defaults, FKs, temporal pairing of every history table; column order and all constraint names masked),
-  except the tables and columns the decisions file keeps (including `_pre_` side columns).
+  except the tables and columns the decisions file keeps (including `_pre_` side columns) and the nullable-backfill
+  columns, which differ only in nullability.
 - **AC7** After AC6: renamed and `copy`-toggled columns keep their values in current and history rows; `convert`ed
   columns hold the converted form; `_pre_` side columns hold the old values; backfilled columns hold the backfill
-  value in current and history rows; for every surviving temporal O3 table other than `StandardValuesLookup`, the
+  value in current and history rows (nullable-backfill columns hold NULL in every current and history row); for every surviving temporal O3 table other than `StandardValuesLookup`, the
   number of current and history rows and every row's `ValidFrom`/`ValidTo` are unchanged.
 - **AC8** On the AC11 synthetic pair built with `--include-lookup`: after migrating, `StandardValuesLookup`'s active
   rows equal the fresh target build's rows (NumericCode, KeyElement, Attribute, value), codes absent from the target

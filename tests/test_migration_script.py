@@ -27,7 +27,7 @@ from migrations.mssql_script import (
     migration_script,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
-from tests.test_migration_decisions import T, _a, _bf, _dec, _pair, _rem, _ren, _snap, _tc, _tog
+from tests.test_migration_decisions import T, _a, _bf, _dec, _nb, _pair, _rem, _ren, _snap, _tc, _tog
 from tests.test_migration_diff import _attr, _ke
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -551,7 +551,7 @@ class TestDdlMapping:
         add = _first(b, site)
         drop = _first(b, "ALTER TABLE [dbo].[SYNTHETIC_Plan] DROP CONSTRAINT DF_mig_2;")
         assert add < drop
-        assert real[1].count("WITH VALUES;") == 10 and real[1].count("DROP CONSTRAINT DF_mig_") == 10
+        assert real[1].count("WITH VALUES;") == 9 and real[1].count("DROP CONSTRAINT DF_mig_") == 9
 
     def test_backfill_equal_to_the_fresh_build_default_keeps_the_constraint(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Site", 2)])
@@ -566,6 +566,20 @@ class TestDdlMapping:
         text = "\n".join(_small(old, new, backfills=[_bf("Site", "x")]))
         assert "DROP CONSTRAINT DF_mig_1;" in text
         assert f"ALTER TABLE [dbo].[{T}] ADD CONSTRAINT DF_mig_2 DEFAULT '=' FOR [Site];" in text
+
+    def test_nullable_backfill_adds_the_column_null_without_values_or_temp_default(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        text = "\n".join(_small(old, new, backfills=[_nb("MarginId")]))
+        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(max) NULL;" in text
+        assert "WITH VALUES" not in text and "DF_mig_" not in text
+
+    def test_nullable_backfill_restores_the_fresh_build_default_separately(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        new = _retype(new, T, "MarginId", "varchar(max)", default="'Negative'")
+        text = "\n".join(_small(old, new, backfills=[_nb("MarginId")]))
+        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(max) NULL;" in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD CONSTRAINT DF_mig_1 DEFAULT 'Negative' FOR [MarginId];" in text
+        assert "WITH VALUES" not in text
 
     def test_nullable_addition_uses_the_generator_column_text(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Extra", 2, allow="Yes")])

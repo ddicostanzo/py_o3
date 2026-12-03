@@ -66,7 +66,7 @@ class TestRealFixture:
     def test_coded_backfills_are_target_list_members(self, real):
         for entry in real.decisions["backfills"]:
             column = next(c for c in real.new.tables[entry["table"]].columns if c.name == entry["column"])
-            if column.coded:
+            if column.coded and "value" in entry:
                 assert entry["value"] in column.values, entry
 
 

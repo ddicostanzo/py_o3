@@ -71,6 +71,10 @@ def _bf(column: str, value: str = "x", reason: str = "r") -> dict:
     return {"table": T, "column": column, "value": value, "reason": reason}
 
 
+def _nb(column: str, reason: str = "r") -> dict:
+    return {"table": T, "column": column, "nullable": True, "reason": reason}
+
+
 def _tc(column: str, from_type: str, to_type: str, decision: str = "convert", reason: str = "r") -> dict:
     return {"table": T, "column": column, "from_type": from_type, "to_type": to_type, "decision": decision,
             "note": "", "reason": reason}
@@ -354,6 +358,35 @@ class TestRefusals:
     def test_coded_backfill_outside_the_target_list(self):
         old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Level", 2, values=LIST)])
         _refused(_dec(backfills=[_bf("LevelId", "Maybe")]), old, new, "not in the target value list", f"{T}.LevelId")
+
+    def test_nullable_backfill_on_coded_column_without_sentinel_validates(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        check_decisions(_dec(backfills=[_nb("MarginId")]), old, new)
+
+    def test_nullable_backfill_on_coded_column_with_sentinel_is_refused(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Level", 2, values=LIST)])
+        _refused(_dec(backfills=[_nb("LevelId")]), old, new, "nullable is only for a coded column", f"{T}.LevelId")
+
+    def test_nullable_backfill_on_plain_column_is_refused(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("P", 2)])
+        _refused(_dec(backfills=[_nb("P")]), old, new, "nullable is only for a coded column", f"{T}.P")
+
+    def test_nullable_backfill_with_a_value_is_refused(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        _refused(_dec(backfills=[{**_nb("MarginId"), "value": "Negative"}]), old, new, "value or nullable, not both")
+
+    @pytest.mark.parametrize("flag", [False, "true", 1, None])
+    def test_nullable_backfill_must_be_exactly_true(self, flag):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        _refused(_dec(backfills=[{**_nb("MarginId"), "nullable": flag}]), old, new, "nullable must be true")
+
+    def test_nullable_backfill_with_todo_reason_is_refused(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        _refused(_dec(backfills=[_nb("MarginId", reason="TODO")]), old, new, "TODO reason", f"{T}.MarginId")
+
+    def test_todo_value_on_coded_column_without_sentinel_points_to_nullable(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Margin", 2, values=("Negative", "Positive"))])
+        _refused(_dec(backfills=[_bf("MarginId", "TODO")]), old, new, "TODO value", '"nullable": true')
 
     def test_coded_backfill_is_exact_not_case_insensitive(self):
         old, new = _pair([_a("K", 1)], [_a("K", 1), _a("Level", 2, values=("Unknown", "No"))])
