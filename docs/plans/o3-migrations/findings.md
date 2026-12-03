@@ -404,3 +404,8 @@ full diff, and the spec axis against plan.json (all Opus). No reviewer reported 
   `TABLOCKX, HOLDLOCK` on every current table it checks, held to COMMIT, so no concurrent writer can slip a value
   between a pre-check and its ALTER (history rows only change through the current table). Test
   `TestPreCheckLocks`; container suite green. Codex P2 (DF_mig names across steps) deferred: #27.
+
+## review-loop-pass-1-verify
+Opus verification of the blocking-class fixes only: cr-1 (2885256) VERIFIED, every scenario refused, fixtures still
+validate; Codex P1 locks (a723330) VERIFIED, every aborting-check table locked first, a second session's INSERT
+timed out (Msg 1222) while the migration transaction was open. Draft-side noise noted on #29. Run is CLEAN.
