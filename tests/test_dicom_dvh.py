@@ -13,8 +13,9 @@ import numpy as np
 import pytest
 from pydicom import dcmread
 
-from dicom_ingest import dvh, dvh_compute
-from dicom_ingest.dose_grid import read_dose_grid
+from dicom_ingest import dvh
+from dvh_core import compute as dvh_compute
+from dvh_core.dose_grid import read_dose_grid
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
     RoiSpec,
@@ -546,3 +547,14 @@ class TestSampleSpacing:
         grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
         with pytest.raises(ValueError):
             dvh.compute_slot(_polys(box_contours((0, 0, 15), (20, 20, 30))), grid, [], sample_mm=sample_mm)
+
+
+def test_coverage_warning_is_logged_before_a_metric_parse_error(tmp_path, caplog):
+    # the pre-#55 compute_slot logged the coverage warning, then raised on the bad objective (PR #78 review)
+    from dvh_core.metrics import MetricParseError
+
+    grid = _uniform(tmp_path, _axis(-25, 0, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+    with caplog.at_level(logging.WARNING, logger="dicom_ingest.dvh"), pytest.raises(MetricParseError):
+        _run(_polys(box_contours((0, 0, 15), (30, 30, 30))), grid, ["DMean[cGy]", "DMax[cGy]"], ref="slot #3")
+    assert [r.getMessage() for r in caplog.records] == [
+        "slot #3: dose grid covers 50.0% of the structure volume; DVH is for the in-grid part"]

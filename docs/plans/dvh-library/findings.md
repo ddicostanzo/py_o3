@@ -82,3 +82,28 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
   Now it raises without logging. The CLI parses every template objective before any DVH (`_validate_template`),
   so this cannot happen in a run.
 - `compute_slot` returns a copy of the metrics dict (the DVHResult is frozen but its dict is not).
+
+## review-task-05 (PR #78)
+
+- No BLOCKING findings. Deferred: #79 (log record `msg`/`args` shape). Fixed in task-06 because the code moves
+  there anyway: `planar_tol_mm` validation, `DVHWarning` field checks per code, the `DVHSkip.warnings` docstring,
+  and the exact old order "coverage warning logged, then MetricParseError". `compute_dvh` attaches the warnings
+  found so far to the MetricParseError and the adapter logs them before re-raising.
+
+## task-06
+
+- `git mv` of dicom_ingest/{dvh_constants,dose_grid,dvh_compute,metrics}.py to dvh_core/{constants,dose_grid,
+  compute,metrics}.py. `metrics.py` is split: `DoseAccumulator` goes to `accumulator.py`, and the grammar stays in
+  `metrics.py`. `ContourSet`/`read_contours`/`_contour_points` go to `contours.py`. `compute_dvh` takes a
+  ContourSet by duck typing (`getattr(contours, "contours", contours)`), because contours.py imports the warning
+  types from compute.py.
+- `dvh_core/eclipse.py`: `parse_eclipse_export`, `EclipseStructure`, `ExportError(message, structure)`,
+  `accumulator_from_curve`. `str(ExportError)` is fixed text with no structure name. The script builds
+  `structure '<name>': <message>` itself, so its stdout/stderr/exit codes are unchanged (golden `eclipse_parser`
+  script runs and test_compare_eclipse_dvh.py pass). The script no longer defines a parser.
+- `dvh_core.__all__` is the planned rtdvh API plus `DoseGridResult` and `MAX_DOSE_CGY` (both named in the plan's
+  signatures). `compute_dvh(plane_tol_mm=...)` from the plan's API is task-08 (#10), not Phase A.
+- No shims are left in dicom_ingest. `tests/test_dvh_core_isolation.py` checks this, along with the import
+  allow-list (AST), no logging, the `python -I` subprocess `sys.modules` check, and `__all__`.
+- ruff known-first-party gains `dvh_core`. CLAUDE.md project structure updated.
+- Full suite: 1672 passed, 32 skipped, 0 failed. Goldens untouched.

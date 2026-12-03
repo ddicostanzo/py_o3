@@ -73,9 +73,13 @@ src/
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
-  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
-                               #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
+  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
+                               #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
+                               #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
+  dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs; future rtdvh library, #55):
+                               #   constants, dose_grid, contours, compute, accumulator, metrics, eclipse;
+                               #   tests/test_dvh_core_isolation.py enforces the import boundary
 tests/
   conftest.py                  # Adds src/ to sys.path
   test_string_helpers.py       # Tests for sanitization functions

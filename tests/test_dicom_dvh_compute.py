@@ -9,19 +9,13 @@ import numpy as np
 import pytest
 from pydicom import dcmread
 
-from dicom_ingest import dvh_compute
-from dicom_ingest.dose_grid import read_dose_grid
-from dicom_ingest.dvh_compute import (
-    ContourSet,
-    DVHResult,
-    DVHSkip,
-    DVHWarning,
-    SkipReason,
-    WarningCode,
-    compute_dvh,
-    read_contours,
-)
-from dicom_ingest.metrics import DoseAccumulator
+from dvh_core import compute as dvh_compute
+from dvh_core import contours as dvh_contours
+from dvh_core.accumulator import DoseAccumulator
+from dvh_core.compute import DVHResult, DVHSkip, DVHWarning, SkipReason, WarningCode, compute_dvh
+from dvh_core.contours import ContourSet, read_contours
+from dvh_core.dose_grid import read_dose_grid
+from dvh_core.metrics import MetricParseError
 from tests.dicom_ingest_fixtures import (
     RoiSpec,
     box_contours,
@@ -157,7 +151,36 @@ class TestParameters:
 
 class TestPurity:
     def test_module_never_imports_logging(self):
-        tree = ast.parse(Path(dvh_compute.__file__).read_text(encoding="utf-8"))
-        names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert "logging" not in names
+        for module in (dvh_compute, dvh_contours):
+            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+            names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+            assert "logging" not in names, module.__name__
+
+
+class TestValidation:
+    """PR #78 review follow-ups."""
+
+    @pytest.mark.parametrize("tol", [-0.01, float("nan"), float("inf")])
+    def test_planar_tolerance_must_be_finite_and_non_negative(self, tmp_path, tol):
+        build_rtstruct(tmp_path / "rs", [RoiSpec(1, "SYNTHETIC_ROI", box_contours((0, 0, 15), (10, 10, 6)))])
+        with pytest.raises(ValueError):
+            read_contours(dcmread(tmp_path / "rs"), 1, planar_tol_mm=tol)
+
+    @pytest.mark.parametrize("kw", [
+        {"code": WarningCode.CONTOURS_DROPPED},
+        {"code": WarningCode.METRICS_WITHOUT_VALUE, "count": -1},
+        {"code": WarningCode.METRICS_WITHOUT_VALUE, "count": 1, "fraction": 0.5},
+        {"code": WarningCode.PARTIAL_GRID_COVERAGE},
+        {"code": WarningCode.PARTIAL_GRID_COVERAGE, "fraction": 0.5, "count": 1},
+    ])
+    def test_warning_fields_must_match_the_code(self, kw):
+        with pytest.raises(ValueError):
+            DVHWarning(**kw)
+
+    def test_parse_error_carries_the_warnings_found_before_it(self, tmp_path, cube):
+        g = _uniform(tmp_path, _axis(-25, 0, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+        with pytest.raises(MetricParseError) as info:
+            compute_dvh(cube, g, ["DMean[cGy]", "DMax[cGy]"])
+        (w,) = info.value.warnings
+        assert w.code is WarningCode.PARTIAL_GRID_COVERAGE

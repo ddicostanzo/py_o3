@@ -9,9 +9,8 @@ import numpy as np
 import pytest
 
 from dicom_ingest import templates
-from dicom_ingest.metrics import (
-    MAX_DOSE_CGY,
-    DoseAccumulator,
+from dvh_core.accumulator import MAX_DOSE_CGY, DoseAccumulator
+from dvh_core.metrics import (
     Metric,
     MetricParseError,
     evaluate_metrics,
