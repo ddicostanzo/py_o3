@@ -249,12 +249,13 @@ class TestAbort:
         _good_plan(tmp_path / "in")
         report, out = tmp_path / "r.csv", tmp_path / "j.json"
         for p in (report, out):
-            p.write_text("old")
+            p.write_text("old,stale,row\n" * 5000)  # far longer than the new output: leftovers would show
             p.chmod(0o644)
         assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report, "--json-out", out) == 0
         assert_owner_only(report)
         assert_owner_only(out)
-        assert report.read_text(encoding="utf-8").startswith("plan_ordinal,")  # truncated, then rewritten
+        rows = list(csv.reader(report.open(newline="", encoding="utf-8")))  # truncated, then rewritten
+        assert rows[0] == ingest_cli.REPORT_HEADER and len(rows) == 2 and "stale" not in report.read_text()
         assert json.loads(out.read_text(encoding="utf-8"))["schema_version"] == 1
 
     def test_phi_outputs_are_owner_only_when_new(self, tmp_path, no_db):
