@@ -231,16 +231,28 @@ def _diff(left, right, limit=25):
             f"only in fresh: {sorted(map(str, right - left))[:limit]}")
 
 
-def _assert_same_catalog(migrated, fresh, kept):
-    """Catalogs equal as sets, except the kept columns (and their history copies), which must all be nullable."""
+def _assert_same_catalog(migrated, fresh, kept, nullable_backfills=frozenset()):
+    """Catalogs equal as sets, except the kept columns (and their history copies), which must all be nullable.
+
+    A nullable-backfill column (and its history copy) is also allowed to differ, but only in nullability: nullable in
+    the migrated catalog, NOT NULL in the fresh build.
+    """
     history_of = {name: hist for name, _, hist in migrated["tables"] if hist}
+    soft = {(t, c) for t, c in nullable_backfills} | {(history_of[t], c) for t, c in nullable_backfills}
+    soft_mig = {row for row in migrated["columns"] if (row[0], row[1]) in soft}
+    soft_fresh = {row for row in fresh["columns"] if (row[0], row[1]) in soft}
+    assert len(soft_mig) == len(soft) == len(soft_fresh), f"nullable-backfill columns not all present: {sorted(soft)}"
+    assert all(row[6] == 1 for row in soft_mig), "a nullable-backfill column is NOT NULL after migrating"
+    assert all(row[6] == 0 for row in soft_fresh), "a nullable-backfill column is nullable in the fresh build"
+    assert {row[:6] + (1,) + row[7:] for row in soft_fresh} == soft_mig, "a nullable-backfill column differs beyond nullability"
     kept_names = {(t, c) for t, c in kept} | {(history_of[t], c) for t, c in kept}
     extra = {row for row in migrated["columns"] if (row[0], row[1]) in kept_names}
     assert len(extra) == len(kept_names), f"kept columns not all present: {sorted(kept_names)}"
     assert all(row[6] == 1 for row in extra), "a kept column is NOT NULL"
     for part in ("tables", "columns", "fks", "indexes"):
-        mine = migrated[part] - (extra if part == "columns" else set())
-        assert mine == fresh[part], f"{part} differ: {_diff(mine, fresh[part])}"
+        mine = migrated[part] - (extra | soft_mig if part == "columns" else set())
+        theirs = fresh[part] - (soft_fresh if part == "columns" else set())
+        assert mine == theirs, f"{part} differ: {_diff(mine, theirs)}"
 
 
 def _kept_columns(decisions_path, target_stem):
@@ -250,6 +262,12 @@ def _kept_columns(decisions_path, target_stem):
     kept |= {(c["table"], f"{c['column']}_pre_{target_stem}") for c in decisions["type_changes"]
              if c["decision"] == "new_empty"}
     return kept
+
+
+def _nullable_backfills(decisions_path):
+    """(table, column) of the decisions' nullable backfills."""
+    decisions = json.loads(Path(decisions_path).read_text(encoding="utf-8"))
+    return {(b["table"], b["column"]) for b in decisions["backfills"] if b.get("nullable") is True}
 
 
 # --- seeding --------------------------------------------------------------------------------------------------------
@@ -452,9 +470,10 @@ def _real_seeds():
     for col in ("KeyElementGUID1", "KeyElementGUID2"):
         n = 10 if col.endswith("1") else 20
         add("O3Relationship", col, col, _guid(n + 1), _guid(n + 2), _guid(n + 3), str.upper)  # pyodbc returns upper case
+    # a None value is a nullable backfill: the column stays NULL
     backfills = [("DVHMetric", "ComparisonTypeId", "="), ("DiagStaging", "IsBaselineId", "Unknown"),
                  ("DiagStaging", "HistologyICDOSystem", "Unknown"), ("DiagStaging", "HistologyICDOCode", "Unknown"),
-                 ("DiagStaging", "HistologyICDODescription", "Unknown"), ("DiagStaging", "MarginStatusId", "Negative"),
+                 ("DiagStaging", "HistologyICDODescription", "Unknown"), ("DiagStaging", "MarginStatusId", None),
                  ("PatientTreatmentOutcome", "IsBaselineId", "Unknown"), ("RTPlanningStructure", "LocInstName", "Unknown"),
                  ("RTTreatedPlan", "ReasonForAdaptationOrRevision", "Unknown"),
                  ("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoMLCModel", "Unknown")]
@@ -497,7 +516,9 @@ def test_ac6_real_catalog_equals_fresh_build(real):
     decisions = next(Path(REPO, REAL_DIR).glob("0001_*.json"))
     kept = _kept_columns(decisions, Path(REAL_TO).stem)
     assert len(kept) == 15
-    _assert_same_catalog(_catalog(real.database), _catalog(real.fresh), kept)
+    nullable = _nullable_backfills(decisions)
+    assert nullable == {("DiagStaging", "MarginStatusId")}
+    _assert_same_catalog(_catalog(real.database), _catalog(real.fresh), kept, nullable)
     with closing(_connect(real.database)) as conn:
         rows = conn.cursor().execute("SELECT SchemaFile, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId")
         assert [tuple(r) for r in rows.fetchall()] == [(REAL_FROM, REAL_CANON), (REAL_TO, REAL_CANON)]
@@ -510,7 +531,7 @@ def test_ac7_real_values_and_periods(real):
     due |= {(t["table"], t["to"]) for t in decisions["toggles"] if t["decision"] == "copy"}
     due |= {(t["table"], t["column"]) for t in decisions["type_changes"] if t["decision"] == "convert"}
     assert len(due) == 24 and due <= checked, f"decisions without a value check: {sorted(due - checked)}"
-    assert set(real.backfills) == {(b["table"], b["column"], b["value"]) for b in decisions["backfills"]}
+    assert set(real.backfills) == {(b["table"], b["column"], b.get("value")) for b in decisions["backfills"]}  # nullable: None
     _assert_checks(real.database, real.checks)
     for table, column, value in real.backfills:
         _assert_filled(real.database, table, column, value, real.before_periods)
