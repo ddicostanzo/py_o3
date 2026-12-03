@@ -75,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
         from dicom_ingest.cli import main as ingest_main  # lazy: the DDL path needs no numpy/pydicom
 
         return ingest_main(argv[1:])
+    if argv and argv[0] in ("migration-draft", "migrate"):
+        from migrations.cli import main as migrations_main  # lazy: the DDL path needs no migrations package
+
+        return migrations_main(argv)
     parser = _build_parser()
     args = parser.parse_args(argv)
 
