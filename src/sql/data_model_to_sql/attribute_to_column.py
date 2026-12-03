@@ -83,7 +83,7 @@ class AttributeToSQLColumn:
         """
         The SQL command to create the column.
         """
-        return f'{self.column_name} {self.__sql_field_type} {self.column_nullable}'
+        return f'{self.dialect.quote_identifier(self.column_name)} {self.__sql_field_type} {self.column_nullable}'
 
     @property
     def __sql_field_type(self) -> str:

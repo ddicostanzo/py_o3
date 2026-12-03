@@ -66,7 +66,7 @@ class SQLTable:
             str
                 the table creation prefix
         """
-        return f'CREATE TABLE {self.table_name}'
+        return f'CREATE TABLE {self.dialect.quote_identifier(self.table_name)}'
 
     @property
     def table_suffix(self) -> str:
