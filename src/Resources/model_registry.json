@@ -1125,10 +1125,30 @@
       "BirthPlace",
       "PostalCode",
       "TransportationPhone",
-      "UniversalPatientId"
+      "UniversalPatientId",
+      "PatientCity",
+      "PatientCounty",
+      "PatientAdmissionDate",
+      "PatientDischargeDate",
+      "PatientRoomNumber",
+      "PatientComment",
+      "PatientNotes",
+      "PatientPresentEmployerName",
+      "PatientEmergencyContactComment",
+      "PatientEmergencyContactRelationship",
+      "PatientEmergencyContactEntrusted",
+      "PayorPolicyNumber",
+      "PayorCurrentAccountNumber",
+      "PayorInsuredName",
+      "FatherName",
+      "MotherName",
+      "MotherMaidenName",
+      "FamilyMemberDOB",
+      "DimDateID_FamilyMemberDOB",
+      "TransportationName"
     ],
     "notes": [
-      "Default deny list targets HIPAA Safe Harbor patient identifiers (MRN, names, dates, geography, contact details). Matching is case-insensitive and also checks every identifier in a model select's expression, so an alias computed from a denied column (e.g. PatientAge from PatientDateOfBirth) is denied too.",
+      "Default deny list targets HIPAA Safe Harbor direct patient identifiers (MRN, names of the patient and relatives, birth/death/admission/discharge dates, sub-state geography, contact details, account and policy numbers, free-text comments). Treatment and activity dates are emitted by design, so extract output is a limited data set, not de-identified data. Matching is case-insensitive and also checks every identifier in a model select's expression, so an alias computed from a denied column (e.g. PatientAge from PatientDateOfBirth) is denied too.",
       "Do not add bare FirstName/LastName/DateOfBirth: doctor-name expressions share them. Patient uses are covered by the alias names. DimPatientID is the DWH surrogate key and stays allowed for joins.",
       "MRN linkage via hashing (PatientIdentifierHash) is tracked in #43; until then patient identifiers never leave the DWH through the ETL."
     ]

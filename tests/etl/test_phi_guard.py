@@ -20,7 +20,17 @@ PATIENT_IDENTIFIERS = [
     "PatientFullName", "PatientName", "PatientDateOfBirth", "PatientDOB", "DateOfBirth",
     "PatientDeathDate", "BirthPlace", "PostalCode", "PatientAddressComment",
     "PatientEmergencyContactAddress", "TransportationPhone",
+    # Reachable only through models that no entry point uses today; denied so that adding
+    # an entry point (e.g. on dwPatientModel) cannot leak them.
+    "PatientCity", "PatientCounty", "PatientAdmissionDate", "PatientDischargeDate",
+    "PatientRoomNumber", "PatientComment", "PatientNotes", "PatientPresentEmployerName",
+    "PatientEmergencyContactComment", "PatientEmergencyContactRelationship",
+    "PatientEmergencyContactEntrusted", "PayorPolicyNumber", "PayorCurrentAccountNumber",
+    "PayorInsuredName", "FatherName", "MotherName", "MotherMaidenName", "FamilyMemberDOB",
+    "DimDateID_FamilyMemberDOB", "TransportationName",
 ]
+_IDENTIFIERS_LOWER = {n.lower() for n in PATIENT_IDENTIFIERS}
+_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _one_attribute_o3():
@@ -72,6 +82,23 @@ class TestRealRegistryBlocksPatientIdentifiers:
             s.model_alias for s in suggestions if s.model_alias
         }
         assert names.isdisjoint(PATIENT_IDENTIFIERS)
+
+    def test_no_manifest_select_or_column_exposes_an_identifier(self, real_registry, real_manifest):
+        """Independent of which entry points exist: nothing that passes the policy names one."""
+        exposed = set()
+        default_policy = real_registry.policy_for(None)
+        for table in real_manifest.tables.values():
+            for col in table.columns:
+                if not default_policy.denies(col.name) and col.name.lower() in _IDENTIFIERS_LOWER:
+                    exposed.add(col.name)
+        for model in real_manifest.models:
+            policy = real_registry.policy_for(model.name)
+            for select in model.selects:
+                if policy.denies(select.alias, select.alias, select.expr):
+                    continue
+                names = [select.alias, *_TOKEN.findall(select.expr or "")]
+                exposed |= {n for n in names if n and n.lower() in _IDENTIFIERS_LOWER}
+        assert exposed == set()
 
     def test_surrogate_key_stays_allowed(self, real_registry):
         for model_name in real_registry.models:

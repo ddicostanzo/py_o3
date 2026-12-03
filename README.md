@@ -122,8 +122,9 @@ lineage report, and export extract SQL. Treat it as experimental and offline onl
   against databases) is unfinished; see #43.
 - MRNs are not hashed yet. `PatientIdentifierHash` is DDL only; populating it is tracked in #43.
 - The registry deny list (`fieldPolicyDefaults` in `src/Resources/model_registry.json`, merged with each model's
-  `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor patient identifiers and is matched
-  case-insensitively against the column, the alias and every identifier in a model select's expression.
+  `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor direct patient identifiers and is
+  matched case-insensitively against the column, the alias and every identifier in a model select's expression. Treatment and activity dates are
+  still emitted, so the output is a limited data set, not de-identified data.
 - `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is gitignored. Do not
   commit it.
 
