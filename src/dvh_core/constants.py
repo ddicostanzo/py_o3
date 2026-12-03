@@ -1,7 +1,7 @@
 """Shared constants of the DVH core (dose grid reader, rasterizer and dose histogram).
 
-Defined once here so the constants flow one way: ``dose_grid``, ``dvh`` and ``metrics`` import from this module and
-never from each other for a constant.
+Defined once here so the constants flow one way: ``dose_grid``, ``compute``, ``contours`` and ``accumulator`` import
+from this module and never from each other for a constant.
 """
 from __future__ import annotations
 

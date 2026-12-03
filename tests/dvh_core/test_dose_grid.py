@@ -9,10 +9,11 @@ import numpy as np
 import pytest
 from pydicom import dcmread
 
-from dicom_ingest import dose_grid, dvh_constants, metrics
-from dicom_ingest.dose_grid import read_dose_grid
-from dicom_ingest.dvh_constants import MAX_DOSE_CGY
-from tests.dicom_ingest_fixtures import build_rtdose, field_dose
+from dvh_core import accumulator, dose_grid
+from dvh_core import constants as dvh_constants
+from dvh_core.constants import MAX_DOSE_CGY
+from dvh_core.dose_grid import read_dose_grid
+from tests.dvh_core_fixtures import build_rtdose, field_dose
 
 
 def _cube(frames=3, rows=4, cols=5):
@@ -371,9 +372,9 @@ class TestDosePolicy:
         tree = ast.parse(Path(dose_grid.__file__).read_text(encoding="utf-8"))
         imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        assert "dicom_ingest.metrics" not in imported
-        assert "dicom_ingest.dvh_constants" in imported
+        assert "dvh_core.metrics" not in imported and "dvh_core.accumulator" not in imported
+        assert "dvh_core.constants" in imported
 
     def test_max_dose_is_defined_once(self):
-        assert metrics.MAX_DOSE_CGY is dvh_constants.MAX_DOSE_CGY
+        assert accumulator.MAX_DOSE_CGY is dvh_constants.MAX_DOSE_CGY
         assert dose_grid.MAX_DOSE_CGY is dvh_constants.MAX_DOSE_CGY

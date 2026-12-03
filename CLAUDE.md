@@ -73,9 +73,13 @@ src/
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
-  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
-                               #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
+  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
+                               #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
+                               #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
+  dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs; future rtdvh library, #55):
+                               #   constants, dose_grid, contours, compute, accumulator, metrics, eclipse;
+                               #   tests/test_dvh_core_isolation.py enforces the import boundary
 tests/
   conftest.py                  # Adds src/ to sys.path
   test_string_helpers.py       # Tests for sanitization functions
@@ -84,6 +88,10 @@ tests/
   test_o3_attribute.py         # Tests for attribute cleaning logic
   test_o3_standard_value.py    # Tests for standard value parsing
   test_table_generator.py      # Tests for table creation classes
+  dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
+                               #   golden_core.py checks the core API against tests/fixtures/dvh_golden
+  dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
+  dvh_golden.py                # Golden DVH corpus builders (float.hex, exact); DVH_GOLDEN_REGEN=1 rewrites the JSON
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
 Sql_Commands/                  # Generated SQL output (gitignored)

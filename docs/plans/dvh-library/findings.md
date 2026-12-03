@@ -82,3 +82,61 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
   Now it raises without logging. The CLI parses every template objective before any DVH (`_validate_template`),
   so this cannot happen in a run.
 - `compute_slot` returns a copy of the metrics dict (the DVHResult is frozen but its dict is not).
+
+## review-task-05 (PR #78)
+
+- No BLOCKING findings. Deferred: #79 (log record `msg`/`args` shape). Fixed in task-06 because the code moves
+  there anyway: `planar_tol_mm` validation, `DVHWarning` field checks per code, the `DVHSkip.warnings` docstring,
+  and the exact old order "coverage warning logged, then MetricParseError". `compute_dvh` attaches the warnings
+  found so far to the MetricParseError and the adapter logs them before re-raising.
+
+## task-06
+
+- `git mv` of dicom_ingest/{dvh_constants,dose_grid,dvh_compute,metrics}.py to dvh_core/{constants,dose_grid,
+  compute,metrics}.py. `metrics.py` is split: `DoseAccumulator` goes to `accumulator.py`, and the grammar stays in
+  `metrics.py`. `ContourSet`/`read_contours`/`_contour_points` go to `contours.py`. `compute_dvh` takes a
+  ContourSet by duck typing (`getattr(contours, "contours", contours)`), because contours.py imports the warning
+  types from compute.py.
+- `dvh_core/eclipse.py`: `parse_eclipse_export`, `EclipseStructure`, `ExportError(message, structure)`,
+  `accumulator_from_curve`. `str(ExportError)` is fixed text with no structure name. The script builds
+  `structure '<name>': <message>` itself, so its stdout/stderr/exit codes are unchanged (golden `eclipse_parser`
+  script runs and test_compare_eclipse_dvh.py pass). The script no longer defines a parser.
+- `dvh_core.__all__` is the planned rtdvh API plus `DoseGridResult` and `MAX_DOSE_CGY` (both named in the plan's
+  signatures). `compute_dvh(plane_tol_mm=...)` from the plan's API is task-08 (#10), not Phase A.
+- No shims are left in dicom_ingest. `tests/test_dvh_core_isolation.py` checks this, along with the import
+  allow-list (AST), no logging, the `python -I` subprocess `sys.modules` check, and `__all__`.
+- ruff known-first-party gains `dvh_core`. CLAUDE.md project structure updated.
+- Full suite: 1672 passed, 32 skipped, 0 failed. Goldens untouched.
+
+## task-07
+
+- `tests/dvh_core_fixtures.py` holds the RTSTRUCT/RTDOSE phantom builders (`RTPLAN_CLASS` too, because
+  `build_rtstruct`/`build_rtdose` reference a plan). `tests/dicom_ingest_fixtures.py` re-exports them and keeps
+  RTPLAN, plan sets and folder layouts, so no other test changed its imports.
+- Core tests live in `tests/dvh_core/`: `test_dose_grid.py` (git mv), `test_accumulator.py` + `test_metrics.py`
+  (split of test_dicom_metrics.py), `test_compute.py` (test_dicom_dvh_compute.py plus the rasterizer, slab, gradient,
+  flip, coverage, off-center and memory tests of test_dicom_dvh.py, rewritten to assert on `DVHResult` fields and
+  returned warnings), `test_contours.py` (read_contours validity), `test_eclipse_parser.py` (parser and curve-metric
+  tests; `test_compare_eclipse_dvh.py` keeps the script tests and imports PTV/OAR expectations from it).
+  `test_every_vendored_objective_parses` moved to `test_dicom_templates.py`.
+- `test_dicom_dvh.py` keeps the adapter tests: slot dict keys and curve, fixed skip strings, labelled log lines,
+  `read_roi_contours`, `sample_mm` forwarding and the parse-error log order. Where a test checked both
+  (coverage warning, Dxcc warning, skip reason), the adapter keeps the original and the core gets a counterpart.
+- Golden split: `tests/dvh_core/golden_core.py` is the single source of the golden inputs (compute phantoms as a
+  generator, dose-grid builder, accumulator sample sets, Eclipse parse). `tests/dvh_golden.py` builds the adapter
+  and CLI output from it, and the five golden files reproduce byte-for-byte (no regeneration).
+  `tests/dvh_core/test_golden_core.py` checks the core API against the same JSON: dose_grid exactly, accumulator
+  minus `curve`, eclipse `parsed`, and every compute_slot case through `compute_dvh`/`read_contours`. That covers
+  result fields as float.hex, `SkipReason`, warning messages (log lines minus the `WARNING <label>: ` prefix) and
+  parse errors. Template objectives come from the golden JSON, so the core test never reads the templates.
+- `test_dvh_core_isolation.py` now also checks every file in tests/dvh_core/ plus tests/dvh_core_fixtures.py. They
+  may import only the stdlib, numpy, pydicom, pytest, dvh_core, tests.dvh_core_fixtures and tests.dvh_core.*.
+  Verified by injecting `tests.dicom_ingest_fixtures`, `dicom_ingest.dvh` and `api` imports; each one fails.
+- Collect-only mapping (1704 ids before, 1725 after; 0 lost). Moved ids keep `Class::test[params]`:
+  test_dicom_dose_grid -> dvh_core/test_dose_grid (66); test_dicom_metrics -> dvh_core/test_accumulator (44),
+  dvh_core/test_metrics (110), test_dicom_templates (1, now a module-level function); test_dicom_dvh_compute ->
+  dvh_core/test_compute (27); test_dicom_dvh -> dvh_core/test_compute (34), dvh_core/test_contours (4);
+  test_compare_eclipse_dvh -> dvh_core/test_eclipse_parser (36). New: 5 core counterparts in
+  test_compute::TestHolesAndCoverage (one named `test_full_coverage_returns_no_warning`), 1 in test_contours, 4 in
+  test_golden_core, 11 isolation ids.
+- Full suite: 1693 passed, 32 skipped, 0 failed. `git diff origin/master -- tests/fixtures/dvh_golden` is empty.
