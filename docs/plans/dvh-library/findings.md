@@ -67,3 +67,18 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
 - Deferred to https://github.com/ddicostanzo/py_o3/issues/77: lower bounds for `bin_width_cgy` and `sample_mm` (memory only).
 - `dvh.NO_SAMPLES` ("structure encloses no 0.5 mm sample") is fixed O3 text and stays byte-identical, even when a
   caller passes a non-default `sample_mm`.
+
+## task-05
+
+- `dicom_ingest/dvh_compute.py`: `SkipReason`, `WarningCode` (str Enums), `DVHWarning(code, count, fraction)` with
+  a fixed-text `message` (counts and percentages only), `ContourSet(contours, dropped, warnings)`, `DVHResult`,
+  `DVHSkip`, `read_contours(..., *, planar_tol_mm)`, `compute_dvh(..., *, sample_mm, bin_width_cgy, max_dose_cgy)`.
+  `_contour_points`, `_fill_mask` and `_slab_thickness` moved with it; the rasterizer/thickness tests in
+  test_dicom_dvh.py now reference `dvh_compute._fill_mask` / `_slab_thickness` (no other test change).
+- `dvh.py` is the adapter: it logs `"%s: %s" % (label, warning.message)`, so every log message is the same text
+  as before (caplog tests unchanged and green; golden `log` entries unchanged).
+- Known behaviour difference, unreachable from the CLI: when a structure is partly outside the grid AND an
+  objective fails to parse, the old `compute_slot` logged the coverage warning before raising MetricParseError.
+  Now it raises without logging. The CLI parses every template objective before any DVH (`_validate_template`),
+  so this cannot happen in a run.
+- `compute_slot` returns a copy of the metrics dict (the DVHResult is frozen but its dict is not).
