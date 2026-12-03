@@ -20,6 +20,7 @@ from collections import defaultdict
 import numpy as np
 
 from dicom_ingest.dose_grid import DoseGrid
+from dicom_ingest.dvh_constants import DEFAULT_SAMPLE_MM, PLANAR_TOL_MM, PLANE_DECIMALS
 from dicom_ingest.metrics import DoseAccumulator, evaluate_metrics
 
 log = logging.getLogger(__name__)
@@ -29,9 +30,9 @@ OUT_OF_GRID = "structure has no samples inside the dose grid"
 NO_SAMPLES = "structure encloses no 0.5 mm sample"
 NO_SLAB_THICKNESS = "slab thickness is undefined (single contour plane and a single-frame dose grid)"
 
-SAMPLE_MM = 0.5  # in-plane sample spacing
-_PLANE_DECIMALS = 2  # planes are grouped by z rounded to 0.01 mm
-_PLANAR_TOL_MM = 0.01  # a CLOSED_PLANAR contour must lie within one plane group
+SAMPLE_MM = DEFAULT_SAMPLE_MM  # in-plane sample spacing
+_PLANE_DECIMALS = PLANE_DECIMALS  # planes are grouped by z rounded to 0.01 mm
+_PLANAR_TOL_MM = PLANAR_TOL_MM  # a CLOSED_PLANAR contour must lie within one plane group
 
 
 def read_roi_contours(rtstruct, roi_number: int, ref: str = "") -> list[np.ndarray]:

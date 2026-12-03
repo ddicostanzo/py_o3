@@ -1,6 +1,6 @@
 """RTDOSE grid reader: validates one RTDOSE and exposes dose on ascending patient-space axes.
 
-``read_dose_grid(source)`` never raises. It returns ``DoseGridResult(grid, reason)``; exactly one is
+``read_dose_grid(source, *, policy=DEFAULT_DOSE_POLICY)`` never raises. It returns ``DoseGridResult(grid, reason)``; exactly one is
 set. Reasons are fixed strings (no DICOM values, no paths), safe to log and to store as skip reasons.
 Geometry follows DICOM PS3.3 C.8.8.3.2 (see the vault note on GridFrameOffsetVector).
 """
@@ -13,7 +13,7 @@ from typing import NamedTuple
 import numpy as np
 import pydicom
 
-from dicom_ingest.metrics import MAX_DOSE_CGY
+from dicom_ingest.dvh_constants import GRID_EPS_MM, MAX_DOSE_CGY
 
 # Fixed rejection reasons (never interpolate values into these).
 UNREADABLE = "RTDOSE could not be read"
@@ -29,10 +29,45 @@ PIXEL_FORMAT = "RTDOSE pixel format is unsupported"
 PIXEL_LENGTH = "RTDOSE pixel buffer length does not match the grid size"
 DOSE_RANGE = "RTDOSE contains negative dose or dose above the supported maximum"
 
-_ALLOWED_DOSE_TYPES = ("PHYSICAL", "EFFECTIVE")
 _DTYPES = {(8, 0): "u1", (16, 0): "u2", (32, 0): "u4", (8, 1): "i1", (16, 1): "i2", (32, 1): "i4"}
 _TOL = 1e-3  # direction-cosine tolerance
-_EPS = 1e-6  # mm tolerance for grid edges and offset comparison
+_EPS = GRID_EPS_MM  # mm tolerance for grid edges and offset comparison
+
+
+def _upper_tuple(values) -> tuple[str, ...]:
+    return tuple(str(v).strip().upper() for v in values)
+
+
+@dataclass(frozen=True)
+class DosePolicy:
+    """Which RTDOSE grids ``read_dose_grid`` accepts.
+
+    Parameters
+    ----------
+    summation_types : tuple of str
+        Accepted DoseSummationType values (compared case-insensitively). Default ``("PLAN",)``.
+    dose_types : tuple of str
+        Accepted DoseType values. Default ``("PHYSICAL", "EFFECTIVE")``.
+    units : tuple of str
+        Accepted DoseUnits values. Default ``("GY",)``; the dose is converted as Gy to cGy, so only add
+        units that are Gy.
+    max_dose_cgy : float
+        Grids with any voxel above this dose are rejected with ``DOSE_RANGE``. Default ``MAX_DOSE_CGY``.
+
+    The rejection reasons stay the fixed strings of this module whatever the policy holds.
+    """
+
+    summation_types: tuple[str, ...] = ("PLAN",)
+    dose_types: tuple[str, ...] = ("PHYSICAL", "EFFECTIVE")
+    units: tuple[str, ...] = ("GY",)
+    max_dose_cgy: float = MAX_DOSE_CGY
+
+    def __post_init__(self) -> None:
+        for name in ("summation_types", "dose_types", "units"):
+            object.__setattr__(self, name, _upper_tuple(getattr(self, name)))
+
+
+DEFAULT_DOSE_POLICY = DosePolicy()
 
 
 class _Reject(Exception):
@@ -108,12 +143,12 @@ def _axis_cosine(v: np.ndarray, axis: int) -> int:
     return 1 if v[axis] > 0 else -1
 
 
-def _parse(ds) -> DoseGrid:
-    if str(ds.get("DoseSummationType", "")).strip().upper() != "PLAN":
+def _parse(ds, policy: DosePolicy) -> DoseGrid:
+    if str(ds.get("DoseSummationType", "")).strip().upper() not in policy.summation_types:
         raise _Reject(SUMMATION)
-    if str(ds.get("DoseType", "")).strip().upper() not in _ALLOWED_DOSE_TYPES:
+    if str(ds.get("DoseType", "")).strip().upper() not in policy.dose_types:
         raise _Reject(DOSE_TYPE)
-    if str(ds.get("DoseUnits", "")).strip().upper() != "GY":
+    if str(ds.get("DoseUnits", "")).strip().upper() not in policy.units:
         raise _Reject(UNITS)
     scaling = _floats(ds, "DoseGridScaling")
     if scaling is None or scaling.size != 1 or not np.isfinite(scaling[0]) or scaling[0] <= 0:
@@ -159,7 +194,7 @@ def _parse(ds) -> DoseGrid:
     little = ts.is_little_endian if ts is not None else True
     pix = np.frombuffer(bytes(raw[:expected]), dtype=("<" if little else ">") + dtype).reshape(frames, rows, cols)
     dose = pix.astype(np.float64) * (float(scaling[0]) * 100.0)  # Gy -> cGy
-    if not np.isfinite(dose).all() or dose.min() < 0 or dose.max() > MAX_DOSE_CGY:
+    if not np.isfinite(dose).all() or dose.min() < 0 or dose.max() > policy.max_dose_cgy:
         raise _Reject(DOSE_RANGE)  # skip only the DVH here, rather than failing later in the accumulator
 
     x = ipp[0] + cx * ps[1] * np.arange(cols)
@@ -175,11 +210,24 @@ def _parse(ds) -> DoseGrid:
     return DoseGrid(np.ascontiguousarray(dose), x, y, z, (float(ps[0]), float(ps[1])))
 
 
-def read_dose_grid(source) -> DoseGridResult:
-    """Read and validate an RTDOSE from a path or an already-read pydicom Dataset. Never raises."""
+def read_dose_grid(source, *, policy: DosePolicy = DEFAULT_DOSE_POLICY) -> DoseGridResult:
+    """Read and validate an RTDOSE from a path or an already-read pydicom Dataset. Never raises.
+
+    Parameters
+    ----------
+    source : str, os.PathLike or pydicom.Dataset
+        RTDOSE file or dataset.
+    policy : DosePolicy, optional
+        Accepted summation types, dose types, units and maximum dose (keyword only).
+
+    Returns
+    -------
+    DoseGridResult
+        ``grid`` when the RTDOSE is usable, otherwise ``reason`` (a fixed string of this module).
+    """
     try:
         ds = source if isinstance(source, pydicom.Dataset) else pydicom.dcmread(Path(source))
-        return DoseGridResult(_parse(ds), None)
+        return DoseGridResult(_parse(ds, policy), None)
     except _Reject as r:
         return DoseGridResult(None, str(r))
     except Exception:  # any parse failure is a skip reason; the message may quote values

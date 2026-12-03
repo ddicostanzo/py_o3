@@ -25,10 +25,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-BIN_WIDTH_CGY = 0.1
+from dicom_ingest.dvh_constants import DEFAULT_BIN_WIDTH_CGY, MAX_DOSE_CGY
+
+BIN_WIDTH_CGY = DEFAULT_BIN_WIDTH_CGY
 _BINS_PER_CGY = 10  # 1 / BIN_WIDTH_CGY, kept integral so bin edges are exact
 _BIN_EPS = 1e-6  # in bin units: keeps doses that sit on a bin edge (3.0, 0.3, ...) out of the bin below
-MAX_DOSE_CGY = 100_000.0  # 1000 Gy; bounds the histogram so one corrupt voxel cannot allocate gigabytes
 _VOLUME_RTOL = 1e-9  # Dxcc with x within this of the total volume is the whole structure
 
 
