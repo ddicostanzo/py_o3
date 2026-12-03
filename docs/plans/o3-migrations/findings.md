@@ -216,3 +216,87 @@ ready AC10 "cannot convert" case; a stored e-cigarette-free tobacco label stays 
 To file as `hardening`: 3-4 (coded NOT NULL addition with no sentinel member forces an invented value; draft omits
 column renames inside a table-rename candidate), 3-7 (single-`None` placeholder lists classified coded for some
 columns and plain for others).
+
+## task-05
+`src/migrations/mssql_script.py`; tests `tests/test_migration_script.py` (89). No CLI, no file writes.
+- **API** (`from migrations.mssql_script import ...`): `migration_script(validated, build_flags, *, schemas_dir=None) -> str` and
+  `adopt_build_flags_script(build_flags) -> str` (both return text: pure ASCII, `\n`, `GO` alone on a line); `MigrationScriptError(ValueError)`
+  (a change the script cannot express); constants `PREFIX` (`IF @@TRANCOUNT = 0 SET NOEXEC ON;`) and `HISTORY_USER`. `build_flags` is the
+  canonical string (`api.workflow.canonical_build_flags`); it must be canonical and equal `",".join(validated.new.build_flags)` or
+  `ValueError` (so task-06 passes the same flags to `load_decisions` and here). **`schemas_dir` is an addition to the brief's
+  signature:** it is required (else `MigrationScriptError`) only when the step adds tables (their CREATE TABLE is the generator's
+  `KeyElementTableCreator.sql_table()`, byte-equal) or the flags include `include_lookup` (the MERGE rows carry NumericCodes the
+  snapshot lacks). The `to` file is re-hashed against `decisions["to"]["sha256"]`.
+- **Batches, in order** (every batch after the guard starts with `PREFIX`): header (`:on error exit`, comments) / guard (ends
+  `BEGIN TRANSACTION;`, no NOEXEC) / pre-checks + drift warnings / FK drops / table renames (table, history, PK column, implied child FK
+  columns) / versioning OFF, then drops (table drop only) / column `sp_rename` (renames, copy toggles, `_pre_` asides) / column DDL
+  (ALTER, DROP, ADD) / temporary default drops / new tables / FK adds / MERGE / version INSERT + COMMIT. Empty phases are skipped. Names
+  after the table rename use the NEW table name; the guard, pre-checks and FK drops use the OLD table, OLD `<Table>History`, OLD column.
+- **Guard:** `sys.tables`/`sys.columns` checks, then `TOP (1) ... ORDER BY O3SchemaVersionId DESC` through `sp_executesql` (a static
+  `BuildFlags` reference fails at compile time, before any THROW); expected catalog in a table variable (type, length, precision/scale,
+  nullability of every renamed/altered/dropped/kept/aside column, existence plus `<T>History` pairing of every touched table and of
+  `StandardValuesLookup` with the flag). Error numbers 50001 guard, 50002 pre-check.
+- **Decisions I made:**
+  - *Comparisons use `COLLATE Latin1_General_BIN2`* (membership, drift, MERGE "differs", guard names): AAPM spelling fixes are often
+    case-only, which the default CI collation would hide. Probed: `'ReIrradiation' = 'Reirradiation'` is false under BIN2, true under CI.
+  - *Drift warnings cover current and history* (separate PRINT lines `warning drift: <T>.<c> (current|history): <n> stored value(s) not in the target value list`, only when the count is above 0), for EVERY surviving or renamed
+    coded column (list changed or not), per the AC4 wording.
+  - *Blank text test* is `LEN(TRIM(CHAR(9)+CHAR(10)+CHAR(13)+CHAR(32) FROM x)) = 0` (vault note on TRIM), not `LTRIM(RTRIM(x)) = ''`;
+    probed on VALUES literals: tab-only and mixed whitespace give length 0 and `TRY_CONVERT(int, ...)` NULL or 0.
+  - *Pure-ASCII script:* non-printable-ASCII characters in a literal become `N'..' + NCHAR(n)` (real schema has one value with curly
+    quotes), so sqlcmd's file encoding cannot change what is compared.
+  - *FK rule:* drop (with `DROP CONSTRAINT IF EXISTS`, old names, before any rename) every old FK in `diff.fk_removed` plus every FK whose
+    subject or referenced table is changed (renamed, dropped, or any column op); py_o3-owned FKs (`DVHIngestSource` always,
+    `PatientIdentifierHash` with `include_patient_hash`) take the same rule, text from the creators' `foreign_key`. Re-add: `fk_added`,
+    plus dropped FKs the target keeps. A kept table's FK is left alone unless its parent is changed; re-added unless the parent is
+    dropped ("not re-added"). Real pair touches `DVHCurve` (so `fk_DVHIngestSource_DVHCurve` is dropped and re-added) but not
+    `Patient`; the Patient case is a unit test on a mutated snapshot.
+  - *MERGE* source is a table variable filled by `INSERT ... VALUES` of 100 rows (the 1000-row VALUES cap; the real 2026 target has more
+    than 1000 lookup rows). Rows use the same sanitizers as `StandardListTableCreator.insert_commands` (parity test); duplicate
+    NumericCodes in the target raise `MigrationScriptError`.
+  - *Temporary defaults* are `DF_mig_<n>`; kept only when the fresh build's `ColumnDef.default` equals the literal; when the fresh build
+    has a different default it is re-added after the drop. `convert` to `varchar(max)` has no possible failure, so the pre-check
+    batch carries a comment line instead of a never-true predicate.
+  - *Check names:* `convert-text-to-value`, `convert-text-to-guid`, `convert-round-trip`, `convert-length`, `membership`, `not-null`.
+    Messages: `pre-check <name> failed: <Table>.<column> (current|history): <n> row(s)`.
+- **Refused (`MigrationScriptError`), not built:** ALTER/DROP/aside of a column that has a DEFAULT constraint (none in either real
+  schema pair: only new tables carry the one `'='` default); a kept table that references a renamed table; a NOT NULL addition with no
+  backfill (validation already prevents it). Deferred as `hardening`: those two refusals; text -> `decimal(p,s)` rounding is not
+  checked (the spec's per-family rule has none; the real pair has no such conversion); a backfill value is not type-checked against
+  its column (dev-review-2-3); `' 012'` text -> int is accepted (`TRY_CONVERT` succeeds, as the spec's rule says).
+- **Zero-instance criteria:** neither fixture has a NOT NULL pre-check, a membership pre-check, a bounded-length text target, a
+  widening ALTER, a rename with a type change, a kept table, or a touched `Patient`; they are covered by unit tests on small hand-built
+  pairs (`tests.test_migration_decisions` builders plus `dataclasses.replace` on snapshots). Mutation spot checks (history scope off,
+  quote doubling off, oldest row, FK re-add to a dropped parent) each fail tests.
+- **Gotchas:** the MERGE contains `UPDATE`, so "no UPDATE/DELETE" tests skip exactly that batch and strip `ON DELETE/UPDATE NO ACTION`;
+  sqlcmd prints `Caution: Changing any part of an object name ...` for every `sp_rename` (informational, exit 0); case-only column
+  renames (`RTCourse.InvolvesReirradiation`) work with `sp_rename`; `ColumnDef.text` is used verbatim for nullable additions.
+- **Container (SQL Server 2022, throwaway script under `mktemp -d`, removed afterwards; pattern of `scripts/mssql_integration.sh`):**
+  from-DBs built on the host with `uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o <f> --phi-allowed
+  --include-patient-hash` (real; the 2026 target with the same flags for comparison) and `-i tests/fixtures/migrations/synthetic/SYNTHETIC_O3_A.json
+  -o <f> --phi-allowed --include-lookup --include-patient-hash` (synthetic; `_B.json` likewise); scripts from `load_decisions` +
+  `migration_script(..., schemas_dir=...)`; container `docker run -d --rm --name py-o3-t05-$$ -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD
+  mcr.microsoft.com/mssql/server:2022-latest` (random SA password, env only, cleanup trap); every load and apply is
+  `docker exec -e SQLCMDPASSWORD <name> /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -d <db> -i /tmp/<file>`.
+  **Results:** the real 2025 -> 2026 script (about 120 KB, 10 batches) and the synthetic script (13 batches) both exit 0 on the unseeded
+  from-DB; catalog (non-history tables, columns, types, lengths, nullability) migrated vs fresh target differs only by the kept columns
+  (real: 14 kept removals + the kept old `SiteStaffSubspecialization`; synthetic: `PlanOldNote` and `PlanFlagged_pre_SYNTHETIC_O3_B`);
+  synthetic `StandardValuesLookup` ends with the target's active rows, `Retired` (absent) at `ActiveFlag = 0`, `Delivered` relabeled, and 4
+  history rows (not the unchanged `Planned`); `O3SchemaVersion` has the two rows with BuildFlags. The adopt script on a 2026 build with
+  `BuildFlags` dropped exits 0 and writes the flags on the existing row; re-running it stops at its guard (exit 1).
+  **Probes** (synthetic `SYNTHETIC_` rows, not the criterion but worth keeping for task-07): a word, a blank (space + tab) and a history-row
+  value in `PlanFractions`, and `1.5` in `PlanDose`, stop the script at the pre-check (exit 1, message table/column/check/count, the seeded
+  word absent from the output, database unchanged); an out-of-list `PlanStatusId` prints the drift warning and the migration completes;
+  re-running the applied script, wrong flags, no `O3SchemaVersion`, no `BuildFlags`, and a hand-altered `PlanDose` all stop at the guard with
+  its message; with `:on error exit` removed and no `-b`, both the guard stop and the pre-check abort leave one version row and no new table.
+- **Review round fixes (second commit):** the guard now also expects the renamed table's own `<Old>Id` column under the OLD table name
+  (it is `sp_rename`d); the drift warning carries a check name (`drift`); the chunking test also pins the 2026 `@src` rows to
+  `insert_commands()`. **Final container re-run on that code** (new `mktemp -d`, removed after): real and synthetic migrations and the adopt
+  script exit 0 under `sqlcmd -b`; the adopt re-run exits 1 at its guard; catalog differences are the kept columns only (real 15 =
+  14 kept removals + `SiteStaffSubspecialization`, synthetic 2); the 2026 lookup MERGE (1121 rows, 12 INSERT chunks) ran on a 2026 build with
+  `--include-lookup`: exit 0, a hand-relabeled code and a hand-added code were reverted/deactivated (history 1 -> 3, i.e. only those two
+  rows gained history), untouched codes none. Probes re-run: seeded word -> pre-check abort without the value; out-of-list history value ->
+  drift warning, migration completes; re-run and hand-altered column -> guard stop.
+- **Not verified on SQL Server:** the membership, NOT NULL, bounded-length and text -> GUID predicates have only unit-test coverage
+  (generated text), no row ever hit them; the seeded probes exercised the text -> int and decimal -> int families only. task-07 should seed
+  rows for the rest.
