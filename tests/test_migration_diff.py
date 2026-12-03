@@ -149,7 +149,7 @@ class TestParseSqlType:
         ("datetime2", ("date", None, None, None)),
         ("bit", ("bit", None, None, None)),
         ("uniqueidentifier", ("guid", None, None, None)),
-        ("varbinary", ("binary", None, None, None)),
+        ("varbinary", ("binary", 1, None, None)),  # SQL Server default length 1
     ])
     def test_parse(self, sql_type, expected):
         assert parse_sql_type(sql_type) == expected

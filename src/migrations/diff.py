@@ -17,6 +17,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from api.data_model import O3DataModel
+from api.workflow import canonical_build_flags
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
@@ -193,8 +194,8 @@ def parse_sql_type(sql_type: str) -> tuple[str, int | None, int | None, int | No
         return "number", None, int(arg1) if arg1 else 18, int(arg2) if arg2 else 0
     if base in _TEXT_TYPES | _BINARY_TYPES:
         length = None if arg1 is None else -1 if arg1.lower() == "max" else int(arg1)
-        if base in _TEXT_TYPES and length is None:
-            length = 1  # SQL Server's default for an unsized char type
+        if length is None:
+            length = 1  # SQL Server's default for an unsized char/binary type
         return ("text" if base in _TEXT_TYPES else "binary"), length, None, None
     if base in _DATE_TYPES:
         return "date", None, None, None
@@ -435,9 +436,9 @@ class MigrationDiff(ColumnDiff):
 
 
 def _flags(phi_allowed: bool, clean: bool, include_lookup: bool, include_patient_hash: bool) -> tuple[str, ...]:
-    chosen = {"clean": clean, "include_lookup": include_lookup, "include_patient_hash": include_patient_hash,
-              "phi_allowed": phi_allowed}
-    return tuple(sorted(name for name, on in chosen.items() if on))
+    flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
+                                  include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
+    return tuple(filter(None, flags.split(",")))
 
 
 def _column_def(table: str, column) -> ColumnDef:

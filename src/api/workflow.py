@@ -152,6 +152,22 @@ def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, 
     """
     The single source of the O3SchemaVersion.BuildFlags string: the sorted names of the flags that were set, joined
     with "," and no spaces; the empty string when none were. Build and migration code both call this.
+
+    Parameters
+    ----------
+    clean: bool
+        The model was parsed with clean=True
+    include_lookup: bool
+        The DDL includes the StandardValuesLookup table
+    include_patient_hash: bool
+        The DDL includes the PatientIdentifierHash table
+    phi_allowed: bool
+        The DDL was generated with PHI columns allowed
+
+    Returns
+    -------
+        str
+            e.g. "include_lookup,include_patient_hash,phi_allowed", or "" for none
     """
     flags = {"clean": clean, "include_lookup": include_lookup,
              "include_patient_hash": include_patient_hash, "phi_allowed": phi_allowed}
