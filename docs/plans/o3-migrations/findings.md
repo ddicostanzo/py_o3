@@ -313,3 +313,21 @@ To file as `hardening`: 4-3 (pre-check reads hold no lock; assumes no concurrent
 depends on the session's date language), 4-5 (`DF_mig_<n>` names can clash across steps), 4-7 (drift warnings read
 unchecked objects; safe rollback), 4-8 (py_o3-owned FK re-add if Patient/DVHCurve were renamed), 4-9 (untested
 refusals), task-05's own refusals (DEFAULT-constrained column changes; kept table referencing a renamed table).
+
+## task-06
+`src/migrations/cli.py` (`main(argv)`, argv starts with the subcommand), dispatched from `src/cli.py` for `migration-draft` and
+`migrate` like `ingest-dicom` (lazy import); tests `tests/test_migration_cli.py` (25); `src/Resources/migrations/README.md`; CLAUDE.md.
+- **Usage for task-07:** `cli.main(["migration-draft", "--from", A, "--to", B, "-o", F, <flags>])`;
+  `cli.main(["migrate", "--from", "<basename>", "-o", "<dir>", "--migrations-dir", D, "--schemas-dir", S, <flags>])`;
+  `cli.main(["migrate", "--adopt-build-flags", "-o", "<file>", <flags>])`. Flags: `--phi-allowed --clean --include-lookup
+  --include-patient-hash`; real fixture needs `--phi-allowed --include-patient-hash` (migrations dir `tests/fixtures/migrations/real`,
+  schemas dir default = `src/Resources`); synthetic needs `--include-lookup --include-patient-hash --phi-allowed` with both dirs
+  `tests/fixtures/migrations/synthetic`. Output `<dir>/<step stem>.sql`; exit 0 ok / 1 refused (stderr, nothing written).
+  Script text is ASCII with `\n` (written with `newline="\n"`).
+- **Behavior decisions:** flags are not validated against the step at migrate time (they select the snapshot and are written into
+  the script's guard; a wrong set fails at the guard on the database). The whole chain (every `NNNN_*.json`, not only the walked
+  part) is checked for unreadable files and broken links before `--from` is looked at. Validation and script generation run for
+  all walked steps; all problems are reported together, prefixed with the step file name; files are written only afterwards.
+  `--server psql` is refused first (also with `--adopt-build-flags`). `--from` must be a plain basename; `--from` with
+  `--adopt-build-flags` is refused; a missing `--migrations-dir` is refused (not treated as empty). `migration-draft` creates the
+  parent of `-o` and overwrites an existing file (as `write_decisions` does; a curated file can be clobbered: deferred).

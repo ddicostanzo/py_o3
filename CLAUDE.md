@@ -16,6 +16,9 @@ uv run --extra dev pytest                  # Run all tests (container integratio
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads and writer end to end
 uv run python src/main.py         # Run main script (requires .env with DB config)
+uv run python src/cli.py migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
+uv run python src/cli.py migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
+uv run python src/cli.py migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
 uv sync --dev                     # Install all dependencies
 ```
 
@@ -55,12 +58,16 @@ src/
     O3_20261106_Fixed.json     # Current O3 schema (2026-11-06, fixed by tools/fix_o3_schema.py); the default
     O3_20261106_Fixed.md       # What the fix script changed and why
     O3_20261106.json           # O3 schema (Nov 2026, raw download)
+    migrations/                # Committed decisions files NNNN_<from>_to_<to>.json (only a README ships)
     O3_20250128_Fixed.json     # Fixed O3 schema (Jan 2025)
     O3_20250128.json           # O3 schema (Jan 2025)
     O3_20250119.json           # O3 schema (Jan 2025, earlier)
     O3_20240918.json           # O3 schema (Sep 2024)
     cpt_code_list_2025.txt     # CPT code reference data
-  cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli)
+  cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
+                               #   `migration-draft` and `migrate` to migrations.cli)
+  migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
+                               #   mssql_script.py (MSSQL migration and adopt scripts), cli.py
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
                                #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py
   main.py                      # Script entry point — full workflow demo
