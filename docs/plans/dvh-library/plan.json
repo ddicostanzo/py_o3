@@ -1,0 +1,432 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Golden DVH corpus captured at baseline (byte-identity guard)",
+      "phase": "A",
+      "effort": "M",
+      "depends_on": [],
+      "files": [
+        "tests/dvh_golden.py",
+        "tests/test_dvh_golden.py",
+        "tests/fixtures/dvh_golden/compute_slot.json",
+        "tests/fixtures/dvh_golden/dose_grid.json",
+        "tests/fixtures/dvh_golden/accumulator.json",
+        "tests/fixtures/dvh_golden/eclipse_parser.json",
+        "tests/fixtures/dvh_golden/cli_dry_run.json"
+      ],
+      "file_ops": {
+        "tests/dvh_golden.py": "create",
+        "tests/test_dvh_golden.py": "create",
+        "tests/fixtures/dvh_golden/compute_slot.json": "create",
+        "tests/fixtures/dvh_golden/dose_grid.json": "create",
+        "tests/fixtures/dvh_golden/accumulator.json": "create",
+        "tests/fixtures/dvh_golden/eclipse_parser.json": "create",
+        "tests/fixtures/dvh_golden/cli_dry_run.json": "create"
+      },
+      "test_approach": "Write the corpus builder first (tests/dvh_golden.py): a fixed, seeded list of synthetic cases built with the existing fixture builders. compute_slot: box, ring, sphere, half-outside-grid, single plane on multi-frame grid, single plane on single-frame grid, flipped x/y axes, non-uniform plane spacing, sliver (no sample), fully outside grid, unusable contour mixed with good ones, Dxcc above volume, every objective of every shipped template. dose_grid: every rejection reason plus accepted variants (relative/absolute offsets, u16/u32/i32, big-endian, odd pad byte). accumulator: 5 seeded random chunked sample sets, every metric kind and curve_string. Eclipse parser: the fixture exports in tests/test_compare_eclipse_dvh.py through parse_export and curve_accumulator. CLI: ingest-dicom --dry-run --json-out on build_plan_set with path fields removed. Every float is serialized as float.hex() and every string verbatim, including the WARNING log lines captured from logger dicom_ingest.dvh. Generate the JSON at the baseline commit (98b0c0d) with DVH_GOLDEN_REGEN=1; the test compares exactly and fails (never rewrites) without the env var.",
+      "criteria": [
+        "Golden files are generated on the unmodified baseline code and committed in this task, before any src/ change",
+        "test_dvh_golden.py compares by exact equality of float.hex() strings, skip reasons, curve strings and warning log text; no tolerance",
+        "Regeneration only happens with DVH_GOLDEN_REGEN=1; the default run never writes",
+        "All case data is synthetic (SYNTHETIC_ prefixes, tests/fixtures/); no paths, UIDs or real names in the golden files",
+        "A deliberately perturbed constant (e.g. SAMPLE_MM=0.5000001 in a scratch run) makes the golden test fail, demonstrating sensitivity (noted in findings, not committed)",
+        "Baseline suite result unchanged apart from the new tests: 638 passed, 1 failed (pre-existing Windows-only test_phi_outputs_are_owner_only_even_when_overwriting)"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Shared constants and parameterised dose-acceptance policy",
+      "phase": "A",
+      "effort": "S",
+      "depends_on": ["task-01"],
+      "files": [
+        "src/dicom_ingest/dvh_constants.py",
+        "src/dicom_ingest/dose_grid.py",
+        "src/dicom_ingest/metrics.py",
+        "src/dicom_ingest/dvh.py",
+        "tests/test_dicom_dose_grid.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/dvh_constants.py": "create",
+        "src/dicom_ingest/dose_grid.py": "modify",
+        "src/dicom_ingest/metrics.py": "modify",
+        "src/dicom_ingest/dvh.py": "modify",
+        "tests/test_dicom_dose_grid.py": "modify"
+      },
+      "test_approach": "RED: tests that read_dose_grid(ds, policy=DosePolicy(summation_types=('PLAN','BRACHY'))) accepts a BRACHY grid that the default rejects, that DosePolicy(dose_types=('PHYSICAL',)) rejects an EFFECTIVE grid, that DosePolicy(max_dose_cgy=1000) rejects a 20 Gy grid with DOSE_RANGE, and that dose_grid no longer imports dicom_ingest.metrics (AST check). GREEN: dvh_constants.py holds MAX_DOSE_CGY, DEFAULT_SAMPLE_MM, DEFAULT_BIN_WIDTH_CGY, PLANE_DECIMALS, PLANAR_TOL_MM, GRID_EPS_MM; DosePolicy frozen dataclass with defaults equal to today's checks; read_dose_grid(source, *, policy=DEFAULT_DOSE_POLICY).",
+      "criteria": [
+        "MAX_DOSE_CGY is defined once in dvh_constants.py; dose_grid.py and metrics.py import it from there and dose_grid.py no longer imports metrics",
+        "DosePolicy(summation_types=('PLAN',), dose_types=('PHYSICAL','EFFECTIVE'), units=('GY',), max_dose_cgy=MAX_DOSE_CGY) is the default and reproduces today's acceptance and rejection reasons exactly",
+        "Rejection reason strings are unchanged (fixed text, no DICOM values)",
+        "Golden test and all existing DVH tests pass unchanged"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Parameterise sample spacing and histogram bin width",
+      "phase": "A",
+      "effort": "S",
+      "depends_on": ["task-02"],
+      "files": [
+        "src/dicom_ingest/metrics.py",
+        "src/dicom_ingest/dvh.py",
+        "tests/test_dicom_metrics.py",
+        "tests/test_dicom_dvh.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/metrics.py": "modify",
+        "src/dicom_ingest/dvh.py": "modify",
+        "tests/test_dicom_metrics.py": "modify",
+        "tests/test_dicom_dvh.py": "modify"
+      },
+      "test_approach": "RED: DoseAccumulator(bin_width_cgy=1.0) bins at 1 cGy (D50 of a known ramp within 1 cGy); DoseAccumulator(bin_width_cgy=0.3) raises ValueError (1/bin_width must be an integer within 1e-9); DoseAccumulator(max_dose_cgy=10) rejects 11 cGy; compute_slot(..., sample_mm=1.0) on a 20 mm box gives the same volume as 0.5 within slab tolerance and a 4x smaller sample count. GREEN: bins_per_cgy stays an int computed once in __init__ so the default arithmetic (floor(d*10 + 1e-6), /10) is the same expression; sample_mm replaces SAMPLE_MM in _fill_mask, nx/ny and the per-sample weight.",
+      "criteria": [
+        "Defaults sample_mm=0.5, bin_width_cgy=0.1, max_dose_cgy=MAX_DOSE_CGY; the default code path performs the same float operations in the same order as before (golden test passes byte-identically)",
+        "Non-reciprocal-integer bin widths are rejected with ValueError at construction",
+        "sample_mm <= 0 or non-finite raises ValueError",
+        "Existing tests pass unchanged"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Move curve_string to the O3 side",
+      "phase": "A",
+      "effort": "S",
+      "depends_on": ["task-03"],
+      "files": [
+        "src/dicom_ingest/o3_curve.py",
+        "src/dicom_ingest/metrics.py",
+        "src/dicom_ingest/dvh.py",
+        "tests/test_dicom_o3_curve.py",
+        "tests/test_dicom_metrics.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_curve.py": "create",
+        "src/dicom_ingest/metrics.py": "modify",
+        "src/dicom_ingest/dvh.py": "modify",
+        "tests/test_dicom_o3_curve.py": "create",
+        "tests/test_dicom_metrics.py": "modify"
+      },
+      "test_approach": "Move TestCurve (and the curve assertion in the chunking test) from test_dicom_metrics.py to test_dicom_o3_curve.py, rewritten against cumulative_dvh_string(acc); RED until o3_curve.py exists. GREEN: o3_curve.cumulative_dvh_string(acc) uses only the public acc.volume_at_dose_pct; DoseAccumulator.curve_string is deleted.",
+      "criteria": [
+        "cumulative_dvh_string(acc) output equals the old curve_string for every golden case (golden test unchanged and green)",
+        "DoseAccumulator has no curve_string and metrics.py docstring no longer mentions the O3 curve",
+        "o3_curve.py uses only public DoseAccumulator API",
+        "Test count across the two files is unchanged (collect-only diff recorded in findings)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Typed DVHResult and returned warnings; dvh.py becomes an adapter",
+      "phase": "A",
+      "effort": "M",
+      "depends_on": ["task-04"],
+      "files": [
+        "src/dicom_ingest/dvh_compute.py",
+        "src/dicom_ingest/dvh.py",
+        "tests/test_dicom_dvh_compute.py",
+        "tests/test_dicom_dvh.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/dvh_compute.py": "create",
+        "src/dicom_ingest/dvh.py": "modify",
+        "tests/test_dicom_dvh_compute.py": "create",
+        "tests/test_dicom_dvh.py": "modify"
+      },
+      "test_approach": "RED: tests on the new pure API: read_contours(rtstruct, roi_number) -> ContourSet(contours, dropped, warnings); compute_dvh(contours, grid, objectives, *, sample_mm, bin_width_cgy) -> DVHResult | DVHSkip; DVHSkip.reason is a SkipReason; warnings are DVHWarning(code, count|fraction) for CONTOURS_DROPPED, PARTIAL_GRID_COVERAGE, METRICS_WITHOUT_VALUE; the module never imports logging (AST check); returned numbers are plain floats. GREEN: move the computation into dvh_compute.py; dvh.read_roi_contours / dvh.compute_slot keep their signatures, return shapes and log the same WARNING text on logger dicom_ingest.dvh by formatting the returned warnings with ref; the adapter maps SkipReason to the existing NO_CONTOURS/OUT_OF_GRID/NO_SAMPLES/NO_SLAB_THICKNESS strings and DVHResult to the SlotResult dict (curve via o3_curve).",
+      "criteria": [
+        "DVHResult is a frozen dataclass: min_dose_cgy, max_dose_cgy, mean_dose_cgy, stdev_dose_cgy, median_dose_cgy, in_grid_fraction, total_volume_cc, in_grid_volume_cc, metrics (objective -> float | None), accumulator, warnings",
+        "DVHSkip(reason: SkipReason, warnings); SkipReason and WarningCode are str Enums; warning text carries no ROI name, ref or DICOM value",
+        "dvh_compute.py does not import logging; dvh.py is the only DVH module that logs",
+        "compute_slot returns exactly the same dict as before for every golden case, and the caplog tests in test_dicom_dvh.py pass unmodified (same messages, same logger)",
+        "Every new public class/function has a NumPy-style docstring"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Move the core into src/dvh_core with an import-ban test",
+      "phase": "A",
+      "effort": "M",
+      "depends_on": ["task-05"],
+      "files": [
+        "src/dvh_core/__init__.py",
+        "src/dvh_core/constants.py",
+        "src/dvh_core/dose_grid.py",
+        "src/dvh_core/contours.py",
+        "src/dvh_core/compute.py",
+        "src/dvh_core/accumulator.py",
+        "src/dvh_core/metrics.py",
+        "src/dvh_core/eclipse.py",
+        "src/dicom_ingest/dvh_constants.py",
+        "src/dicom_ingest/dose_grid.py",
+        "src/dicom_ingest/metrics.py",
+        "src/dicom_ingest/dvh_compute.py",
+        "src/dicom_ingest/dvh.py",
+        "src/dicom_ingest/cli.py",
+        "src/dicom_ingest/o3_curve.py",
+        "scripts/compare_eclipse_dvh.py",
+        "tests/test_dvh_core_isolation.py",
+        "pyproject.toml"
+      ],
+      "file_ops": {
+        "src/dvh_core/__init__.py": "create",
+        "src/dvh_core/constants.py": "create",
+        "src/dvh_core/dose_grid.py": "create",
+        "src/dvh_core/contours.py": "create",
+        "src/dvh_core/compute.py": "create",
+        "src/dvh_core/accumulator.py": "create",
+        "src/dvh_core/metrics.py": "create",
+        "src/dvh_core/eclipse.py": "create",
+        "src/dicom_ingest/dvh_constants.py": "delete",
+        "src/dicom_ingest/dose_grid.py": "delete",
+        "src/dicom_ingest/metrics.py": "delete",
+        "src/dicom_ingest/dvh_compute.py": "delete",
+        "src/dicom_ingest/dvh.py": "modify",
+        "src/dicom_ingest/cli.py": "modify",
+        "src/dicom_ingest/o3_curve.py": "modify",
+        "scripts/compare_eclipse_dvh.py": "modify",
+        "tests/test_dvh_core_isolation.py": "create",
+        "pyproject.toml": "modify"
+      },
+      "test_approach": "RED: test_dvh_core_isolation.py (1) AST-walks every src/dvh_core/*.py and asserts each top-level import is stdlib (sys.stdlib_module_names), numpy, pydicom or dvh_core; (2) asserts no module imports logging; (3) in a subprocess with -I and only src/ on sys.path, imports dvh_core and asserts none of dicom_ingest, api, sql, base, helpers, regex, pyodbc, dotenv is in sys.modules. GREEN: git mv the modules (history-preserving), split metrics into accumulator.py + metrics.py, move parse_export/Structure/ExportError/curve_accumulator from the script into dvh_core/eclipse.py (ExportError text keeps structure names out of str(); the script formats the name itself so its output is unchanged); update imports in dicom_ingest, the script and tests; add dvh_core to ruff known-first-party. Use git add -f for scripts/ (gitignored). Split commits to respect the 5-staged-file pre-commit limit.",
+      "criteria": [
+        "src/dvh_core imports only stdlib, numpy, pydicom and itself; the isolation test enforces it, including the subprocess sys.modules check",
+        "No dvh_core module imports logging",
+        "dvh_core/__init__.py exports exactly the API planned for rtdvh (Phase B is a package rename)",
+        "dicom_ingest keeps dvh.py (adapter), o3_curve.py and everything O3-specific; no compatibility shim modules are left behind in dicom_ingest",
+        "scripts/compare_eclipse_dvh.py output (stdout, stderr, exit code) is unchanged for every case in test_compare_eclipse_dvh.py; parser golden passes",
+        "Full suite green except the pre-existing Windows chmod failure; golden files untouched"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Split fixtures and tests along the core boundary",
+      "phase": "A",
+      "effort": "M",
+      "depends_on": ["task-06"],
+      "files": [
+        "tests/dvh_core_fixtures.py",
+        "tests/dicom_ingest_fixtures.py",
+        "tests/dvh_core/__init__.py",
+        "tests/dvh_core/test_dose_grid.py",
+        "tests/dvh_core/test_contours.py",
+        "tests/dvh_core/test_compute.py",
+        "tests/dvh_core/test_accumulator.py",
+        "tests/dvh_core/test_metrics.py",
+        "tests/dvh_core/test_eclipse_parser.py",
+        "tests/dvh_core/test_golden_core.py",
+        "tests/test_dicom_dose_grid.py",
+        "tests/test_dicom_dvh.py",
+        "tests/test_dicom_dvh_compute.py",
+        "tests/test_dicom_metrics.py",
+        "tests/test_dicom_templates.py",
+        "tests/test_compare_eclipse_dvh.py",
+        "tests/test_dvh_core_isolation.py"
+      ],
+      "file_ops": {
+        "tests/dvh_core_fixtures.py": "create",
+        "tests/dicom_ingest_fixtures.py": "modify",
+        "tests/dvh_core/__init__.py": "create",
+        "tests/dvh_core/test_dose_grid.py": "create",
+        "tests/dvh_core/test_contours.py": "create",
+        "tests/dvh_core/test_compute.py": "create",
+        "tests/dvh_core/test_accumulator.py": "create",
+        "tests/dvh_core/test_metrics.py": "create",
+        "tests/dvh_core/test_eclipse_parser.py": "create",
+        "tests/dvh_core/test_golden_core.py": "create",
+        "tests/test_dicom_dose_grid.py": "delete",
+        "tests/test_dicom_dvh.py": "modify",
+        "tests/test_dicom_dvh_compute.py": "delete",
+        "tests/test_dicom_metrics.py": "delete",
+        "tests/test_dicom_templates.py": "modify",
+        "tests/test_compare_eclipse_dvh.py": "modify",
+        "tests/test_dvh_core_isolation.py": "modify"
+      },
+      "test_approach": "Record pytest --collect-only -q node ids before. Move the generic builders (ContourSpec, RoiSpec, plane_centers, polygon_contour, rect_xy, box/ring/sphere_contours, build_rtstruct, build_rtdose, field_dose and their private helpers) into tests/dvh_core_fixtures.py; dicom_ingest_fixtures.py re-imports them so other tests are untouched and keeps BuiltFile/PlanSet/DoseRef/build_rtplan/plan_dir/build_plan_set. Split test files with the split-python-file-by-ast skill: core tests go to tests/dvh_core/, rewritten from caplog to returned-warning assertions where they test the core; caplog/skip-string/slot-dict tests stay in test_dicom_dvh.py as adapter tests; test_every_vendored_objective_parses moves to test_dicom_templates.py; parser tests move to test_eclipse_parser.py, script CLI tests stay. Split the golden corpus: core-level cases (compute_dvh, dose_grid, accumulator, parser) are checked from tests/dvh_core/test_golden_core.py against the same golden files; adapter/CLI goldens stay in tests/test_dvh_golden.py. Extend the isolation test to tests/dvh_core/** and tests/dvh_core_fixtures.py (allowed: stdlib, numpy, pydicom, pytest, dvh_core, tests.dvh_core_fixtures).",
+      "criteria": [
+        "Collect-only diff: every pre-split test id maps to a post-split id (mapping recorded in findings); no test lost; count >= before",
+        "tests/dvh_core and tests/dvh_core_fixtures.py import nothing from dicom_ingest, api, sql, base, helpers or tests.dicom_ingest_fixtures (enforced by the isolation test)",
+        "Golden JSON files unchanged since task-01 (git diff of tests/fixtures/dvh_golden is empty)",
+        "Fixture data stays synthetic (SYNTHETIC_ prefixes)",
+        "Full suite green except the pre-existing Windows chmod failure"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "#10 plane grouping by tolerance and single-frame z tolerance (in dvh_core, before the cut)",
+      "phase": "A+",
+      "effort": "M",
+      "depends_on": ["task-07"],
+      "files": [
+        "src/dvh_core/constants.py",
+        "src/dvh_core/compute.py",
+        "src/dvh_core/dose_grid.py",
+        "tests/dvh_core/test_compute.py",
+        "tests/dvh_core/test_dose_grid.py",
+        "tests/fixtures/dvh_golden/compute_slot.json"
+      ],
+      "file_ops": {
+        "src/dvh_core/constants.py": "modify",
+        "src/dvh_core/compute.py": "modify",
+        "src/dvh_core/dose_grid.py": "modify",
+        "tests/dvh_core/test_compute.py": "modify",
+        "tests/dvh_core/test_dose_grid.py": "modify",
+        "tests/fixtures/dvh_golden/compute_slot.json": "modify"
+      },
+      "test_approach": "RED: contours at z=10.004 and 10.006 form one plane group (today: two groups with sliver slabs); planes 0.04 mm apart with plane_tol_mm=0.05 group together while planes 3 mm apart never do; a single-frame grid at z=0 samples a plane at z=0.004 when within the tolerance and rejects z=0.2. GREEN: replace round(z*100) binning with sorted-z clustering (new group when the gap to the previous contour's z exceeds plane_tol_mm, default 0.05 mm, a compute_dvh keyword); apply the same tolerance to single-frame z matching via a grid z-tolerance keyword. Regenerate goldens with DVH_GOLDEN_REGEN=1 and show in findings that only the new edge-case entries changed (every pre-existing case stays byte-identical because fixture planes are >= 2 mm apart).",
+      "criteria": [
+        "Behaviour change is isolated in its own PR, separate from the mechanical extraction",
+        "All pre-existing golden entries are byte-identical; only newly added #10 edge cases are new",
+        "plane_tol_mm is a documented keyword with the default recorded in constants.py",
+        "Issue #10 item 1 and its single-frame comment are closed by this task; item 2 (per-slot isolation) is task-09"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "#10 per-slot exception isolation in the ingest CLI (py_o3 side)",
+      "phase": "A+",
+      "effort": "S",
+      "depends_on": ["task-07"],
+      "files": [
+        "src/dicom_ingest/cli.py",
+        "tests/test_dicom_ingest_cli.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/cli.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify"
+      },
+      "test_approach": "RED: monkeypatch the core compute to raise RuntimeError for one slot; expect the plan to be PARTIAL, the other slots computed, the failing slot skipped with reason 'DVH computation failed (RuntimeError)' and no ROI name in logs (_assert_no_phi). GREEN: try/except around the per-slot adapter call in cli._compute; MetricParseError still aborts (template error, not data).",
+      "criteria": [
+        "One failing slot no longer refuses the whole plan; the failing slot's skip reason carries only the exception class name",
+        "No PHI in log/CLI output (existing _assert_no_phi helper)",
+        "Golden CLI output unchanged"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Create the rtdvh repository (port of src/dvh_core), CI, v0.1.0",
+      "phase": "B",
+      "effort": "L",
+      "depends_on": ["task-08"],
+      "requires_user": "repo name, owner/visibility, license, disk location and PyPI decision; the user creates the GitHub repo or approves creating it",
+      "files": [
+        "../rtdvh/pyproject.toml",
+        "../rtdvh/uv.lock",
+        "../rtdvh/LICENSE",
+        "../rtdvh/README.md",
+        "../rtdvh/CHANGELOG.md",
+        "../rtdvh/.gitignore",
+        "../rtdvh/.github/workflows/ci.yml",
+        "../rtdvh/src/rtdvh/__init__.py",
+        "../rtdvh/src/rtdvh/py.typed",
+        "../rtdvh/src/rtdvh/constants.py",
+        "../rtdvh/src/rtdvh/dose_grid.py",
+        "../rtdvh/src/rtdvh/contours.py",
+        "../rtdvh/src/rtdvh/compute.py",
+        "../rtdvh/src/rtdvh/accumulator.py",
+        "../rtdvh/src/rtdvh/metrics.py",
+        "../rtdvh/src/rtdvh/eclipse.py",
+        "../rtdvh/src/rtdvh/testing/__init__.py",
+        "../rtdvh/src/rtdvh/testing/phantoms.py",
+        "../rtdvh/tests/conftest.py",
+        "../rtdvh/tests/test_*.py",
+        "../rtdvh/tests/fixtures/golden/*.json"
+      ],
+      "file_ops": {
+        "../rtdvh/**": "create"
+      },
+      "test_approach": "Port tests/dvh_core/** and tests/dvh_core_fixtures.py with only the import rename dvh_core -> rtdvh and tests.dvh_core_fixtures -> rtdvh.testing.phantoms; copy the core golden JSON verbatim and run test_golden_core first (RED until the modules are ported). Add an isolation test (rtdvh imports only stdlib/numpy/pydicom; never logging), a public-API test pinning rtdvh.__all__, and a packaging test (build wheel, install into a clean venv, import, run one phantom). CI: ruff + pytest on ubuntu-latest and windows-latest x Python 3.10 and 3.13, plus one lowest-direct resolution job; uv build on tag.",
+      "criteria": [
+        "pyproject: hatchling, requires-python >=3.10, dependencies exactly numpy>=2.0 and pydicom>=3.0; dev extra pytest, ruff; dynamic version from src/rtdvh/__init__.py",
+        "Every ported core golden case passes byte-identically against rtdvh on the developer machine (same numpy as py_o3's lock)",
+        "Test count in rtdvh >= tests/dvh_core count in py_o3 at the cut commit; mapping recorded",
+        "rtdvh has no logging, no file writes, no network; error/warning text never contains ROI names, UIDs or patient data",
+        "README documents the conventions (0.5 mm lattice, cell-centre sampling, slab thickness and end-cap rule, trilinear dose, 0.1 cGy histogram, metric grammar) and states it is not a clinical tool",
+        "CI green on all matrix jobs; v0.1.0 tagged; CHANGELOG has an 'Numeric changes' section convention",
+        "No real DICOM or Eclipse exports committed; phantoms are generated in code with SYNTHETIC_ identifiers"
+      ]
+    },
+    {
+      "id": "task-11",
+      "title": "py_o3 consumes rtdvh and drops src/dvh_core",
+      "phase": "B",
+      "effort": "M",
+      "depends_on": ["task-10"],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "src/dvh_core/",
+        "src/dicom_ingest/dvh.py",
+        "src/dicom_ingest/o3_curve.py",
+        "src/dicom_ingest/cli.py",
+        "scripts/compare_eclipse_dvh.py",
+        "tests/dvh_core/",
+        "tests/dvh_core_fixtures.py",
+        "tests/dicom_ingest_fixtures.py",
+        "tests/test_dvh_core_isolation.py",
+        "tests/test_dicom_rtdvh_boundary.py",
+        "tests/test_dvh_golden.py",
+        "CLAUDE.md",
+        "README.md"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "uv.lock": "modify",
+        "src/dvh_core/": "delete",
+        "src/dicom_ingest/dvh.py": "modify",
+        "src/dicom_ingest/o3_curve.py": "modify",
+        "src/dicom_ingest/cli.py": "modify",
+        "scripts/compare_eclipse_dvh.py": "modify",
+        "tests/dvh_core/": "delete",
+        "tests/dvh_core_fixtures.py": "delete",
+        "tests/dicom_ingest_fixtures.py": "modify",
+        "tests/test_dvh_core_isolation.py": "delete",
+        "tests/test_dicom_rtdvh_boundary.py": "create",
+        "tests/test_dvh_golden.py": "modify",
+        "CLAUDE.md": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "RED: test_dicom_rtdvh_boundary.py asserts py_o3 imports only names in rtdvh.__all__ (no rtdvh private modules or underscore names) and that importlib.metadata.version('rtdvh') matches the pinned tag. GREEN: add rtdvh>=0.1,<0.2 to dependencies with [tool.uv.sources] rtdvh = { git = 'https://github.com/<owner>/rtdvh', tag = 'v0.1.0' }; uv lock; rename imports dvh_core -> rtdvh; dicom_ingest_fixtures imports the phantom builders from rtdvh.testing.phantoms; delete the ported code and tests. The adapter/CLI golden test in py_o3 stays and must pass byte-identically.",
+      "criteria": [
+        "py_o3 has no src/dvh_core and no duplicated core tests; DVH coverage in py_o3 is adapter, O3 curve, CLI and golden tests",
+        "tests/test_dvh_golden.py (compute_slot and CLI dry-run goldens) passes byte-identically against rtdvh v0.1.0",
+        "uv.lock pins the rtdvh commit; uv sync on a clean clone works without credentials (public repo) or the README documents the auth step (private)",
+        "CLAUDE.md project structure and README describe the rtdvh dependency and how to bump it (uv lock --upgrade-package rtdvh)",
+        "Full suite green except the pre-existing Windows chmod failure"
+      ]
+    }
+  ],
+  "groups": [
+    ["task-01"],
+    ["task-02"],
+    ["task-03"],
+    ["task-04"],
+    ["task-05"],
+    ["task-06"],
+    ["task-07"],
+    ["task-08", "task-09"],
+    ["task-10"],
+    ["task-11"]
+  ],
+  "follow_ups": [
+    "rtdvh pre-1.0 (#12): Eclipse parser hardening (UTF-16 BOM, dose column by name, unusable block listed not fatal), compare mean/median/max against Eclipse block values, round-trip test from ingest json-out",
+    "rtdvh pre-1.0: dicompyler-core as a test-only cross-check (optional 'crosscheck' extra, not a runtime dependency); verify it installs with pydicom>=3 first",
+    "rtdvh pre-1.0: validate against real Eclipse exports locally (never committed) and settle the end-cap convention; decide whether to expose it as a keyword",
+    "rtdvh 1.0: publish to PyPI if the user chooses to; py_o3 then switches from the git source to the PyPI version range"
+  ],
+  "metadata": {
+    "created": "2026-12-03",
+    "issue": "#55",
+    "related": ["#10", "#12"],
+    "spec": "docs/plans/dvh-library/plan.md",
+    "profile": "project-profile.yml",
+    "baseline": "98b0c0d: uv run --extra dev pytest -q tests/test_dicom_*.py tests/test_compare_eclipse_dvh.py -> 638 passed, 1 failed (tests/test_dicom_ingest_cli.py::TestAbort::test_phi_outputs_are_owner_only_even_when_overwriting, POSIX mode bits on Windows; pre-existing, not DVH)",
+    "byte_identity": "tests/fixtures/dvh_golden/*.json captured at baseline in task-01 (float.hex, exact); no Phase A task (02-07) may modify them; task-08 may only add entries; task-11 must pass them against rtdvh",
+    "env": "uv venvs on the U: UNC share cannot load numpy's DLL: set UV_PROJECT_ENVIRONMENT to a C: path for every uv run (py_o3 and rtdvh)",
+    "commit_rule": "pre-commit refuses more than 5 staged files: split commits; scripts/ is gitignored, use git add -f scripts/compare_eclipse_dvh.py; never stage SCOPE.md",
+    "hipaa": "No real DICOM or exports in either repo; synthetic SYNTHETIC_ data only; core never logs and its messages carry no ROI name, UID or patient data; vendored src/Resources/dvh_templates are never edited",
+    "stale_line_refs": "Line numbers cited in #55 (dvh.py:222, 247, 323-389, 379, 383) do not match dvh.py at 98b0c0d (203 lines); this plan uses symbol names"
+  }
+}
