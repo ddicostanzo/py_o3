@@ -1,0 +1,10 @@
+# Text files are stored and checked out with LF on every OS (#41).
+* text=auto eol=lf
+
+# SHA-pinned and byte-compared files are never line-ending converted: the working tree must equal the committed
+# bytes, because schema SHA-256s, the fix-script pin, the DVH template pins and the DDL goldens are all over raw
+# bytes. Some of these blobs are committed CRLF on purpose (e.g. O3_20261106_Fixed.json); do not renormalize them.
+*.json -text
+src/Resources/** -text
+tests/fixtures/** -text
+docs/plans/**/reference/** -text
