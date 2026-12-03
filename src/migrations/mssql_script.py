@@ -122,7 +122,18 @@ def _convert_check(old: ColumnDef, new: ColumnDef) -> tuple[str, str] | None:
         return "convert-text-to-guid", (f"{e} IS NOT NULL AND (TRY_CONVERT(uniqueidentifier, {e}) IS NULL "
                                         f"OR LEN(LTRIM(RTRIM({e}))) <> 36)")
     if old.family == "text":
-        blank = f"LEN(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + CHAR(32) FROM {e})) = 0"
+        trimmed = f"TRIM(CHAR(9) + CHAR(10) + CHAR(13) + CHAR(32) FROM {e})"
+        if new.family == "bit":
+            # TRY_CONVERT(bit, ...) turns any non-zero number ('2', '-1') into 1: accept only the four exact spellings
+            return "convert-text-to-bit", (f"{e} IS NOT NULL AND (UPPER({trimmed}) NOT IN ('0', '1', 'TRUE', 'FALSE') "
+                                           f"OR TRY_CONVERT(bit, {e}) IS NULL)")
+        if new.family == "number":
+            # '-' and '+' convert to int 0 and extra decimals round: parse exactly, then compare with the stored result
+            exact = f"TRY_CONVERT(decimal(38,18), {trimmed})"
+            return "convert-text-to-number", (f"{e} IS NOT NULL AND ({exact} IS NULL "
+                                              f"OR TRY_CONVERT({new.sql_type}, {e}) IS NULL "
+                                              f"OR {exact} <> CONVERT(decimal(38,18), TRY_CONVERT({new.sql_type}, {e})))")
+        blank = f"LEN({trimmed}) = 0"
         return "convert-text-to-value", f"{e} IS NOT NULL AND (TRY_CONVERT({new.sql_type}, {e}) IS NULL OR {blank})"
     return "convert-round-trip", (f"{e} IS NOT NULL AND (TRY_CONVERT({new.sql_type}, {e}) IS NULL "
                                   f"OR CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e})")
@@ -232,10 +243,8 @@ class _Builder:
 
     # -- pre-check emission
 
-    def _count(self, table: str, column: str, check: str, cond: str, *, history: bool = True) -> None:
+    def _count(self, table: str, column: str, check: str, cond: str) -> None:
         for scope, name in (("current", table), ("history", f"{table}History")):
-            if scope == "history" and not history:
-                continue
             message = _lit(f"pre-check {check} failed: {table}.{column} ({scope}): ")
             self.checks.append(f"SELECT @n = COUNT(*) FROM {_t(name)} WHERE {cond};")
             self.checks.append(f"IF @n > 0 BEGIN SET @msg = CONCAT({message}, @n, N' row(s)'); "

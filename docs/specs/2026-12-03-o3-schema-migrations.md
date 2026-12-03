@@ -199,7 +199,9 @@ Order:
 3. Every later batch starts with `IF @@TRANCOUNT = 0 SET NOEXEC ON`, so no batch can run outside the transaction.
 4. **Pre-check batch**, before any change, over current and history tables, `THROW` on any non-zero count:
    - a conversion (`convert`, `copy`) would fail or change the value, by type family of the non-NULL source value:
-     text→number or date: `TRY_CONVERT` NULL, or the text is empty or whitespace-only; text→GUID: `TRY_CONVERT` NULL
+     text→number: the trimmed text does not parse exactly as `decimal(38,18)` (so `'-'`, `'+'` and blanks abort)
+     or converts to a different number (rounding); text→bit: not exactly `0`, `1`, `true` or `false`;
+     text→date: `TRY_CONVERT` NULL, or the text is empty or whitespace-only; text→GUID: `TRY_CONVERT` NULL
      or the trimmed text is not 36 characters; number→narrower number (precision, scale, `bigint`→`int`): the value
      converted to the new type and back differs or is NULL; anything→text: `DATALENGTH` of the converted form exceeds
      the target length;

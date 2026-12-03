@@ -300,3 +300,16 @@ columns and plain for others).
 - **Not verified on SQL Server:** the membership, NOT NULL, bounded-length and text -> GUID predicates have only unit-test coverage
   (generated text), no row ever hit them; the seeded probes exercised the text -> int and decimal -> int families only. task-07 should seed
   rows for the rest.
+
+## review-group-4
+Wave review (Opus) of task-05: two BLOCKING, one class, fixed by the orchestrator: a text conversion SQL Server accepts
+while changing the value. Instances: text->int (`'-'`, `'+'` become 0; 4-1), text->bit (`'2'`, `'-1'` become 1; 4-2),
+text->decimal rounding (4-4, deferred in task-05, now covered). Fix in `_convert_check`: text->number parses the
+trimmed text exactly as `decimal(38,18)` and aborts on NULL or on any difference from the converted result;
+text->bit accepts only `0`/`1`/`true`/`false` that SQL Server can convert. Verified on SQL Server 2022 with 20 probe
+values (all aborts and passes as expected); the spec's per-family rule is updated to match. Trivial: 4-6 dead
+`history=` switch removed.
+To file as `hardening`: 4-3 (pre-check reads hold no lock; assumes no concurrent writers), 4-4 remainder (text->date
+depends on the session's date language), 4-5 (`DF_mig_<n>` names can clash across steps), 4-7 (drift warnings read
+unchecked objects; safe rollback), 4-8 (py_o3-owned FK re-add if Patient/DVHCurve were renamed), 4-9 (untested
+refusals), task-05's own refusals (DEFAULT-constrained column changes; kept table referencing a renamed table).

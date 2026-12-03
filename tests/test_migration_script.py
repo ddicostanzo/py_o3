@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import migrations.mssql_script as mssql_script
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
@@ -272,8 +273,14 @@ def _expected_precheck(old: ColumnDef, new: ColumnDef) -> str | None:
         return None if new.length == -1 else "DATALENGTH(CONVERT("
     if old.family == "text" and new.family == "guid":
         return f"TRY_CONVERT(uniqueidentifier, {e}) IS NULL OR LEN(LTRIM(RTRIM({e}))) <> 36"
+    trimmed = f"TRIM(CHAR(9) + CHAR(10) + CHAR(13) + CHAR(32) FROM {e})"
+    if old.family == "text" and new.family == "bit":
+        return f"UPPER({trimmed}) NOT IN ('0', '1', 'TRUE', 'FALSE') OR TRY_CONVERT(bit, {e}) IS NULL"
+    if old.family == "text" and new.family == "number":
+        return (f"TRY_CONVERT(decimal(38,18), {trimmed}) IS NULL OR TRY_CONVERT({new.sql_type}, {e}) IS NULL OR "
+                f"TRY_CONVERT(decimal(38,18), {trimmed}) <> CONVERT(decimal(38,18), TRY_CONVERT({new.sql_type}, {e}))")
     if old.family == "text":
-        return f"TRY_CONVERT({new.sql_type}, {e}) IS NULL OR LEN(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + CHAR(32) FROM {e})) = 0"
+        return f"TRY_CONVERT({new.sql_type}, {e}) IS NULL OR LEN({trimmed}) = 0"
     return f"CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e}"
 
 
@@ -331,7 +338,7 @@ class TestPreChecks:
         conv = [c for c in _conversions(validated) if compare_columns(c[1], c[2]).type_category in (CROSS_FAMILY, NARROWING)]
         assert len(conv) == 16  # 9 copy toggles to int + 7 type changes
         pre = _precheck(b)
-        assert pre.count("pre-check convert-text-to-value failed") == 2 * 10  # 9 toggles + YearOfInstallation
+        assert pre.count("pre-check convert-text-to-number failed") == 2 * 10  # 9 toggles + YearOfInstallation
         assert pre.count("pre-check convert-text-to-guid failed") == 2 * 2
         assert pre.count("converts to varchar(max), which has no length limit") == 4
 
@@ -449,7 +456,7 @@ class TestPreChecks:
         b = _small(old, new, columns=[_ren("Old", "New")], type_changes=[_tc("New", "varchar(max)", "int")])
         pre = _precheck(b)
         for name in (T, T + "History"):
-            assert re.search(rf"FROM \[dbo\]\.\[{name}\] WHERE \[Old\] IS NOT NULL AND \(TRY_CONVERT\(int, \[Old\]\)", pre)
+            assert re.search(rf"FROM \[dbo\]\.\[{name}\] WHERE \[Old\] IS NOT NULL AND \(TRY_CONVERT\(decimal\(38,18\), TRIM\(.*\[Old\]\)\) IS NULL OR TRY_CONVERT\(int, \[Old\]\) IS NULL", pre)
         assert "[New]" not in pre
         rename = _first(b, f"EXEC sp_rename '[dbo].[{T}].[Old]', 'New', N'COLUMN';")
         alter = _first(b, f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [New] int NOT NULL;")
@@ -852,3 +859,26 @@ class TestAdoptBuildFlags:
         for bad in ("phi_allowed,clean", "bogus", "phi_allowed,phi_allowed"):
             with pytest.raises(ValueError, match="not canonical"):
                 adopt_build_flags_script(bad)
+
+
+class TestTextConversionPredicates:
+    """dev-review-4-1/4-2/4-4: text conversions SQL Server accepts while changing the value must be caught."""
+
+    @staticmethod
+    def _col(sql_type: str, family: str, precision=None, scale=None) -> ColumnDef:
+        return ColumnDef(name="C", text=f"C {sql_type} NULL", sql_type=sql_type, family=family, length=None,
+                         precision=precision, scale=scale, nullable=True, default=None, numeric_code=None,
+                         coded=False, values=(), source="attribute")
+
+    def test_text_to_number_parses_exactly_and_compares_the_result(self):
+        text = self._col("varchar(max)", "text")
+        for target in (self._col("int", "number", 10, 0), self._col("decimal(19,9)", "number", 19, 9)):
+            name, predicate = mssql_script._convert_check(text, target)
+            assert name == "convert-text-to-number"
+            assert "TRY_CONVERT(decimal(38,18), TRIM(" in predicate  # '-' and '+' do not parse: abort
+            assert f"<> CONVERT(decimal(38,18), TRY_CONVERT({target.sql_type}, [C]))" in predicate  # rounding aborts
+
+    def test_text_to_bit_accepts_only_exact_spellings(self):
+        name, predicate = mssql_script._convert_check(self._col("varchar(max)", "text"), self._col("bit", "bit"))
+        assert name == "convert-text-to-bit"
+        assert "NOT IN ('0', '1', 'TRUE', 'FALSE')" in predicate and "OR TRY_CONVERT(bit, [C]) IS NULL" in predicate
