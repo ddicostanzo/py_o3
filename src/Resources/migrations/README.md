@@ -43,7 +43,8 @@ A database built before `O3SchemaVersion.BuildFlags` existed needs one extra scr
   "type_changes": [{"table": "T", "column": "C", "from_type": "...", "to_type": "...",
                     "decision": "convert|new_empty|TODO", "note": "<text form for convert-to-text>", "reason": "..."}],
   "removals": [{"table": "T", "column": "C or null for a table", "decision": "drop|keep|TODO", "reason": "..."}],
-  "backfills": [{"table": "T", "column": "C", "value": "...|TODO", "reason": "..."}]
+  "backfills": [{"table": "T", "column": "C", "value": "...|TODO", "reason": "..."},
+                {"table": "T", "column": "C", "nullable": true, "reason": "..."}]
 }
 ```
 
@@ -58,4 +59,7 @@ Decision values:
 - **type_changes**: `convert` converts in place; `new_empty` renames the old column aside and adds a new one. A
   conversion to text stores SQL Server's `CONVERT(varchar, x)` form; `note` shows it.
 - **removals**: `drop`, or `keep` (the column stays and becomes nullable). A table removal has `"column": null`.
-- **backfills**: the value for existing rows of a new NOT NULL column.
+- **backfills**: the value for existing rows of a new NOT NULL column. When a coded column's value list has no
+  Unknown, Not documented, Not specified or Other member, do not invent a value: use `"nullable": true` instead of
+  `value` (never both). The column is added NULL, existing rows stay NULL, and the migrated database differs from the
+  fresh build on that column's nullability. New writes still supply a value.
