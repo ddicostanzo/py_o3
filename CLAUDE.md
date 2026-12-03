@@ -15,7 +15,7 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 uv run --extra dev pytest                  # Run all tests (container integration tests skip)
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
-uv run python src/main.py         # Run main script (requires .env with DB config)
+uv run python src/cli.py -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL; `py-o3` is broken until #7)
 uv run python src/cli.py migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run python src/cli.py migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run python src/cli.py migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
@@ -70,14 +70,13 @@ src/
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
                                #   mssql_script.py (MSSQL migration and adopt scripts), cli.py
-  etl/                         # EXPERIMENTAL, offline only: Variance DWH -> O3 crosswalk, lineage, extract SQL.
+  etl/                         # EXPERIMENTAL, offline only: Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Live mode and MRN hashing are unfinished (#43). Generated crosswalk.json is gitignored.
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dose_grid.py, dvh.py, metrics.py,
                                #   templates.py, o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
-  main.py                      # Script entry point — full workflow demo
 tests/
   conftest.py                  # Adds src/ to sys.path
   test_string_helpers.py       # Tests for sanitization functions
