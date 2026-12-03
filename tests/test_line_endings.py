@@ -32,6 +32,6 @@ def test_sha_pinned_files_are_marked_binary_for_eol():
 
 def test_pinned_working_tree_bytes_equal_committed_blobs():
     staged = {line.split("\t")[1]: line.split()[1] for line in _git("ls-files", "-s", "--", *PINNED).splitlines()}
-    actual = dict(zip(PINNED, _git("hash-object", "--no-filters", "--", *PINNED).split()))
+    actual = dict(zip(PINNED, _git("hash-object", "--no-filters", "--", *PINNED).split(), strict=True))
     mismatched = [p for p in PINNED if staged[p] != actual[p]]
     assert not mismatched, f"line endings differ from the commit; re-checkout these files (see README): {mismatched}"
