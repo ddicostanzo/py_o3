@@ -322,3 +322,18 @@ The final gate ran on the integrated branch at e63910e on 2026-12-02:
   - Each database has one O3SchemaVersion row, with the basename and sha256 verified.
   - Writer tests: 4 passed, 0 skipped.
 - No containers left behind.
+
+## review-loop-pass-1
+
+Code review (bugs and cross-group seams) and spec-axis review of PR #17, both run with Opus:
+- **Result:** no BLOCKING findings. Every plan criterion is met.
+- **Trivial fixes,** committed as `fix(review)`:
+  - stale README and golden-README wording;
+  - the script passes the password by env name, and its trap is set right after `mktemp`;
+  - CLAUDE.md lint and command lines;
+  - stale counts in findings.md.
+- **Containers:** re-run after the script change, rc=0 (2025: 57/55; 2026: 77/74; writer 4 passed, 0 skipped).
+- **Deferred** and filed as hardening issues: #18 (ETL loader), #19 (lookup operators), #20 (2025 duplicate
+  NumericCode), #21 (generator default/version/quoting), #22 (test gaps), #23 (fix-script tests).
+- **Verification pass:** none needed, because no BLOCKING fix was made.
+- **Not filed:** the upstream reports to AAPM. They are not code; they are listed in the continuation prompt.
