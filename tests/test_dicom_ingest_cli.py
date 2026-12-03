@@ -2,6 +2,7 @@
 import csv
 import json
 import logging
+import os
 import re
 import sys
 import types
@@ -13,7 +14,7 @@ from pydicom import dcmread
 
 import cli as top_cli
 from dicom_ingest import cli as ingest_cli
-from dicom_ingest import run_log, templates
+from dicom_ingest import private_output, run_log, templates
 from helpers.enums import ServerToConnect
 from tests.dicom_ingest_fixtures import (
     DoseRef,
@@ -23,6 +24,7 @@ from tests.dicom_ingest_fixtures import (
     field_dose,
     plane_centers,
 )
+from tests.owner_only import assert_owner_only
 
 MRN = "SYNTHETIC_PATIENT_A"
 NAME = "SYNTHETIC^PATIENT^A"
@@ -215,6 +217,25 @@ class TestReal:
         build_plan_set(tmp_path / "in", layout="dataprep", rois=_rois(), dose=None)
         assert _run(tmp_path / "in", "--template", "Default") == 0
 
+    def test_dry_run_labels_match_the_writer(self, tmp_path, fake_db):
+        root = tmp_path / "in"
+        _good_plan(root)  # written
+        build_plan_set(root, layout="dataprep", plan_number=2, rois=_rois(), dose=None)  # no dose: partial
+        build_plan_set(root, layout="dataprep", plan_number=3, rois=_rois(), dose=_dose())  # dvh ok, no slots
+        dry, real = tmp_path / "dry.json", tmp_path / "real.json"
+        assert _run(root, "--template", "Default", "--dry-run", "--json-out", dry) == 0
+        assert _run(root, "--template", "Default", "--json-out", real) == 0
+
+        def outcomes(path, prefix=""):
+            return [(p["plan_ordinal"], p["outcome"].removeprefix(prefix), p["reasons"])
+                    for p in json.loads(path.read_text())["plans"]]
+
+        assert outcomes(dry, "dry-run ") == outcomes(real)
+        by = {o: (label, reasons) for o, label, reasons in outcomes(dry, "dry-run ")}
+        assert by[1] == ("written", [])
+        assert by[2][0] == "partial"
+        assert by[3] == ("partial", ["no DVH slots to write"])
+
 
 class TestAbort:
     def test_unknown_template_lists_stems_and_reads_nothing(self, tmp_path, no_db, monkeypatch, capsys):
@@ -231,7 +252,68 @@ class TestAbort:
             p.write_text("old")
             p.chmod(0o644)
         assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report, "--json-out", out) == 0
-        assert (report.stat().st_mode & 0o777, out.stat().st_mode & 0o777) == (0o600, 0o600)
+        assert_owner_only(report)
+        assert_owner_only(out)
+        assert report.read_text(encoding="utf-8").startswith("plan_ordinal,")  # truncated, then rewritten
+        assert json.loads(out.read_text(encoding="utf-8"))["schema_version"] == 1
+
+    def test_phi_outputs_are_owner_only_when_new(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "new.csv"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 0
+        assert_owner_only(report)
+
+    @pytest.mark.skipif(os.name != "nt", reason="simulates Windows Python < 3.13, where os.fchmod is absent")
+    def test_owner_only_without_fchmod(self, tmp_path, no_db, monkeypatch):
+        monkeypatch.delattr(os, "fchmod", raising=False)
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "r.csv"
+        report.write_text("old")
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 0
+        assert_owner_only(report)
+
+    def test_refuses_output_it_cannot_restrict_and_leaves_it_untouched(self, tmp_path, no_db, monkeypatch, capsys):
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "r.csv"
+        report.write_text("old")
+
+        def denied(*_):
+            raise OSError(f"SYNTHETIC access denied {tmp_path}")
+
+        monkeypatch.setattr(private_output, "_restrict", denied)
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 2
+        err = capsys.readouterr().err
+        assert "owner only" in err and "nothing was written" in err
+        assert str(tmp_path) not in err and "SYNTHETIC" not in err and "Traceback" not in err
+        assert report.read_text() == "old"  # not truncated, no PHI written
+
+    def test_refuses_when_restriction_does_not_hold(self, tmp_path, no_db, monkeypatch, capsys):
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "r.csv"
+        report.write_text("old")
+        report.chmod(0o644)
+        monkeypatch.setattr(private_output, "_restrict", lambda *_: None)  # silently ignored by the filesystem
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 2
+        assert "owner only" in capsys.readouterr().err
+        assert report.read_text() == "old"
+
+    def test_refusal_in_real_mode_happens_before_any_connection(self, tmp_path, no_db, monkeypatch, capsys):
+        # no_db's Sentinel fails the test if MSSQLConnection is constructed or connected
+        _good_plan(tmp_path / "in")
+        out = tmp_path / "j.json"
+        out.write_text("old")
+        out.chmod(0o644)
+        monkeypatch.setattr(private_output, "_restrict", lambda *_: None)
+        assert _run(tmp_path / "in", "--template", "Default", "--json-out", out) == 2
+        assert "owner only" in capsys.readouterr().err
+        assert out.read_text() == "old"
+
+    def test_unwritable_output_path_aborts_before_any_connection(self, tmp_path, no_db, capsys):
+        _good_plan(tmp_path / "in")
+        missing = tmp_path / "SYNTHETIC_missing" / "r.csv"
+        assert _run(tmp_path / "in", "--template", "Default", "--report", missing) == 2
+        err = capsys.readouterr().err
+        assert "FileNotFoundError" in err and str(tmp_path) not in err and "SYNTHETIC" not in err
 
     def test_unknown_objective_aborts_before_dicom(self, tmp_path, no_db, monkeypatch, capsys):
         shipped = templates.load_shipped_template("Default")
