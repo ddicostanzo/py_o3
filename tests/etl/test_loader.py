@@ -1,10 +1,16 @@
 # tests/etl/test_loader.py
+import os
+import re
 from unittest.mock import MagicMock
+
 import pytest
-from etl.pipeline.loader import LoadCommand, Loader
-from etl.pipeline.extractor import ExtractQuery
+
+from api.data_model import O3DataModel
+from api.workflow import create_tables
 from etl.mapping.mapping_store import CrosswalkEntry
-from etl.registry import JoinSpec
+from etl.pipeline.extractor import ExtractQuery
+from etl.pipeline.loader import LoadCommand, Loader
+from helpers.enums import SupportedSQLServers
 
 
 def _make_entry(**overrides) -> CrosswalkEntry:
@@ -15,7 +21,7 @@ def _make_entry(**overrides) -> CrosswalkEntry:
         "model_alias": "PatientId",
         "model_expr": "PatientId",
         "o3_key_element": "Patient",
-        "o3_attribute": "PatientIdentifier",
+        "o3_attribute": "Patient MRN",
         "confidence": 0.92,
         "status": "confirmed",
     }
@@ -35,11 +41,24 @@ def _make_extract_query(entries=None) -> ExtractQuery:
     )
 
 
-def _mock_o3_model():
+def _attr(value_name, string_code, standard_values=()):
+    attr = MagicMock()
+    attr.value_name = value_name
+    attr.string_code = string_code
+    attr.standard_values_list = list(standard_values)
+    return attr
+
+
+def _mock_o3_model(extra_attrs=()):
     model = MagicMock()
     ke = MagicMock()
     ke.string_code = "KEL_Patient"
     ke.key_element_name = "Patient"
+    ke.list_attributes = [
+        _attr("Patient MRN", "Patient_MRN"),
+        _attr("Sex at Birth", "Patient_SexAtBirth", ["Male", "Female"]),
+        *extra_attrs,
+    ]
     model.key_elements = {"Patient": ke}
     return model
 
@@ -55,7 +74,7 @@ class TestGenerateInsert:
     def test_column_map_populated(self):
         loader = Loader(_mock_o3_model())
         cmd = loader.generate_insert(_make_extract_query())
-        assert "PatientIdentifier" in cmd.column_map
+        assert cmd.column_map == {"MRN": "PatientId"}
 
     def test_empty_column_map_raises(self):
         inactive_entry = _make_entry(status="rejected")
@@ -67,16 +86,86 @@ class TestGenerateInsert:
 class TestGenerateMerge:
     def test_returns_merge_command(self):
         loader = Loader(_mock_o3_model())
-        cmd = loader.generate_merge(_make_extract_query(), merge_key=["PatientIdentifier"])
+        cmd = loader.generate_merge(_make_extract_query(), merge_key=["MRN"])
         assert isinstance(cmd, LoadCommand)
         assert "MERGE" in cmd.sql
 
     def test_merge_key_in_on_clause(self):
         loader = Loader(_mock_o3_model())
-        cmd = loader.generate_merge(_make_extract_query(), merge_key=["PatientIdentifier"])
-        assert "PatientIdentifier" in cmd.sql
+        cmd = loader.generate_merge(_make_extract_query(), merge_key=["MRN"])
+        assert "target.[MRN] = source.[PatientId]" in cmd.sql
 
     def test_invalid_merge_key_raises(self):
         loader = Loader(_mock_o3_model())
         with pytest.raises(ValueError, match="Merge keys"):
             loader.generate_merge(_make_extract_query(), merge_key=["NonexistentKey"])
+
+
+class TestColumnResolution:
+    def test_coded_attribute_gets_id_suffix(self):
+        entry = _make_entry(o3_attribute="Sex at Birth", model_alias="Sex")
+        cmd = Loader(_mock_o3_model()).generate_insert(_make_extract_query([entry]))
+        assert cmd.column_map == {"SexAtBirthId": "Sex"}
+
+    def test_unknown_value_name_raises(self):
+        entry = _make_entry(o3_attribute="No Such Attribute")
+        with pytest.raises(ValueError, match="does not exist in the data model"):
+            Loader(_mock_o3_model()).generate_insert(_make_extract_query([entry]))
+
+    def test_value_name_in_other_key_element_raises(self):
+        entry = _make_entry(o3_key_element="Course")
+        model = _mock_o3_model()
+        model.key_elements["Course"] = MagicMock(list_attributes=[])
+        with pytest.raises(ValueError, match="does not exist in the data model"):
+            Loader(model).generate_insert(_make_extract_query([entry]))
+
+    def test_duplicate_value_name_raises(self):
+        model = _mock_o3_model([_attr("Patient MRN", "Patient_MRN2")])
+        with pytest.raises(ValueError, match="not unique"):
+            Loader(model).generate_insert(_make_extract_query())
+
+
+_RES = os.path.join(os.path.dirname(__file__), "..", "..", "src", "Resources")
+_FIXED_2026 = os.path.join(_RES, "O3_20261106_Fixed.json")
+
+
+def _ddl_columns(ddl: dict) -> dict:
+    """Parse {key element: [column, ...]} out of CREATE TABLE text, independent of the column-name rule."""
+    tables = {}
+    for name, text in ddl.items():
+        lines = text.replace("[", "").replace("]", "").replace('"', "").splitlines()
+        tables[name] = [m.group(1) for m in (re.match(r"(\w+)\s+\w", ln) for ln in lines[1:]) if m]
+    return tables
+
+
+class TestAC18ColumnNamesMatchDDL:
+    @pytest.fixture(scope="class")
+    def model(self):
+        return O3DataModel(_FIXED_2026, clean=True)
+
+    @pytest.fixture(scope="class")
+    def ddl_columns(self, model):
+        return _ddl_columns(create_tables(model, SupportedSQLServers.MSSQL, True))
+
+    def test_every_attribute_matches_ddl(self, model, ddl_columns):
+        loader = Loader(model)
+        checked = 0
+        for ke_name, ke in model.key_elements.items():
+            for attr in ke.list_attributes:
+                entry = _make_entry(o3_key_element=ke_name, o3_attribute=attr.value_name)
+                cmd = loader.generate_insert(_make_extract_query([entry]))
+                (col,) = cmd.column_map
+                assert col in ddl_columns[ke_name], (ke_name, attr.value_name, col)
+                checked += 1
+        assert checked > 100
+
+    @pytest.mark.parametrize("value_name, expected", [
+        ("Sex at Birth", "SexAtBirthId"),  # coded
+        ("Patient MRN", "MRN"),  # StringCode renamed from the value name
+        ("Date of Birth", "DateOfBirth"),  # plain
+    ])
+    def test_named_columns(self, model, ddl_columns, value_name, expected):
+        entry = _make_entry(o3_key_element="Patient", o3_attribute=value_name)
+        cmd = Loader(model).generate_insert(_make_extract_query([entry]))
+        assert list(cmd.column_map) == [expected]
+        assert expected in ddl_columns["Patient"]

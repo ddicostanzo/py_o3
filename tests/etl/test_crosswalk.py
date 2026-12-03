@@ -1,6 +1,8 @@
 # tests/etl/test_crosswalk.py
-from unittest.mock import MagicMock, PropertyMock
-import pytest
+import os
+from unittest.mock import MagicMock
+
+from api.data_model import O3DataModel
 from etl.mapping.crosswalk import Crosswalk
 from etl.mapping.mapping_store import CrosswalkEntry
 
@@ -109,6 +111,14 @@ class TestGenerateSuggestions:
         suggestions = cw.generate_suggestions()
         scores = [s.confidence for s in suggestions]
         assert scores == sorted(scores, reverse=True)
+
+
+class TestGenerateSuggestionsReal2026Model:
+    def test_runs_on_2026_fixed_model(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "src", "Resources", "O3_20261106_Fixed.json")
+        model = O3DataModel(path, clean=True)
+        suggestions = Crosswalk(_mock_manifest(), _mock_registry(), model).generate_suggestions()
+        assert isinstance(suggestions, list)
 
 
 class TestMerge:

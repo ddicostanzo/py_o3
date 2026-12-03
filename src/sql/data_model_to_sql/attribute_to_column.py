@@ -25,6 +25,30 @@ _PHI_DEPENDENT = {
 }
 
 
+def column_name_for(string_code: str, has_standard_values: bool) -> str:
+    """
+    The DDL column name of an attribute.
+
+    The key element prefix of the string code (everything up to the first underscore) is dropped,
+    ``Id`` is appended when the attribute has standard values, and characters other than letters,
+    numbers and underscores are removed. The name is never quoted; dialects quote at emission.
+
+    Parameters
+    ----------
+    string_code: str
+        The attribute's string code, e.g. ``Patient_MRN``.
+    has_standard_values: bool
+        Whether the attribute has a non-empty standard values list.
+
+    Returns
+    -------
+    str
+        The unquoted column name, e.g. ``MRN`` or ``SexAtBirthId``.
+    """
+    name = ''.join(string_code.split('_')[1:]) + ('Id' if has_standard_values else '')
+    return leave_only_letters_numbers_or_underscore(name)
+
+
 class AttributeToSQLColumn:
     """
     The class that handles conversion of O3 attributes to SQL columns.
@@ -74,9 +98,7 @@ class AttributeToSQLColumn:
         """
         The column name of this attribute
         """
-        if len(self.attribute.standard_values_list) > 0:
-            return leave_only_letters_numbers_or_underscore(''.join(self.attribute.string_code.split('_')[1:]) + 'Id')
-        return leave_only_letters_numbers_or_underscore(''.join(self.attribute.string_code.split('_')[1:]))
+        return column_name_for(self.attribute.string_code, len(self.attribute.standard_values_list) > 0)
 
     @property
     def column_creation_text(self) -> str:
