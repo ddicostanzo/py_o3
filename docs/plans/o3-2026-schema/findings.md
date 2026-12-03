@@ -185,3 +185,19 @@ NOTEs:
 - **N1.** The writer test fixture must use the helper. Confirm at the task-09 review.
 - **N2.** The bare `"\n"` item in the CLI `all_commands`.
 - **N3.** The MSSQL `SchemaFile` non-ASCII literal. Deferred as a hardening issue.
+
+## task-06
+
+- **File:** `tests/test_o3_2026_ddl.py` (12 tests); no `src/` change. DDL comes from `cli.main` in-process (module-scoped,
+  cached per schema/server/clean), warnings via `warnings.catch_warnings(record=True)` and stderr via `redirect_stderr`.
+- **AC5a:** raw-plus-edits is built by exact string edits on the CRLF text (read/written with `newline=""`; asserts 1 removal
+  match and 2 renames), so the `+` escapes are untouched. Columns are compared per table and column (multi-line
+  `CREATE TABLE` blocks only). Observed diff on both dialects is exactly the 20 listed columns: each gains the plain/typed
+  column and loses its `<name>Id` varchar(max)/text column with the same nullability. No other column differs and the table
+  sets are equal. Nullability asserted per column (NOT NULL: all ICD/Energy/StructureName columns and `ODXRS`; NULL:
+  `PrimaryICDCodesWhenTreatingSecondary`, `HER2`, `G`, `Distance...Driving`, `UsedFiducialsInIGRT`) is as observed, not from the spec.
+- **AC7:** the 9 GUID columns are pinned by (table, column), and a count asserts no other column has the GUID type.
+- **AC8 real file:** the `References` column is `[References]` / `"References"`; the unquoted name is absent. Note
+  `HCO_SiteImgTrtUnitQA.SiteImgTrtUnitQAReferences` is a different, unquoted column.
+- **Test parser gotcha:** one-line CREATE statements (`O3SchemaVersion`) must be skipped; the parser only reads
+  `CREATE TABLE <name> (` blocks ending at a line starting with `)`.
