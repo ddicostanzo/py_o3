@@ -192,7 +192,9 @@ class _Builder:
         self.toggle_decision = {(e["table"], e["from"], e["to"]): e["decision"] for e in d.get("toggles") or []}
         self.type_decision = {(e["table"], e["column"]): e["decision"] for e in d.get("type_changes") or []}
         self.removal = {(e["table"], e["column"]): e["decision"] for e in d.get("removals") or []}
-        self.backfill = {(e["table"], e["column"]): e["value"] for e in d.get("backfills") or []}
+        backfills = d.get("backfills") or []
+        self.backfill = {(e["table"], e["column"]): e["value"] for e in backfills if "value" in e}
+        self.nullable_adds = {(e["table"], e["column"]) for e in backfills if e.get("nullable") is True}
         self.dropped_tables = [t for (t, c), dec in self.removal.items() if c is None and dec == "drop"]
         self.kept_tables = {t for (t, c), dec in self.removal.items() if c is None and dec == "keep"}
         self._old_cols = {(t.name, c.name): c for t in self.old.tables.values() for c in t.columns}
@@ -370,6 +372,13 @@ class _Builder:
         self._touch(table)
         if col.nullable:
             self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {col.text};")
+            return
+        if (table, col.name) in self.nullable_adds:
+            # #26: no Unknown-like member, so existing rows stay NULL (no WITH VALUES); new writes still supply it
+            self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NULL;")
+            if col.default:
+                self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD CONSTRAINT {self._df()} DEFAULT "
+                                         f"{col.default} FOR {_q(col.name)};")
             return
         if (table, col.name) not in self.backfill:
             raise MigrationScriptError(f"NOT NULL column {table}.{col.name} is added without a backfill value")

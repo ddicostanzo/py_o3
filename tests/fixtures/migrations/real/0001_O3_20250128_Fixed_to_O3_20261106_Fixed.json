@@ -332,8 +332,8 @@
     {
       "table": "DiagStaging",
       "column": "MarginStatusId",
-      "value": "Negative",
-      "reason": "FIXTURE ONLY: the list has no unknown member; a real migration must not invent this (hardening issue)"
+      "nullable": true,
+      "reason": "The value list (Negative, Positive) has no unknown-like member; rows before 2026 did not record it, so they stay NULL"
     },
     {
       "table": "HCO_SiteImgTrtUnitInfo",
