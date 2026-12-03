@@ -17,6 +17,7 @@ class MSSQLDialect:
         "Binary": "varbinary",
         "Date": "datetime2",
         "Decimal": "decimal(19,9)",
+        "Guid": "uniqueidentifier",
         "Integer": "int",
         "String": "varchar(max)",
     }

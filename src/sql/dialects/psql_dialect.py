@@ -17,6 +17,7 @@ class PSQLDialect:
         "Binary": "bytea",
         "Date": "timestamptz",
         "Decimal": "numeric(19,9)",
+        "Guid": "uuid",
         "Integer": "integer",
         "String": "text",
     }

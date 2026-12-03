@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 _ALWAYS_NULLABLE = {'Yes', 'True', True, 'Yes, if diagnosis is for secondary cancer',
                     'Yes, except when intervention is TURP'}
 _ALWAYS_NOT_NULL = {'No'}
+_NOT_NULL_DEFAULT_EQUALS = {'No, Default to EqualTo'}
 # Note: "alloing" is a known typo in the upstream O3 schema; both the typo and
 # the corrected spelling are included to handle either version.
 _PHI_DEPENDENT = {
@@ -59,6 +60,7 @@ class AttributeToSQLColumn:
                                         self.__set_standard_values_data_type,
                                         self.__set_empty_value_types,
                                         self.__set_string_data_type,
+                                        self.__set_guid_data_type,
                                         self.__set_int_data_type,
                                         self.__set_decimal_data_type,
                                         self.__set_bool_data_type,
@@ -105,6 +107,8 @@ class AttributeToSQLColumn:
             self.column_nullable = 'NULL'
         elif allow_val in _ALWAYS_NOT_NULL:
             self.column_nullable = 'NOT NULL'
+        elif allow_val in _NOT_NULL_DEFAULT_EQUALS:
+            self.column_nullable = "NOT NULL DEFAULT '='"
         elif allow_val in _PHI_DEPENDENT:
             phi_result, non_phi_result = _PHI_DEPENDENT[allow_val]
             self.column_nullable = phi_result if self.allow_phi else non_phi_result
@@ -158,6 +162,13 @@ class AttributeToSQLColumn:
         """
         if self.attribute.value_data_type.lower() == "string":
             self.column_data_type = "String"
+
+    def __set_guid_data_type(self) -> None:
+        """
+        If the value data type of the attribute is uniqueidentifier, set the column_data_type to Guid
+        """
+        if self.attribute.value_data_type.lower() == "uniqueidentifier":
+            self.column_data_type = "Guid"
 
     def __set_binary_data_type(self) -> None:
         """
