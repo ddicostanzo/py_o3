@@ -31,3 +31,39 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
     compute_slot, missing ImageOrientationPatient, accepted i16 / i8 / big-endian u16 pixels, and the remaining
     Eclipse script inputs (ratio-in-cm3 header, bad or missing json-out, missing export, a row echoing a header
     value).
+
+## task-02
+
+- `dicom_ingest/dvh_constants.py` holds MAX_DOSE_CGY, DEFAULT_SAMPLE_MM, DEFAULT_BIN_WIDTH_CGY, PLANE_DECIMALS,
+  PLANAR_TOL_MM, GRID_EPS_MM. `DosePolicy` (frozen; values upper-cased in `__post_init__`) and
+  `DEFAULT_DOSE_POLICY` live in `dose_grid.py`; `read_dose_grid(source, *, policy=...)`. Reason strings unchanged.
+- `metrics.MAX_DOSE_CGY` is the same object as `dvh_constants.MAX_DOSE_CGY` (re-exported by import).
+
+## task-03
+
+- `DoseAccumulator(bin_width_cgy=0.1, max_dose_cgy=MAX_DOSE_CGY)`: `_bins_per_cgy` is a Python int (10 by default),
+  so `floor(d * 10 + 1e-6)` and `/ 10` are the same expressions as before. 1/width must be an integer within 1e-9
+  (relative); widths above 1 cGy are therefore rejected.
+- `compute_slot(..., *, sample_mm=0.5)`; module constant `dvh.SAMPLE_MM` removed. Goldens unchanged.
+
+## task-04
+
+- `o3_curve.cumulative_dvh_string(acc)` uses only `acc.empty` and `acc.volume_at_dose_pct`.
+- Collect-only, test_dicom_metrics.py + test_dicom_o3_curve.py: 161 ids before, 161 after. The 6
+  `test_dicom_metrics.py::TestCurve::*` ids map 1:1 to `test_dicom_o3_curve.py::TestCurve::*`; no other id changed.
+- The two curve assertions that stayed in test_dicom_metrics.py were rewritten without the O3 format: chunk
+  equality compares `volume_at_dose_pct` at every 1 cGy dose (the curve's sample points, exact floats instead of
+  4-decimal text), and the empty-accumulator check uses `volume_at_dose_pct(0.0)`.
+
+## review-tasks-02-04 (PR #76)
+
+- No BLOCKING findings from the reviewer. Two items touch clinical output, so they were fixed before merge (an
+  API restriction, not a numeric change; goldens untouched):
+  - `DosePolicy.max_dose_cgy` must be finite, above 0 and at most `MAX_DOSE_CGY`. A NaN cap would switch the
+    DOSE_RANGE check off, and a higher cap lets grids through that the default accumulator then rejects.
+  - `DosePolicy.units` must be exactly `("GY",)`: the reader always scales Gy to cGy, so "CGY" would give doses
+    100x too high. The field stays, for the planned rtdvh API.
+  - A bare string for a value list raises TypeError (it would have become a tuple of characters).
+- Deferred to https://github.com/ddicostanzo/py_o3/issues/77: lower bounds for `bin_width_cgy` and `sample_mm` (memory only).
+- `dvh.NO_SAMPLES` ("structure encloses no 0.5 mm sample") is fixed O3 text and stays byte-identical, even when a
+  caller passes a non-default `sample_mm`.

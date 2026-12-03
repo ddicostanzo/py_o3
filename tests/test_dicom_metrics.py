@@ -3,7 +3,6 @@
 Every tolerance is checked against closed-form values: exact rational arithmetic (``fractions.Fraction``) for
 the statistics, analytic uniform-dose distributions for the histogram metrics.
 """
-import re
 from fractions import Fraction
 
 import numpy as np
@@ -70,7 +69,8 @@ class TestStatistics:
         one, ten = _acc(doses, weights, 1), _acc(doses, weights, 10)
         for name in ("minimum", "maximum", "mean", "stdev", "total_volume_cc", "median"):
             assert getattr(one, name) == getattr(ten, name), name
-        assert one.curve_string() == ten.curve_string()
+        doses_1cgy = [float(d) for d in range(5002)]  # the O3 curve's sample points (test_dicom_o3_curve.py)
+        assert [one.volume_at_dose_pct(d) for d in doses_1cgy] == [ten.volume_at_dose_pct(d) for d in doses_1cgy]
 
     def test_one_chunk_equals_ten_chunks_for_arbitrary_values(self):
         rng = np.random.default_rng(2)
@@ -183,7 +183,7 @@ class TestInputValidation:
             with pytest.raises(ValueError):
                 getattr(acc, name)
         with pytest.raises(ValueError):
-            acc.curve_string()
+            acc.volume_at_dose_pct(0.0)
 
 
 class TestParser:
@@ -337,44 +337,6 @@ class TestUniformDose:
         assert got["V5000.05cGy[cc]"] == 0.0
 
 
-class TestCurve:
-    def test_three_cgy_uniform_example_from_the_spec(self):
-        acc = _acc([3.0, 3.0, 3.0], [1.0, 0.5, 0.25], 3)
-        assert acc.curve_string() == "0,100.0000;1,100.0000;2,100.0000;3,100.0000;4,0.0000"
-
-    def test_step_values(self):
-        acc = _acc([0.5, 1.5, 2.5], [1.0, 1.0, 2.0])
-        assert acc.curve_string() == "0,100.0000;1,75.0000;2,50.0000;3,0.0000"
-
-    def test_four_decimals(self):
-        acc = _acc([0.5, 1.5], [1.0, 2.0])
-        assert acc.curve_string() == "0,100.0000;1,66.6667;2,0.0000"
-
-    def test_zero_dose_everywhere(self):
-        assert _acc([0.0, 0.0], [1.0, 1.0]).curve_string() == "0,100.0000;1,0.0000"
-
-    def test_properties_on_a_ramp(self):
-        doses, weights = _uniform_ramp(20_000, 800.0, 10.0)
-        acc = _acc(doses, weights, 5)
-        pairs = [p.split(",") for p in acc.curve_string().split(";")]
-        assert [int(d) for d, _ in pairs] == list(range(len(pairs)))  # 1 cGy steps from 0
-        vols = [float(v) for _, v in pairs]
-        assert all(re.fullmatch(r"\d+\.\d{4}", v) for _, v in pairs)
-        assert vols[0] == 100.0 and vols[-1] == 0.0
-        assert all(a >= b for a, b in zip(vols, vols[1:], strict=False))
-        assert all(v > 0 for v in vols[:-1])  # ends at the first 0
-        for dose, vol in zip(range(len(vols)), vols, strict=False):
-            assert vol == pytest.approx(100.0 * (1 - dose / 800.0), abs=100 * 0.1 / 800 + 1e-4)
-        assert len(pairs) == 801  # max dose 799.975 -> V(800) = 0 is the first zero
-
-    def test_curve_starts_at_100_when_minimum_is_above_zero(self):
-        acc = _acc([250.5, 251.5], [1.0, 1.0])
-        parts = acc.curve_string().split(";")
-        assert parts[0] == "0,100.0000"
-        assert parts[250] == "250,100.0000"
-        assert parts[-1] == "252,0.0000"
-
-
 class TestMetricApi:
     def test_evaluate_metrics_maps_objective_strings(self):
         acc = _acc([100.0, 300.0], [1.0, 1.0])
@@ -388,3 +350,48 @@ class TestMetricApi:
     def test_metric_evaluate_matches_function(self):
         acc = _acc([100.0, 300.0], [1.0, 1.0])
         assert parse_metric("DMean[cGy]").evaluate(acc) == 200.0
+
+
+class TestBinWidthParameter:
+    """#55 task-03: the histogram bin width and dose cap are constructor parameters."""
+
+    def test_default_is_0p1_cgy_and_the_shared_cap(self):
+        acc = DoseAccumulator()
+        assert acc.bin_width_cgy == 0.1
+        assert acc.max_dose_cgy == MAX_DOSE_CGY
+
+    def test_one_cgy_bins_resolve_a_ramp_within_one_cgy(self):
+        doses, weights = _uniform_ramp(20_000, 1000.0, 10.0)
+        acc = DoseAccumulator(bin_width_cgy=1.0)
+        acc.add(doses, weights)
+        assert acc.dose_at_volume_pct(50) == pytest.approx(500.0, abs=1.0)
+        assert acc.volume_at_dose_pct(250.0) == pytest.approx(75.0, abs=0.1)
+        assert acc.histogram_bytes == DoseAccumulator().histogram_bytes  # 1000 bins fit the initial buffer
+
+    def test_coarse_bins_differ_from_default_bins(self):
+        acc1, acc01 = DoseAccumulator(bin_width_cgy=1.0), DoseAccumulator()
+        for acc in (acc1, acc01):
+            acc.add([10.1, 10.9], [1.0, 1.0])
+        assert acc01.volume_at_dose_cc(10.3) == 1.0
+        assert acc1.volume_at_dose_cc(10.3) == pytest.approx(1.4)  # linear inside one 1 cGy bin
+
+    @pytest.mark.parametrize("width", [0.3, 0.07, 0.15, 3.0, 0.0, -0.1, float("nan"), float("inf")])
+    def test_bin_width_must_be_a_reciprocal_integer(self, width):
+        with pytest.raises(ValueError):
+            DoseAccumulator(bin_width_cgy=width)
+
+    @pytest.mark.parametrize("width", [1.0, 0.5, 0.25, 0.2, 0.1, 0.05, 0.01])
+    def test_reciprocal_integer_widths_are_accepted(self, width):
+        assert DoseAccumulator(bin_width_cgy=width).bin_width_cgy == width
+
+    def test_lower_cap_rejects_dose_above_it(self):
+        acc = DoseAccumulator(max_dose_cgy=10.0)
+        acc.add([10.0], [1.0])
+        with pytest.raises(ValueError):
+            acc.add([11.0], [1.0])
+        assert acc.maximum == 10.0
+
+    @pytest.mark.parametrize("cap", [0.0, -1.0, float("nan"), float("inf")])
+    def test_cap_must_be_positive_and_finite(self, cap):
+        with pytest.raises(ValueError):
+            DoseAccumulator(max_dose_cgy=cap)

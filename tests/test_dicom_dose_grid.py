@@ -1,6 +1,7 @@
 """Tests for the RTDOSE grid reader (task-05). Synthetic data only."""
 from __future__ import annotations
 
+import ast
 import itertools
 from pathlib import Path
 
@@ -8,8 +9,9 @@ import numpy as np
 import pytest
 from pydicom import dcmread
 
-from dicom_ingest import dose_grid
+from dicom_ingest import dose_grid, dvh_constants, metrics
 from dicom_ingest.dose_grid import read_dose_grid
+from dicom_ingest.dvh_constants import MAX_DOSE_CGY
 from tests.dicom_ingest_fixtures import build_rtdose, field_dose
 
 
@@ -316,3 +318,62 @@ class TestMultiValuedTags:
     def test_no_multivalue_isinstance_in_source(self):
         src = Path(dose_grid.__file__).read_text(encoding="utf-8")
         assert "MultiValue" not in src
+
+
+class TestDosePolicy:
+    """#55 task-02: the acceptance checks are parameters; the default reproduces the fixed checks."""
+
+    def test_default_policy_values(self):
+        policy = dose_grid.DosePolicy()
+        assert policy == dose_grid.DEFAULT_DOSE_POLICY
+        assert policy.summation_types == ("PLAN",)
+        assert policy.dose_types == ("PHYSICAL", "EFFECTIVE")
+        assert policy.units == ("GY",)
+        assert policy.max_dose_cgy == MAX_DOSE_CGY == 100_000.0
+
+    def test_policy_is_frozen(self):
+        with pytest.raises(AttributeError):
+            dose_grid.DEFAULT_DOSE_POLICY.units = ("CGY",)  # type: ignore[misc]
+
+    def test_extra_summation_type_accepted_only_when_allowed(self, tmp_path):
+        path = _build(tmp_path, summation_type="BRACHY")
+        assert read_dose_grid(path).reason == dose_grid.SUMMATION
+        res = read_dose_grid(path, policy=dose_grid.DosePolicy(summation_types=("PLAN", "BRACHY")))
+        assert res.reason is None and res.grid is not None
+
+    def test_narrower_dose_types_reject_effective(self, tmp_path):
+        path = _build(tmp_path, dose_type="EFFECTIVE")
+        assert read_dose_grid(path).reason is None
+        assert read_dose_grid(path, policy=dose_grid.DosePolicy(dose_types=("PHYSICAL",))).reason == dose_grid.DOSE_TYPE
+
+    def test_lower_max_dose_rejects_with_dose_range(self, tmp_path):
+        path = _build(tmp_path, dose_gy=np.full((2, 2, 2), 20.0), dose_grid_scaling=0.001)
+        assert read_dose_grid(path).reason is None
+        assert read_dose_grid(path, policy=dose_grid.DosePolicy(max_dose_cgy=1000.0)).reason == dose_grid.DOSE_RANGE
+
+    def test_policy_is_keyword_only(self, tmp_path):
+        with pytest.raises(TypeError):
+            read_dose_grid(_build(tmp_path), dose_grid.DEFAULT_DOSE_POLICY)  # type: ignore[misc]
+
+    @pytest.mark.parametrize("kw", [{"max_dose_cgy": float("nan")}, {"max_dose_cgy": float("inf")},
+                                    {"max_dose_cgy": 0.0}, {"max_dose_cgy": MAX_DOSE_CGY * 2},
+                                    {"units": ("GY", "CGY")}, {"units": ("CGY",)}, {"units": ()}])
+    def test_unsafe_policy_values_are_rejected(self, kw):
+        # a NaN cap would switch the range check off; a cGy unit would scale the dose 100x (#76 review)
+        with pytest.raises(ValueError):
+            dose_grid.DosePolicy(**kw)
+
+    def test_bare_string_is_rejected(self):
+        with pytest.raises(TypeError):
+            dose_grid.DosePolicy(dose_types="PHYSICAL")  # type: ignore[arg-type]
+
+    def test_dose_grid_does_not_import_metrics(self):
+        tree = ast.parse(Path(dose_grid.__file__).read_text(encoding="utf-8"))
+        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        assert "dicom_ingest.metrics" not in imported
+        assert "dicom_ingest.dvh_constants" in imported
+
+    def test_max_dose_is_defined_once(self):
+        assert metrics.MAX_DOSE_CGY is dvh_constants.MAX_DOSE_CGY
+        assert dose_grid.MAX_DOSE_CGY is dvh_constants.MAX_DOSE_CGY
