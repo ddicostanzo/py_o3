@@ -123,3 +123,22 @@ Carried to Step 2.9:
 - **N1.** `--clean` matches `uniqueidentifier` case-sensitively.
 - **N2.** The PSQL half of the 1024-width test is vacuous.
 - **N3.** The task-05 golden diff at line 1020 is expected.
+
+## task-04
+
+- **Files:** `quote_identifier` on the `SQLDialect` protocol and both dialects (each with a pinned `_RESERVED_KEYWORDS`
+  frozenset and a source comment); applied in `AttributeToSQLColumn.column_creation_text`,
+  `RelationshipToColumn.column_creation_text`, `SQLTable.table_prefix`, and `ForeignKeysConstraints`
+  (ALTER TABLE subject, constraint name, FK column, REFERENCES target and its key column). `column_name` and
+  `_column_name` stay unquoted. Tests in `tests/test_reserved_words.py`.
+- **Real files** (`clean=False` and `clean=True`, `--include-lookup`): 2026 `_Fixed` quotes exactly one identifier,
+  `References` in `RTTreatedPlanQAMeasurement` (`[References]` MSSQL, `"References"` PSQL). 2025 `_Fixed` quotes nothing.
+- **2025 regeneration vs goldens:** only line 1020 of both MSSQL goldens differs (`varchar(1024)`, from task-03); both PSQL
+  goldens are byte-identical. Goldens untouched; task-05 updates them.
+- **Not quoted, by design:** the identity column (`<Table>Id`), `dbo.<Table>History`, the `fk_PatientIdentifier...`
+  statements in `PatientIdentifierHash`/`DVHIngestSource`, INSERT column lists and index DDL. None can be reserved today.
+  A key element named like a reserved word would still need `INSERT INTO`/the writer to quote it; out of scope.
+- **PSQL gotcha:** a quoted `"References"` is case-sensitive, so any hand-written PostgreSQL query or the writer must
+  quote it. Unquoted identifiers still fold to lowercase.
+- **Lists are written from memory** (no network check). "WITHIN GROUP" is omitted from the T-SQL list (two words).
+  The 2025 no-hit result and the single 2026 hit are the only empirical check on them.

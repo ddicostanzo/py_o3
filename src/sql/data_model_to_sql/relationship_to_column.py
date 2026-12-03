@@ -83,7 +83,7 @@ class RelationshipToColumn:
             str
                 the full SQL command
         """
-        return f"{self._column_name} {self._column_type} {self._nullable}"
+        return f"{self.dialect.quote_identifier(self._column_name)} {self._column_type} {self._nullable}"
 
 
 class ChildRelationshipToColumn(RelationshipToColumn):
