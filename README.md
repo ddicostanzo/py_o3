@@ -160,6 +160,19 @@ SQL generation supports both MSSQL and PostgreSQL via the `SQLDialect` protocol 
 
 Database connectivity (optional) requires a `.env` file with prefixed keys. See `.env.example` for the required format. Keys use the pattern `O3_SERVER`, `O3_DATABASE`, `AURA_SERVER`, etc.
 
+Values are used as python-dotenv returns them. python-dotenv still expands `${VAR}` and treats ` #` in an unquoted
+value as a comment, so single-quote any value that contains those. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
+starts or ends with whitespace, is wrapped in braces with `}` doubled, so a password such as `a;b}c` works as written.
+`*_DRIVER` may be written with or without its braces (`{ODBC Driver 18 for SQL Server}` or
+`ODBC Driver 18 for SQL Server`).
+
+> **Upgrade note (#51):** earlier versions did not escape connection string values. If you worked around that by
+> wrapping a server, database, user or password value in braces yourself in `.env`, remove those braces and write the
+> value exactly as it is. Hand-written braces are now read as part of the value, so the login would fail.
+>
+> A value can no longer carry extra ODBC keywords either. A server or database value with an appended `;Keyword=...`
+> is now sent as one literal name and the connection fails.
+
 ## Running tests
 
 ```bash
