@@ -108,6 +108,7 @@ def _dry_outcome(facts, slots) -> PlanOutcome:
 
 
 def _write_report(fh, rows: list[list]) -> None:
+    fh.truncate(0)
     w = csv.writer(fh)
     w.writerow(REPORT_HEADER)
     w.writerows(sorted(rows, key=lambda r: r[0]))
@@ -135,10 +136,12 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
         print("Error: No RTPLAN found in the input folder", file=sys.stderr)
         return EXIT_REFUSED
 
-    # Open the PHI outputs before any DB write, so a refusal or an unwritable path never follows a commit.
+    # Claim the PHI outputs before any DB write, so a refusal or an unwritable path never follows a commit.
+    # Each is emptied only when it is written: a refusal of the other output, a connection failure or an
+    # aborted run leaves an existing file's content as it was.
     try:
-        report_fh = outputs.enter_context(open_private(args.report)) if args.report else None
-        json_fh = outputs.enter_context(open_private(args.json_out)) if args.json_out else None
+        report_fh = outputs.enter_context(open_private(args.report, truncate=False)) if args.report else None
+        json_fh = outputs.enter_context(open_private(args.json_out, truncate=False)) if args.json_out else None
     except PrivateOutputError:
         print(PRIVATE_OUTPUT_REFUSAL, file=sys.stderr)
         return EXIT_ABORT
@@ -187,6 +190,7 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
     if json_fh is not None:
         doc = {"schema_version": SCHEMA_VERSION, "template": template.name, "dry_run": bool(args.dry_run),
                "plans": [plans_json[k] for k in sorted(plans_json)]}
+        json_fh.truncate(0)
         json.dump(doc, json_fh, indent=2)
     print(f"{len(rows)} plan(s): {counts[PlanStatus.WRITTEN]} written, {counts[PlanStatus.PARTIAL]} partial, "
           f"{counts[PlanStatus.REFUSED]} refused" + (" (dry run)" if args.dry_run else ""))

@@ -308,6 +308,35 @@ class TestAbort:
         assert "owner only" in capsys.readouterr().err
         assert out.read_text() == "old"
 
+    def test_refusing_one_output_leaves_the_other_unchanged(self, tmp_path, no_db, monkeypatch, capsys):
+        _good_plan(tmp_path / "in")
+        report, out = tmp_path / "r.csv", tmp_path / "j.json"
+        report.write_text("old report")
+        out.write_text("old json")
+        real_restrict = private_output._restrict
+
+        def restrict_report_only(path, fd):
+            if path.endswith("r.csv"):
+                real_restrict(path, fd)
+
+        monkeypatch.setattr(private_output, "_restrict", restrict_report_only)
+        assert _run(tmp_path / "in", "--template", "Default", "--report", report, "--json-out", out) == 2
+        assert "owner only" in capsys.readouterr().err
+        assert (report.read_text(), out.read_text()) == ("old report", "old json")
+
+    def test_connection_failure_leaves_existing_outputs_unchanged(self, tmp_path, fake_db, monkeypatch):
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "r.csv"
+        report.write_text("old report")
+
+        def unreachable(*_):
+            raise RuntimeError(f"cannot reach {MRN}")
+
+        monkeypatch.setattr(fake_db, "create_connection", unreachable)
+        assert _run(tmp_path / "in", "--template", "Default", "--report", report) == 2
+        assert report.read_text() == "old report"
+        assert_owner_only(report)  # restricted before the connection was attempted
+
     def test_unwritable_output_path_aborts_before_any_connection(self, tmp_path, no_db, capsys):
         _good_plan(tmp_path / "in")
         missing = tmp_path / "SYNTHETIC_missing" / "r.csv"

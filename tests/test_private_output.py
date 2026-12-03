@@ -30,6 +30,18 @@ class TestOpenPrivate:
         assert_owner_only(p)
         assert p.read_text(encoding="utf-8") == "new"
 
+    def test_without_truncate_the_content_stays_until_written(self, tmp_path):
+        p = tmp_path / "r.csv"
+        p.write_text("old content")
+        _loosen(p)
+        fh = open_private(p, truncate=False)
+        assert_owner_only(p)
+        assert p.read_text() == "old content"
+        with fh:
+            fh.truncate(0)
+            fh.write("new")
+        assert p.read_text() == "new"
+
     def test_non_ascii_text_is_utf8(self, tmp_path):
         p = tmp_path / "u.txt"
         with open_private(str(p)) as fh:
@@ -92,6 +104,17 @@ class TestRefusal:
             private_output._verify(str(p), fd)
         finally:
             os.close(fd)
+
+    def test_other_exceptions_close_and_remove_a_created_file(self, tmp_path, monkeypatch):
+        p = tmp_path / "new.csv"
+
+        def bug(*_):
+            raise KeyError("SYNTHETIC")
+
+        monkeypatch.setattr(private_output, "_restrict", bug)
+        with pytest.raises(KeyError):
+            open_private(p)
+        assert not p.exists()  # on Windows this also proves the fd was closed
 
     def test_missing_directory_is_an_ordinary_os_error(self, tmp_path):
         with pytest.raises(FileNotFoundError):

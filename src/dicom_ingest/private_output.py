@@ -4,7 +4,8 @@ POSIX uses mode 0600. Windows has no permission bits: access is decided by the f
 inherits from its folder and an existing file keeps, so the file gets a protected DACL with one full-control
 entry for the running user (stdlib ``ctypes``, no pywin32). The result is read back and checked before any
 byte is written; if it does not hold (FAT/exFAT, a share without ACL support, no permission to change the
-ACL) the open is refused and an existing file is left as it was.
+ACL) the open is refused and the content of an existing file is left as it was (its permissions may already
+have been tightened).
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ class PrivateOutputError(Exception):
         super().__init__(_REFUSAL)
 
 
-def open_private(path: str | os.PathLike) -> TextIO:
+def open_private(path: str | os.PathLike, *, truncate: bool = True) -> TextIO:
     """Open ``path`` for UTF-8 text writing, readable and writable by its owner only.
 
     The file is opened without truncation, restricted, verified, and only then truncated, so a refusal
@@ -32,17 +33,21 @@ def open_private(path: str | os.PathLike) -> TextIO:
     ----------
     path : str or os.PathLike
         The output file. Its folder must exist.
+    truncate : bool, default True
+        Empty the file once it is verified. Pass False to claim several outputs up front and empty each one
+        only when it is written (``handle.truncate(0)``), so a later refusal or failure keeps old contents.
 
     Returns
     -------
     TextIO
-        A text handle (``encoding="utf-8"``, ``newline=""``) positioned at the start of an empty file.
+        A text handle (``encoding="utf-8"``, ``newline=""``) positioned at the start of the file, which is
+        empty unless ``truncate`` is False.
 
     Raises
     ------
     PrivateOutputError
         The file could not be made owner-only, or the restriction did not hold. A file this call created is
-        removed; an existing one is unchanged.
+        removed; the content of an existing one is unchanged.
     OSError
         The file could not be opened at all (missing folder, no write permission).
     """
@@ -57,14 +62,17 @@ def open_private(path: str | os.PathLike) -> TextIO:
     try:
         _restrict(path, fd)
         _verify(path, fd)
-        os.ftruncate(fd, 0)
-    except (OSError, PrivateOutputError):
+        if truncate:
+            os.ftruncate(fd, 0)
+        return os.fdopen(fd, "w", encoding="utf-8", newline="")
+    except BaseException as exc:  # close and clean up on anything, then refuse with the fixed message
         os.close(fd)
         if created:
             with contextlib.suppress(OSError):
                 os.unlink(path)
-        raise PrivateOutputError() from None
-    return os.fdopen(fd, "w", encoding="utf-8", newline="")
+        if isinstance(exc, (OSError, PrivateOutputError)):
+            raise PrivateOutputError() from None
+        raise
 
 
 def _restrict(path: str, fd: int) -> None:
