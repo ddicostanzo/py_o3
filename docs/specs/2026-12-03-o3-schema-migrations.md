@@ -119,6 +119,13 @@ sorted, comma-separated set of flags that change the schema (`clean`, `include_l
 `phi_allowed`; empty string for none). The build INSERT and each migration's INSERT write it. Golden DDL tests are
 updated for the new column (user chose to record flags while no database exists yet, 2026-12-03).
 
+A database built before this feature has `O3SchemaVersion` without `BuildFlags`. `py-o3 migrate --adopt-build-flags
+-o <file> [build flags]` writes a one-off script for it (user, 2026-12-03): a guard batch that `THROW`s unless
+`O3SchemaVersion` exists without a `BuildFlags` column, then, in one transaction, `ADD BuildFlags varchar(256) NOT
+NULL CONSTRAINT <tmp> DEFAULT '<canonical flags>' WITH VALUES` and a drop of the temporary default. `O3SchemaVersion`
+is not system-versioned, so no history is involved. The operator passes the flags the database was built with; the
+first migration's guard then checks them against its catalog.
+
 ### `py-o3 migration-draft --from A.json --to B.json -o NNNN_….json [build flags]`
 
 Diffs the two models and writes a draft decisions file listing, each `"TODO"` unless pre-filled as above: every
@@ -149,37 +156,51 @@ data row, so periods and history rows are left alone. Each data-carrying change 
 `copy` toggle → `sp_rename` + `ALTER COLUMN` to the new type; `convert` → `ALTER COLUMN`; backfill → `ADD … NOT NULL
 CONSTRAINT <tmp> DEFAULT <v> WITH VALUES`, then drop the temporary default from the current table (unless the fresh
 build has the same default) and from the history table if versioning was OFF; `keep` → `ALTER COLUMN … NULL`; drop →
-`DROP COLUMN`. Turning versioning back ON always names the history table:
-`SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.<Table>History, DATA_CONSISTENCY_CHECK = ON))` (the new name after
-a table rename). OFF, the DDL, and ON always run as separate batches (vault:
-`temporal-history-table-test-and-teardown-traps`, `same-batch-alter-add-column-invisible-to-later-statement`).
+`DROP COLUMN`. All of these run with system versioning ON; versioning is turned OFF only to drop a table. Statements
+that depend on a column added earlier go in a later batch (vault:
+`same-batch-alter-add-column-invisible-to-later-statement`).
 
-A container spike, before implementation, settles and records in the plan's findings:
-- which of these DDL statements SQL Server accepts on a system-versioned table with versioning ON (and propagates to
-  history), and which need versioning OFF with both tables changed alike;
-- whether `ADD … NOT NULL DEFAULT … WITH VALUES` with versioning ON fills history rows and leaves periods unchanged;
-- the conversions that succeed but change a value: text longer than 36 characters to `uniqueidentifier`,
-  whitespace-only text to a number, decimal rounding on lower scale, and the text form of `decimal`/`int`/`float`.
+**Spike results (SQL Server 2022 container, 2026-12-03, scratch scripts, synthetic data).** With versioning ON:
+- `sp_rename` of a column, of a temporal table, of its history table and of the PK column all succeed; column
+  renames propagate to the history table and the table/history pairing survives the renames.
+- `ALTER COLUMN` to another type (`varchar(max)`→`int`, →`uniqueidentifier`, `decimal(19,9)`→`varchar(max)`), to
+  NULL, and `DROP COLUMN` succeed and propagate to the history table.
+- `ADD … NOT NULL CONSTRAINT … DEFAULT 'v' WITH VALUES` fills current and history rows with `'v'`; the history
+  column is NOT NULL with no default constraint; the temporary default then drops cleanly.
+- Every row's `ValidFrom`/`ValidTo` (current and history) is byte-identical before and after all of the above.
+- `SYSTEM_VERSIONING` OFF and ON (naming the history table, `DATA_CONSISTENCY_CHECK = ON`) inside one transaction
+  across `GO` batches works.
+- `decimal(19,9)` 1 converts to text as `'1.000000000'`; `float` 1.5 as `'1.5'`.
+- Silent value changes: `TRY_CONVERT(uniqueidentifier, <40 chars>)` returns the first 36 characters;
+  `TRY_CONVERT(int, '')` and `TRY_CONVERT(int, '   ')` return 0; `TRY_CONVERT(decimal(9,1), 1.25)` returns 1.3. A
+  text round trip is too strict for text→number (`'012'` → 12 → `'12'`), so pre-checks are per type family (below).
+- `SET NOEXEC ON` before `THROW` in one batch suppresses the `THROW`: no error, exit 0. A plain `THROW` aborts the
+  rest of its batch, so a `BEGIN TRANSACTION` after it never runs, and the `IF @@TRANCOUNT = 0 SET NOEXEC ON` prefix
+  then skips every later batch even without `-b` (verified: a later `CREATE TABLE` did not run).
+- A mid-run error under `XACT_ABORT` rolls back the whole transaction, including a versioning OFF; with the
+  `@@TRANCOUNT` prefix, no later batch ran (verified without `-b`).
 
 Order:
 
 1. **Header:** `:on error exit` (so the script stops on error even without `-b`) and a comment naming the step, the
    build flags, and "take a backup first".
 2. **Guard batch** (a single batch that ends by opening the transaction): `SET XACT_ABORT ON`, then the checks, each
-   failure doing `SET NOEXEC ON` before its `THROW`, so a client that continues past errors (SSMS without SQLCMD mode,
-   sqlcmd without `-b`) still runs nothing further. Checks:
+   failure a plain `THROW` (never preceded by `SET NOEXEC ON`, which suppresses it). The `THROW` aborts the batch
+   before `BEGIN TRANSACTION`, so in a client that continues past errors (SSMS without SQLCMD mode, sqlcmd without
+   `-b`) every later batch skips itself via step 3. Checks:
    - `O3SchemaVersion` exists, and its row with the largest `O3SchemaVersionId` has `SchemaSha256` equal to the step's
      `from` SHA and `BuildFlags` equal to the flags `migrate` was given;
    - every table and column the script renames, alters or drops exists with the type, length and nullability the
      `from` model gives it (catches a wrong `--clean`, wrong flags and hand edits).
 
    It ends with `BEGIN TRANSACTION`.
-3. Every later batch starts with `IF @@TRANCOUNT = 0 SET NOEXEC ON`, so no batch can run outside the transaction
-   (the spike confirms this skips the rest of the batch and every later one).
+3. Every later batch starts with `IF @@TRANCOUNT = 0 SET NOEXEC ON`, so no batch can run outside the transaction.
 4. **Pre-check batch**, before any change, over current and history tables, `THROW` on any non-zero count:
-   - a conversion (`convert`, `copy`) would fail or change the value: non-NULL value whose round trip
-     `CONVERT(<old type>, TRY_CONVERT(<new type>, x))` is NULL or differs from `x`; empty or whitespace-only text
-     converting to a number or GUID; `DATALENGTH` beyond the target length;
+   - a conversion (`convert`, `copy`) would fail or change the value, by type family of the non-NULL source value:
+     text→number or date: `TRY_CONVERT` NULL, or the text is empty or whitespace-only; text→GUID: `TRY_CONVERT` NULL
+     or the trimmed text is not 36 characters; number→narrower number (precision, scale, `bigint`→`int`): the value
+     converted to the new type and back differs or is NULL; anything→text: `DATALENGTH` of the converted form exceeds
+     the target length;
    - a value converted into a coded column (`copy` or `convert` from a different column kind or type) is not in the
      target value list (value lists are inlined into the script from the `to` model, never read from
      `StandardValuesLookup`);
@@ -199,8 +220,9 @@ Order:
 8. New tables, from the generator's fresh-build DDL.
 9. Add FKs: the generator's FKs for the target schema plus the dropped py_o3-owned FKs, `ON UPDATE NO ACTION`.
 10. `StandardValuesLookup` (only with `--include-lookup`): MERGE on `NumericCode` against the target's values: update
-    KeyElement, Attribute and value where they changed and set `ActiveFlag = 1` on every matched code, insert new
-    codes, set `ActiveFlag = 0` on codes the target lacks; `HistoryUser` = `py-o3 migrate`. No data column references
+    KeyElement, Attribute, value and `ActiveFlag = 1` only on matched codes where one of them differs (so unchanged
+    rows gain no history), insert new codes, set `ActiveFlag = 0` on active codes the target lacks; `HistoryUser` =
+    `py-o3 migrate`. No data column references
     this table, so relabels are safe; its history grows (the one exception to the temporal constraint).
 11. Insert the `to` row (with `BuildFlags`) into `O3SchemaVersion`; `COMMIT`.
 
@@ -219,11 +241,11 @@ Unit (no database):
 - **AC3** The curated 2025 → 2026 fixture decisions file (one reason per decision; the relabel accepted as a rename)
   generates a script that has, in order: `:on error exit`, the guard batch (`XACT_ABORT`, checks, `BEGIN
   TRANSACTION`), the pre-check, the changes, the `O3SchemaVersion` INSERT and `COMMIT`; every batch after the guard
-  starts with the `@@TRANCOUNT` guard; any versioning OFF, its DDL and its ON are separate batches; every versioning ON
-  names its history table; no `UPDATE` or `DELETE` statement appears except the `StandardValuesLookup` MERGE (FK
+  starts with the `@@TRANCOUNT` guard; no `SET NOEXEC ON` precedes a `THROW` in the guard batch; versioning OFF
+  appears only for a table drop; no `UPDATE` or `DELETE` statement appears except the `StandardValuesLookup` MERGE (FK
   `ON DELETE`/`ON UPDATE` clauses are not statements).
 - **AC4** Every conversion in the AC3 script (`ALTER COLUMN` to a different type family, a shorter length or a lower
-  precision/scale) has a matching round-trip pre-check on both the current and the history table, every `copy` or
+  precision/scale) has the matching per-family pre-check on both the current and the history table, every `copy` or
   `convert` into a coded column has an aborting membership pre-check, and every surviving or renamed coded column has
   a warning-only drift count.
 - **AC4b** A build's DDL inserts `BuildFlags` equal to the canonical flag string (one test per flag combination used by
@@ -232,7 +254,8 @@ Unit (no database):
 
 Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
 
-- **AC6** Build 2025 `_Fixed` (`--phi-allowed --include-lookup --include-patient-hash`), seed `SYNTHETIC_` rows with
+- **AC6** Build 2025 `_Fixed` (`--phi-allowed --include-patient-hash`; 2025 `_Fixed` cannot take `--include-lookup`
+  because it has a duplicate NumericCode, issue #20), seed `SYNTHETIC_` rows with
   history (via updates and deletes before migrating), apply the generated 2025 → 2026 script: the catalog equals a
   fresh 2026 build under the same flags, compared as sets with case-sensitive names (tables, columns, types, lengths,
   nullability, defaults, FKs, temporal pairing of every history table; column order and all constraint names masked),
@@ -241,12 +264,14 @@ Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
   columns hold the converted form; `_pre_` side columns hold the old values; backfilled columns hold the backfill
   value in current and history rows; for every surviving temporal O3 table other than `StandardValuesLookup`, the
   number of current and history rows and every row's `ValidFrom`/`ValidTo` are unchanged.
-- **AC8** After AC6, `StandardValuesLookup`'s active rows equal a fresh 2026 build's rows (NumericCode, KeyElement,
-  Attribute, value), and codes absent from 2026 remain with `ActiveFlag = 0`.
-- **AC9** Re-running the applied script stops at the guard; catalog and data unchanged. Running it against a
-  database at another version, against one without `O3SchemaVersion`, with mismatched build flags, or with one
-  touched column hand-altered also stops at the guard with nothing changed. The same holds when the script is run with
-  its `:on error exit` line removed and without `-b`.
+- **AC8** On the AC11 synthetic pair built with `--include-lookup`: after migrating, `StandardValuesLookup`'s active
+  rows equal the fresh target build's rows (NumericCode, KeyElement, Attribute, value), codes absent from the target
+  remain with `ActiveFlag = 0`, a relabeled code carries the target label, and unchanged codes gained no history row.
+- **AC9** Re-running the applied script stops at the guard with the guard's error message in the output and a
+  non-zero exit (sqlcmd `-b`); catalog and data unchanged. Running it against a database at another version, against
+  one without `O3SchemaVersion`, with mismatched build flags, or with one touched column hand-altered also stops at the
+  guard with its message and nothing changed. The same holds (message shown, nothing changed) when the script is run
+  with its `:on error exit` line removed and without `-b`.
 - **AC10** Seeded values that cannot convert or would change (one in a current row, one in a history row, one
   whitespace-only text→number) stop the script at the pre-check with table, column, check and count in the message
   and no seeded value in the output; the database is unchanged (catalog and data). A seeded out-of-list value in a
@@ -257,6 +282,10 @@ Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
   in-family narrowing `convert` migrates, meets AC6 and AC7 against its fresh build, and a write omitting the kept
   column still succeeds.
 - **AC12** The existing container suite still passes (2025 and 2026 builds, writer end to end).
+- **AC13** A 2026 database whose `O3SchemaVersion` lacks `BuildFlags` (built, then the column dropped, to stand in for
+  a pre-feature build), given the `--adopt-build-flags` script: afterwards `O3SchemaVersion`'s catalog equals a fresh
+  build's and every row's `BuildFlags` equals the canonical flags given; re-running the script stops at its guard with
+  its message and changes nothing.
 
 ## Failure handling
 
@@ -271,6 +300,9 @@ Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
 
 ## Delivery and validation
 
+The container criteria (AC6–AC12) run only in `scripts/mssql_integration.sh`, not in the profile's unit test command,
+so that script is part of every container task's criteria and of the final and pre-merge verification.
+
 The user drafts a decisions file after an AAPM release, curates it, commits it, generates the script, reads it, takes
 a backup and runs it with `sqlcmd -b`. No migration ships in this feature (2026-11-06 is the baseline); the
 2025 → 2026 decisions file is a test fixture.
@@ -280,3 +312,5 @@ a backup and runs it with `sqlcmd -b`. No migration ships in this feature (2026-
 - PostgreSQL migrations.
 - Remapping stored coded values that a release respelled (`value_remaps`; needs a data UPDATE and a history policy).
 - Writer and ETL updates for future releases.
+- More O3 schema releases for the `migration-draft` test corpus: the user will provide further JSON schemas; add them
+  when they arrive (hardening issue).
