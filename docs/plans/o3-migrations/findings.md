@@ -331,3 +331,11 @@ refusals), task-05's own refusals (DEFAULT-constrained column changes; kept tabl
   `--server psql` is refused first (also with `--adopt-build-flags`). `--from` must be a plain basename; `--from` with
   `--adopt-build-flags` is refused; a missing `--migrations-dir` is refused (not treated as empty). `migration-draft` creates the
   parent of `-o` and overwrites an existing file (as `write_decisions` does; a curated file can be clobbered: deferred).
+
+## review-group-5
+Wave review (Opus) of task-06: no BLOCKING. Fixed: 5-2 (NumPy docstring on `migrations.cli.main`). Verified by hand:
+`py-o3 migrate` on the real fixture is byte-identical to `migration_script()`; package-relative defaults work from any
+CWD. To file as `hardening`: 5-1 (a write failure part-way leaves earlier step files), 5-3 (malformed schema raises a
+traceback instead of a clean refusal), task-06's own note (`migration-draft` overwrites an existing `-o` file, which
+could clobber a curated decisions file), 5-4 (pre-existing: `packages = ["src"]` with `py-o3 = "cli:main"` likely
+breaks a non-editable install).

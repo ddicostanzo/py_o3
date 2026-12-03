@@ -167,7 +167,19 @@ def _refuse(problems: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for ``py-o3 migration-draft`` and ``py-o3 migrate`` (``argv`` starts with the subcommand)."""
+    """
+    Entry point for ``py-o3 migration-draft`` and ``py-o3 migrate``.
+
+    Parameters
+    ----------
+    argv : list[str] | None
+        Arguments starting with the subcommand; ``None`` reads ``sys.argv[1:]``.
+
+    Returns
+    -------
+    int
+        0 on success (or up to date), 1 when refused; a refusal writes nothing and explains on stderr.
+    """
     args = _build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     return _draft(args) if args.command == "migration-draft" else _migrate(args)
 
