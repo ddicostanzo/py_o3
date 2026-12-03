@@ -177,3 +177,24 @@ Wave review (Opus) of task-03: one BLOCKING, fixed by the orchestrator.
 - To file as `hardening`: 2-2 (not_rename of a parent table with a NOT NULL child FK needs a backfill that the FK
   re-add will always reject; fails loudly), 2-3 (plain-column backfill not type-checked; fails loudly at run time),
   2-6 (malformed shapes raise raw AttributeError/TypeError instead of DecisionsError).
+
+## task-04 (orchestrator)
+- Real fixture `tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json` (flags
+  `phi_allowed,include_patient_hash`): 6 renames accepted; 11 toggles `copy` (the 2025 coded lists were single
+  `None`/reference-note placeholders, so the columns held plain values), `SiteStaffSubspecialization` `new_empty`
+  with the old decimal column kept; 7 type changes `convert`; all 14 removals `keep` (nothing destroyed;
+  `DiagStagingHN.MarginStatusId` moved to `DiagStaging` upstream); backfills `=` for `DVHMetric.ComparisonTypeId`,
+  `Unknown` for coded IsBaseline columns and plain text columns. `DiagStaging.MarginStatusId` has only
+  Negative/Positive, so the fixture uses `Negative` marked FIXTURE ONLY: a real migration would have to invent a
+  clinical value (to file as `hardening`: coded NOT NULL addition with no sentinel member).
+- Synthetic pair `tests/fixtures/migrations/synthetic/` (flags `include_lookup,include_patient_hash,phi_allowed`):
+  key elements `Patient` and `DVHCurve` keep their names because PatientIdentifierHash and DVHIngestSource reference
+  them; everything else is `SYNTHETIC_`. Covers table rename `SYNTHETIC_Course -> SYNTHETIC_RTCourse` with child FK
+  `SYNTHETIC_Plan.SYNTHETIC_CourseId`, plus the inner column rename `CourseIntent -> RTCourseIntent` (column names
+  take the key element's StringCode after its first `_`); table drop `SYNTHETIC_Legacy`; keep `PlanOldNote`
+  (NOT NULL, relaxed); drop `PlanObsolete` and `PlanKindId`; toggle `PlanKindId -> PlanKindCount` `new_empty` with
+  backfill `0`; `PlanDose` decimal->int convert (narrowing); `PlanFractions` varchar->int convert; `PlanFlagged`
+  varchar->bit `new_empty` (renamed aside); `PlanSite` backfill `Unknown`; lookup codes on `PlanStatusId`:
+  `_9_1` relabeled Treated->Delivered, `_9_2` removed, `_9_3` added.
+- Gap to file as `hardening`: the draft does not list column rename candidates inside a table-rename candidate; the
+  validator asks for them once the table rename is accepted.

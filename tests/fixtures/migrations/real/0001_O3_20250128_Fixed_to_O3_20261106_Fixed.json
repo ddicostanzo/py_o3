@@ -1,0 +1,363 @@
+{
+  "version": 1,
+  "from": {
+    "file": "O3_20250128_Fixed.json",
+    "sha256": "0667d2cd418e39cd8df93f11d38d06dc180cc737f7e458efce6b1235b06d4a03"
+  },
+  "to": {
+    "file": "O3_20261106_Fixed.json",
+    "sha256": "62aa5cc777ad1bec6bc141569baeff707776559c90e55495f4278dfba86c4111"
+  },
+  "renames": {
+    "tables": [],
+    "columns": [
+      {
+        "table": "DVHCurve",
+        "from": "CummulativeDVH",
+        "to": "CumulativeDVH",
+        "decision": "rename",
+        "reason": "Spelling fix of the StringCode; same NumericCode and identical definition"
+      },
+      {
+        "table": "PatientInformation",
+        "from": "AlchoholDrinksPerWeekId",
+        "to": "HistoryOfTobaccoUseId",
+        "decision": "rename",
+        "reason": "2025 mislabeled the StringCode: value name History of Tobacco Use and the tobacco list are unchanged"
+      },
+      {
+        "table": "ProviderReportedToxicity",
+        "from": "ToxictyCodingSystemId",
+        "to": "ToxicityCodingSystemId",
+        "decision": "rename",
+        "reason": "Spelling fix of the StringCode; same NumericCode and identical definition"
+      },
+      {
+        "table": "RTCourse",
+        "from": "InvolvesReirradiation",
+        "to": "InvolvesReIrradiation",
+        "decision": "rename",
+        "reason": "Case-only respelling (ReIrradiation); same NumericCode and definition"
+      },
+      {
+        "table": "RTCourse",
+        "from": "ReirradiationDosesEvaluated",
+        "to": "ReIrradiationDosesEvaluated",
+        "decision": "rename",
+        "reason": "Case-only respelling (ReIrradiation); same NumericCode and definition"
+      },
+      {
+        "table": "RTTreatedPlan",
+        "from": "AdaptationOrRevisionOPlanName",
+        "to": "AdaptationOrRevisionOfPlanName",
+        "decision": "rename",
+        "reason": "Spelling fix of the StringCode; same NumericCode and identical definition"
+      }
+    ]
+  },
+  "toggles": [
+    {
+      "table": "DiagStaging",
+      "from": "PrimaryICDCodesWhenTreatingSecondaryId",
+      "to": "PrimaryICDCodesWhenTreatingSecondary",
+      "decision": "copy",
+      "reason": "2025 list was only a reference-system note; the column held the ICD code text"
+    },
+    {
+      "table": "HCO_SiteCapabilities",
+      "from": "SiteCapabilitiesTimePointValueId",
+      "to": "SiteCapabilitiesTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteCount",
+      "from": "SiteCountTimePointValueId",
+      "to": "SiteCountTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteCount",
+      "from": "SiteCountValueId",
+      "to": "SiteCountValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "from": "SiteImgTrtUnitInfoTimePointValueId",
+      "to": "SiteImgTrtUnitInfoTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "from": "SiteStaffTimePointValueId",
+      "to": "SiteStaffTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "from": "SiteStaffSubspecialization",
+      "to": "SiteStaffSubspecializationId",
+      "decision": "new_empty",
+      "reason": "A decimal cannot be an ABR board category; the new coded column starts empty"
+    },
+    {
+      "table": "HCO_SiteUnitCount",
+      "from": "SiteUnitCountTimePointValueId",
+      "to": "SiteUnitCountTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteUnitCount",
+      "from": "SiteUnitCountValueId",
+      "to": "SiteUnitCountValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountNameOfUnitId",
+      "to": "SiteUnitUtilizationCountNameOfUnit",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountTimePointValueId",
+      "to": "SiteUnitUtilizationCountTimePointValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    },
+    {
+      "table": "HCO_SiteUnitUtilizationCount",
+      "from": "SiteUnitUtilizationCountValueId",
+      "to": "SiteUnitUtilizationCountValue",
+      "decision": "copy",
+      "reason": "2025 coded list was the single 'None' placeholder; the column held the plain value, so copy it; non-integer text aborts at the pre-check"
+    }
+  ],
+  "type_changes": [
+    {
+      "table": "DiagStagingHN",
+      "column": "HPVStatus",
+      "from_type": "decimal(19,9)",
+      "to_type": "varchar(max)",
+      "decision": "convert",
+      "note": "convert to text stores CONVERT(varchar, x): decimal(19,9) 1 -> '1.000000000'",
+      "reason": "Keeps every stored value as text; curator accepts the '1.000000000' text form"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "LocationOfBiopsyAtDiagnosis",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "convert",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "int to text always converts; keeps stored values"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "column": "SiteImgTrtUnitInfoYearOfInstallation",
+      "from_type": "varchar(max)",
+      "to_type": "int",
+      "decision": "convert",
+      "note": "",
+      "reason": "Years stored as text become int; non-integer text aborts"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "column": "SiteStaffCountID",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "convert",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "int to text always converts; keeps stored values"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "KeyElementGUID1",
+      "from_type": "varchar(max)",
+      "to_type": "uniqueidentifier",
+      "decision": "convert",
+      "note": "",
+      "reason": "GUID text becomes uniqueidentifier; anything not a 36-character GUID aborts"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "KeyElementGUID2",
+      "from_type": "varchar(max)",
+      "to_type": "uniqueidentifier",
+      "decision": "convert",
+      "note": "",
+      "reason": "GUID text becomes uniqueidentifier; anything not a 36-character GUID aborts"
+    },
+    {
+      "table": "PerformanceScore",
+      "column": "Value",
+      "from_type": "int",
+      "to_type": "varchar(max)",
+      "decision": "convert",
+      "note": "convert to text stores CONVERT(varchar, x): int 1 -> '1'",
+      "reason": "int to text always converts; keeps stored values"
+    }
+  ],
+  "removals": [
+    {
+      "table": "DiagStaging",
+      "column": "PathologyMolecularTestNameId",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "PathologyMolecularTestResult",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "DistanceToClosestMargin",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "MarginStatusId",
+      "decision": "keep",
+      "reason": "Moved to DiagStaging in 2026; keep the old values in place (no data move in DDL)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "NLymphNodesExamined",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "NLymphNodesPositive",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "HadExtranodalExtension",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "DiagStagingHN",
+      "column": "HadExtranodalExtensionDistance",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "DateOfRecord",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "O3Relationship",
+      "column": "AgeAtRecord",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "StructureNameId",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "DVHMetric",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "AlphaBeta",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "ReirradiationEvaluation",
+      "column": "DVHMetricValue",
+      "decision": "keep",
+      "reason": "Removed upstream; keep stored values (nothing is destroyed)"
+    },
+    {
+      "table": "HCO_SiteStaff",
+      "column": "SiteStaffSubspecialization",
+      "decision": "keep",
+      "reason": "Old decimal values kept nullable beside the new coded column"
+    }
+  ],
+  "backfills": [
+    {
+      "table": "DVHMetric",
+      "column": "ComparisonTypeId",
+      "value": "=",
+      "reason": "Every stored metric is a measured value, which the writer records as '='"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "IsBaselineId",
+      "value": "Unknown",
+      "reason": "Baseline status was never recorded; Unknown is in the target list"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDOSystem",
+      "value": "Unknown",
+      "reason": "Not recorded before 2026; Unknown marks the gap"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDOCode",
+      "value": "Unknown",
+      "reason": "Not recorded before 2026; Unknown marks the gap"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "HistologyICDODescription",
+      "value": "Unknown",
+      "reason": "Not recorded before 2026; Unknown marks the gap"
+    },
+    {
+      "table": "DiagStaging",
+      "column": "MarginStatusId",
+      "value": "Negative",
+      "reason": "FIXTURE ONLY: the list has no unknown member; a real migration must not invent this (hardening issue)"
+    },
+    {
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "column": "SiteImgTrtUnitInfoMLCModel",
+      "value": "Unknown",
+      "reason": "MLC model not recorded before 2026; Unknown marks the gap"
+    },
+    {
+      "table": "PatientTreatmentOutcome",
+      "column": "IsBaselineId",
+      "value": "Unknown",
+      "reason": "Baseline status was never recorded; Unknown is in the target list"
+    },
+    {
+      "table": "RTPlanningStructure",
+      "column": "LocInstName",
+      "value": "Unknown",
+      "reason": "Local ROI name not recorded before 2026; the writer fills it for new rows"
+    },
+    {
+      "table": "RTTreatedPlan",
+      "column": "ReasonForAdaptationOrRevision",
+      "value": "Unknown",
+      "reason": "Not recorded before 2026; Unknown marks the gap"
+    }
+  ]
+}
