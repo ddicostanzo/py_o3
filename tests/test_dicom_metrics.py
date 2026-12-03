@@ -388,3 +388,48 @@ class TestMetricApi:
     def test_metric_evaluate_matches_function(self):
         acc = _acc([100.0, 300.0], [1.0, 1.0])
         assert parse_metric("DMean[cGy]").evaluate(acc) == 200.0
+
+
+class TestBinWidthParameter:
+    """#55 task-03: the histogram bin width and dose cap are constructor parameters."""
+
+    def test_default_is_0p1_cgy_and_the_shared_cap(self):
+        acc = DoseAccumulator()
+        assert acc.bin_width_cgy == 0.1
+        assert acc.max_dose_cgy == MAX_DOSE_CGY
+
+    def test_one_cgy_bins_resolve_a_ramp_within_one_cgy(self):
+        doses, weights = _uniform_ramp(20_000, 1000.0, 10.0)
+        acc = DoseAccumulator(bin_width_cgy=1.0)
+        acc.add(doses, weights)
+        assert acc.dose_at_volume_pct(50) == pytest.approx(500.0, abs=1.0)
+        assert acc.volume_at_dose_pct(250.0) == pytest.approx(75.0, abs=0.1)
+        assert acc.histogram_bytes == DoseAccumulator().histogram_bytes  # 1000 bins fit the initial buffer
+
+    def test_coarse_bins_differ_from_default_bins(self):
+        acc1, acc01 = DoseAccumulator(bin_width_cgy=1.0), DoseAccumulator()
+        for acc in (acc1, acc01):
+            acc.add([10.1, 10.9], [1.0, 1.0])
+        assert acc01.volume_at_dose_cc(10.3) == 1.0
+        assert acc1.volume_at_dose_cc(10.3) == pytest.approx(1.4)  # linear inside one 1 cGy bin
+
+    @pytest.mark.parametrize("width", [0.3, 0.07, 0.15, 3.0, 0.0, -0.1, float("nan"), float("inf")])
+    def test_bin_width_must_be_a_reciprocal_integer(self, width):
+        with pytest.raises(ValueError):
+            DoseAccumulator(bin_width_cgy=width)
+
+    @pytest.mark.parametrize("width", [1.0, 0.5, 0.25, 0.2, 0.1, 0.05, 0.01])
+    def test_reciprocal_integer_widths_are_accepted(self, width):
+        assert DoseAccumulator(bin_width_cgy=width).bin_width_cgy == width
+
+    def test_lower_cap_rejects_dose_above_it(self):
+        acc = DoseAccumulator(max_dose_cgy=10.0)
+        acc.add([10.0], [1.0])
+        with pytest.raises(ValueError):
+            acc.add([11.0], [1.0])
+        assert acc.maximum == 10.0
+
+    @pytest.mark.parametrize("cap", [0.0, -1.0, float("nan"), float("inf")])
+    def test_cap_must_be_positive_and_finite(self, cap):
+        with pytest.raises(ValueError):
+            DoseAccumulator(max_dose_cgy=cap)

@@ -6,7 +6,7 @@ Entry points for the CLI:
 - ``compute_slot(contours, grid, objectives, ref)`` -> ``dict`` of ``SlotResult`` field values
   (``dataclasses.replace(slot, **result)``), or ``{"skip_reason": <fixed string>}``.
 
-Each plane is filled on a 0.5 mm in-plane lattice (sample points at cell centers, anchored at the
+Each plane is filled on a 0.5 mm (``sample_mm``) in-plane lattice (sample points at cell centers, anchored at the
 structure bounding-box minimum). A sample stands for ``0.25 mm^2 x slab thickness``. Dose comes from
 ``DoseGrid.sample`` (trilinear: bilinear in plane, linear in z between frames). Planes stream one at a
 time into a ``DoseAccumulator``, so memory is bounded by one plane's samples.
@@ -30,7 +30,6 @@ OUT_OF_GRID = "structure has no samples inside the dose grid"
 NO_SAMPLES = "structure encloses no 0.5 mm sample"
 NO_SLAB_THICKNESS = "slab thickness is undefined (single contour plane and a single-frame dose grid)"
 
-SAMPLE_MM = DEFAULT_SAMPLE_MM  # in-plane sample spacing
 _PLANE_DECIMALS = PLANE_DECIMALS  # planes are grouped by z rounded to 0.01 mm
 _PLANAR_TOL_MM = PLANAR_TOL_MM  # a CLOSED_PLANAR contour must lie within one plane group
 
@@ -79,7 +78,7 @@ def _contour_points(item) -> np.ndarray | None:
     return pts
 
 
-def _fill_mask(polys: list[np.ndarray], x0: float, y0: float, nx: int, ny: int, d: float = SAMPLE_MM) -> np.ndarray:
+def _fill_mask(polys: list[np.ndarray], x0: float, y0: float, nx: int, ny: int, d: float = DEFAULT_SAMPLE_MM) -> np.ndarray:
     """Even-odd fill of every polygon (``(N, 2)`` arrays) onto an ``ny x nx`` lattice of cell centers.
 
     Row ``r`` is at ``y0 + (r + 0.5) d``. An edge crosses a row when ``ymin <= y < ymax`` (half-open, so a
@@ -131,7 +130,8 @@ def _slab_thickness(zs: np.ndarray, frame_spacing: float | None) -> np.ndarray |
     return t
 
 
-def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[str], ref: str = "") -> dict:
+def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[str], ref: str = "", *,
+                 sample_mm: float = DEFAULT_SAMPLE_MM) -> dict:
     """Compute one structure's DVH values against ``grid``.
 
     Args:
@@ -139,12 +139,15 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
         grid: accepted dose grid (task-05).
         objectives: metric strings of the slot (every one must parse; ``MetricParseError`` otherwise).
         ref: label for log lines (``run_log.slot_ref``); never pass an ROI name.
+        sample_mm: in-plane sample spacing in mm (keyword only, default 0.5; positive and finite).
 
     Returns:
         ``{"skip_reason": str}`` or the ``SlotResult`` fields ``min_dose, max_dose, mean_dose,
         stdev_dose, median_dose, in_grid_fraction, total_volume_cc, volume_cc, curve, metrics`` (plain
         Python floats/str; ``metrics`` maps objective -> float | None).
     """
+    if not (math.isfinite(sample_mm) and sample_mm > 0):
+        raise ValueError("sample_mm must be positive and finite")
     contours = [np.asarray(c, dtype=float) for c in contours if len(c) >= 3]
     if not contours:
         return {"skip_reason": NO_CONTOURS}
@@ -161,18 +164,18 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
 
     allxy = np.concatenate([c[:, :2] for c in contours])
     x0, y0 = allxy.min(axis=0)
-    nx = max(1, math.ceil((allxy[:, 0].max() - x0) / SAMPLE_MM - 1e-9))
-    ny = max(1, math.ceil((allxy[:, 1].max() - y0) / SAMPLE_MM - 1e-9))
+    nx = max(1, math.ceil((allxy[:, 0].max() - x0) / sample_mm - 1e-9))
+    ny = max(1, math.ceil((allxy[:, 1].max() - y0) / sample_mm - 1e-9))
 
     acc = DoseAccumulator()
     total_cc = in_cc = 0.0
     excluded = 0
     for key, z, t in zip(keys, zs, thickness, strict=True):
-        rows, cols = np.nonzero(_fill_mask([c[:, :2] for c in planes[key]], x0, y0, nx, ny))
+        rows, cols = np.nonzero(_fill_mask([c[:, :2] for c in planes[key]], x0, y0, nx, ny, sample_mm))
         if rows.size == 0:
             continue
-        w = SAMPLE_MM * SAMPLE_MM * float(t) / 1000.0  # cc per sample
-        pts = np.column_stack([x0 + (cols + 0.5) * SAMPLE_MM, y0 + (rows + 0.5) * SAMPLE_MM, np.full(rows.size, z)])
+        w = sample_mm * sample_mm * float(t) / 1000.0  # cc per sample
+        pts = np.column_stack([x0 + (cols + 0.5) * sample_mm, y0 + (rows + 0.5) * sample_mm, np.full(rows.size, z)])
         inside = grid.contains(pts)
         n_in = int(inside.sum())
         excluded += rows.size - n_in
@@ -180,7 +183,7 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
         in_cc += n_in * w
         if n_in:
             acc.add(grid.sample(pts[inside]), np.full(n_in, w))
-    if total_cc == 0:  # contours enclose no 0.5 mm sample (slivers, tiny structures)
+    if total_cc == 0:  # contours enclose no lattice sample (slivers, tiny structures)
         return {"skip_reason": NO_SAMPLES}
     if acc.empty:
         return {"skip_reason": OUT_OF_GRID}

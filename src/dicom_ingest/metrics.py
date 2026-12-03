@@ -1,7 +1,7 @@
 """Streaming dose histogram and DVH metric parser/evaluator.
 
 Task-06 feeds weighted dose samples (dose in cGy, weight = sample volume in cc) chunk by chunk into a
-``DoseAccumulator``. Samples are never stored: each chunk goes into a 0.1 cGy histogram plus running min, max,
+``DoseAccumulator``. Samples are never stored: each chunk goes into a histogram (0.1 cGy bins by default) plus running min, max,
 sum(w), sum(w*d) and sum(w*d^2), so memory depends on the dose range, not on the sample count. The accumulator
 then answers every DVH metric and renders the O3 curve string.
 
@@ -27,10 +27,9 @@ import numpy as np
 
 from dicom_ingest.dvh_constants import DEFAULT_BIN_WIDTH_CGY, MAX_DOSE_CGY
 
-BIN_WIDTH_CGY = DEFAULT_BIN_WIDTH_CGY
-_BINS_PER_CGY = 10  # 1 / BIN_WIDTH_CGY, kept integral so bin edges are exact
 _BIN_EPS = 1e-6  # in bin units: keeps doses that sit on a bin edge (3.0, 0.3, ...) out of the bin below
 _VOLUME_RTOL = 1e-9  # Dxcc with x within this of the total volume is the whole structure
+_RECIPROCAL_TOL = 1e-9  # 1 / bin width must be an integer within this (relative)
 
 
 class MetricParseError(ValueError):
@@ -38,16 +37,40 @@ class MetricParseError(ValueError):
 
 
 class DoseAccumulator:
-    """Weighted dose samples folded into a 0.1 cGy histogram and running sums.
+    """Weighted dose samples folded into a dose histogram and running sums.
 
     Min, max, mean and SD are exact for the fed samples. Mean and SD use sums shifted by the first sample
     (``c``): ``mean = c + sum(w(d-c))/sum(w)`` equals the textbook formula but avoids the cancellation in
     ``sum(w d^2)/sum(w) - mean^2`` and gives a uniform dose a variance of exactly 0. The raw ``sum_w``,
-    ``sum_wd`` and ``sum_wd2`` are kept too. D<x> and V<d> come from the histogram (error <= 0.1 cGy).
+    ``sum_wd`` and ``sum_wd2`` are kept too. D<x> and V<d> come from the histogram (error <= one bin width).
+
+    Parameters
+    ----------
+    bin_width_cgy : float, optional
+        Histogram bin width in cGy (default 0.1). ``1 / bin_width_cgy`` must be an integer (within 1e-9), so bin
+        edges are exact multiples of the width; 1.0, 0.5, 0.2, 0.1 and 0.01 are valid, 0.3 is not.
+    max_dose_cgy : float, optional
+        Largest dose ``add`` accepts (default ``MAX_DOSE_CGY``); bounds the histogram size.
+
+    Raises
+    ------
+    ValueError
+        When ``bin_width_cgy`` is not a positive reciprocal integer or ``max_dose_cgy`` is not positive and finite.
     """
 
-    def __init__(self) -> None:
-        self._hist = np.zeros(1024)  # volume (cc) per 0.1 cGy bin; capacity only grows with the max dose
+    def __init__(self, bin_width_cgy: float = DEFAULT_BIN_WIDTH_CGY, max_dose_cgy: float = MAX_DOSE_CGY) -> None:
+        width = float(bin_width_cgy)
+        bins = 1.0 / width if math.isfinite(width) and width > 0 else math.nan
+        per_cgy = round(bins) if math.isfinite(bins) else 0
+        if per_cgy < 1 or abs(bins - per_cgy) > _RECIPROCAL_TOL * per_cgy:
+            raise ValueError("bin_width_cgy must be 1/n cGy for a positive integer n")
+        cap = float(max_dose_cgy)
+        if not (math.isfinite(cap) and cap > 0):
+            raise ValueError("max_dose_cgy must be positive and finite")
+        self.bin_width_cgy = width
+        self.max_dose_cgy = cap
+        self._bins_per_cgy = int(per_cgy)  # integral, so the default arithmetic is d * 10 and / 10
+        self._hist = np.zeros(1024)  # volume (cc) per bin; capacity only grows with the max dose
         self._top = -1  # highest bin that has been fed
         self._suffix: np.ndarray | None = None  # cached volume at or above each bin
         self._min = math.inf
@@ -65,7 +88,7 @@ class DoseAccumulator:
         """Fold one chunk of samples in. Zero-weight samples are ignored.
 
         Args:
-            dose_cgy: dose of each sample in cGy (finite, 0 to MAX_DOSE_CGY).
+            dose_cgy: dose of each sample in cGy (finite, 0 to ``max_dose_cgy``).
             weight_cc: volume of each sample in cc (finite, >= 0), same length.
 
         Raises:
@@ -79,8 +102,8 @@ class DoseAccumulator:
             return
         if not (np.isfinite(d).all() and np.isfinite(w).all()):
             raise ValueError("dose and weight must be finite")
-        if d.min() < 0 or d.max() > MAX_DOSE_CGY:
-            raise ValueError("dose outside 0..MAX_DOSE_CGY")
+        if d.min() < 0 or d.max() > self.max_dose_cgy:
+            raise ValueError("dose outside 0..max_dose_cgy")
         if w.min() < 0:
             raise ValueError("weight must be >= 0")
         keep = w > 0
@@ -88,7 +111,7 @@ class DoseAccumulator:
             return
         d, w = d[keep], w[keep]
 
-        idx = np.floor(d * _BINS_PER_CGY + _BIN_EPS).astype(np.int64)
+        idx = np.floor(d * self._bins_per_cgy + _BIN_EPS).astype(np.int64)
         counts = np.bincount(idx, weights=w)
         if len(counts) > len(self._hist):
             grown = np.zeros(max(len(counts), 2 * len(self._hist)))
@@ -164,14 +187,14 @@ class DoseAccumulator:
         return self._suffix
 
     def volume_at_dose_cc(self, dose_cgy: float) -> float:
-        """Volume (cc) receiving a dose >= ``dose_cgy``; linear inside the 0.1 cGy bin that holds it."""
+        """Volume (cc) receiving a dose >= ``dose_cgy``; linear inside the bin that holds it."""
         self._require()
         if dose_cgy <= self._min:
             return float(self.sum_w)
         if dose_cgy > self._max:
             return 0.0
         suffix = self._volume_at_or_above_bin()
-        x = dose_cgy * _BINS_PER_CGY
+        x = dose_cgy * self._bins_per_cgy
         i = int(math.floor(x + _BIN_EPS))
         frac = min(max(x - i, 0.0), 1.0)
         above = float(suffix[i + 1]) if i + 1 < len(suffix) else 0.0
@@ -185,7 +208,7 @@ class DoseAccumulator:
     def dose_at_volume_cc(self, volume_cc: float) -> float | None:
         """Dose (cGy) at which the cumulative volume from the top reaches ``volume_cc``.
 
-        Linear inside the 0.1 cGy bin, clamped to [min, max]. The whole volume gives the exact minimum, 0 cc the
+        Linear inside the bin, clamped to [min, max]. The whole volume gives the exact minimum, 0 cc the
         maximum, and a volume above the accumulated total gives None.
         """
         self._require()
@@ -203,7 +226,7 @@ class DoseAccumulator:
         i = len(suffix) - 1 - int(np.searchsorted(suffix[::-1], volume_cc, side="left"))
         above = float(suffix[i + 1]) if i + 1 < len(suffix) else 0.0
         in_bin = float(suffix[i]) - above
-        dose = (i + 1.0 - (volume_cc - above) / in_bin) / _BINS_PER_CGY
+        dose = (i + 1.0 - (volume_cc - above) / in_bin) / self._bins_per_cgy
         return float(min(max(dose, self._min), self._max))
 
     def dose_at_volume_pct(self, percent: float) -> float:

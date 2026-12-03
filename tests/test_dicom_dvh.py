@@ -503,3 +503,46 @@ def test_large_box_streams_with_bounded_memory(tmp_path):
     assert res["in_grid_fraction"] == 1.0
     assert res["volume_cc"] == pytest.approx(400 * 300 * 201 / 1000, rel=0.01)  # 67 planes x 3 mm
     assert res["metrics"]["DMean[cGy]"] == pytest.approx(5000, rel=0.001)
+
+
+# --------------------------------------------------------------------------------------------
+# #55 task-03: sample spacing parameter
+# --------------------------------------------------------------------------------------------
+
+class _CountingGrid:
+    """Wraps a DoseGrid and counts the sample points tested for coverage."""
+
+    def __init__(self, grid):
+        self._grid = grid
+        self.z = grid.z
+        self.points = 0
+
+    def contains(self, pts):
+        self.points += len(pts)
+        return self._grid.contains(pts)
+
+    def sample(self, pts):
+        return self._grid.sample(pts)
+
+
+class TestSampleSpacing:
+    def test_one_mm_spacing_gives_same_volume_with_a_quarter_of_the_samples(self, tmp_path):
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+        box = _polys(box_contours((0, 0, 15), (20, 20, 30), 3.0))
+        fine, coarse = _CountingGrid(grid), _CountingGrid(grid)
+        a = dvh.compute_slot(box, fine, ["DMean[cGy]"], "slot #1")
+        b = dvh.compute_slot(box, coarse, ["DMean[cGy]"], "slot #1", sample_mm=1.0)
+        assert b["volume_cc"] == pytest.approx(a["volume_cc"], rel=0.01)
+        assert b["volume_cc"] == pytest.approx(12.0, rel=0.01)
+        assert fine.points == 4 * coarse.points
+
+    def test_default_equals_explicit_half_millimetre(self, tmp_path):
+        grid = _grid(tmp_path, lambda X, Y, Z: (5000 + 100 * X) / 100, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+        box = _polys(box_contours((0, 0, 15), (30, 30, 30)))
+        assert dvh.compute_slot(box, grid, ["D95%[cGy]"]) == dvh.compute_slot(box, grid, ["D95%[cGy]"], sample_mm=0.5)
+
+    @pytest.mark.parametrize("sample_mm", [0.0, -0.5, float("nan"), float("inf")])
+    def test_invalid_spacing_raises(self, tmp_path, sample_mm):
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+        with pytest.raises(ValueError):
+            dvh.compute_slot(_polys(box_contours((0, 0, 15), (20, 20, 30))), grid, [], sample_mm=sample_mm)
