@@ -120,7 +120,7 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
 
 ## ETL (experimental)
 
-`src/etl/` and `src/etl_main.py` map the Variance DWH onto O3: they suggest a DWH-to-O3 crosswalk, build a
+`src/etl/` and `src/etl_main.py` map the Varian/Aria DWH onto O3: they suggest a DWH-to-O3 crosswalk, build a
 lineage report, and export extract SQL. Treat it as experimental and offline only.
 
 - Only the offline path is supported: crosswalk, lineage and SQL export. Live mode (running the extract and load
