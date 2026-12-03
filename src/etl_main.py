@@ -2,16 +2,16 @@
 """ETL entry point — demonstrates the full crosswalk → lineage → pipeline workflow."""
 
 import os
+
 from api.data_model import O3DataModel
-from etl.registry import load_model_registry
-from etl.manifest import load_semantic_manifest
-from etl.mapping.crosswalk import Crosswalk
 from etl.lineage.lineage_builder import LineageBuilder
 from etl.lineage.lineage_report import LineageReport
+from etl.manifest import load_semantic_manifest
+from etl.mapping.crosswalk import Crosswalk
 from etl.pipeline.extractor import Extractor
 from etl.pipeline.loader import Loader
 from etl.pipeline.runner import ETLRunner
-
+from etl.registry import load_model_registry
 
 RESOURCES = os.path.join(os.path.dirname(__file__), "Resources")
 OUTPUT = os.path.join(os.path.dirname(__file__), "..", "Sql_Commands", "etl")
@@ -21,7 +21,7 @@ CROSSWALK_PATH = os.path.join(RESOURCES, "crosswalk.json")
 def main() -> None:
     # 1. Load data sources
     print("Loading O3 data model...")
-    o3 = O3DataModel(os.path.join(RESOURCES, "O3_20250128_Fixed.json"), clean=True)
+    o3 = O3DataModel(os.path.join(RESOURCES, "O3_20261106_Fixed.json"), clean=True)
 
     print("Loading model registry...")
     registry = load_model_registry(os.path.join(RESOURCES, "model_registry.json"))

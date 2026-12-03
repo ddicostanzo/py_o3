@@ -234,3 +234,24 @@ Carried to Step 2.9:
 - **N2.** The conformance check pools columns across the two tables of the sidecar DELETE.
 - **N3.** A stale test count in findings.
 - **N4.** The integration test is stale until task-09.
+
+## task-07
+
+- **Files:** `attribute_to_column.py` (new public `column_name_for(string_code, has_standard_values)`, NumPy docstring,
+  never quotes; `AttributeToSQLColumn.column_name` calls it, output unchanged), `loader.py`, `tests/etl/test_loader.py`,
+  `tests/etl/test_crosswalk.py`, `etl_main.py`, `main.py`, `README.md`, `CLAUDE.md`.
+- **Loader:** each active entry resolves its attribute by key element and `ValueName` (`entry.o3_attribute`). A missing
+  key element or attribute raises `ValueError` ("does not exist in the data model"); a duplicate `ValueName` in one key
+  element raises `ValueError` ("not unique"). `column_map` keys, and so `merge_key` values, are DDL column names
+  (`MRN`, `SexAtBirthId`), not sanitized value names.
+- **Behavior change:** a column whose entry names a key element other than the target (first sorted) is still resolved
+  against its own key element, then placed in the target table's map, as before.
+- **AC18 test:** the expected names come from `create_tables(model, MSSQL, True)` text parsed with `[ ]` and `"` stripped
+  (no call to the shared function). It checks every attribute of every key element in 2026 `_Fixed` (`clean=True`)
+  against its element's parsed columns, and names `SexAtBirthId` (coded), `MRN` (renamed) and `DateOfBirth` (plain).
+  The check is membership in the element's columns, so a wrong name that equals another column of the same table would
+  pass. Deferred.
+- **Not in scope, seen:** the loader's `target_table` is `sanitize(string_code)`, which matches the DDL table name
+  (`KeyElementTableCreator`), so no mismatch. The DDL dict keys are key element names, not table names.
+- **Crosswalk test:** `generate_suggestions()` runs on the real 2026 model with the mock manifest and registry.
+- **Suite:** 1163 passed, 3 skipped.

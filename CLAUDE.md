@@ -52,7 +52,10 @@ src/
       patient.sql              # Patient demographics from Aria DWH
       patient_information.sql  # Patient address/details query (parameterized @mrn)
   Resources/
-    O3_20250128_Fixed.json     # Latest fixed O3 schema
+    O3_20261106_Fixed.json     # Current O3 schema (2026-11-06, fixed by tools/fix_o3_schema.py); the default
+    O3_20261106_Fixed.md       # What the fix script changed and why
+    O3_20261106.json           # O3 schema (Nov 2026, raw download)
+    O3_20250128_Fixed.json     # Fixed O3 schema (Jan 2025)
     O3_20250128.json           # O3 schema (Jan 2025)
     O3_20250119.json           # O3 schema (Jan 2025, earlier)
     O3_20240918.json           # O3 schema (Sep 2024)
@@ -70,6 +73,8 @@ tests/
   test_o3_standard_value.py    # Tests for standard value parsing
   test_add_columns.py          # Tests for ALTER TABLE column commands
   test_table_generator.py      # Tests for table creation classes
+tools/
+  fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
 Sql_Commands/                  # Generated SQL output (gitignored)
 ```
 
