@@ -7,6 +7,7 @@ import os
 import sys
 
 from api.workflow import (
+    canonical_build_flags,
     create_model,
     create_standard_value_lookup_table,
     create_tables,
@@ -74,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
         from dicom_ingest.cli import main as ingest_main  # lazy: the DDL path needs no numpy/pydicom
 
         return ingest_main(argv[1:])
+    if argv and argv[0] in ("migration-draft", "migrate"):
+        from migrations.cli import main as migrations_main  # lazy: the DDL path needs no migrations package
+
+        return migrations_main(argv)
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -112,7 +117,10 @@ def main(argv: list[str] | None = None) -> int:
         all_commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 FKs
         # the DVHIngestSource FK has no trailing newline, so separate the version table from it
         all_commands.append("\n")
-        all_commands.extend(o3_schema_version_table(args.input, sql_type))  # last statements of the DDL
+        build_flags = canonical_build_flags(
+            clean=args.clean, include_lookup=args.include_lookup,
+            include_patient_hash=args.include_patient_hash, phi_allowed=args.phi_allowed)
+        all_commands.extend(o3_schema_version_table(args.input, sql_type, build_flags))  # last statements of the DDL
 
         output_dir = os.path.dirname(args.output)
         if output_dir:

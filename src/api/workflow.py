@@ -136,18 +136,46 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
 _SCHEMA_VERSION_CREATE = {
     SupportedSQLServers.MSSQL: (
         "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
-        "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, "
+        "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
         "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
     ),
     SupportedSQLServers.PSQL: (
         "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
-        "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, "
+        "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags text NOT NULL, "
         "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
     ),
 }
 
 
-def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServers) -> list[str]:
+def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, include_patient_hash: bool = False,
+                          phi_allowed: bool = False) -> str:
+    """
+    The single source of the O3SchemaVersion.BuildFlags string: the sorted names of the flags that were set, joined
+    with "," and no spaces; the empty string when none were. Build and migration code both call this.
+
+    Parameters
+    ----------
+    clean: bool
+        The model was parsed with clean=True
+    include_lookup: bool
+        The DDL includes the StandardValuesLookup table
+    include_patient_hash: bool
+        The DDL includes the PatientIdentifierHash table
+    phi_allowed: bool
+        The DDL was generated with PHI columns allowed
+
+    Returns
+    -------
+        str
+            e.g. "include_lookup,include_patient_hash,phi_allowed", or "" for none
+    """
+    flags = {"clean": clean, "include_lookup": include_lookup,
+             "include_patient_hash": include_patient_hash, "phi_allowed": phi_allowed}
+    return ",".join(sorted(name for name, on in flags.items() if on))
+
+
+def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServers,
+                            build_flags: str) -> list[str]:
     """
     Creates the DDL for the O3SchemaVersion table and the INSERT that records the schema file it was built from
 
@@ -161,17 +189,21 @@ def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServe
         Path to the O3 JSON schema file the DDL is generated from
     sql_server_type: SupportedSQLServers
         The sql server type to create the commands for
+    build_flags: str
+        The canonical build flag string (see canonical_build_flags), recorded in BuildFlags
 
     Returns
     -------
         list[str]
             The CREATE TABLE statement followed by the INSERT statement (SchemaFile is the file's basename,
-            SchemaSha256 the lowercase hex SHA-256 of the file's bytes)
+            SchemaSha256 the lowercase hex SHA-256 of the file's bytes, BuildFlags the given flag string)
     """
     with open(schema_file, "rb") as file:
         sha256 = hashlib.sha256(file.read()).hexdigest()
     basename = os.path.basename(schema_file).replace("'", "''")
-    insert = f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('{basename}', '{sha256}');\n"
+    flags = build_flags.replace("'", "''")
+    insert = (f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
+              f"VALUES ('{basename}', '{sha256}', '{flags}');\n")
     return [_SCHEMA_VERSION_CREATE[sql_server_type], insert]
 
 

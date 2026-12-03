@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from api.workflow import (
+    canonical_build_flags,
     create_individual_standard_value_tables,
     create_key_element_tables,
     create_model,
@@ -271,12 +272,12 @@ class TestValidateNamesInRelationships:
 
 _MSSQL_CREATE = (
     "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
-    "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, "
+    "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
     "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
 )
 _PSQL_CREATE = (
     "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
-    "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, "
+    "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags text NOT NULL, "
     "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
 )
 
@@ -291,18 +292,19 @@ class TestO3SchemaVersionTable:
         schema.write_bytes(b"synthetic bytes\r\n")
         sha = hashlib.sha256(b"synthetic bytes\r\n").hexdigest()
 
-        result = o3_schema_version_table(str(schema), server)
+        result = o3_schema_version_table(str(schema), server, "clean,include_lookup")
 
         assert result == [
             create,
-            f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('FAKE_o3.json', '{sha}');\n",
+            "INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
+            f"VALUES ('FAKE_o3.json', '{sha}', 'clean,include_lookup');\n",
         ]
 
     def test_plain_table_without_versioning_or_fk(self, tmp_path):
         schema = tmp_path / "FAKE_o3.json"
         schema.write_bytes(b"{}")
         for server in SupportedSQLServers:
-            create = o3_schema_version_table(str(schema), server)[0]
+            create = o3_schema_version_table(str(schema), server, "")[0]
             assert "SYSTEM_VERSIONING" not in create
             assert "FOREIGN KEY" not in create and "REFERENCES" not in create
 
@@ -310,7 +312,7 @@ class TestO3SchemaVersionTable:
         schema = tmp_path / "FAKE_o3'x.json"
         schema.write_bytes(b"{}")
 
-        insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL)[1]
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
 
         assert "VALUES ('FAKE_o3''x.json', " in insert
 
@@ -319,8 +321,30 @@ class TestO3SchemaVersionTable:
         schema.parent.mkdir()
         schema.write_bytes(b"{}")
 
-        insert = o3_schema_version_table(str(schema), SupportedSQLServers.PSQL)[1]
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.PSQL, "")[1]
 
         assert "('FAKE_o3.json', '" in insert and "FAKE_dir" not in insert
         sha = insert.split(", '")[1].split("'")[0]
         assert sha == sha.lower() and len(sha) == 64
+
+
+class TestCanonicalBuildFlags:
+    def test_none_is_empty_string(self):
+        assert canonical_build_flags() == ""
+
+    def test_all_flags_sorted_without_spaces(self):
+        assert canonical_build_flags(
+            phi_allowed=True, include_patient_hash=True, include_lookup=True, clean=True
+        ) == "clean,include_lookup,include_patient_hash,phi_allowed"
+
+    @pytest.mark.parametrize("kwargs, expected", [
+        ({"phi_allowed": True}, "phi_allowed"),
+        ({"include_lookup": True, "phi_allowed": True}, "include_lookup,phi_allowed"),
+        ({"clean": True, "include_patient_hash": True}, "clean,include_patient_hash"),
+    ])
+    def test_subsets(self, kwargs, expected):
+        assert canonical_build_flags(**kwargs) == expected
+
+    def test_flags_are_keyword_only(self):
+        with pytest.raises(TypeError):
+            canonical_build_flags(True)  # type: ignore[misc]

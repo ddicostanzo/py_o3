@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Container harness for the generated O3 DDL and the DICOM writer (issue #8, task-09).
+# Container harness for the generated O3 DDL, the DICOM writer (issue #8, task-09) and the schema migrations (AC6-AC13).
 #  1. Generates the CLI DDL on the host for 2025 and 2026 _Fixed, both dialects.
 #  2. Loads each file into a fresh SQL Server 2022 / PostgreSQL 16 database (sqlcmd -b / psql ON_ERROR_STOP=1) and
-#     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row.
-#  3. Runs tests/test_o3_writer_mssql.py (pyodbc, the server image doubles as the client) and fails on any skip.
+#     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row
+#     (file, hash and the literal BuildFlags of each load).
+#  3. Runs tests/test_o3_writer_mssql.py and tests/test_migration_mssql.py (pyodbc and sqlcmd; the server image doubles
+#     as the client) in one pytest run and fails on any skip in either file.
 # One private network, --rm containers, no published ports; the trap removes every container and the network.
 # Passwords are random and travel by environment variable only (never as a command-line value).
 set -euo pipefail
@@ -72,7 +74,12 @@ occurrences() { { grep -o "$1" "$2" || true; } | wc -l | tr -d '[:space:]'; }
 load() { # <schema file> <server> <sql file>
   local schema=$1 server=$2 file=$3 db out tables fks row
   db="o3_${schema:3:8}_$server"  # e.g. o3_20261106_mssql
-  local want_tables want_fks want_hash
+  local want_tables want_fks want_hash want_flags
+  case "$schema" in  # literal, mirroring the flags gen() passes: --phi-allowed --include-patient-hash [+ --include-lookup]
+    O3_20250128_Fixed.json) want_flags=include_patient_hash,phi_allowed ;;
+    O3_20261106_Fixed.json) want_flags=include_lookup,include_patient_hash,phi_allowed ;;
+    *) fail "no expected BuildFlags for $schema" ;;
+  esac
   want_tables=$(occurrences 'CREATE TABLE' "$file")
   want_fks=$(occurrences 'FOREIGN KEY' "$file")
   want_hash=$(sha256sum "$REPO/src/Resources/$schema" | cut -d' ' -f1)
@@ -102,6 +109,7 @@ load() { # <schema file> <server> <sql file>
     row=$(q "SELECT SchemaFile || ' ' || SchemaSha256 FROM O3SchemaVersion")
   fi
   check "version" "$schema $want_hash" "$row"
+  check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
 }
 
 for v in "${VARIANTS[@]}"; do
@@ -112,12 +120,12 @@ done
 
 # 3. pyodbc writer test. Read-only repo mount; the copy leaves out .env, .venv and .git so the host venv and secrets
 # stay untouched. Any skipped test fails the run (a missing driver would otherwise skip silently).
-echo "== writer test (2026 _Fixed, Pelvis - Prostate)"
+echo "== writer test (2026 _Fixed, Pelvis - Prostate) and migration tests (AC6-AC11, AC13)"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$REPO":/src:ro -v "$UV":/usr/local/bin/uv:ro \
   -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
   "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
-    && cd /work && uv run -q --extra dev pytest -q --tb=short -rs tests/test_o3_writer_mssql.py "$@" | tee /tmp/pytest.out \
+    && cd /work && uv run -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
 
-echo "OK: all loads and writer tests passed"
+echo "OK: all loads, writer tests and migration tests passed"

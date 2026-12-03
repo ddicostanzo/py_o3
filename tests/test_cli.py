@@ -1,6 +1,7 @@
 """Tests for the CLI interface."""
 import os
 import tempfile
+import warnings
 
 import pytest
 
@@ -183,10 +184,22 @@ class TestSchemaVersionLast:
         assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", server, "--include-lookup"]) == 0
 
         content = out.read_text()
-        create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server])
+        create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server], "include_lookup")
 
         assert content.endswith(create + insert)
-        assert insert.startswith("INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256) VALUES ('O3_20250128_Fixed.json'")
+        assert insert.startswith("INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) VALUES ('O3_20250128_Fixed.json'")
+        assert insert.endswith(", 'include_lookup');\n")
         assert content.count("CREATE TABLE O3SchemaVersion") == 1  # emitted once, never as a CustomTable
         # after every other statement, including the DVHIngestSource FK
         assert content.rfind("fk_DVHIngestSource_DVHCurve") < content.rfind("CREATE TABLE O3SchemaVersion")
+
+
+    def test_every_flag_is_recorded_in_the_version_row(self, tmp_path):
+        out = tmp_path / "out.sql"
+        args = ["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", "mssql", "--phi-allowed", "--include-patient-hash",
+                "--include-lookup", "--clean"]
+        with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
+            warnings.simplefilter("ignore")
+            assert main(args) == 0
+
+        assert out.read_text().endswith(", 'clean,include_lookup,include_patient_hash,phi_allowed');\n")

@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Record build flags in O3SchemaVersion",
+      "depends_on": [],
+      "files": [
+        "src/api/workflow.py",
+        "src/cli.py",
+        "tests/test_workflow.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_o3_writer_mssql.py",
+        "scripts/mssql_integration.sh",
+        "tests/test_cli.py"
+      ],
+      "file_ops": {
+        "src/api/workflow.py": "modify",
+        "src/cli.py": "modify",
+        "tests/test_workflow.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_o3_writer_mssql.py": "modify",
+        "scripts/mssql_integration.sh": "modify",
+        "tests/test_cli.py": "modify"
+      },
+      "test_approach": "Unit tests in test_workflow.py for the canonical flag string (sorted, comma-separated, empty for none) and for the CREATE/INSERT text per dialect; update test_ddl_golden.py's allowed delta for the new column; update any caller of o3_schema_version_table. Run scripts/mssql_integration.sh to confirm both dialects still load and the version-row check reads BuildFlags.",
+      "criteria": [
+        "O3SchemaVersion DDL has a BuildFlags varchar(256) NOT NULL column on MSSQL and an equivalent text NOT NULL column on PostgreSQL",
+        "A build's DDL inserts BuildFlags equal to the canonical flag string: the sorted subset of clean, include_lookup, include_patient_hash, phi_allowed that was passed, joined with ',' and no spaces (e.g. 'include_lookup,include_patient_hash,phi_allowed'), or the empty string for none (AC4b)",
+        "One canonical-flag function is the single source of the flag string and is importable by the migration code",
+        "Every caller of o3_schema_version_table passes the build flags; golden DDL tests pass with the new column (AC4b)",
+        "scripts/mssql_integration.sh passes, and its version-row check also asserts the BuildFlags value of each load",
+        "test_ddl_golden asserts the literal BuildFlags 'include_lookup' for its plain cases and 'clean,include_lookup' for its --clean cases, not a value computed by the function under test"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Schema snapshot and diff classifier",
+      "depends_on": [],
+      "files": [
+        "src/migrations/__init__.py",
+        "src/migrations/diff.py",
+        "tests/test_migration_diff.py"
+      ],
+      "file_ops": {
+        "src/migrations/__init__.py": "create",
+        "src/migrations/diff.py": "create",
+        "tests/test_migration_diff.py": "create"
+      },
+      "test_approach": "Snapshot each model through the existing generator (KeyElementTableCreator, AttributeToSQLColumn, ForeignKeysConstraints, MSSQL, given build flags): per table its columns with exact DDL type, length, nullability, default, NumericCode, coded flag and target value list, plus FK set. Unit tests on small synthetic O3 JSON fixtures (tests/fixtures or tmp_path, SYNTHETIC_ names) for each classification, plus one test on the real 2025-01-28 -> 2026-11-06 _Fixed pair asserting the classification counts and named examples from the spec.",
+      "criteria": [
+        "The snapshot's column definitions for every table equal the column text a fresh build emits for the same schema and flags (asserted on the 2026 _Fixed schema)",
+        "The diff classifies: added and removed tables; added and removed columns; NumericCode rename candidates for both tables (key-element NumericCode) and columns (attribute NumericCode); coded/plain toggles; cross-family type changes; in-family narrowings; in-family widenings; nullability changes; FK additions and removals; value-list changes per coded column; a NumericCode pair whose coded flag differs is a toggle only, never also a rename candidate",
+        "Rename candidates are only ever candidates: the diff never decides a rename on its own",
+        "On the real 2025 -> 2026 pair the classifier reports 19 added tables, 0 removed tables, 0 in-family narrowings, the CummulativeDVH -> CumulativeDVH and AlchoholDrinksPerWeekId -> HistoryOfTobaccoUseId candidates, the SiteCountValueId -> SiteCountValue toggle, and the DiagStagingHN.HPVStatus decimal -> varchar cross-family change",
+        "Name comparison is case-sensitive, so case-only renames (InvolvesReirradiation -> InvolvesReIrradiation) are detected",
+        "When a NumericCode matches more than one added column (or table), the classifier lists every pair as a candidate; after a rename or copy toggle is applied, the old/new pair is compared as a surviving column (type family, length, precision, nullability) so its definition change is classified like any surviving column's"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Decisions file: draft writer and validator",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "src/migrations/decisions.py",
+        "tests/test_migration_decisions.py",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json"
+      ],
+      "file_ops": {
+        "src/migrations/decisions.py": "create",
+        "tests/test_migration_decisions.py": "create",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json": "create"
+      },
+      "test_approach": "TDD: draft the real pair and compare to the committed expected draft (generated once, then reviewed against the spec's listing rules before committing). Validator unit tests build small decisions dicts in tmp_path, one test per refusal reason, each asserting a non-zero/raised refusal naming the item and that nothing is written.",
+      "criteria": [
+        "migration-draft output on the 2025-01-28 -> 2026-11-06 _Fixed pair (MSSQL, phi_allowed) equals the committed expected draft: rename candidates, toggles, cross-family type changes and in-family narrowings, removals, and required backfills, each \"TODO\" or a pre-filled sentinel; no added table, nullable addition or in-family widening is listed (AC1)",
+        "A coded backfill is pre-filled with the first target-list member matching, case-insensitively and exactly, Unknown, then Not documented, then Not specified, then Other, with reason \"TODO\"; with no match its value is \"TODO\"; a plain-column backfill is always \"TODO\"",
+        "The draft records from/to basenames and SHA-256 of both schema files",
+        "Validation refuses, naming the item: a \"TODO\" value; a \"TODO\" reason; a change that needs a decision but has none; a decision naming a change not in the diff; new_empty on a NOT NULL target without a backfill; a not-renamed NOT NULL addition without a backfill; a coded backfill outside the target value list; a schema SHA mismatch (AC2)",
+        "Validation refuses a table rename of Patient or DVHCurve (tables referenced by py_o3-owned tables)",
+        "Renamed and copy-toggled targets need no backfill even when NOT NULL",
+        "The decisions file has this JSON shape (the README in task-06 copies this example): {\"version\": 1, \"from\": {\"file\": \"<basename>\", \"sha256\": \"<hex>\"}, \"to\": {...}, \"renames\": {\"tables\": [{\"from\": \"A\", \"to\": \"B\", \"decision\": \"rename|not_rename|TODO\", \"reason\": \"...\"}], \"columns\": [{\"table\": \"T\", \"from\": \"A\", \"to\": \"B\", \"decision\": \"rename|not_rename|TODO\", \"reason\": \"...\"}]}, \"toggles\": [{\"table\": \"T\", \"from\": \"AId\", \"to\": \"A\", \"decision\": \"copy|new_empty|TODO\", \"reason\": \"...\"}], \"type_changes\": [{\"table\": \"T\", \"column\": \"C\", \"from_type\": \"...\", \"to_type\": \"...\", \"decision\": \"convert|new_empty|TODO\", \"note\": \"<text form for convert-to-text>\", \"reason\": \"...\"}], \"removals\": [{\"table\": \"T\", \"column\": \"C or null for a table\", \"decision\": \"drop|keep|TODO\", \"reason\": \"...\"}], \"backfills\": [{\"table\": \"T\", \"column\": \"C\", \"value\": \"...|TODO\", \"reason\": \"...\"}]}; undecided rename candidates are rename entries with decision \"TODO\" (not_renames is the decision value, not a separate section); the not_rename decision value satisfies the spec's not_renames list, and the README states this mapping",
+        "A convert-to-text type-change item in the draft states the CONVERT text form in its note (e.g. decimal(19,9) 1 -> '1.000000000')",
+        "Validation refuses a classified change kind that has no DDL mapping, naming the kind and the item",
+        "The draft lists a NumericCode pair only in its renames or toggles entry, never as a removal or backfill. Validation then requires: for not_rename, a removal entry for the old column and a backfill if the new column is NOT NULL; for a new_empty toggle, a removal entry for the old column and a backfill if the target is NOT NULL; for rename or copy, neither (such an entry present is refused as stale). Each refusal names the entry to add; one validator test per case",
+        "An accepted rename whose definition also changes needs the decisions a surviving column with that change would need (a type_changes entry for a cross-family change or narrowing); a copy toggle implies convert and needs no separate type_changes entry",
+        "Validation refuses two accepted renames (or copy toggles) that share a source or a target, naming both entries"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Curated fixtures: 2025->2026 decisions and synthetic schema pair",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json",
+        "tests/fixtures/migrations/synthetic/SYNTHETIC_O3_A.json",
+        "tests/fixtures/migrations/synthetic/SYNTHETIC_O3_B.json",
+        "tests/fixtures/migrations/synthetic/0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json",
+        "tests/test_migration_fixtures.py"
+      ],
+      "file_ops": {
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json": "create",
+        "tests/fixtures/migrations/synthetic/SYNTHETIC_O3_A.json": "create",
+        "tests/fixtures/migrations/synthetic/SYNTHETIC_O3_B.json": "create",
+        "tests/fixtures/migrations/synthetic/0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json": "create",
+        "tests/test_migration_fixtures.py": "create"
+      },
+      "test_approach": "Start from migration-draft output for each pair and curate every item from both schemas' attribute definitions (ValueName, Definition, value list), writing a one-line reason per decision. The synthetic pair is a tiny O3 JSON (a few key elements, all names SYNTHETIC_) built so its diff contains each change kind listed in the criteria and builds cleanly with --include-lookup. Tests assert both decisions files pass the validator and that the synthetic diff contains each required change kind.",
+      "criteria": [
+        "The 2025 -> 2026 decisions file passes validation, has a non-TODO reason on every decision, accepts AlchoholDrinksPerWeekId -> HistoryOfTobaccoUseId as a rename (2025 mislabeled the StringCode; value name and tobacco list are identical), chooses convert for DiagStagingHN.HPVStatus and copy for HCO_SiteCount.SiteCountValueId -> SiteCountValue",
+        "Every backfill in the 2025 -> 2026 file is a target-list member for coded columns, with a reason saying why that value",
+        "The synthetic schema pair builds with --phi-allowed --include-lookup --include-patient-hash and its diff contains: a table rename with a child FK, a table drop, a keep removal, a drop removal, a new_empty NOT NULL addition with a backfill, a type-change new_empty, an in-family narrowing convert, a cross-family varchar -> int convert, a relabeled lookup NumericCode, a lookup code removed, and a lookup code added",
+        "The synthetic decisions file passes validation",
+        "No fixture value is shaped like an MRN, SSN or date of birth; synthetic names carry the SYNTHETIC_ prefix"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "MSSQL migration script generator",
+      "depends_on": [
+        "task-01",
+        "task-04"
+      ],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "tests/test_migration_script.py"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "create",
+        "tests/test_migration_script.py": "create"
+      },
+      "test_approach": "Unit tests generate the script from both fixture decisions files and parse it into GO batches, asserting order and content per the spec's 'Generated script (MSSQL)' section and its spike results (in docs/specs/2026-12-03-o3-schema-migrations.md). Also generate the --adopt-build-flags script and assert its guard and statements. Follow vault notes temporal-history-table-test-and-teardown-traps, same-batch-alter-add-column-invisible-to-later-statement and on-update-cascade-multiple-cascade-paths-msg-1785.",
+      "criteria": [
+        "The 2025 -> 2026 fixture generates a script that has, in order: :on error exit, the guard batch (XACT_ABORT, checks, BEGIN TRANSACTION), the pre-check, the changes, the O3SchemaVersion INSERT with BuildFlags, and COMMIT (AC3)",
+        "Every batch after the guard starts with IF @@TRANCOUNT = 0 SET NOEXEC ON; no SET NOEXEC ON precedes a THROW in the guard batch (AC3)",
+        "Versioning OFF appears only for a table drop; no UPDATE or DELETE statement appears except the StandardValuesLookup MERGE (FK ON DELETE/ON UPDATE clauses are not statements) (AC3)",
+        "The guard checks the newest O3SchemaVersion row (largest O3SchemaVersionId) for the from SHA and BuildFlags, and checks type, length and nullability of every table and column the script renames, alters or drops against the from model",
+        "Every conversion (ALTER COLUMN to another type family, a shorter length or a lower precision/scale) has the matching per-family pre-check on both the current and the history table; every copy or convert into a coded column has an aborting membership pre-check with value lists inlined from the to model; every column becoming NOT NULL without a backfill has an aborting NULL-count pre-check on the current and history table; every surviving or renamed coded column has a warning-only drift count (AC4)",
+        "Abort and warning messages contain table, column, check name and count only, never a stored value",
+        "Decision-to-DDL mapping follows the spec: rename -> sp_rename; copy -> sp_rename + ALTER COLUMN; convert -> ALTER COLUMN; backfill -> ADD ... NOT NULL CONSTRAINT <tmp> DEFAULT <v> WITH VALUES then drop the temporary default unless the fresh build has the same default; keep -> ALTER COLUMN ... NULL; type-change new_empty -> rename aside to <Column>_pre_<to-stem>, make nullable, add new column; table rename renames table, history table, PK column and every child FK column; table drop -> versioning OFF then drop table and history table",
+        "Dropped FKs, including fk_PatientIdentifierHash_Patient and fk_DVHIngestSource_DVHCurve when touched, are re-added with ON UPDATE NO ACTION (vault: on-update-cascade-multiple-cascade-paths-msg-1785); FKs for the target schema come from ForeignKeysConstraints; a kept table's FKs to removed parents are not re-added",
+        "With include_lookup, a MERGE on NumericCode updates only rows where KeyElement, Attribute, value or ActiveFlag differ (setting ActiveFlag = 1), inserts new codes, sets ActiveFlag = 0 on active codes the target lacks, with HistoryUser 'py-o3 migrate'",
+        "The adopt-build-flags script THROWs unless O3SchemaVersion exists without a BuildFlags column, then in one transaction adds BuildFlags NOT NULL with a temporary default of the canonical flags WITH VALUES and drops that default",
+        "A missing O3SchemaVersion table or BuildFlags column produces the guard's own THROW message, not a SQL Server name-resolution error (check via sys.tables/sys.columns or dynamic SQL before reading them)",
+        "Any statement naming a column added or renamed earlier in the script is in a later GO batch (vault: same-batch-alter-add-column-invisible-to-later-statement)",
+        "Every inlined SQL literal (value lists, backfill values, flags, names in messages) doubles single quotes, as o3_schema_version_table does",
+        "A renamed or copy-toggled column whose definition changes gets the same ALTER COLUMN and pre-checks (current and history) as a surviving column with that change, after its sp_rename, in a later batch",
+        "Both fixture scripts (2025 -> 2026 and synthetic) apply with exit 0 under sqlcmd -b to a freshly built, unseeded from-database in a throwaway SQL Server 2022 container (pattern of scripts/mssql_integration.sh); the command and result are recorded in findings.md"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "CLI: migration-draft, migrate, --adopt-build-flags",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "src/cli.py",
+        "src/migrations/cli.py",
+        "src/Resources/migrations/README.md",
+        "tests/test_migration_cli.py",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "src/cli.py": "modify",
+        "src/migrations/cli.py": "create",
+        "src/Resources/migrations/README.md": "create",
+        "tests/test_migration_cli.py": "create",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "Dispatch the new subcommands from src/cli.py the way ingest-dicom is dispatched. CLI tests call main(argv) with tmp_path dirs, --migrations-dir and --schemas-dir pointing at the fixture directories, asserting exit codes, files written or not written, and stderr text. The shipped src/Resources/migrations/ holds only a README (no migration ships).",
+      "criteria": [
+        "py-o3 migration-draft --from A --to B -o F [build flags]: --from/--to are file paths; the draft records basename(path) and each file's SHA-256",
+        "py-o3 migrate --from <basename> -o <dir> [-s/--server mssql|psql] [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-lookup] [--include-patient-hash] [--clean] writes each step from the step whose from is the given basename, in order, to <dir>/<decisions-file stem>.sql (creating <dir> if missing); steps are ordered by filename; schemas are looked up in --schemas-dir and decisions in --migrations-dir, whose defaults (src/Resources/ and src/Resources/migrations/) resolve relative to the installed package, not the current directory; a step is a file in --migrations-dir whose name matches ^\\d{4}_.+\\.json$ (spec: NNNN_<from-stem>_to_<to-stem>.json), every other file (schemas, README) is ignored, and a test points both --migrations-dir and --schemas-dir at tests/fixtures/migrations/synthetic/",
+        "migrate refuses with a non-zero exit and writes no file on: any validation failure from task-03; a broken chain (a step's from is not the previous step's to); a --from that is neither a step's from nor the last step's to; --server psql, with the message 'PostgreSQL migrations are not supported yet' (AC2)",
+        "When --from is the last step's to, migrate prints that the database is up to date and writes nothing; with an empty migrations directory, --from must name a file in --schemas-dir: if it does, print up to date and write nothing, otherwise refuse with a non-zero exit (AC5)",
+        "py-o3 migrate --adopt-build-flags -o F [build flags] writes the adopt script",
+        "CLAUDE.md documents the migration commands and the src/migrations/ package; src/Resources/migrations/README.md describes the decisions-file workflow",
+        "Every step is validated before any file is written; one invalid step means no file is written for any step"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Container acceptance tests for migrations",
+      "depends_on": [
+        "task-06"
+      ],
+      "files": [
+        "tests/test_migration_mssql.py",
+        "scripts/mssql_integration.sh",
+        "src/migrations/diff.py",
+        "src/migrations/decisions.py",
+        "src/migrations/mssql_script.py"
+      ],
+      "file_ops": {
+        "tests/test_migration_mssql.py": "create",
+        "scripts/mssql_integration.sh": "modify",
+        "src/migrations/diff.py": "modify",
+        "src/migrations/decisions.py": "modify",
+        "src/migrations/mssql_script.py": "modify"
+      },
+      "test_approach": "Env-gated pytest file run by scripts/mssql_integration.sh in the pyodbc client container (the server image doubles as the client: vault note mssql-server-image-doubles-as-pyodbc-test-client). It builds databases from CLI DDL, seeds SYNTHETIC_ rows (with history from updates and deletes), runs generated scripts with the image's sqlcmd (-b and, where the AC says, without -b and with :on error exit removed), and compares catalogs as sets with case-sensitive names. Extend the script's skip check to this file. Follow vault notes temporal-history-table-test-and-teardown-traps (history writes are refused; tear down with OFF/DELETE/ON in separate batches) and same-batch-alter-add-column-invisible-to-later-statement. A generator defect found here is fixed in src/migrations/ with a unit regression test in the matching unit test file.",
+      "criteria": [
+        "AC6: 2025 _Fixed built with --phi-allowed --include-patient-hash, seeded, migrated with the generated 2025 -> 2026 script: its catalog equals a fresh 2026 build under the same flags (tables, columns, types, lengths, nullability, defaults, FKs, temporal pairing of every history table; column order and all constraint names masked; case-sensitive names), except kept tables and columns including _pre_ side columns",
+        "AC7: after AC6, renamed and copy-toggled columns keep their values in current and history rows; converted columns hold the converted form; _pre_ side columns hold the old values; backfilled columns hold the backfill value in current and history rows; for every surviving temporal O3 table other than StandardValuesLookup, the number of current and history rows and every row's ValidFrom/ValidTo are unchanged",
+        "AC8: on the synthetic pair built with --include-lookup, after migrating, StandardValuesLookup's active rows equal the fresh target build's rows (NumericCode, KeyElement, Attribute, value), removed codes remain with ActiveFlag = 0, the relabeled code carries the target label, and unchanged codes gained no history row",
+        "AC9: re-running an applied script stops at the guard with the guard's message and a non-zero exit under sqlcmd -b, catalog and data unchanged; the same for a database at another version, one without O3SchemaVersion, mismatched build flags, and one touched column hand-altered; and the same (message shown, nothing changed) when run with :on error exit removed and without -b",
+        "AC10 (on the synthetic pair): seeded values that cannot convert or would change (one in a current row, one in a history row, one whitespace-only text to number via the varchar -> int convert) stop the script at the pre-check with table, column, check and count in the message and no seeded value anywhere in the output, database unchanged (catalog and data), also when run with :on error exit removed and without -b; a seeded out-of-list value in a surviving coded column produces the count warning and the migration completes",
+        "AC11: the synthetic pair migrates and meets AC6 and AC7 against its fresh build, and an INSERT omitting the kept column succeeds",
+        "AC13: a 2026 database whose O3SchemaVersion lacks BuildFlags, given the adopt-build-flags script, ends with O3SchemaVersion's catalog equal to a fresh build's and every row's BuildFlags equal to the canonical flags given; re-running the script stops at its guard with its message and changes nothing",
+        "AC12: scripts/mssql_integration.sh passes end to end (existing 2025 and 2026 loads, writer test, and the new migration tests) with zero skipped tests",
+        "Seeding and teardown never write to history tables directly; any OFF, DELETE and ON run as separate batches (vault: temporal-history-table-test-and-teardown-traps)",
+        "The real-pair seed set has current and history rows (history from updates and deletes) in at least DVHCurve (rename), HCO_SiteCount (copy toggle), DiagStagingHN (convert), RTCourse (case-only rename) and one table with a backfilled NOT NULL column; every seeded text value carries the SYNTHETIC_ prefix where the column is text"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-05"
+    ],
+    [
+      "task-06"
+    ],
+    [
+      "task-07"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-03",
+    "spec": "docs/specs/2026-12-03-o3-schema-migrations.md",
+    "profile": "project-profile.yml",
+    "merge_gate": "scripts/mssql_integration.sh must pass in final verification (2.6) and pre-merge verification (3.5); the profile test command skips container tests",
+    "vault_guardrails": [
+      "temporal-history-table-test-and-teardown-traps",
+      "same-batch-alter-add-column-invisible-to-later-statement",
+      "mssql-server-image-doubles-as-pyodbc-test-client",
+      "on-update-cascade-multiple-cascade-paths-msg-1785"
+    ],
+    "commit_rule": "pre-commit refuses more than 5 staged files: split commits",
+    "routing": "task-04 (curated fixtures) is judgment work, written by the orchestrator (Opus), not sonnet-implementer; the completion report names the 2025->2026 fixture path for the user's skim"
+  }
+}

@@ -1,0 +1,687 @@
+"""MSSQL migration script generator for O3 schema migrations (spec: ``docs/specs/2026-12-03-o3-schema-migrations.md``).
+
+``migration_script`` turns a ``ValidatedDecisions`` (task-03) into one sqlcmd script (``GO`` separators) that
+migrates a database from the ``from`` schema to the ``to`` schema with DDL only, inside one transaction.
+``adopt_build_flags_script`` writes the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built
+before that column existed. Neither function writes a file; task-06 wires the CLI.
+
+Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header, guard (ends with
+``BEGIN TRANSACTION``), pre-checks, FK drops, table renames, table drops, column renames, column DDL, temporary
+default drops, new tables, FK adds, ``StandardValuesLookup`` MERGE, version INSERT and ``COMMIT``. The script is pure
+ASCII: non-ASCII characters in value lists are spliced in with ``NCHAR``. Messages carry table, column, check and
+count only, never a stored value.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from api.data_model import O3DataModel
+from api.workflow import create_standard_value_lookup_table
+from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import (
+    leave_letters_numbers_spaces_underscores_dashes,
+    leave_only_letters_numbers_or_underscore,
+)
+from migrations.decisions import ValidatedDecisions, implied_fk_renames, sha256_of
+from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
+from sql.data_model_to_sql.table_generator import DVHIngestSource, KeyElementTableCreator, PatientIdentifierHash
+
+_MSSQL = SupportedSQLServers.MSSQL
+PREFIX = "IF @@TRANCOUNT = 0 SET NOEXEC ON;"
+HISTORY_USER = "py-o3 migrate"
+_BIN2 = "COLLATE Latin1_General_BIN2"
+_FLAG_NAMES = ("clean", "include_lookup", "include_patient_hash", "phi_allowed")
+_GUARD_ERROR = 50001
+_CHECK_ERROR = 50002
+_ROWS_PER_INSERT = 100  # as StandardListTableCreator.insert_commands; a VALUES list is capped at 1000 rows
+_DECIDED = (CROSS_FAMILY, NARROWING)
+
+
+class MigrationScriptError(ValueError):
+    """The validated decisions cannot be expressed as a migration script (the generator refuses, nothing is written)."""
+
+
+# ---------------------------------------------------------------- literals and names
+
+
+def _q(name: str) -> str:
+    """Bracket-quote an identifier."""
+    return "[" + name.replace("]", "]]") + "]"
+
+
+def _t(table: str) -> str:
+    """``[dbo].[table]``."""
+    return f"[dbo].{_q(table)}"
+
+
+def _lit(value: str) -> str:
+    """
+    A T-SQL string literal with single quotes doubled; anything outside printable ASCII is spliced in with ``NCHAR``
+    so the script stays pure ASCII (an expression in parentheses in that case).
+    """
+    parts: list[str] = []
+    buffer = ""
+    for ch in value:
+        if 32 <= ord(ch) < 127:
+            buffer += ch.replace("'", "''")
+            continue
+        if buffer:
+            parts.append(f"N'{buffer}'")
+            buffer = ""
+        units = ch.encode("utf-16-le")
+        parts.extend(f"NCHAR({int.from_bytes(units[i:i + 2], 'little')})" for i in range(0, len(units), 2))
+    if not parts:
+        return f"'{buffer}'"
+    if buffer:
+        parts.append(f"N'{buffer}'")
+    return "(" + " + ".join(parts) + ")"
+
+
+def _in_list(values: tuple[str, ...]) -> str:
+    return ", ".join(_lit(v) for v in values)
+
+
+def _base(sql_type: str) -> str:
+    """Lowercase base type name (``varchar(max)`` -> ``varchar``)."""
+    return re.match(r"\w+", sql_type.strip()).group().lower()
+
+
+def _batch_text(batch: list[str]) -> str:
+    return "\n".join(batch)
+
+
+def _check_flags(build_flags: str) -> None:
+    names = [n for n in build_flags.split(",") if n]
+    if names != sorted(set(names)) or any(n not in _FLAG_NAMES for n in names):
+        raise ValueError(f"build flags {build_flags!r} are not canonical (use api.workflow.canonical_build_flags)")
+
+
+# ---------------------------------------------------------------- conversion pre-check predicates
+
+
+def _convert_check(old: ColumnDef, new: ColumnDef) -> tuple[str, str] | None:
+    """
+    The per-family pre-check for converting ``old`` to ``new``: ``(check name, row predicate)`` or ``None`` when no
+    stored value can fail (text target of unlimited length). The predicate selects rows that would fail or change.
+    """
+    e = _q(old.name)
+    if new.family == "text":
+        if new.length in (None, -1):
+            return None
+        base = _base(new.sql_type)
+        capacity = new.length * 2 if base.startswith("n") else new.length
+        wide = "nvarchar(max)" if base.startswith("n") else "varchar(max)"
+        # convert to max first: converting to the short type would truncate silently and hide the overflow
+        return "convert-length", f"{e} IS NOT NULL AND DATALENGTH(CONVERT({wide}, {e})) > {capacity}"
+    if new.family == "binary":
+        if new.length in (None, -1):
+            return None
+        return "convert-length", f"{e} IS NOT NULL AND DATALENGTH({e}) > {new.length}"
+    if old.family == "text" and new.family == "guid":
+        return "convert-text-to-guid", (f"{e} IS NOT NULL AND (TRY_CONVERT(uniqueidentifier, {e}) IS NULL "
+                                        f"OR LEN(LTRIM(RTRIM({e}))) <> 36)")
+    if old.family == "text":
+        trimmed = f"TRIM(CHAR(9) + CHAR(10) + CHAR(13) + CHAR(32) FROM {e})"
+        if new.family == "bit":
+            # TRY_CONVERT(bit, ...) turns any non-zero number ('2', '-1') into 1: accept only the four exact spellings
+            return "convert-text-to-bit", (f"{e} IS NOT NULL AND (UPPER({trimmed}) NOT IN ('0', '1', 'TRUE', 'FALSE') "
+                                           f"OR TRY_CONVERT(bit, {e}) IS NULL)")
+        if new.family == "number":
+            # '-' and '+' convert to int 0 and extra decimals round: parse exactly, then compare with the stored result
+            exact = f"TRY_CONVERT(decimal(38,18), {trimmed})"
+            return "convert-text-to-number", (f"{e} IS NOT NULL AND ({exact} IS NULL "
+                                              f"OR TRY_CONVERT({new.sql_type}, {e}) IS NULL "
+                                              f"OR {exact} <> CONVERT(decimal(38,18), TRY_CONVERT({new.sql_type}, {e})))")
+        blank = f"LEN({trimmed}) = 0"
+        return "convert-text-to-value", f"{e} IS NOT NULL AND (TRY_CONVERT({new.sql_type}, {e}) IS NULL OR {blank})"
+    return "convert-round-trip", (f"{e} IS NOT NULL AND (TRY_CONVERT({new.sql_type}, {e}) IS NULL "
+                                  f"OR CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e})")
+
+
+def _membership(old: ColumnDef, new: ColumnDef) -> str:
+    """Rows whose value (as text) is not in the target value list; BIN2 so a case-only difference counts."""
+    e = _q(old.name)
+    source = e if old.family == "text" else f"CONVERT(varchar(max), {e})"
+    return f"{e} IS NOT NULL AND {source} {_BIN2} NOT IN ({_in_list(new.values)})"
+
+
+def _num(value: int | None) -> str:
+    return "NULL" if value is None else str(value)
+
+
+def _guard_row(table: str, col: ColumnDef | None) -> str:
+    """One row of the guard's expected catalog: table only (``col`` is ``None``) or column type, length, nullability."""
+    if col is None:
+        return f"({_lit(table)}, NULL, NULL, NULL, NULL, NULL, NULL)"
+    base = _base(col.sql_type)
+    _, length, precision, scale = parse_sql_type(col.sql_type)
+    size = None
+    if base in ("varchar", "char", "varbinary", "binary"):
+        size = length
+    elif base in ("nvarchar", "nchar"):
+        size = -1 if length == -1 else length * 2
+    prec, sc = (precision, scale) if base in ("decimal", "numeric") else (None, None)
+    return (f"({_lit(table)}, {_lit(col.name)}, {_lit(base)}, {_num(size)}, {_num(prec)}, {_num(sc)}, "
+            f"{1 if col.nullable else 0})")
+
+
+# ---------------------------------------------------------------- the builder
+
+
+class _Builder:
+    """Plans every change of one migration step, then renders the batches."""
+
+    def __init__(self, validated: ValidatedDecisions, build_flags: str, schemas_dir: str | Path | None) -> None:
+        _check_flags(build_flags)
+        if build_flags != ",".join(validated.new.build_flags):
+            raise ValueError(f"build flags {build_flags!r} differ from those the decisions were validated with "
+                             f"({','.join(validated.new.build_flags)!r})")
+        self.v = validated
+        self.old, self.new, self.diff = validated.old, validated.new, validated.diff
+        self.flags = build_flags
+        self.flag_set = {n for n in build_flags.split(",") if n}
+        self.schemas_dir = schemas_dir
+        d = validated.decisions
+        self.stem = Path(d["to"]["file"]).stem
+        renames = d.get("renames") or {}
+        self.table_renames = {e["from"]: e["to"] for e in renames.get("tables") or [] if e.get("decision") == "rename"}
+        self.old_of = {new: old for old, new in self.table_renames.items()}
+        self.col_renames = [(e["table"], e["from"], e["to"]) for e in renames.get("columns") or []
+                            if e.get("decision") == "rename"]
+        self.toggle_decision = {(e["table"], e["from"], e["to"]): e["decision"] for e in d.get("toggles") or []}
+        self.type_decision = {(e["table"], e["column"]): e["decision"] for e in d.get("type_changes") or []}
+        self.removal = {(e["table"], e["column"]): e["decision"] for e in d.get("removals") or []}
+        self.backfill = {(e["table"], e["column"]): e["value"] for e in d.get("backfills") or []}
+        self.dropped_tables = [t for (t, c), dec in self.removal.items() if c is None and dec == "drop"]
+        self.kept_tables = {t for (t, c), dec in self.removal.items() if c is None and dec == "keep"}
+        self._old_cols = {(t.name, c.name): c for t in self.old.tables.values() for c in t.columns}
+        self._new_cols = {(t.name, c.name): c for t in self.new.tables.values() for c in t.columns}
+        self._model: O3DataModel | None = None
+        self._defaults = 0
+
+        self.guard_tables: set[str] = set()
+        self.guard_columns: dict[tuple[str, str], ColumnDef] = {}
+        self.touched: set[str] = set()  # old and new names of every table the script changes
+        self.checks: list[str] = []
+        self.locked: list[str] = []  # current tables the pre-checks read, locked until COMMIT
+        self.warnings: list[str] = []
+        self.rename_tables: list[str] = []
+        self.rename_columns: list[str] = []
+        self.ddl_alter: list[str] = []
+        self.ddl_drop: list[str] = []
+        self.ddl_add: list[str] = []
+        self.ddl_defaults: list[str] = []
+        self._plan()
+
+    # -- lookups
+
+    def _old_name(self, table: str) -> str:
+        return self.old_of.get(table, table)
+
+    def _oc(self, table: str, name: str) -> ColumnDef:
+        return self._old_cols[(self._old_name(table), name)]
+
+    def _nc(self, table: str, name: str) -> ColumnDef:
+        return self._new_cols[(table, name)]
+
+    def _touch(self, table: str) -> None:
+        self.touched.update((table, self._old_name(table)))
+
+    def _expect(self, table: str, col: ColumnDef) -> None:
+        old_table = self._old_name(table)
+        self.guard_tables.add(old_table)
+        self.guard_columns[(old_table, col.name)] = col
+
+    def _df(self) -> str:
+        self._defaults += 1
+        return f"DF_mig_{self._defaults}"
+
+    def _no_default(self, table: str, col: ColumnDef, what: str) -> None:
+        if col.default is not None:
+            raise MigrationScriptError(f"{what} of {table}.{col.name} is not supported: the column has a DEFAULT "
+                                       f"constraint (the generator does not emit one for a column that changes)")
+
+    # -- pre-check emission
+
+    def _count(self, table: str, column: str, check: str, cond: str) -> None:
+        if table not in self.locked:
+            self.locked.append(table)
+        for scope, name in (("current", table), ("history", f"{table}History")):
+            message = _lit(f"pre-check {check} failed: {table}.{column} ({scope}): ")
+            self.checks.append(f"SELECT @n = COUNT(*) FROM {_t(name)} WHERE {cond};")
+            self.checks.append(f"IF @n > 0 BEGIN SET @msg = CONCAT({message}, @n, N' row(s)'); "
+                               f"THROW {_CHECK_ERROR}, @msg, 1; END;")
+
+    # -- per-change planning
+
+    def _plan(self) -> None:
+        produced: set[tuple[str, str]] = set()
+        for table, old_name, new_name in self.col_renames:
+            old_col, new_col = self._oc(table, old_name), self._nc(table, new_name)
+            produced.add((table, new_name))
+            if self.type_decision.get((table, new_name)) == "new_empty":
+                self._aside(table, old_col)
+                self._add(table, new_col)
+            else:
+                self._rename(table, old_col, new_name)
+                self._convert(table, old_col, new_col, copy=False)
+        for toggle in self.diff.toggles:
+            decision = self.toggle_decision[(toggle.table, toggle.old, toggle.new)]
+            new_col = self._nc(toggle.table, toggle.new)
+            produced.add((toggle.table, toggle.new))
+            if decision == "copy":
+                old_col = self._oc(toggle.table, toggle.old)
+                self._rename(toggle.table, old_col, toggle.new)
+                self._convert(toggle.table, old_col, new_col, copy=True)
+            else:  # new_empty: the old column follows its removals entry
+                self._add(toggle.table, new_col)
+        flat = dict.fromkeys([(c.table, c.column) for c in self.diff.type_changes]
+                             + [(c.table, c.column) for c in self.diff.nullability_changes])
+        for table, column in flat:
+            old_col, new_col = self._oc(table, column), self._nc(table, column)
+            if self.type_decision.get((table, column)) == "new_empty":
+                self._aside(table, old_col)
+                self._add(table, new_col)
+                produced.add((table, column))
+            else:
+                self._convert(table, old_col, new_col, copy=False)
+        for (table, column), decision in self.removal.items():
+            if column is None:
+                continue
+            old_col = self._oc(table, column)
+            self._expect(table, old_col)
+            self._touch(table)
+            if decision == "drop":
+                self._no_default(table, old_col, "dropping the column")
+                self.ddl_drop.append(f"ALTER TABLE {_t(table)} DROP COLUMN {_q(column)};")
+            elif not old_col.nullable:
+                self._no_default(table, old_col, "relaxing the column")
+                self.ddl_alter.append(self._alter(table, column, old_col.sql_type, True))
+        for ref in self.diff.added_columns:
+            if (ref.table, ref.column) not in produced:
+                self._add(ref.table, self._nc(ref.table, ref.column))
+        for old_name, new_name in self.table_renames.items():
+            self.touched.update((old_name, new_name))
+            self.guard_tables.add(old_name)
+            pk = ColumnDef(name=f"{old_name}Id", text="", sql_type="int", family="number", length=None, precision=10,
+                           scale=0, nullable=False, default=None, numeric_code=None, coded=False, values=(),
+                           source="attribute")  # the identity column the script renames (not in the snapshot)
+            self.guard_columns[(old_name, pk.name)] = pk
+            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(old_name))}, {_lit(new_name)};")
+            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(old_name + 'History'))}, {_lit(new_name + 'History')};")
+            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(new_name) + '.' + _q(old_name + 'Id'))}, "
+                                      f"{_lit(new_name + 'Id')}, N'COLUMN';")
+        for child, old_col, new_col in implied_fk_renames(self.old, self.new, self.table_renames):
+            self.touched.add(child)
+            self._expect(child, self._old_cols[(child, old_col)])
+            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(child) + '.' + _q(old_col))}, {_lit(new_col)}, N'COLUMN';")
+        for table in self.dropped_tables:
+            self.touched.add(table)
+            self.guard_tables.add(table)
+        self._drift()
+
+    @staticmethod
+    def _alter(table: str, column: str, sql_type: str, nullable: bool) -> str:
+        return f"ALTER TABLE {_t(table)} ALTER COLUMN {_q(column)} {sql_type} {'NULL' if nullable else 'NOT NULL'};"
+
+    def _rename(self, table: str, old_col: ColumnDef, new_name: str) -> None:
+        self._touch(table)
+        self._expect(table, old_col)
+        self.rename_columns.append(f"EXEC sp_rename {_lit(_t(table) + '.' + _q(old_col.name))}, {_lit(new_name)}, "
+                                   f"N'COLUMN';")
+
+    def _aside(self, table: str, old_col: ColumnDef) -> None:
+        """Rename the old column aside (``<Column>_pre_<to-stem>``) and make it nullable; nothing is destroyed."""
+        aside = f"{old_col.name}_pre_{self.stem}"
+        if len(aside) > 128:
+            raise MigrationScriptError(f"aside column name for {table}.{old_col.name} exceeds 128 characters")
+        self._rename(table, old_col, aside)
+        if not old_col.nullable:
+            self._no_default(table, old_col, "renaming aside")
+            self.ddl_alter.append(self._alter(table, aside, old_col.sql_type, True))
+
+    def _convert(self, table: str, old_col: ColumnDef, new_col: ColumnDef, *, copy: bool) -> None:
+        """ALTER COLUMN to the new definition (after any rename) plus the pre-checks the change needs."""
+        comparison = compare_columns(old_col, new_col)
+        category = comparison.type_category
+        alter = category is not None or comparison.nullability_changed
+        old_table = self._old_name(table)
+        if alter:
+            self._touch(table)
+            self._expect(table, old_col)
+            self._no_default(table, old_col, "altering the column")
+            self._no_default(table, new_col, "altering the column")
+        if category in _DECIDED:
+            check = _convert_check(old_col, new_col)
+            if check is None:
+                self.checks.append(f"-- {old_table}.{old_col.name}: converts to {new_col.sql_type}, which has no length "
+                                   f"limit; nothing to check")
+            else:
+                self._count(old_table, old_col.name, check[0], check[1])
+        if new_col.coded and (copy or category in _DECIDED):
+            self._count(old_table, old_col.name, "membership", _membership(old_col, new_col))
+        if old_col.nullable and not new_col.nullable:
+            self._count(old_table, old_col.name, "not-null", f"{_q(old_col.name)} IS NULL")
+        if alter:
+            self.ddl_alter.append(self._alter(table, new_col.name, new_col.sql_type, new_col.nullable))
+
+    def _add(self, table: str, col: ColumnDef) -> None:
+        self._touch(table)
+        if col.nullable:
+            self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {col.text};")
+            return
+        if (table, col.name) not in self.backfill:
+            raise MigrationScriptError(f"NOT NULL column {table}.{col.name} is added without a backfill value")
+        value = _lit(self.backfill[(table, col.name)])
+        constraint = self._df()
+        self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NOT NULL CONSTRAINT "
+                            f"{constraint} DEFAULT {value} WITH VALUES;")
+        if col.default == value:  # the fresh build has this default: keep it
+            return
+        self.ddl_defaults.append(f"ALTER TABLE {_t(table)} DROP CONSTRAINT {constraint};")
+        if col.default:
+            self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD CONSTRAINT {self._df()} DEFAULT {col.default} "
+                                     f"FOR {_q(col.name)};")
+
+    def _drift(self) -> None:
+        """Warning-only counts of stored values (current and history) that the target value list no longer holds."""
+        source = {(t, n): o for t, o, n in self.col_renames}
+        for table in self.new.tables.values():
+            old_table = self._old_name(table.name)
+            if old_table not in self.old.tables:
+                continue
+            for col in table.columns:
+                if not col.coded:
+                    continue
+                old_col = self._old_cols.get((old_table, source.get((table.name, col.name), col.name)))
+                if old_col is None or not old_col.coded:
+                    continue
+                e = _q(old_col.name)
+                cond = f"{e} IS NOT NULL AND {e} {_BIN2} NOT IN ({_in_list(col.values)})"
+                tail = _lit(" stored value(s) not in the target value list")
+                for scope, name in (("current", old_table), ("history", f"{old_table}History")):
+                    message = _lit(f"warning drift: {old_table}.{old_col.name} ({scope}): ")
+                    self.warnings.append(f"SELECT @n = COUNT(*) FROM {_t(name)} WHERE {cond};")
+                    self.warnings.append(f"IF @n > 0 PRINT CONCAT({message}, @n, {tail});")
+
+    # -- foreign keys
+
+    def _owned_fks(self) -> list[ForeignKey]:
+        owned = [ForeignKey("fk_DVHIngestSource_DVHCurve", "DVHIngestSource", "DVHCurve",
+                            DVHIngestSource(_MSSQL).foreign_key)]
+        if "include_patient_hash" in self.flag_set:
+            owned.append(ForeignKey("fk_PatientIdentifierHash_Patient", "PatientIdentifierHash", "Patient",
+                                    PatientIdentifierHash(_MSSQL, "PatientIdentifierHash").foreign_key))
+        return owned
+
+    def foreign_keys(self) -> tuple[list[ForeignKey], list[ForeignKey]]:
+        """``(FKs to drop, FKs to add)``: those touching a changed table or gone from the target, then the target's."""
+        removed = set(self.diff.fk_removed)
+        renamed_old = set(self.table_renames)
+        new_fks = {fk.name: fk for t in self.new.tables.values() for fk in t.foreign_keys}
+        drops: list[ForeignKey] = []
+        adds: dict[str, ForeignKey] = {fk.name: fk for fk in self.diff.fk_added}
+        for fk in [f for t in self.old.tables.values() for f in t.foreign_keys] + self._owned_fks():
+            hit = fk.table in self.touched or fk.referenced_table in self.touched
+            if fk.table in self.kept_tables:
+                if not hit:
+                    continue  # a kept table is left alone
+                if fk.referenced_table in renamed_old:
+                    raise MigrationScriptError(f"kept table {fk.table} references renamed table {fk.referenced_table}: "
+                                               f"not supported")
+                drops.append(fk)
+                if fk.referenced_table not in self.dropped_tables:  # FKs to removed parents are not re-added
+                    adds.setdefault(fk.name, fk)
+            elif fk in removed or hit:
+                drops.append(fk)
+                if fk not in removed:
+                    adds.setdefault(fk.name, new_fks.get(fk.name, fk))
+        return drops, sorted(adds.values(), key=lambda f: (f.table, f.name))
+
+    # -- new tables and the lookup MERGE
+
+    def model(self) -> O3DataModel:
+        if self._model is None:
+            name = self.new.schema_file
+            if self.schemas_dir is None or name is None:
+                raise MigrationScriptError("the 'to' schema file is needed (new tables, StandardValuesLookup) but "
+                                           "schemas_dir was not given")
+            path = Path(self.schemas_dir) / name
+            if not path.is_file() or sha256_of(path) != self.v.decisions["to"]["sha256"]:
+                raise MigrationScriptError(f"schema file {name} in schemas_dir is missing or differs from the "
+                                           f"decisions file's SHA-256")
+            self._model = O3DataModel(str(path), clean="clean" in self.flag_set)
+        return self._model
+
+    def new_tables(self) -> list[str]:
+        if not self.diff.added_tables:
+            return []
+        creators = {c.table_name: c for c in (
+            KeyElementTableCreator(_MSSQL, ke, phi_allowed="phi_allowed" in self.flag_set)
+            for ke in self.model().key_elements.values())}
+        return [creators[name].sql_table().rstrip("\n") for name in self.diff.added_tables]
+
+    def lookup_merge(self) -> list[str]:
+        items = create_standard_value_lookup_table(self.model(), _MSSQL).items
+        rows: dict[str, tuple[str, str, str, str]] = {}
+        for x in items:  # the same sanitizers StandardListTableCreator.insert_commands applies
+            code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
+            if code in rows:
+                raise MigrationScriptError(f"NumericCode {code} appears twice in the target value lists; the "
+                                           f"StandardValuesLookup MERGE needs unique codes")
+            rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
+                          leave_only_letters_numbers_or_underscore(x.attribute.string_code),
+                          leave_letters_numbers_spaces_underscores_dashes(x.value_name), code)
+        user = _lit(HISTORY_USER)
+        lines = ["DECLARE @src TABLE (KeyElement varchar(256) NOT NULL, Attribute varchar(256) NOT NULL, "
+                 "StandardValueItemName varchar(1024) NOT NULL, NumericCode varchar(32) NOT NULL PRIMARY KEY);"]
+        values = ["(" + ", ".join(_lit(v) for v in row) + ")" for row in rows.values()]
+        for i in range(0, len(values), _ROWS_PER_INSERT):
+            lines.append("INSERT INTO @src (KeyElement, Attribute, StandardValueItemName, NumericCode) VALUES\n"
+                         + ",\n".join(values[i:i + _ROWS_PER_INSERT]) + ";")
+        differs = " OR ".join(f"t.{c} {_BIN2} <> s.{c} {_BIN2}" for c in ("KeyElement", "Attribute", "StandardValueItemName"))
+        lines += [
+            "MERGE [dbo].[StandardValuesLookup] AS t",
+            "USING @src AS s ON t.NumericCode = s.NumericCode",
+            f"WHEN MATCHED AND (t.ActiveFlag = 0 OR {differs}) THEN",
+            f"    UPDATE SET KeyElement = s.KeyElement, Attribute = s.Attribute, "
+            f"StandardValueItemName = s.StandardValueItemName, ActiveFlag = 1, HistoryUser = {user}",
+            "WHEN NOT MATCHED BY TARGET THEN",
+            "    INSERT (KeyElement, Attribute, StandardValueItemName, NumericCode, HistoryUser)",
+            f"    VALUES (s.KeyElement, s.Attribute, s.StandardValueItemName, s.NumericCode, {user})",
+            "WHEN NOT MATCHED BY SOURCE AND t.ActiveFlag = 1 THEN",
+            f"    UPDATE SET ActiveFlag = 0, HistoryUser = {user};",
+        ]
+        return lines
+
+    # -- rendering
+
+    def guard(self) -> list[str]:
+        d = self.v.decisions
+        rows = [_guard_row(t, None) for t in sorted(self.guard_tables | ({"StandardValuesLookup"}
+                                                                          if "include_lookup" in self.flag_set else set()))]
+        rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
+        lines = [
+            "SET XACT_ABORT ON;",
+            "DECLARE @msg nvarchar(2048), @sha varchar(64), @flags varchar(256), @bad nvarchar(max);",
+            "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'O3SchemaVersion' AND schema_id = SCHEMA_ID(N'dbo'))",
+            f"    THROW {_GUARD_ERROR}, N'guard: table O3SchemaVersion not found', 1;",
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.O3SchemaVersion') "
+            "AND name = N'BuildFlags')",
+            f"    THROW {_GUARD_ERROR}, N'guard: O3SchemaVersion has no BuildFlags column (run the "
+            f"--adopt-build-flags script first)', 1;",
+            # dynamic SQL: a static reference to a missing column would fail at compile time, before the THROW above
+            "EXEC sp_executesql N'SELECT TOP (1) @sha = SchemaSha256, @flags = BuildFlags FROM dbo.O3SchemaVersion "
+            "ORDER BY O3SchemaVersionId DESC;', N'@sha varchar(64) OUTPUT, @flags varchar(256) OUTPUT', "
+            "@sha OUTPUT, @flags OUTPUT;",
+            f"IF @sha IS NULL OR @sha <> {_lit(d['from']['sha256'])}",
+            f"    THROW {_GUARD_ERROR}, N'guard: the newest O3SchemaVersion row is not the schema this script migrates "
+            f"from (SHA-256 differs)', 1;",
+            f"IF @flags <> {_lit(self.flags)}",
+            f"    THROW {_GUARD_ERROR}, N'guard: the database build flags differ from the flags this script was "
+            f"generated with', 1;",
+            "DECLARE @exp TABLE (T nvarchar(128) NOT NULL, C nvarchar(128) NULL, Ty nvarchar(128) NULL, Len int NULL, "
+            "Prec int NULL, Sc int NULL, Nul bit NULL);",
+        ]
+        for i in range(0, len(rows), _ROWS_PER_INSERT):
+            lines.append("INSERT INTO @exp (T, C, Ty, Len, Prec, Sc, Nul) VALUES\n"
+                         + ",\n".join(rows[i:i + _ROWS_PER_INSERT]) + ";")
+        join = (f"FROM @exp e LEFT JOIN sys.tables t ON t.name {_BIN2} = e.T {_BIN2} AND t.schema_id = SCHEMA_ID(N'dbo')")
+        lines += [
+            f"SELECT @bad = STRING_AGG(CAST(e.T AS nvarchar(max)), N', ') {join}",
+            "    LEFT JOIN sys.tables h ON h.object_id = t.history_table_id",
+            f"    WHERE e.C IS NULL AND (t.object_id IS NULL OR t.temporal_type <> 2 "
+            f"OR h.name {_BIN2} <> (e.T + N'History') {_BIN2});",
+            "IF @bad IS NOT NULL",
+            f"BEGIN SET @msg = LEFT(CONCAT(N'guard: table missing or not system-versioned with its <Table>History: ', "
+            f"@bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
+            f"SELECT @bad = STRING_AGG(CAST(e.T + N'.' + e.C AS nvarchar(max)), N', ') {join}",
+            f"    LEFT JOIN sys.columns c ON c.object_id = t.object_id AND c.name {_BIN2} = e.C {_BIN2}",
+            "    LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id",
+            "    WHERE e.C IS NOT NULL AND (c.column_id IS NULL OR ty.name <> e.Ty OR c.is_nullable <> e.Nul",
+            "        OR (e.Len IS NOT NULL AND c.max_length <> e.Len)",
+            "        OR (e.Prec IS NOT NULL AND (c.precision <> e.Prec OR c.scale <> e.Sc)));",
+            "IF @bad IS NOT NULL",
+            f"BEGIN SET @msg = LEFT(CONCAT(N'guard: column missing or its type, length or nullability differs from the "
+            f"from schema: ', @bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
+            "BEGIN TRANSACTION;",
+        ]
+        return lines
+
+    def batches(self) -> list[list[str]]:
+        """Every batch after the guard, in order, without the ``@@TRANCOUNT`` prefix."""
+        out: list[list[str]] = []
+        if self.checks or self.warnings:
+            # exclusive table locks held to COMMIT: no other session can write a value between a pre-check and
+            # the ALTER that converts it (history rows only change through the current table)
+            locks = [f"SELECT @n = COUNT(*) FROM {_t(t)} WITH (TABLOCKX, HOLDLOCK);" for t in self.locked]
+            out.append(["DECLARE @n int, @msg nvarchar(2048);", *locks, *self.checks, *self.warnings])
+        drops, adds = self.foreign_keys()
+        if drops:
+            out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops])
+        if self.rename_tables:
+            out.append(self.rename_tables)
+        if self.dropped_tables:
+            out.append([f"ALTER TABLE {_t(t)} SET (SYSTEM_VERSIONING = OFF);" for t in self.dropped_tables])
+            out.append([f"DROP TABLE {_t(name)};" for t in self.dropped_tables for name in (t, f"{t}History")])
+        for statements in (self.rename_columns, self.ddl_alter + self.ddl_drop + self.ddl_add, self.ddl_defaults,
+                           self.new_tables()):
+            if statements:
+                out.append(statements)
+        if adds:
+            out.append([fk.text.rstrip("\n") for fk in adds])
+        if "include_lookup" in self.flag_set:
+            out.append(self.lookup_merge())
+        d = self.v.decisions
+        out.append([
+            f"INSERT INTO [dbo].[O3SchemaVersion] (SchemaFile, SchemaSha256, BuildFlags) VALUES "
+            f"({_lit(d['to']['file'])}, {_lit(d['to']['sha256'])}, {_lit(self.flags)});",
+            "COMMIT TRANSACTION;",
+        ])
+        return out
+
+
+# ---------------------------------------------------------------- public API
+
+
+def migration_script(validated: ValidatedDecisions, build_flags: str, *,
+                     schemas_dir: str | Path | None = None) -> str:
+    """
+    Generate the MSSQL migration script for one validated step.
+
+    The script runs under ``sqlcmd -b`` (and stops at the guard even without it): ``:on error exit``, a guard batch
+    that ends by opening the transaction, then pre-checks, schema changes and the ``O3SchemaVersion`` INSERT, then
+    ``COMMIT``. It changes the schema by DDL only; the one data statement is the ``StandardValuesLookup`` MERGE
+    (with ``include_lookup``). Every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``.
+
+    Parameters
+    ----------
+    validated : ValidatedDecisions
+        The result of ``load_decisions`` / ``check_decisions``.
+    build_flags : str
+        The canonical build flag string (``api.workflow.canonical_build_flags``); it must equal the flags the
+        decisions were validated with and is what the guard compares to the database's ``BuildFlags``.
+    schemas_dir : str | Path | None
+        Directory holding the ``to`` schema file. Needed only when the step adds tables (their CREATE TABLE comes from
+        the generator) or the flags include ``include_lookup`` (the MERGE rows carry NumericCodes the snapshot lacks);
+        the file must match the decisions file's SHA-256.
+
+    Returns
+    -------
+    str
+        The script text: pure ASCII, ``\\n`` line ends, ``GO`` on a line of its own between batches.
+
+    Raises
+    ------
+    ValueError
+        If ``build_flags`` is not canonical or differs from the validated flags.
+    MigrationScriptError
+        If a change cannot be expressed (for example a column with a DEFAULT constraint that must change, or the
+        ``to`` schema is needed but ``schemas_dir`` was not given).
+    """
+    builder = _Builder(validated, build_flags, schemas_dir)
+    d = validated.decisions
+    header = [
+        ":on error exit",
+        f"-- py-o3 migration step: {d['from']['file']} -> {d['to']['file']}",
+        f"-- build flags: {build_flags or '(none)'}",
+        "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+    ]
+    parts = [_batch_text(header), "GO", _batch_text(builder.guard()), "GO"]
+    for batch in builder.batches():
+        parts += [PREFIX, _batch_text(batch), "GO"]
+    return "\n".join(parts) + "\n"
+
+
+def adopt_build_flags_script(build_flags: str) -> str:
+    """
+    Generate the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built before that column.
+
+    A guard batch ``THROW``s unless ``O3SchemaVersion`` exists without a ``BuildFlags`` column; then, in one
+    transaction, the column is added ``varchar(256) NOT NULL`` with a temporary default holding the given flags
+    (``WITH VALUES`` fills every existing row) and the default is dropped, so the catalog equals a fresh build's.
+
+    Parameters
+    ----------
+    build_flags : str
+        The canonical build flag string the database was built with (``api.workflow.canonical_build_flags``).
+
+    Returns
+    -------
+    str
+        The script text (pure ASCII, ``GO`` separators).
+
+    Raises
+    ------
+    ValueError
+        If ``build_flags`` is not canonical.
+    """
+    _check_flags(build_flags)
+    header = [
+        ":on error exit",
+        "-- py-o3: add O3SchemaVersion.BuildFlags to a database built before the column existed",
+        f"-- build flags recorded on every existing row: {build_flags or '(none)'}",
+        "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+    ]
+    guard = [
+        "SET XACT_ABORT ON;",
+        "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'O3SchemaVersion' AND schema_id = SCHEMA_ID(N'dbo'))",
+        f"    THROW {_GUARD_ERROR}, N'guard: table O3SchemaVersion not found', 1;",
+        "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.O3SchemaVersion') "
+        "AND name = N'BuildFlags')",
+        f"    THROW {_GUARD_ERROR}, N'guard: O3SchemaVersion already has a BuildFlags column; nothing to adopt', 1;",
+        "BEGIN TRANSACTION;",
+    ]
+    add = (f"ALTER TABLE [dbo].[O3SchemaVersion] ADD [BuildFlags] varchar(256) NOT NULL CONSTRAINT "
+           f"DF_O3SchemaVersion_BuildFlags_tmp DEFAULT {_lit(build_flags)} WITH VALUES;")
+    drop = "ALTER TABLE [dbo].[O3SchemaVersion] DROP CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp;"
+    parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, add, "GO", PREFIX, drop,
+             "COMMIT TRANSACTION;", "GO"]
+    return "\n".join(parts) + "\n"
+
+
+__all__ = ["HISTORY_USER", "PREFIX", "MigrationScriptError", "adopt_build_flags_script", "migration_script"]
+
+if __name__ == "__main__":
+    pass

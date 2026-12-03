@@ -1,0 +1,205 @@
+"""Tests for ``py-o3 migration-draft`` / ``migrate`` (src/migrations/cli.py), called through ``cli.main``."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+import cli
+from api.workflow import canonical_build_flags
+from migrations.decisions import write_decisions
+from migrations.mssql_script import adopt_build_flags_script
+
+ROOT = Path(__file__).resolve().parent
+FIXTURES = ROOT / "fixtures" / "migrations"
+REAL = FIXTURES / "real"
+SYNTH = FIXTURES / "synthetic"
+RESOURCES = ROOT.parent / "src" / "Resources"
+REAL_STEM = "0001_O3_20250128_Fixed_to_O3_20261106_Fixed"
+SYNTH_STEM = "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B"
+SYNTH_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
+
+
+def _synth(out: Path, *extra: str, migrations: Path = SYNTH, **kw) -> int:
+    return cli.main(["migrate", "--from", kw.get("start", "SYNTHETIC_O3_A.json"), "-o", str(out),
+                     "--migrations-dir", str(migrations), "--schemas-dir", str(migrations), *SYNTH_FLAGS, *extra])
+
+
+@pytest.fixture
+def chain(tmp_path):
+    """A copy of the synthetic dir plus a valid empty step B -> C (C is a byte copy of B), and noise files."""
+    d = tmp_path / "chain"
+    shutil.copytree(SYNTH, d)
+    shutil.copy(d / "SYNTHETIC_O3_B.json", d / "SYNTHETIC_O3_C.json")
+    cli.main(["migration-draft", "--from", str(d / "SYNTHETIC_O3_B.json"), "--to", str(d / "SYNTHETIC_O3_C.json"),
+              "-o", str(d / "0002_SYNTHETIC_O3_B_to_SYNTHETIC_O3_C.json")])
+    (d / "README.md").write_text("ignored")
+    (d / "0001.json").write_text("not a step")
+    return d
+
+
+def _sql(d: Path) -> list[str]:
+    return sorted(p.name for p in d.glob("*.sql")) if d.is_dir() else []
+
+
+class TestDraft:
+    def test_real_pair_matches_expected_draft(self, tmp_path, capsys):
+        out = tmp_path / "sub" / "draft.json"
+        rc = cli.main(["migration-draft", "--from", str(RESOURCES / "O3_20250128_Fixed.json"),
+                       "--to", str(RESOURCES / "O3_20261106_Fixed.json"), "-o", str(out), "--phi-allowed"])
+        assert rc == 0
+        assert out.read_bytes() == (FIXTURES / "expected_draft_20250128_to_20261106.json").read_bytes()
+        d = json.loads(out.read_text(encoding="utf-8"))
+        assert d["from"]["file"] == "O3_20250128_Fixed.json" and d["to"]["file"] == "O3_20261106_Fixed.json"
+
+    def test_missing_schema(self, tmp_path, capsys):
+        out = tmp_path / "d.json"
+        rc = cli.main(["migration-draft", "--from", str(tmp_path / "nope.json"),
+                       "--to", str(SYNTH / "SYNTHETIC_O3_B.json"), "-o", str(out)])
+        assert rc == 1 and not out.exists()
+        assert "nope.json" in capsys.readouterr().err
+
+
+class TestMigrate:
+    def test_real_chain_default_schemas_dir_ignores_cwd(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)  # the default --schemas-dir is package-relative, not the CWD
+        out = tmp_path / "new" / "scripts"
+        rc = cli.main(["migrate", "--from", "O3_20250128_Fixed.json", "-o", str(out), "--migrations-dir", str(REAL),
+                       "--phi-allowed", "--include-patient-hash"])
+        assert rc == 0, capsys.readouterr().err
+        assert _sql(out) == [REAL_STEM + ".sql"]
+        assert (out / (REAL_STEM + ".sql")).read_text(encoding="ascii").startswith(":on error exit")
+
+    def test_synthetic_step(self, tmp_path):
+        out = tmp_path / "o"
+        assert _synth(out) == 0
+        assert _sql(out) == [SYNTH_STEM + ".sql"]
+
+    def test_build_flags_recorded_in_script(self, tmp_path):
+        out = tmp_path / "o"
+        assert _synth(out) == 0
+        assert "-- build flags: include_lookup,include_patient_hash,phi_allowed\n" in (out / (SYNTH_STEM + ".sql")).read_text()
+
+    def test_non_step_files_ignored_and_chain_walk(self, chain, tmp_path):
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 0
+        assert _sql(out) == sorted([SYNTH_STEM + ".sql", "0002_SYNTHETIC_O3_B_to_SYNTHETIC_O3_C.sql"])
+
+    def test_start_mid_chain(self, chain, tmp_path):
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain, start="SYNTHETIC_O3_B.json") == 0
+        assert _sql(out) == ["0002_SYNTHETIC_O3_B_to_SYNTHETIC_O3_C.sql"]
+
+    def test_psql_refused(self, tmp_path, capsys):
+        out = tmp_path / "o"
+        assert _synth(out, "-s", "psql") == 1
+        assert "PostgreSQL migrations are not supported yet" in capsys.readouterr().err
+        assert not out.exists()
+
+    def test_todo_in_step_writes_nothing_for_any_step(self, chain, tmp_path, capsys):
+        step = chain / (SYNTH_STEM + ".json")
+        text = step.read_text(encoding="utf-8")
+        assert text.count('"decision": "rename"') >= 1
+        step.write_text(text.replace('"decision": "rename"', '"decision": "TODO"', 1), encoding="utf-8")
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 1
+        assert not out.exists()
+        assert SYNTH_STEM in capsys.readouterr().err
+
+    def test_invalid_later_step_writes_nothing_for_earlier_step(self, chain, tmp_path, capsys):
+        step2 = chain / "0002_SYNTHETIC_O3_B_to_SYNTHETIC_O3_C.json"
+        data = json.loads(step2.read_text(encoding="utf-8"))
+        data["removals"].append({"table": "NoSuchTable", "column": None, "decision": "drop", "reason": "x"})
+        write_decisions(data, step2)
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 1
+        assert not out.exists()
+        assert "NoSuchTable" in capsys.readouterr().err
+
+    def test_sha_mismatch_refused(self, chain, tmp_path, capsys):
+        (chain / "SYNTHETIC_O3_B.json").write_text("[]")
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 1
+        assert not out.exists()
+        assert "SHA-256" in capsys.readouterr().err
+
+    def test_broken_chain(self, chain, tmp_path, capsys):
+        step2 = chain / "0002_SYNTHETIC_O3_B_to_SYNTHETIC_O3_C.json"
+        data = json.loads(step2.read_text(encoding="utf-8"))
+        data["from"] = dict(data["from"], file="SYNTHETIC_O3_A.json")
+        write_decisions(data, step2)
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 1
+        assert not out.exists()
+        assert "broken chain" in capsys.readouterr().err
+
+    def test_unreadable_step(self, chain, tmp_path, capsys):
+        (chain / "0003_bad.json").write_text("{not json")
+        out = tmp_path / "o"
+        assert _synth(out, migrations=chain) == 1 and not out.exists()
+        assert "0003_bad.json" in capsys.readouterr().err
+
+    def test_unknown_from_refused(self, tmp_path, capsys):
+        out = tmp_path / "o"
+        assert _synth(out, start="SYNTHETIC_O3_Z.json") == 1
+        assert not out.exists()
+        assert "SYNTHETIC_O3_Z.json" in capsys.readouterr().err
+
+    def test_from_must_be_basename(self, tmp_path):
+        assert _synth(tmp_path / "o", start="../SYNTHETIC_O3_A.json") == 1
+
+    def test_up_to_date_at_last_target(self, tmp_path, capsys):
+        out = tmp_path / "o"
+        assert _synth(out, start="SYNTHETIC_O3_B.json") == 0
+        assert "up to date" in capsys.readouterr().out
+        assert not out.exists()
+
+    def test_empty_dir_from_known_schema_is_up_to_date(self, tmp_path, capsys):
+        empty = tmp_path / "m"
+        empty.mkdir()
+        out = tmp_path / "o"
+        rc = cli.main(["migrate", "--from", "SYNTHETIC_O3_B.json", "-o", str(out), "--migrations-dir", str(empty),
+                       "--schemas-dir", str(SYNTH)])
+        assert rc == 0 and not out.exists()
+        assert "up to date" in capsys.readouterr().out
+
+    def test_empty_dir_from_unknown_schema_refused(self, tmp_path):
+        empty = tmp_path / "m"
+        empty.mkdir()
+        out = tmp_path / "o"
+        rc = cli.main(["migrate", "--from", "NOPE.json", "-o", str(out), "--migrations-dir", str(empty),
+                       "--schemas-dir", str(SYNTH)])
+        assert rc == 1 and not out.exists()
+
+    def test_shipped_defaults_hold_only_the_readme(self, tmp_path, capsys):
+        out = tmp_path / "o"
+        assert cli.main(["migrate", "--from", "O3_20261106_Fixed.json", "-o", str(out)]) == 0
+        assert "up to date" in capsys.readouterr().out and not out.exists()
+        assert [p.name for p in (RESOURCES / "migrations").iterdir()] == ["README.md"]
+
+    def test_missing_migrations_dir_refused(self, tmp_path):
+        rc = cli.main(["migrate", "--from", "SYNTHETIC_O3_A.json", "-o", str(tmp_path / "o"),
+                       "--migrations-dir", str(tmp_path / "nope"), "--schemas-dir", str(SYNTH)])
+        assert rc == 1
+
+
+class TestAdopt:
+    @pytest.mark.parametrize("flags", [[], ["--phi-allowed"], ["--clean", "--include-lookup", "--phi-allowed"]])
+    def test_writes_adopt_script(self, tmp_path, flags):
+        out = tmp_path / "x" / "adopt.sql"
+        assert cli.main(["migrate", "--adopt-build-flags", "-o", str(out), *flags]) == 0
+        expected = canonical_build_flags(clean="--clean" in flags, include_lookup="--include-lookup" in flags,
+                                         phi_allowed="--phi-allowed" in flags)
+        assert out.read_text(encoding="ascii") == adopt_build_flags_script(expected)
+
+    def test_psql_refused(self, tmp_path, capsys):
+        out = tmp_path / "adopt.sql"
+        assert cli.main(["migrate", "--adopt-build-flags", "-s", "psql", "-o", str(out)]) == 1
+        assert not out.exists() and "not supported yet" in capsys.readouterr().err
+
+    def test_from_conflicts(self, tmp_path):
+        out = tmp_path / "adopt.sql"
+        assert cli.main(["migrate", "--adopt-build-flags", "--from", "A.json", "-o", str(out)]) == 1
+        assert not out.exists()
