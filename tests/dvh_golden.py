@@ -15,8 +15,10 @@ import importlib.util
 import io
 import json
 import logging
+import warnings
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from pydicom import dcmread
@@ -24,7 +26,7 @@ from pydicom.uid import ExplicitVRBigEndian, JPEG2000Lossless
 
 from dicom_ingest import dvh, templates
 from dicom_ingest.dose_grid import read_dose_grid
-from dicom_ingest.metrics import DoseAccumulator, evaluate_metrics
+from dicom_ingest.metrics import DoseAccumulator, MetricParseError, evaluate_metrics
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
     DoseRef,
@@ -231,6 +233,18 @@ def build_compute_slot(tmp: Path) -> dict:
         tri.append(np.column_stack([np.array([[5, -40], [5 + 20 * s, -40], [5, -40 + 30 * s]]), np.full(3, z)]))
     out["tapered_triangle_xyz_gradient"] = _slot_case(tri, g, D_METRICS, "slot #19")
 
+    g = _uniform(f, _axis(-25, 0, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+    out["half_outside_grid_no_ref"] = _slot_case(cube, g, ["D20cc[cGy]", "DMean[cGy]"], "")
+    g = _uniform(f, *std)
+    two_point = np.array([[0.0, 0.0, 6.0], [5.0, 5.0, 6.0]])
+    out["short_contour_mixed_with_good"] = _slot_case([two_point, *cube, two_point[:1]], g, ["DMean[cGy]"], "slot #23")
+    out["short_contours_only"] = _slot_case([two_point], g, ["DMean[cGy]"], "slot #24")
+    for label, objective in [("percent_above_100", "D101%[cGy]"), ("unsupported", "DMax[cGy]")]:
+        try:
+            dvh.compute_slot(cube, g, ["DMean[cGy]", objective], "slot #25")
+        except MetricParseError as exc:
+            out[f"metric_parse_error_{label}"] = {"error": type(exc).__name__, "message": str(exc)}
+
     # read_roi_contours: unusable CLOSED_PLANAR contours are dropped (and logged); other types are ignored
     good = box_contours((0, 0, 15), (20, 20, 12), plane_spacing=3.0)
     sq10 = rect_xy((0, 0), (10, 10))
@@ -320,6 +334,7 @@ def build_dose_grid(tmp: Path) -> dict:
     out["dose_range_negative"] = edited(negative, dose_gy=_cube() * 0.0, bits_allocated=16)
     out["scaling_missing"] = edited(lambda ds: delattr(ds, "DoseGridScaling"))
     out["scaling_zero"] = edited(lambda ds: setattr(ds, "DoseGridScaling", "0"))
+    out["orientation_missing"] = edited(lambda ds: delattr(ds, "ImageOrientationPatient"))
     out["geometry_missing_ipp"] = edited(lambda ds: delattr(ds, "ImagePositionPatient"))
     out["geometry_zero_rows"] = edited(lambda ds: setattr(ds, "Rows", 0))
     out["offsets_missing_multiframe"] = edited(lambda ds: delattr(ds, "GridFrameOffsetVector"))
@@ -361,6 +376,20 @@ def build_dose_grid(tmp: Path) -> dict:
         ds.PixelData = values.astype(">u4").tobytes()
 
     out["u32_big_endian"] = edited(big_endian)
+
+    def big_endian_16(ds):
+        values = np.frombuffer(ds.PixelData, dtype="<u2")
+        ds.file_meta.TransferSyntaxUID = ExplicitVRBigEndian
+        ds.PixelData = values.astype(">u2").tobytes()
+
+    out["u16_big_endian"] = edited(big_endian_16, bits_allocated=16)
+    out["i16"] = edited(signed32, bits_allocated=16)
+
+    def signed8(ds):
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 8, 8, 7, 1
+        ds.PixelData = bytes(range(0, 54, 2)) + b"\0"
+
+    out["i8_pad_byte"] = edited(signed8, dose_gy=_cube(3, 3, 3), bits_allocated=16)
 
     def eight_bit(extra: bytes):
         def edit(ds):
@@ -461,6 +490,7 @@ _BLOCK = "Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n\n"
 _PCT = "Dose [cGy]    Ratio of Total Structure Volume [%]\n"
 ECLIPSE_BAD_EXPORTS = {
     "header_absolute_volume": _BLOCK + "Dose [cGy]    Volume [cm³]\n0 10\n100 0\n",
+    "header_ratio_cm3": _BLOCK + "Dose [cGy]    Ratio of Total Structure Volume [cm³]\n0 100\n10 0\n",
     "header_sv": _BLOCK + "Dose [Sv]    Ratio of Total Structure Volume [%]\n0 100\n10 0\n",
     "header_relative_only": _BLOCK + "Relative dose [%]    Ratio of Total Structure Volume [%]\n0 100\n10 0\n",
     "header_extra_column": _BLOCK + "Dose [cGy]    Ratio of Total Structure Volume [%]    Extra\n0 100\n10 0\n",
@@ -478,7 +508,10 @@ ECLIPSE_BAD_EXPORTS = {
     "rows_non_finite": _BLOCK + _PCT + "0 100\ninf 0\n",
     "dose_above_accumulator_max": _BLOCK + _PCT + "0 100\n200000 0\n",
     "duplicate_structure": (_BLOCK + _PCT + "0 100\n100 0\n\n") * 2,
+    "row_echoes_header_value": _BLOCK + _PCT + "0 SYNTHETIC_ID\n",
 }
+ECLIPSE_BAD_JSON = {"not_json": "not json", "list": "[]", "schema_2": '{"schema_version": 2, "plans": []}',
+                    "no_plans": '{"schema_version": 1}'}
 
 
 def load_compare_script():
@@ -547,6 +580,12 @@ def build_eclipse_parser(tmp: Path) -> dict:
         export = f("export.txt")
         export.write_text(_HEAD + body, encoding="utf-8")
         runs[f"bad_{label}"] = _script_run(cmp, export, good_json, 5)
+    for label, text in ECLIPSE_BAD_JSON.items():
+        bad_json = f("bad.json")
+        bad_json.write_text(text, encoding="utf-8")
+        runs[f"bad_json_{label}"] = _script_run(cmp, ECLIPSE_FIXTURE, bad_json)
+    runs["missing_export_file"] = _script_run(cmp, f("missing_export.txt"), good_json)
+    runs["missing_json_file"] = _script_run(cmp, ECLIPSE_FIXTURE, f("missing.json"))
     return {"parsed": parsed, "script": runs}
 
 
@@ -598,7 +637,9 @@ def build_cli_dry_run(tmp: Path) -> dict:
     saved = (pc.settings.reading_validation_mode, logging.getLogger("pydicom").level)
     out, err = io.StringIO(), io.StringIO()
     try:
-        with capture_log() as log, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        # main() calls logging.basicConfig and run_log adds a warnings filter: keep both out of the process state
+        with (capture_log() as log, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              mock.patch("logging.basicConfig"), warnings.catch_warnings()):
             code = ingest_cli.main([str(root), "--template", "Pelvis - Prostate", "--dry-run", "--json-out",
                                     str(json_out)])
     finally:
@@ -626,13 +667,22 @@ def golden_path(name: str) -> Path:
     return GOLDEN_DIR / f"{name}.json"
 
 
-def load_golden(name: str) -> dict:
+def dumps(data) -> str:
+    """Canonical golden text. Key order is kept (not sorted) and bools print as true/false, so a reordered dict or
+    a bool that became an int changes the text."""
+    return json.dumps(data, indent=1, ensure_ascii=True) + "\n"
+
+
+def load_golden_text(name: str) -> str:
     with open(golden_path(name), encoding="utf-8") as fh:
-        return json.load(fh)
+        return fh.read()
+
+
+def load_golden(name: str) -> dict:
+    return json.loads(load_golden_text(name))
 
 
 def write_golden(name: str, data: dict) -> None:
     GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
     with open(golden_path(name), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, indent=1, sort_keys=True, ensure_ascii=True)
-        fh.write("\n")
+        fh.write(dumps(data))
