@@ -1,12 +1,14 @@
 # tests/etl/test_runner.py
 import os
+import re
 import tempfile
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock
+
 import pytest
-from etl.pipeline.runner import ETLRunner, ETLResult, EntryPointResult
-from etl.pipeline.extractor import ExtractQuery, Extractor
-from etl.pipeline.loader import LoadCommand, Loader
-from etl.mapping.mapping_store import CrosswalkEntry
+
+from etl.pipeline.extractor import Extractor, ExtractQuery
+from etl.pipeline.loader import Loader, TargetMapping
+from etl.pipeline.runner import ETLRunner
 
 
 def _make_extract_query() -> ExtractQuery:
@@ -21,14 +23,6 @@ def _make_extract_query() -> ExtractQuery:
     )
 
 
-def _make_load_command() -> LoadCommand:
-    return LoadCommand(
-        target_table="KEL_Patient",
-        sql="INSERT INTO KEL_Patient ([PatientIdentifier]) SELECT src.[PatientId] FROM (...) AS src",
-        column_map={"PatientIdentifier": "PatientId"},
-    )
-
-
 def _mock_extractor() -> MagicMock:
     ext = MagicMock(spec=Extractor)
     ext.generate_query.return_value = _make_extract_query()
@@ -38,7 +32,10 @@ def _mock_extractor() -> MagicMock:
 
 def _mock_loader() -> MagicMock:
     ldr = MagicMock(spec=Loader)
-    ldr.generate_insert.return_value = _make_load_command()
+    ldr.target_map.return_value = [
+        TargetMapping("Patient", "KEL_Patient", {"MRN": "DimPatientID"}),
+        TargetMapping("Patient Encounter", "PatientEncounter", {"Facility": "Department"}),
+    ]
     return ldr
 
 
@@ -51,15 +48,15 @@ class TestExportSql:
             assert len(files) > 0
             assert any(f.endswith(".sql") for f in files)
 
-    def test_sql_file_contains_extract_and_load(self):
-        runner = ETLRunner(_mock_extractor(), _mock_loader())
-        with tempfile.TemporaryDirectory() as tmpdir:
-            runner.export_sql(tmpdir)
-            sql_files = [f for f in os.listdir(tmpdir) if f.endswith(".sql")]
-            with open(os.path.join(tmpdir, sql_files[0])) as f:
-                content = f.read()
-            assert "SELECT" in content
-            assert "INSERT" in content
+    def test_export_has_extract_and_mapping_but_no_dml(self, tmp_path):
+        ETLRunner(_mock_extractor(), _mock_loader()).export_sql(str(tmp_path))
+        text = (tmp_path / "billing_etl.sql").read_text(encoding="utf-8")
+        code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("--"))
+        assert code.strip() == _make_extract_query().sql
+        assert not re.search(r"\b(INSERT|MERGE|UPDATE|DELETE)\b", code, re.IGNORECASE)
+        assert "-- ===== TARGET MAPPING (not executable) =====" in text
+        assert "-- KEL_Patient.[MRN] <- [DimPatientID]" in text
+        assert "-- PatientEncounter.[Facility] <- [Department]" in text
 
     def test_filter_by_entry_points(self):
         runner = ETLRunner(_mock_extractor(), _mock_loader())
@@ -89,49 +86,38 @@ class TestExportSql:
 
     def test_export_sql_error_isolation(self):
         ldr = MagicMock(spec=Loader)
-        ldr.generate_insert.side_effect = ValueError("bad column map")
+        ldr.target_map.side_effect = ValueError("bad column map")
         runner = ETLRunner(_mock_extractor(), ldr)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with pytest.raises(RuntimeError, match="failed during export"):
-                runner.export_sql(tmpdir)
+        with tempfile.TemporaryDirectory() as tmpdir, pytest.raises(RuntimeError, match="failed during export"):
+            runner.export_sql(tmpdir)
 
+    def test_one_failing_entry_point_does_not_block_the_others(self, tmp_path):
+        good = _make_extract_query()
+        bad = ExtractQuery(**{**good.__dict__, "entry_point": "scheduling"})
+        ext = _mock_extractor()
+        ext.generate_all_queries.return_value = [bad, good]
+        ldr = _mock_loader()
+        mappings = ldr.target_map.return_value
 
-class TestRunDryRun:
-    def test_dry_run_returns_result_without_executing(self):
-        runner = ETLRunner(_mock_extractor(), _mock_loader())
-        result = runner.run(entry_points=["billing"], dry_run=True)
-        assert isinstance(result, ETLResult)
-        assert result.success is True
-        assert len(result.results) == 1
-        assert result.results[0].entry_point == "billing"
-        assert result.results[0].rows_extracted == 0
-        assert result.results[0].rows_loaded == 0
+        def target_map(query):
+            if query is bad:
+                raise ValueError("duplicate target column")
+            return mappings
 
+        ldr.target_map.side_effect = target_map
+        with pytest.raises(RuntimeError, match=r"(?s)1 entry point.*'scheduling'.*duplicate target column"):
+            ETLRunner(ext, ldr).export_sql(str(tmp_path))
+        assert [p.name for p in tmp_path.iterdir()] == ["billing_etl.sql"]
 
-class TestRunLive:
-    def test_live_requires_connection(self):
-        runner = ETLRunner(_mock_extractor(), _mock_loader())
-        with pytest.raises(ValueError, match="connection"):
-            runner.run(entry_points=["billing"], dry_run=False)
+    def test_mapping_alias_is_bracket_quoted(self, tmp_path):
+        ldr = _mock_loader()
+        ldr.target_map.return_value = [TargetMapping("Patient", "KEL_Patient", {"MRN": "Pat]Id"})]
+        ETLRunner(_mock_extractor(), ldr).export_sql(str(tmp_path))
+        assert "-- KEL_Patient.[MRN] <- [Pat]]Id]\n" in (tmp_path / "billing_etl.sql").read_text(encoding="utf-8")
 
-    def test_extract_error_captured_with_context(self):
-        conn = MagicMock()
-        conn.cursor.return_value.execute.side_effect = RuntimeError("connection lost")
-        runner = ETLRunner(_mock_extractor(), _mock_loader(), connection=conn)
-        result = runner.run(entry_points=["billing"])
-        assert result.success is False
-        assert len(result.results[0].errors) == 1
-        assert "Extract failed" in result.results[0].errors[0]
-        assert "RuntimeError" in result.results[0].errors[0]
-
-    def test_load_error_triggers_rollback(self):
-        cursor = MagicMock()
-        cursor.execute.side_effect = [None, RuntimeError("insert failed")]
-        cursor.fetchall.return_value = [("row1",)]
-        conn = MagicMock()
-        conn.cursor.return_value = cursor
-        runner = ETLRunner(_mock_extractor(), _mock_loader(), connection=conn)
-        result = runner.run(entry_points=["billing"])
-        assert result.success is False
-        assert "Load failed" in result.results[0].errors[0]
-        conn.rollback.assert_called_once()
+    def test_newline_in_alias_cannot_escape_the_comment(self, tmp_path):
+        ldr = _mock_loader()
+        ldr.target_map.return_value = [TargetMapping("Patient", "KEL_Patient", {"MRN": "x]\nDROP TABLE Patient --"})]
+        with pytest.raises(RuntimeError, match="control character"):
+            ETLRunner(_mock_extractor(), ldr).export_sql(str(tmp_path))
+        assert not (tmp_path / "billing_etl.sql").exists()

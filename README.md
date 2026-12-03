@@ -124,17 +124,25 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
 ## ETL (experimental)
 
 `src/etl/` and `src/etl_main.py` map the Varian/Aria DWH onto O3: they suggest a DWH-to-O3 crosswalk, build a
-lineage report, and export extract SQL. Treat it as experimental and offline only.
+lineage report, and export extract SQL. Treat it as experimental.
 
-- Only the offline path is supported: crosswalk, lineage and SQL export. Live mode (running the extract and load
-  against databases) is unfinished; see #43.
-- MRNs are not hashed yet. `PatientIdentifierHash` is DDL only; populating it is tracked in #43.
+- The ETL is offline-only. It never connects to a database. `ETLRunner.export_sql` writes one
+  `<entry_point>_etl.sql` file per entry point: the extract SELECT plus a commented TARGET MAPPING block
+  (`-- <table>.[<column>] <- [<source alias>]`, grouped per O3 key-element table). The files contain no INSERT,
+  MERGE, UPDATE or DELETE. A test fails if any module under `src/etl/` imports a database driver or calls
+  cursor or transaction methods.
+- Loading into O3 is out of scope (#43). It would need patient linkage that the PHI gate below rules out: every
+  O3 child table has a NOT NULL parent key, and the extract cannot carry the patient identifier needed to find
+  it. A live loader would be new design work, starting from patient identity and MRN hashing.
+- `Loader.target_map` raises when two crosswalk entries map to the same O3 column. Keep one confirmed entry per
+  O3 attribute and entry point.
+- py_o3 does not populate `PatientIdentifierHash`; it only generates the table.
 - The registry deny list (`fieldPolicyDefaults` in `src/Resources/model_registry.json`, merged with each model's
   `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor direct patient identifiers and is
   matched case-insensitively against the column, the alias and every identifier in a model select's expression. Treatment and activity dates are
   still emitted, so the output is a limited data set, not de-identified data.
-- `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is gitignored. Do not
-  commit it.
+- On its first run `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is
+  gitignored, and stops. Curate it (one confirmed entry per O3 attribute) and re-run to export. Do not commit it.
 
 ## Architecture
 
