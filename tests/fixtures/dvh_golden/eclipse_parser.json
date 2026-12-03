@@ -1,56 +1,61 @@
 {
  "parsed": {
-  "SYNTHETIC_EXTRA": {
+  "SYNTHETIC_PTV": {
+   "volume_cc": "0x1.9000000000000p+6",
    "dose_cgy": {
     "dtype": "float64",
     "shape": [
-     2
+     4
     ],
     "values": [
      "0x0.0p+0",
-     "0x1.f400000000000p+9"
+     "0x1.3240000000000p+12",
+     "0x1.3880000000000p+12",
+     "0x1.3ec0000000000p+12"
     ]
    },
-   "metrics": {
-    "D100%[cGy]": "0x1.999999999999ap-5",
-    "D10cc[cGy]": "0x1.999999999999ap-5",
-    "D5%[cGy]": "0x1.db00000000000p+9",
-    "D50%[cGy]": "0x1.f400000000006p+8",
-    "D50cc[cGy]": null,
-    "D95%[cGy]": "0x1.9000000000979p+5",
-    "DMean[cGy]": "0x1.f3fffffffffffp+8",
-    "DMedian[cGy]": "0x1.f400000000006p+8",
-    "V2000cGy[%]": "0x0.0p+0",
-    "V2000cGy[cc]": "0x0.0p+0",
-    "V3500cGy[%]": "0x0.0p+0",
-    "V4950cGy[%]": "0x0.0p+0",
-    "V5000cGy[cc]": "0x0.0p+0",
-    "V5050cGy[%]": "0x0.0p+0"
-   },
-   "stats": {
-    "maximum": "0x1.f3f999999999ap+9",
-    "mean": "0x1.f3fffffffffffp+8",
-    "median": "0x1.f400000000006p+8",
-    "minimum": "0x1.999999999999ap-5",
-    "stdev": "0x1.20acd586b5de7p+8",
-    "sum_w": "0x1.4000000000001p+3",
-    "sum_wd": "0x1.3880000000000p+12",
-    "sum_wd2": "0x1.96e6aa999999ap+21",
-    "total_volume_cc": "0x1.4000000000001p+3"
-   },
-   "volume_cc": "0x1.4000000000000p+3",
    "volume_pct": {
     "dtype": "float64",
     "shape": [
-     2
+     4
     ],
     "values": [
      "0x1.9000000000000p+6",
+     "0x1.9000000000000p+6",
+     "0x1.9000000000000p+5",
      "0x0.0p+0"
     ]
+   },
+   "stats": {
+    "minimum": "0x1.3240ccccccccdp+12",
+    "maximum": "0x1.3ebf333333333p+12",
+    "mean": "0x1.3880000000000p+12",
+    "stdev": "0x1.cde1520272ec6p+5",
+    "median": "0x1.387fffffffffep+12",
+    "total_volume_cc": "0x1.9000000000001p+6",
+    "sum_w": "0x1.9000000000001p+6",
+    "sum_wd": "0x1.e848000000000p+18",
+    "sum_wd2": "0x1.2a101e2a80000p+31"
+   },
+   "metrics": {
+    "D95%[cGy]": "0x1.32dfffffffff9p+12",
+    "D50%[cGy]": "0x1.387fffffffffep+12",
+    "D5%[cGy]": "0x1.3e20000000000p+12",
+    "D100%[cGy]": "0x1.3240ccccccccdp+12",
+    "D10cc[cGy]": "0x1.3d80000000000p+12",
+    "D50cc[cGy]": "0x1.387fffffffffep+12",
+    "DMean[cGy]": "0x1.3880000000000p+12",
+    "DMedian[cGy]": "0x1.387fffffffffep+12",
+    "V2000cGy[%]": "0x1.9000000000000p+6",
+    "V3500cGy[%]": "0x1.9000000000000p+6",
+    "V2000cGy[cc]": "0x1.9000000000001p+6",
+    "V4950cGy[%]": "0x1.2bfffffffff6ap+6",
+    "V5050cGy[%]": "0x1.900000000003dp+4",
+    "V5000cGy[cc]": "0x1.8ffffffffff9dp+5"
    }
   },
   "SYNTHETIC_OAR": {
+   "volume_cc": "0x1.4000000000000p+5",
    "dose_cgy": {
     "dtype": "float64",
     "shape": [
@@ -64,34 +69,6 @@
      "0x1.f400000000000p+11"
     ]
    },
-   "metrics": {
-    "D100%[cGy]": "0x1.f406666666666p+9",
-    "D10cc[cGy]": "0x1.3ebffffffff55p+11",
-    "D5%[cGy]": "0x1.b57ffffffffabp+11",
-    "D50%[cGy]": "0x1.c20000000041dp+10",
-    "D50cc[cGy]": null,
-    "D95%[cGy]": "0x1.09a0000000382p+10",
-    "DMean[cGy]": "0x1.edbffffffffffp+10",
-    "DMedian[cGy]": "0x1.c20000000041dp+10",
-    "V2000cGy[%]": "0x1.5aaaaaaaaaa93p+5",
-    "V2000cGy[cc]": "0x1.1555555555542p+4",
-    "V3500cGy[%]": "0x1.3fffffffffe4cp+2",
-    "V4950cGy[%]": "0x0.0p+0",
-    "V5000cGy[cc]": "0x0.0p+0",
-    "V5050cGy[%]": "0x0.0p+0"
-   },
-   "stats": {
-    "maximum": "0x1.f3fe666666666p+11",
-    "mean": "0x1.edbffffffffffp+10",
-    "median": "0x1.c20000000041dp+10",
-    "minimum": "0x1.f406666666666p+9",
-    "stdev": "0x1.80656b7a57eb1p+9",
-    "sum_w": "0x1.4000000000000p+5",
-    "sum_wd": "0x1.3498000000000p+16",
-    "sum_wd2": "0x1.56afdd5444443p+27",
-    "total_volume_cc": "0x1.4000000000000p+5"
-   },
-   "volume_cc": "0x1.4000000000000p+5",
    "volume_pct": {
     "dtype": "float64",
     "shape": [
@@ -104,197 +81,260 @@
      "0x1.4000000000000p+3",
      "0x0.0p+0"
     ]
+   },
+   "stats": {
+    "minimum": "0x1.f406666666666p+9",
+    "maximum": "0x1.f3fe666666666p+11",
+    "mean": "0x1.edbffffffffffp+10",
+    "stdev": "0x1.80656b7a57eb1p+9",
+    "median": "0x1.c20000000041dp+10",
+    "total_volume_cc": "0x1.4000000000000p+5",
+    "sum_w": "0x1.4000000000000p+5",
+    "sum_wd": "0x1.3498000000000p+16",
+    "sum_wd2": "0x1.56afdd5444443p+27"
+   },
+   "metrics": {
+    "D95%[cGy]": "0x1.09a0000000382p+10",
+    "D50%[cGy]": "0x1.c20000000041dp+10",
+    "D5%[cGy]": "0x1.b57ffffffffabp+11",
+    "D100%[cGy]": "0x1.f406666666666p+9",
+    "D10cc[cGy]": "0x1.3ebffffffff55p+11",
+    "D50cc[cGy]": null,
+    "DMean[cGy]": "0x1.edbffffffffffp+10",
+    "DMedian[cGy]": "0x1.c20000000041dp+10",
+    "V2000cGy[%]": "0x1.5aaaaaaaaaa93p+5",
+    "V3500cGy[%]": "0x1.3fffffffffe4cp+2",
+    "V2000cGy[cc]": "0x1.1555555555542p+4",
+    "V4950cGy[%]": "0x0.0p+0",
+    "V5050cGy[%]": "0x0.0p+0",
+    "V5000cGy[cc]": "0x0.0p+0"
    }
   },
-  "SYNTHETIC_PTV": {
+  "SYNTHETIC_EXTRA": {
+   "volume_cc": "0x1.4000000000000p+3",
    "dose_cgy": {
     "dtype": "float64",
     "shape": [
-     4
+     2
     ],
     "values": [
      "0x0.0p+0",
-     "0x1.3240000000000p+12",
-     "0x1.3880000000000p+12",
-     "0x1.3ec0000000000p+12"
+     "0x1.f400000000000p+9"
     ]
    },
-   "metrics": {
-    "D100%[cGy]": "0x1.3240ccccccccdp+12",
-    "D10cc[cGy]": "0x1.3d80000000000p+12",
-    "D5%[cGy]": "0x1.3e20000000000p+12",
-    "D50%[cGy]": "0x1.387fffffffffep+12",
-    "D50cc[cGy]": "0x1.387fffffffffep+12",
-    "D95%[cGy]": "0x1.32dfffffffff9p+12",
-    "DMean[cGy]": "0x1.3880000000000p+12",
-    "DMedian[cGy]": "0x1.387fffffffffep+12",
-    "V2000cGy[%]": "0x1.9000000000000p+6",
-    "V2000cGy[cc]": "0x1.9000000000001p+6",
-    "V3500cGy[%]": "0x1.9000000000000p+6",
-    "V4950cGy[%]": "0x1.2bfffffffff6ap+6",
-    "V5000cGy[cc]": "0x1.8ffffffffff9dp+5",
-    "V5050cGy[%]": "0x1.900000000003dp+4"
-   },
-   "stats": {
-    "maximum": "0x1.3ebf333333333p+12",
-    "mean": "0x1.3880000000000p+12",
-    "median": "0x1.387fffffffffep+12",
-    "minimum": "0x1.3240ccccccccdp+12",
-    "stdev": "0x1.cde1520272ec6p+5",
-    "sum_w": "0x1.9000000000001p+6",
-    "sum_wd": "0x1.e848000000000p+18",
-    "sum_wd2": "0x1.2a101e2a80000p+31",
-    "total_volume_cc": "0x1.9000000000001p+6"
-   },
-   "volume_cc": "0x1.9000000000000p+6",
    "volume_pct": {
     "dtype": "float64",
     "shape": [
-     4
+     2
     ],
     "values": [
      "0x1.9000000000000p+6",
-     "0x1.9000000000000p+6",
-     "0x1.9000000000000p+5",
      "0x0.0p+0"
     ]
+   },
+   "stats": {
+    "minimum": "0x1.999999999999ap-5",
+    "maximum": "0x1.f3f999999999ap+9",
+    "mean": "0x1.f3fffffffffffp+8",
+    "stdev": "0x1.20acd586b5de7p+8",
+    "median": "0x1.f400000000006p+8",
+    "total_volume_cc": "0x1.4000000000001p+3",
+    "sum_w": "0x1.4000000000001p+3",
+    "sum_wd": "0x1.3880000000000p+12",
+    "sum_wd2": "0x1.96e6aa999999ap+21"
+   },
+   "metrics": {
+    "D95%[cGy]": "0x1.9000000000979p+5",
+    "D50%[cGy]": "0x1.f400000000006p+8",
+    "D5%[cGy]": "0x1.db00000000000p+9",
+    "D100%[cGy]": "0x1.999999999999ap-5",
+    "D10cc[cGy]": "0x1.999999999999ap-5",
+    "D50cc[cGy]": null,
+    "DMean[cGy]": "0x1.f3fffffffffffp+8",
+    "DMedian[cGy]": "0x1.f400000000006p+8",
+    "V2000cGy[%]": "0x0.0p+0",
+    "V3500cGy[%]": "0x0.0p+0",
+    "V2000cGy[cc]": "0x0.0p+0",
+    "V4950cGy[%]": "0x0.0p+0",
+    "V5050cGy[%]": "0x0.0p+0",
+    "V5000cGy[cc]": "0x0.0p+0"
    }
   },
   "covered_80_pct": {
+   "total_volume_cc": "0x1.4000000000001p+6",
    "metrics": {
+    "D95%[cGy]": "0x1.068000000004cp+10",
+    "D50%[cGy]": "0x1.7700000000002p+10",
+    "D5%[cGy]": "0x1.e780000000000p+10",
     "D100%[cGy]": "0x1.f406666666666p+9",
     "D10cc[cGy]": "0x1.d4bfffffffff5p+10",
-    "D5%[cGy]": "0x1.e780000000000p+10",
-    "D50%[cGy]": "0x1.7700000000002p+10",
     "D50cc[cGy]": "0x1.57c00000000bap+10",
-    "D95%[cGy]": "0x1.068000000004cp+10",
     "DMean[cGy]": "0x1.7700000000000p+10",
     "DMedian[cGy]": "0x1.7700000000002p+10",
     "V2000cGy[%]": "0x0.0p+0",
-    "V2000cGy[cc]": "0x0.0p+0",
     "V3500cGy[%]": "0x0.0p+0",
+    "V2000cGy[cc]": "0x0.0p+0",
     "V4950cGy[%]": "0x0.0p+0",
-    "V5000cGy[cc]": "0x0.0p+0",
-    "V5050cGy[%]": "0x0.0p+0"
-   },
-   "total_volume_cc": "0x1.4000000000001p+6"
+    "V5050cGy[%]": "0x0.0p+0",
+    "V5000cGy[cc]": "0x0.0p+0"
+   }
   }
  },
  "script": {
-  "bad_dose_above_accumulator_max": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': dose or volume outside the supported range\n",
-   "stdout": "plan 5: tolerance 0.5 (percent / percentage points), 1.0 cGy\n"
-  },
-  "bad_duplicate_structure": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A' appears more than once in the export\n",
-   "stdout": ""
-  },
-  "bad_header_absolute_volume": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n",
-   "stdout": ""
-  },
-  "bad_header_extra_column": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n",
-   "stdout": ""
-  },
-  "bad_header_relative_only": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n",
-   "stdout": ""
-  },
-  "bad_header_sv": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n",
-   "stdout": ""
-  },
-  "bad_missing_volume": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': missing or invalid 'Volume [cm3]' line\n",
-   "stdout": ""
-  },
-  "bad_no_name": {
-   "exit": 2,
-   "stderr": "Error: a 'Structure:' line has no name\n",
-   "stdout": ""
-  },
-  "bad_no_structure": {
-   "exit": 2,
-   "stderr": "Error: no 'Structure:' block found; not an Eclipse cumulative DVH export\n",
-   "stdout": ""
-  },
-  "bad_no_table": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': no DVH table (cumulative export with a 'Dose [cGy]' header expected)\n",
-   "stdout": ""
-  },
-  "bad_rows_above_100": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': volume ratio must lie within 0..100 and start above 0\n",
-   "stdout": ""
-  },
-  "bad_rows_dose_not_increasing": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': dose must be non-negative and strictly increasing\n",
-   "stdout": ""
-  },
-  "bad_rows_non_finite": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': non-finite value in the DVH table\n",
-   "stdout": ""
-  },
-  "bad_rows_not_numeric": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': a table row is not numeric\n",
-   "stdout": ""
-  },
-  "bad_rows_rising": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': volume ratio must lie within 0..100 and start above 0\n",
-   "stdout": ""
-  },
-  "bad_rows_single": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': the DVH table needs at least two rows\n",
-   "stdout": ""
-  },
-  "bad_rows_wrong_columns": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': a table row has the wrong number of columns\n",
-   "stdout": ""
-  },
-  "bad_volume_not_a_number": {
-   "exit": 2,
-   "stderr": "Error: structure 'SYNTHETIC_A': missing or invalid 'Volume [cm3]' line\n",
-   "stdout": ""
-  },
   "plan_1": {
    "exit": 1,
-   "stderr": "",
-   "stdout": "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_PTV  structure volume  json=100.20  eclipse=100.00  diff=+0.20 cc  (tol 0.50 cc)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D95%[cGy]  json=4910.00  eclipse=4910.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D50%[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  DMean[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  V5000cGy[cc]  json=50.00  eclipse=50.00  diff=+0.00 cc  (tol 0.50 cc)\nFAIL  SYNTHETIC_OAR  structure volume  json=41.00  eclipse=40.00  diff=+1.00 cc  (tol 0.20 cc)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D95%[cGy]  json=1062.50  eclipse=1062.50  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D50cc[cGy]  json=n/a  eclipse=n/a  diff=n/a  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  V2000cGy[%]  json=43.33  eclipse=43.33  diff=+0.00 %-points  (tol 0.50 %-points)\nFAIL  SYNTHETIC_OAR [SYNTHETIC_GROUP]  DMean[cGy]  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP #2]  D5%[cGy]  json=3500.00  eclipse=3500.00  diff=+0.00 cGy  (tol 1.00 cGy)\nnot compared  SYNTHETIC_EXTRA: slot was skipped by the ingest (structure has no usable closed planar contours)\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\ncompared 11 values: 9 within tolerance, 2 outside; 1 json slot(s) unmatched, 1 skipped, 0 export structure(s) unmatched\n"
+   "stdout": "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_PTV  structure volume  json=100.20  eclipse=100.00  diff=+0.20 cc  (tol 0.50 cc)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D95%[cGy]  json=4910.00  eclipse=4910.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D50%[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  DMean[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  V5000cGy[cc]  json=50.00  eclipse=50.00  diff=+0.00 cc  (tol 0.50 cc)\nFAIL  SYNTHETIC_OAR  structure volume  json=41.00  eclipse=40.00  diff=+1.00 cc  (tol 0.20 cc)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D95%[cGy]  json=1062.50  eclipse=1062.50  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D50cc[cGy]  json=n/a  eclipse=n/a  diff=n/a  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  V2000cGy[%]  json=43.33  eclipse=43.33  diff=+0.00 %-points  (tol 0.50 %-points)\nFAIL  SYNTHETIC_OAR [SYNTHETIC_GROUP]  DMean[cGy]  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP #2]  D5%[cGy]  json=3500.00  eclipse=3500.00  diff=+0.00 cGy  (tol 1.00 cGy)\nnot compared  SYNTHETIC_EXTRA: slot was skipped by the ingest (structure has no usable closed planar contours)\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\ncompared 11 values: 9 within tolerance, 2 outside; 1 json slot(s) unmatched, 1 skipped, 0 export structure(s) unmatched\n",
+   "stderr": ""
   },
   "plan_2": {
    "exit": 1,
-   "stderr": "",
-   "stdout": "plan 2: tolerance 0.5 (percent / percentage points), 1.0 cGy\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\nunmatched  export structure with no json slot (not compared): SYNTHETIC_PTV\nunmatched  export structure with no json slot (not compared): SYNTHETIC_OAR\nunmatched  export structure with no json slot (not compared): SYNTHETIC_EXTRA\nno metrics compared\n"
+   "stdout": "plan 2: tolerance 0.5 (percent / percentage points), 1.0 cGy\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\nunmatched  export structure with no json slot (not compared): SYNTHETIC_PTV\nunmatched  export structure with no json slot (not compared): SYNTHETIC_OAR\nunmatched  export structure with no json slot (not compared): SYNTHETIC_EXTRA\nno metrics compared\n",
+   "stderr": ""
   },
   "plan_3": {
    "exit": 2,
-   "stderr": "Error: plan has dvh_status other than 'ok' (no DVH values to compare)\n",
-   "stdout": ""
+   "stdout": "",
+   "stderr": "Error: plan has dvh_status other than 'ok' (no DVH values to compare)\n"
   },
   "plan_4": {
    "exit": 2,
-   "stderr": "Error: json-out holds an objective outside the metric grammar\n",
-   "stdout": "plan 4: tolerance 0.5 (percent / percentage points), 1.0 cGy\n"
+   "stdout": "plan 4: tolerance 0.5 (percent / percentage points), 1.0 cGy\n",
+   "stderr": "Error: json-out holds an objective outside the metric grammar\n"
   },
   "plan_9": {
    "exit": 2,
-   "stderr": "Error: plan ordinal not found in the json-out file\n",
-   "stdout": ""
+   "stdout": "",
+   "stderr": "Error: plan ordinal not found in the json-out file\n"
+  },
+  "bad_header_absolute_volume": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+  },
+  "bad_header_ratio_cm3": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+  },
+  "bad_header_sv": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+  },
+  "bad_header_relative_only": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+  },
+  "bad_header_extra_column": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+  },
+  "bad_no_structure": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: no 'Structure:' block found; not an Eclipse cumulative DVH export\n"
+  },
+  "bad_no_table": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': no DVH table (cumulative export with a 'Dose [cGy]' header expected)\n"
+  },
+  "bad_no_name": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: a 'Structure:' line has no name\n"
+  },
+  "bad_missing_volume": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': missing or invalid 'Volume [cm3]' line\n"
+  },
+  "bad_volume_not_a_number": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': missing or invalid 'Volume [cm3]' line\n"
+  },
+  "bad_rows_rising": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': volume ratio must lie within 0..100 and start above 0\n"
+  },
+  "bad_rows_dose_not_increasing": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': dose must be non-negative and strictly increasing\n"
+  },
+  "bad_rows_not_numeric": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': a table row is not numeric\n"
+  },
+  "bad_rows_wrong_columns": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': a table row has the wrong number of columns\n"
+  },
+  "bad_rows_single": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': the DVH table needs at least two rows\n"
+  },
+  "bad_rows_above_100": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': volume ratio must lie within 0..100 and start above 0\n"
+  },
+  "bad_rows_non_finite": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': non-finite value in the DVH table\n"
+  },
+  "bad_dose_above_accumulator_max": {
+   "exit": 2,
+   "stdout": "plan 5: tolerance 0.5 (percent / percentage points), 1.0 cGy\n",
+   "stderr": "Error: structure 'SYNTHETIC_A': dose or volume outside the supported range\n"
+  },
+  "bad_duplicate_structure": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A' appears more than once in the export\n"
+  },
+  "bad_row_echoes_header_value": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: structure 'SYNTHETIC_A': a table row is not numeric\n"
+  },
+  "bad_json_not_json": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: cannot read json-out file (missing or not valid JSON)\n"
+  },
+  "bad_json_list": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: json-out file is not schema_version 1 output of ingest-dicom\n"
+  },
+  "bad_json_schema_2": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: json-out file is not schema_version 1 output of ingest-dicom\n"
+  },
+  "bad_json_no_plans": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: json-out file is not schema_version 1 output of ingest-dicom\n"
+  },
+  "missing_export_file": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: cannot read the Eclipse export file\n"
+  },
+  "missing_json_file": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: cannot read json-out file (missing or not valid JSON)\n"
   }
  }
 }
