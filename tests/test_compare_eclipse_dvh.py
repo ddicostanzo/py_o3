@@ -3,12 +3,16 @@
 Expected values are hand-derived from the piecewise-linear curves in the fixture, not from the script.
 """
 
+import codecs
 import importlib.util
 import json
+import logging
 import subprocess
 import sys
+import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.dvh_core.test_eclipse_parser import OAR, PTV  # expected values of the fixture
@@ -184,6 +188,167 @@ class TestCompare:
         j = _write_json(tmp_path, [_plan(1, [], dvh_status="skipped")])
         code, _, err = _run(capsys, FIXTURE, j)
         assert code == 2 and "dvh_status" in err
+
+
+class TestExportSummaryLines:
+    """#12: the export's own Mean/Median/Max Dose lines are an independent check of the ingest's statistics."""
+
+    def _slots(self, **ptv_stats):
+        slots = _good_slots()
+        slots[0].update(ptv_stats)
+        slots[1].update(mean_dose=1975.0)  # the OAR block prints "Mean Dose [Gy]: 19.75"
+        return slots
+
+    def test_matching_mean_and_max_pass(self, tmp_path, capsys):
+        j = _write_json(tmp_path, [_plan(1, self._slots(mean_dose=5000.0, max_dose=5100.0, median_dose=5000.0))])
+        code, out, _ = _run(capsys, FIXTURE, j)
+        assert code == 0, out
+        stats = [ln for ln in out.splitlines() if " Dose " in ln and "export" in ln]
+        assert stats == [
+            "PASS  SYNTHETIC_PTV  export Mean Dose  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)",
+            "not compared  SYNTHETIC_PTV: the export's Median Dose line is missing (or not in cGy or Gy)",
+            "PASS  SYNTHETIC_PTV  export Max Dose  json=5100.00  eclipse=5100.00  diff=+0.00 cGy  (tol 1.00 cGy)",
+            "PASS  SYNTHETIC_OAR  export Mean Dose  json=1975.00  eclipse=1975.00  diff=+0.00 cGy  (tol 1.00 cGy)",
+        ]  # the fixture has no Median line: said so, not silently skipped
+
+    def test_export_mean_differing_from_the_json_fails(self, tmp_path, capsys):
+        # the objectives still pass: a mean definition error in the ingest shows only against Eclipse's own line
+        j = _write_json(tmp_path, [_plan(1, self._slots(mean_dose=4000.0))])
+        code, out, _ = _run(capsys, FIXTURE, j)
+        fails = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
+        assert code == 1
+        assert fails == ["FAIL  SYNTHETIC_PTV  export Mean Dose  json=4000.00  eclipse=5000.00  diff=-1000.00 cGy  "
+                         "(tol 1.00 cGy)"]
+
+    def test_compared_once_per_structure(self, tmp_path, capsys):
+        slots = self._slots(mean_dose=5000.0)
+        slots.append(_slot("SYNTHETIC_PTV", ["DMean[cGy]"], {"DMean[cGy]": 5000.0}, slot_name="SYNTHETIC_G"))
+        slots[-1]["mean_dose"] = 5000.0
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        _, out, _ = _run(capsys, FIXTURE, j)
+        assert out.count("SYNTHETIC_PTV  export Mean Dose") == 1
+
+    def test_compared_from_the_first_slot_that_has_the_value(self, tmp_path, capsys):
+        slots = _good_slots()  # the first SYNTHETIC_PTV slot has no mean_dose
+        slots.append(_slot("SYNTHETIC_PTV", ["DMean[cGy]"], {"DMean[cGy]": 5000.0}, slot_name="SYNTHETIC_G"))
+        slots[-1]["mean_dose"] = 4000.0
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        code, out, _ = _run(capsys, FIXTURE, j)
+        assert code == 1 and "FAIL  SYNTHETIC_PTV  export Mean Dose  json=4000.00" in out
+
+    def test_relative_dose_statistics_are_reported_not_compared(self, tmp_path, capsys):
+        export = _export(tmp_path, "Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\nMean Dose [%]: 98.2\n\n"
+                                   "Dose [cGy]    Ratio of Total Structure Volume [%]\n0 100\n100 0\n")
+        slot = _slot("SYNTHETIC_A", ["DMean[cGy]"], {"DMean[cGy]": 50.0})
+        slot["mean_dose"] = 50.0
+        j = _write_json(tmp_path, [_plan(1, [slot])])
+        code, out, _ = _run(capsys, export, j)
+        assert code == 0
+        assert "not compared  SYNTHETIC_A: the export's Mean Dose line is missing (or not in cGy or Gy)" in out
+
+    def test_median_line_and_gy_units(self, tmp_path, capsys):
+        export = _export(tmp_path, "Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\nMedian Dose [Gy]: 0.5\n"
+                                   "Max Dose [Gy]: abc\n\nDose [cGy]    Ratio of Total Structure Volume [%]\n"
+                                   "0 100\n100 0\n")
+        slot = _slot("SYNTHETIC_A", ["DMedian[cGy]"], {"DMedian[cGy]": 50.0})
+        slot.update(median_dose=50.0, max_dose=100.0)
+        j = _write_json(tmp_path, [_plan(1, [slot])])
+        code, out, err = _run(capsys, export, j)
+        assert code == 0, out
+        assert "PASS  SYNTHETIC_A  export Median Dose  json=50.00  eclipse=50.00" in out
+        assert "not compared  SYNTHETIC_A: the export's Max Dose line is not a number" in out
+        _assert_no_header(out, err)
+
+
+class TestEncoding:
+    def _json(self, tmp_path):
+        return _write_json(tmp_path, [_plan(1, _good_slots())])
+
+    @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be-bom", "utf-8-sig"])
+    def test_export_with_a_byte_order_mark_is_read(self, tmp_path, capsys, encoding):
+        text = FIXTURE.read_text(encoding="utf-8")
+        export = tmp_path / "e.txt"
+        if encoding == "utf-16-be-bom":
+            export.write_bytes(codecs.BOM_UTF16_BE + text.encode("utf-16-be"))
+        else:
+            export.write_text(text, encoding=encoding)  # utf-16 and utf-8-sig write a byte-order mark
+        code, out, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 0, err
+        assert out.count("PASS") == len(PTV) + len(OAR)
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+    def test_utf16_without_a_byte_order_mark_is_refused_clearly(self, tmp_path, capsys, encoding):
+        export = tmp_path / "e.txt"
+        export.write_bytes(FIXTURE.read_text(encoding="utf-8").encode(encoding))
+        code, out, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 2
+        assert "UTF-16 without a byte-order mark" in err and "Structure" not in err
+        _assert_no_header(out, err)
+
+    @pytest.mark.parametrize("encoding", ["utf-32", "utf-32-be-bom"])
+    def test_utf32_is_refused_clearly(self, tmp_path, capsys, encoding):
+        text = FIXTURE.read_text(encoding="utf-8")
+        export = tmp_path / "e.txt"
+        export.write_bytes(text.encode("utf-32") if encoding == "utf-32"
+                           else codecs.BOM_UTF32_BE + text.encode("utf-32-be"))
+        code, out, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 2 and "UTF-32" in err
+        _assert_no_header(out, err)
+
+    def test_a_stray_nul_byte_in_utf8_is_still_read(self, tmp_path, capsys):
+        export = tmp_path / "e.txt"
+        export.write_bytes(FIXTURE.read_bytes().replace(b"\n", b"\n\x00", 1))  # a NUL in the ignored file header
+        code, _, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 0, err
+
+
+class TestRoundTrip:
+    """#12: a real ``ingest-dicom --dry-run --json-out`` file against an export synthesized from the same dose."""
+
+    def test_dry_run_json_out_matches_an_analytic_export(self, tmp_path, capsys, monkeypatch):
+        import pydicom.config as pc
+
+        from dicom_ingest import cli as ingest_cli
+        from tests.dicom_ingest_fixtures import (
+            DoseRef,
+            RoiSpec,
+            box_contours,
+            build_plan_set,
+            field_dose,
+            plane_centers,
+        )
+
+        # 20 mm cube, dose 50 Gy + 0.5 Gy/mm in x: 4500 to 5500 cGy, uniform over the volume. Its cumulative DVH is
+        # 100 % up to 4500 cGy falling linearly to 0 % at 5500 cGy; mean and median 5000, max 5500 cGy.
+        monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=None))
+        monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)
+        saved = (pc.settings.reading_validation_mode, logging.getLogger("pydicom").level)
+        root, j = tmp_path / "in", tmp_path / "out.json"
+        rois = [RoiSpec(1, "SYNTHETIC_PTV_ROI", box_contours((0, 0, 15), (20, 20, 20), z_planes=plane_centers(5, 25, 4)),
+                        interpreted_type="PTV")]
+        axis = np.arange(-20.0, 20.1, 2.5)
+        dose = field_dose(lambda X, Y, Z: 50.0 + 0.5 * X, axis, axis, np.arange(-5.0, 35.1, 2.5))
+        build_plan_set(root, layout="dataprep", rois=rois, dose=dose,
+                       plan_kwargs={"dose_references": [DoseRef(roi_number=1)]})
+        try:
+            assert ingest_cli.main([str(root), "--template", "Default", "--dry-run", "--json-out", str(j)]) == 0
+        finally:
+            pc.settings.reading_validation_mode = saved[0]
+            logging.getLogger("pydicom").setLevel(saved[1])
+        capsys.readouterr()
+        export = _export(tmp_path, "Structure: SYNTHETIC_PTV_ROI\nVolume [cm³]: 8.0\nMax Dose [cGy]: 5500.0\n"
+                                   "Mean Dose [cGy]: 5000.0\nMedian Dose [cGy]: 5000.0\n\n"
+                                   "Dose [cGy]    Ratio of Total Structure Volume [%]\n0 100\n4500 100\n5500 0\n")
+        # The ingest samples every 0.5 mm, one 25 cGy dose step in x, so its values sit up to half a step (12.5 cGy)
+        # from the continuous curve (e.g. max 5487.5 against 5500).
+        code, out, err = _run(capsys, export, j, pct="1", cgy="15")
+        assert code == 0, out + err
+        assert "FAIL" not in out
+        n_objectives = len(json.loads(j.read_text(encoding="utf-8"))["plans"][0]["slots"][0]["objectives"])
+        assert out.count("PASS") == n_objectives + 1 + 3  # objectives, structure volume, Mean/Median/Max lines
+        assert "export Median Dose" in out and "export Max Dose" in out
+        # a tolerance below the sampling step finds the discretisation, so the check is not vacuous
+        assert _run(capsys, export, j, pct="1", cgy="5")[0] == 1
 
 
 class TestBadInput:
