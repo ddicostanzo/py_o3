@@ -11,6 +11,7 @@ import dataclasses
 import time
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -172,6 +173,21 @@ class TestParameters:
     def test_sample_mm_is_validated(self, grid, cube):
         with pytest.raises(ValueError):
             compute_dvh(cube, grid, sample_mm=0.0)
+
+    @pytest.mark.parametrize("sample_mm", [1e-6, 0.01, 0.0499])
+    def test_sample_mm_has_a_lower_bound(self, grid, cube, sample_mm):
+        # #77: nx * ny is unbounded otherwise
+        with pytest.raises(ValueError, match="sample_mm"):
+            compute_dvh(cube, grid, sample_mm=sample_mm)
+
+    def test_sample_mm_at_the_lower_bound_is_accepted(self, grid, cube):
+        assert isinstance(compute_dvh(cube, grid, sample_mm=0.05), DVHResult)
+
+    @pytest.mark.parametrize("contours", [SimpleNamespace(contours="not a list"), 5, "abc"])
+    def test_contours_that_are_not_a_contour_set_or_sequence_raise_a_type_error(self, grid, contours):
+        # #89: no duck-typed ``.contours`` attribute; the error names the parameter
+        with pytest.raises(TypeError, match="contours"):
+            compute_dvh(contours, grid)
 
 
 class TestPurity:
@@ -394,6 +410,16 @@ class TestPlaneTolerance:
         two = compute_dvh(self._stack(10.0, 10.04), grid, plane_tol_mm=0.01)
         assert one.in_grid_volume_cc == pytest.approx((400 * 3 + 500 * 3 + 400 * 3) / 1000, rel=0.005)
         assert two.in_grid_volume_cc != pytest.approx(one.in_grid_volume_cc, rel=0.005)
+
+    def test_plane_span_is_bounded_by_the_tolerance(self):
+        # #97: a chain of 0.04 mm gaps must not merge into one plane spanning 0.16 mm
+        sq = rect_xy((0, 0), (10, 10))
+        planes = dvh_compute._group_planes([np.column_stack([sq, np.full(4, z)]) for z in
+                                            (0, 0.04, 0.08, 0.12, 0.16)], 0.05)
+        assert len(planes) > 1
+        for plane in planes:
+            zs = [c[:, 2].mean() for c in plane]
+            assert max(zs) - min(zs) <= 0.05
 
     def test_planes_3_mm_apart_never_group(self, tmp_path):
         grid = _uniform(tmp_path, *self.GRID)

@@ -210,6 +210,18 @@ class TestBinWidthParameter:
     def test_reciprocal_integer_widths_are_accepted(self, width):
         assert DoseAccumulator(bin_width_cgy=width).bin_width_cgy == width
 
+    @pytest.mark.parametrize("width", [1e-6, 1e-4])
+    def test_bin_count_is_bounded(self, width):
+        # #77: 100,000 cGy x n bins per cGy may not exceed 1e7 bins
+        with pytest.raises(ValueError, match="bins"):
+            DoseAccumulator(bin_width_cgy=width)
+
+    def test_fine_bins_are_accepted_under_a_lower_cap(self):
+        assert DoseAccumulator(bin_width_cgy=1e-4, max_dose_cgy=1000.0).bin_width_cgy == 1e-4
+
+    def test_stored_width_is_the_exact_reciprocal(self):
+        assert DoseAccumulator(bin_width_cgy=0.1 + 1e-12).bin_width_cgy == 1.0 / 10
+
     def test_lower_cap_rejects_dose_above_it(self):
         acc = DoseAccumulator(max_dose_cgy=10.0)
         acc.add([10.0], [1.0])

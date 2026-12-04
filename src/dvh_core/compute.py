@@ -20,7 +20,13 @@ from enum import Enum
 import numpy as np
 
 from dvh_core.accumulator import DoseAccumulator
-from dvh_core.constants import DEFAULT_BIN_WIDTH_CGY, DEFAULT_SAMPLE_MM, MAX_DOSE_CGY, PLANE_TOL_MM
+from dvh_core.constants import (
+    _MIN_SAMPLE_MM,
+    DEFAULT_BIN_WIDTH_CGY,
+    DEFAULT_SAMPLE_MM,
+    MAX_DOSE_CGY,
+    PLANE_TOL_MM,
+)
 from dvh_core.dose_grid import DoseGrid
 from dvh_core.metrics import MetricParseError, evaluate_metrics
 
@@ -183,14 +189,15 @@ def _slab_thickness(zs: np.ndarray, frame_spacing: float | None) -> np.ndarray |
 def _group_planes(contours: list[np.ndarray], tol_mm: float) -> list[list[np.ndarray]]:
     """Group contours into planes, in ascending z.
 
-    Contours are sorted by mean z; a new plane starts when the gap to the previous contour's z exceeds ``tol_mm``.
-    Within a plane the contours keep their input order.
+    Contours are sorted by mean z; a new plane starts when a contour's z is more than ``tol_mm`` above the z of the
+    first contour of the current plane, so no plane spans more than ``tol_mm`` (a chain of small gaps does not merge
+    into one plane). Within a plane the contours keep their input order.
     """
     zs = [float(c[:, 2].mean()) for c in contours]
     order = sorted(range(len(contours)), key=zs.__getitem__)
     groups: list[list[int]] = [[order[0]]]
-    for prev, i in zip(order, order[1:], strict=False):
-        if zs[i] - zs[prev] > tol_mm:
+    for i in order[1:]:
+        if zs[i] - zs[groups[-1][0]] > tol_mm:
             groups.append([])
         groups[-1].append(i)
     return [[contours[i] for i in sorted(g)] for g in groups]
@@ -218,10 +225,11 @@ def compute_dvh(
     objectives : iterable of str, optional
         Metric strings; every one must parse (``MetricParseError`` otherwise, raised only when a DVH is computed).
     sample_mm : float, optional
-        In-plane sample spacing in mm (keyword only; positive and finite).
+        In-plane sample spacing in mm (keyword only; finite and at least 0.05 mm, which bounds the raster size).
     plane_tol_mm : float, optional
         Plane grouping tolerance in mm (keyword only; finite and non-negative; default ``PLANE_TOL_MM``, 0.05 mm).
-        Contours sorted by z start a new plane when the gap to the previous contour's z exceeds it. The same
+        Contours sorted by z start a new plane when their z is more than this above the first z of the current
+        plane, so no plane spans more than this. The same
         tolerance decides how far a plane may lie beyond the first or last dose frame (the only frame of a
         single-frame grid) and still be sampled, at that frame's dose (merging moves a plane to its mean z).
     bin_width_cgy : float, optional
@@ -237,15 +245,22 @@ def compute_dvh(
     ------
     ValueError
         On an invalid parameter, or a sampled dose above ``max_dose_cgy``.
+    TypeError
+        When ``contours`` is neither a ``ContourSet`` nor an iterable of arrays.
     MetricParseError
         When an objective does not parse. Its ``warnings`` attribute holds the warnings found before the metrics
         were evaluated (a partial grid coverage), so a caller can still report them.
     """
-    if not (math.isfinite(sample_mm) and sample_mm > 0):
-        raise ValueError("sample_mm must be positive and finite")
+    if not (math.isfinite(sample_mm) and sample_mm >= _MIN_SAMPLE_MM):
+        raise ValueError(f"sample_mm must be finite and at least {_MIN_SAMPLE_MM} mm")
     if not (math.isfinite(plane_tol_mm) and plane_tol_mm >= 0):
         raise ValueError("plane_tol_mm must be finite and non-negative")
-    contours = getattr(contours, "contours", contours)  # a ContourSet (contours.py imports this module)
+    from dvh_core.contours import ContourSet  # imported here: contours.py imports this module
+
+    if isinstance(contours, ContourSet):
+        contours = contours.contours
+    elif isinstance(contours, (str, bytes)) or not isinstance(contours, Iterable):
+        raise TypeError("contours must be a ContourSet or a sequence of (N, 3) arrays")
     contours = [np.asarray(c, dtype=float) for c in contours if len(c) >= 3]
     if not contours:
         return DVHSkip(SkipReason.NO_CONTOURS)
