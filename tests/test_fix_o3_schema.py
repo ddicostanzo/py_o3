@@ -87,6 +87,14 @@ def test_rule1_missing_target_fails():
         fx.fix_schema(_schema([], with_rels=False), _schema([], False), _schema([], False))
 
 
+@pytest.mark.parametrize("dup", [("DiagStagingLung", "DiagnosisAndStaging"), ("O3Measurement", "An O3 Key Element")])
+def test_rule1_duplicate_target_fails(dup):
+    raw = _schema([])
+    raw[0]["list_relationships"].append(_rel(*dup))  # a second copy, in another key element
+    with pytest.raises(ValueError, match="duplicate"):
+        fx.fix_schema(raw, _schema([], False), _schema([], False))
+
+
 # --- rule 2 -----------------------------------------------------------------------------------------------------
 
 
@@ -118,6 +126,14 @@ def test_rule2_key_element_numeric_code_must_match():
     old_fixed_schema[0]["keyelementdetail"]["NumericCode"] = "OTHER"
     data, _ = fx.fix_schema(_schema(new), old_raw_schema, old_fixed_schema)
     assert _attrs(data)["A"]["ReferenceSystemForValues"] == "same"
+
+
+def test_rule2_finds_prior_fixed_by_numeric_code_even_when_its_stringcode_was_renamed():
+    new = [_attr("N1", "A", ReferenceSystemForValues="same")]
+    old_raw = [_attr("N1", "A", ReferenceSystemForValues="same")]
+    old_fixed = [_attr("N1", "A_RENAMED_IN_2025", ReferenceSystemForValues="prior fixed")]
+    data, _ = _fix(new, old_raw, old_fixed)
+    assert _attrs(data)["A"]["ReferenceSystemForValues"] == "prior fixed"
 
 
 def test_rule2_stringcode_mismatch_is_skipped_and_listed():
@@ -204,6 +220,13 @@ def test_rule5_empties_but_never_copies_none_placeholders(entry):
     assert report["uncarried"] == [f'- `K.A` rule 5: "{entry}"']
 
 
+def test_rule5_keeps_a_genuine_value_that_starts_with_none():
+    data, report = _fix([_attr("N1", "A", StandardValuesList=["None of the above"])])
+    a = _attrs(data)["A"]
+    assert a["StandardValuesList"] == ["None of the above"] and a["ReferenceSystemForValues"] is None
+    assert report["stats"]["r5"] == 0 and report["uncarried"] == []
+
+
 def test_rule5_leaves_longer_lists_alone():
     values = ["TG263 {O3_1_1}", "Other {O3_1_2}"]
     data, _ = _fix([_attr("N1", "A", StandardValuesList=values)])
@@ -261,6 +284,20 @@ def test_run_reparse_check_fails_when_output_differs(tmp_path, monkeypatch):
     monkeypatch.setattr(fx, "encode", fake)
     with pytest.raises(AssertionError, match="parse back"):
         fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+    assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
+
+
+def test_run_removes_output_when_the_written_file_differs(tmp_path, monkeypatch):
+    _write_inputs(tmp_path)
+    real_write = Path.write_text
+
+    def short_write(self, text, *args, **kwargs):  # simulate a truncated write
+        return real_write(self, text[:-1], *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", short_write)
+    with pytest.raises(AssertionError, match="written output"):
+        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+    assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
 
 
 def test_out_must_be_json(tmp_path):
