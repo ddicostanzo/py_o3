@@ -2,7 +2,7 @@
 import warnings
 
 import pyodbc
-from dotenv import dotenv_values
+from dotenv import dotenv_values, find_dotenv
 
 from helpers.enums import ServerToConnect, SQLAuthentication
 
@@ -79,13 +79,16 @@ class MSSQLConnection:
             returns the MSSQLConnection object that is instantiated by the
             server and .env file.
         """
+        # The operator's working directory first: a bare dotenv_values() walks up from this module's file, which
+        # for an installed py-o3 is site-packages. Fall back to that walk so a source checkout behaves as before.
+        env = dotenv_values(find_dotenv(usecwd=True) or find_dotenv())
         if sql_server == ServerToConnect.O3:
             # Strip the "O3_" prefix from .env keys (e.g., "O3_SERVER" -> "SERVER")
             # so the config dict uses generic key names for the constructor
-            return cls({k.split('_')[1]: v for k, v in dotenv_values().items() if 'O3' in k})
+            return cls({k.split('_')[1]: v for k, v in env.items() if 'O3' in k})
         elif sql_server == ServerToConnect.Aura:
             # Strip the "AURA_" prefix from .env keys (e.g., "AURA_DATABASE" -> "DATABASE")
-            return cls({k.split('_')[1]: v for k, v in dotenv_values().items() if 'AURA' in k})
+            return cls({k.split('_')[1]: v for k, v in env.items() if 'AURA' in k})
         else:
             raise ValueError("Provided server not supported.")
 

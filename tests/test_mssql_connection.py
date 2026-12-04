@@ -275,3 +275,19 @@ class TestOdbcQuoting:
         attrs = {'Driver': '{FAKE Driver}', 'Server': 'h;x', 'PWD': 'FAKE}};{'}
         assert _parse_odbc(odbc_connection_string(attrs)) == {
             'DRIVER': 'FAKE Driver', 'SERVER': 'h;x', 'PWD': 'FAKE}};{'}
+
+
+class TestDotenvFromWorkingDirectory:
+    """An installed ``py-o3`` reads ``.env`` from the operator's working directory, not site-packages (#7)."""
+
+    @pytest.mark.parametrize('server,prefix', [('O3', 'O3'), ('Aura', 'AURA')])
+    def test_reads_env_file_in_cwd(self, tmp_path, monkeypatch, server, prefix):
+        from helpers.enums import ServerToConnect
+
+        values = _make_config(SERVER='SYNTHETIC_HOST', DATABASE='SYNTHETIC_DB', PASSWORD='FAKE_PASSWORD')
+        (tmp_path / '.env').write_text(''.join(f'{prefix}_{k}={v}\n' for k, v in values.items()), encoding='utf-8')
+        monkeypatch.chdir(tmp_path)
+        conn = MSSQLConnection.create_connection(getattr(ServerToConnect, server))
+        # Compare to a bool so a failure never prints whatever another .env supplied.
+        read_from_cwd = (conn.host, conn.database) == ('SYNTHETIC_HOST', 'SYNTHETIC_DB')
+        assert read_from_cwd, '.env in the working directory was not used'

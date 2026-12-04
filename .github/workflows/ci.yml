@@ -4,7 +4,8 @@ on:
   push:
     branches: [master]
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    # No `labeled`: adding a label must not re-run CI. The label-gated integration job is in integration.yml (#108).
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -48,14 +49,23 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run --locked --extra dev pytest -q --tb=short -rs
 
-  # SQL Server 2022 + PostgreSQL 16 containers (scripts/mssql_integration.sh). Not a required check.
-  integration:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'integration')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  # Builds the wheel, installs it into a clean venv and runs the installed py-o3 console script from a temp cwd (#7).
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y unixodbc
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
-      - run: bash scripts/mssql_integration.sh
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - run: uv run --locked --extra dev pytest -q --tb=short -rs tests/test_installed_entry_point.py
+        env:
+          PY_O3_PACKAGING_TEST: "1"
