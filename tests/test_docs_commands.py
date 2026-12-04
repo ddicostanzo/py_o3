@@ -1,4 +1,5 @@
 """Docs drift (#50): the commands CLAUDE.md and README document must exist and run from the repo root."""
+import ast
 import re
 import shlex
 import subprocess
@@ -60,3 +61,69 @@ def test_documented_ddl_command_runs_from_repo_root(tmp_path):
     assert "CREATE TABLE StandardValuesLookup" in ddl
     assert "CREATE TABLE PatientIdentifierHash" in ddl
     assert "CREATE TABLE O3SchemaVersion" in ddl
+
+
+def _readme_reason_table() -> str:
+    """The README "Plan outcomes and reasons" section, up to the next heading."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"^### Plan outcomes and reasons\n(.*?)(?=^#)", readme, re.MULTILINE | re.DOTALL)
+    assert match, "README.md lost its 'Plan outcomes and reasons' section"
+    return match.group(1)
+
+
+# ``_Refused`` arguments that are not a literal or a module constant, each checked by hand: ``refusal`` is the return
+# value of ``pre_db_refusal``, which is always a ``REASON_*`` constant. A new entry needs the same check.
+_KNOWN_DYNAMIC_REFUSALS = {"o3_writer.py:refusal"}
+
+
+def _fixed_reasons() -> tuple[dict[str, str], set[str]]:
+    """Every ingest reason defined in src/, and the ``_Refused`` arguments that could not be resolved.
+
+    Reasons are module-level ``REASON_* = "..."`` constants and ``_Refused(...)`` arguments that are a string literal
+    or a module-level string constant. Any other ``_Refused`` argument (a local name, an f-string) is returned as
+    unresolved, so a new dynamic refusal cannot slip past the README table.
+    """
+    reasons, unresolved = {}, set()
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = {}
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        constants[target.id] = node.value.value
+                        if target.id.startswith("REASON_"):
+                            reasons[f"{path.name}:{target.id}"] = node.value.value
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_Refused"):
+                continue
+            arg = node.args[0] if node.args else None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                reasons[f"{path.name}:_Refused({arg.value!r})"] = arg.value
+            elif isinstance(arg, ast.Name) and arg.id in constants:
+                reasons[f"{path.name}:_Refused({arg.id})"] = constants[arg.id]
+            else:
+                unresolved.add(f"{path.name}:{arg.id if isinstance(arg, ast.Name) else ast.dump(arg) if arg else ''}")
+    return reasons, unresolved
+
+
+def test_readme_lists_every_ingest_reason():
+    """#54: the README reason table must name every fixed refusal and partial reason the ingest can report."""
+    reasons, unresolved = _fixed_reasons()
+    assert unresolved == _KNOWN_DYNAMIC_REFUSALS, f"_Refused arguments to check against the README by hand: {unresolved}"
+    assert len(reasons) >= 16, sorted(reasons)  # 13 REASON_* constants + 3 writer refusals when this was written
+    table = _readme_reason_table()
+    rows = [line for line in table.splitlines() if line.startswith("| ")]
+    missing = sorted(name for name, text in reasons.items() if not any(f"`{text}`" in row for row in rows))
+    assert not missing, f"README 'Plan outcomes and reasons' table misses: {missing}"
+
+
+def test_readme_snippet_paths_exist():
+    """The README Python snippets run from the repo root, so every ``"src/..."`` path they name must exist there."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```python\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+    paths = set(re.findall(r"\"((?:src|tests|scripts)/[^\"]+)\"", "".join(blocks)))
+    assert paths, "expected the README snippets to name a schema file"
+    missing = sorted(p for p in paths if not (ROOT / p).is_file())
+    assert not missing, f"README snippet paths that do not exist from the repo root: {missing}"

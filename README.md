@@ -5,13 +5,23 @@ A Python library to parse the [O3 (Ontology for Oncology)](https://aapmbdsc.azur
 ## Installation
 
 ```bash
-uv sync --dev
+uv sync --extra dev
 ```
+
+`dev` is an optional-dependencies extra (pytest, ruff, pglast), so `uv sync --dev` would not install it.
 
 The `py-o3` command is then available through `uv run py-o3 --help`. The wheel installs its modules under generic
 top-level names (`api`, `sql`, `helpers`, `migrations`, ...), so install it into its own environment
-(`uv tool install .` or pipx), not next to other packages. `py-o3 ingest-dicom` reads `.env` from the current working
-directory.
+(`uv tool install .` or pipx), not next to other packages. Every command that connects to a database reads `.env`
+as described in [Environment setup](#environment-setup).
+
+On Windows, numpy can fail with `DLL load failed while importing _multiarray_umath` when `.venv` is on a network or
+UNC share. Point `UV_PROJECT_ENVIRONMENT` at a venv on a local disk:
+
+```bash
+export UV_PROJECT_ENVIRONMENT=C:/Users/<you>/venvs/py_o3   # Git Bash; PowerShell: $env:UV_PROJECT_ENVIRONMENT = "..."
+uv sync --extra dev
+```
 
 ## Usage
 
@@ -20,10 +30,13 @@ directory.
 The current schema is `O3_20261106_Fixed.json` (the 2026-11-06 release after `tools/fix_o3_schema.py`).
 The 2025 files stay in `src/Resources` for reference.
 
+The Python snippets below run from the repository root, for example with `uv run --extra dev python` (the editable
+install puts `src/` on the import path).
+
 ```python
 from api.data_model import O3DataModel
 
-model = O3DataModel("Resources/O3_20261106_Fixed.json", clean=True)
+model = O3DataModel("src/Resources/O3_20261106_Fixed.json", clean=True)
 
 # Inspect key elements
 for name, element in model.key_elements.items():
@@ -36,7 +49,7 @@ for name, element in model.key_elements.items():
 from api.workflow import create_model, create_tables, create_standard_value_lookup_table, foreign_key_constraints
 from helpers.enums import SupportedSQLServers
 
-model = create_model("Resources/O3_20261106_Fixed.json", clean=True)
+model = create_model("src/Resources/O3_20261106_Fixed.json", clean=True)
 sql_type = SupportedSQLServers.MSSQL  # or SupportedSQLServers.PSQL
 
 # Generate CREATE TABLE statements for all key elements
@@ -44,25 +57,70 @@ tables = create_tables(model, sql_type, phi_allowed=True)
 
 # Generate a standard value lookup table with INSERT commands
 lookup = create_standard_value_lookup_table(model, sql_type)
-tables["StandardValueLookup"] = lookup.sql_table()
+tables["StandardValuesLookup"] = lookup.sql_table()
 insert_commands = lookup.insert_commands()
 
 # Generate ALTER TABLE foreign key constraints
 fk_commands = foreign_key_constraints(model, sql_type)
 ```
 
+These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `O3SchemaVersion`). For the full DDL the CLI
+writes, use `ddl_commands`:
+
+```python
+from api.workflow import ddl_commands
+
+commands = ddl_commands(model, sql_type, "src/Resources/O3_20261106_Fixed.json", clean=True, phi_allowed=True,
+                        include_lookup=True, include_patient_hash=True)
+```
+
 ### Write SQL to file
 
 ```python
-from api.workflow import write_sql_to_text
-
-from api.workflow import history_preamble
+from api.workflow import history_preamble, write_sql_to_text
 
 # PostgreSQL: the history trigger functions must come before the first table (empty for MSSQL)
 write_sql_to_text("output.sql", history_preamble(sql_type) + [v for v in tables.values()], write_mode="w")
 write_sql_to_text("output.sql", insert_commands)
 write_sql_to_text("output.sql", fk_commands)
 ```
+
+## Command line
+
+From a source checkout, run the CLI as `uv run py-o3 ...`; an installed `py-o3` console script takes the same
+arguments.
+
+### Generate the DDL
+
+```bash
+uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s psql] [--clean] [--phi-allowed] [--include-lookup] [--include-patient-hash]
+```
+
+- `-s/--server`: `mssql` (default) or `psql`.
+- `--clean`: fix common typos and data type issues while parsing the schema.
+- `--phi-allowed`: PHI columns (MRN) are `NOT NULL`; without it they are nullable.
+- `--include-lookup`: add the `StandardValuesLookup` table and its `INSERT` commands.
+- `--include-patient-hash`: add the `PatientIdentifierHash` table and its foreign key.
+
+The four build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256.
+Migration scripts must be generated with the same flags. Exit code: 0 on success, 1 when the schema cannot be read
+or the DDL cannot be built or written.
+
+### Migrations (MSSQL)
+
+See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) for the full workflow.
+
+- `uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json`: draft a decisions file for a
+  schema pair.
+- `uv run py-o3 migrate --from <schema basename> -o <dir> [build flags]`: write one migration script per step.
+- `uv run py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`: one-off script that adds
+  `O3SchemaVersion.BuildFlags` to an older database.
+- `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [build flags]`:
+  bring `StandardValuesLookup` up to date on a database already at that schema (#135).
+
+`migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
+schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
+writes no file; an I/O error while writing several step scripts can leave the earlier ones behind.
 
 ## Ingest DICOM metadata and DVHs
 
@@ -89,6 +147,38 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   plan by class name.
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
+- When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is
+  counted as a duplicate.
+
+### Plan outcomes and reasons
+
+Every reason is fixed text: it never carries a patient value, UID, path or ROI name.
+`tests/test_docs_commands.py` fails if a `REASON_*` constant or a writer refusal is missing from this table.
+
+| Outcome | Reason | Meaning |
+|---|---|---|
+| Refused at discovery | `PatientID missing or differs across RTPLAN, RTSTRUCT and RTDOSE` | The plan's files do not share one non-empty PatientID. Nothing is computed or written. |
+| Refused at discovery | `FrameOfReferenceUID missing or differs between RTSTRUCT and RTDOSE` | An eligible dose is not in the structure set's frame of reference. Nothing is computed or written. |
+| Refused before the DB (same in `--dry-run`) | `every DVH slot failed` | The plan has slots and every one raised on its data. |
+| Refused before the DB (same in `--dry-run`) | `slot result incomplete` | A slot to write lacks a value its `NOT NULL` column needs. |
+| Refused by the writer | `patient not matched` | Not exactly one O3 `Patient` row has the DICOM PatientID as its `MRN`. |
+| Refused by the writer | `plan not matched` | Not exactly one `RTTreatedPlan` row, joined to its `RTCourse`, has the RTPLAN SOP Instance UID as its `DicomPlanUID`. |
+| Refused by the writer | `plan belongs to another patient` | The matched plan's `RTCourse` belongs to a different `Patient` row. |
+| Refused by the writer | an exception class name | A database or data error; the transaction is rolled back and only the class name is logged. |
+| Partial (structures skipped) | `RTPLAN references no RTSTRUCT` | The RTPLAN has no `ReferencedStructureSetSequence` entry. |
+| Partial (structures skipped) | `RTPLAN references more than one RTSTRUCT` | The structure set to use is ambiguous. |
+| Partial (structures skipped) | `referenced RTSTRUCT not found` | The referenced RTSTRUCT is not in the folder. |
+| Partial (structures skipped) | `RTSTRUCT lacks StructureSetROISequence or RTROIObservationsSequence` | The structure set cannot be read. |
+| Partial (structures skipped) | `RTSTRUCT has a StructureSetROISequence item without ROINumber` | A malformed ROI item; the structure set is not read. |
+| Partial (DVH skipped) | `no RTDOSE found for the plan` | No RTDOSE references the plan. |
+| Partial (DVH skipped) | `no eligible RTDOSE (needs summation PLAN and type PHYSICAL or EFFECTIVE)` | RTDOSE files reference the plan, but none is a PLAN sum of type PHYSICAL or EFFECTIVE. |
+| Partial (DVH skipped) | `more than one eligible RTDOSE for the plan` | The dose to use is ambiguous. |
+| Partial (DVH may still be computed) | `RTDOSE PixelSpacing is not a pair of values` | The dose's `PixelSpacing` is malformed. The dose stays paired and the dose-grid reader decides whether a DVH can be computed. |
+| Partial | a dose-grid rejection reason | The dose grid reader rejected the RTDOSE; the DVH is skipped. |
+| Partial (summary) | `no structure set read`, `dvh not written`, `no DVH slots to write`, `<n> slot(s) skipped` | Added after the reasons above to say what was left out. |
+
+A skipped slot's own reason (for example `DVH computation failed (<class>)`) is in its `skip_reason` in
+`--json-out`, not in the plan's reasons.
 
 ### PHI output files
 
@@ -137,6 +227,35 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
    and `Max Dose` lines against the JSON. The export may be UTF-8 or UTF-16 with a byte-order mark.
 3. Run without `--dry-run` once the comparison agrees.
 
+Eclipse cross-check details (#150):
+
+- DVH table columns are found by name, in any order: `Dose [cGy]` or `Dose [Gy]`, `Ratio of Total Structure Volume [%]`
+  and optionally `Relative dose [%]`. Any other column (for example an absolute volume) is refused.
+- A missing `Mean`, `Median` or `Max Dose` line, or one given in `[%]`, prints `not compared` for that value.
+- UTF-32 exports and UTF-16 exports without a byte-order mark are refused (exit 2).
+- The D/V objectives are still self-referential: py_o3 re-computes them from the Eclipse curve with its own metric
+  code. Only the Mean, Median and Max lines are independent Eclipse values.
+- Exit code: 0 when every compared value passed, 1 when one failed or nothing could be compared, 2 on bad input.
+
+### DVH core
+
+`src/dvh_core` computes the DVHs: it reads the RTDOSE grid and RTSTRUCT contours, builds the dose histogram and
+evaluates metrics. It depends only on the standard library, numpy and pydicom, never logs, writes files or opens a
+connection, and its messages carry no patient value, UID or ROI name. `tests/test_dvh_core_isolation.py` enforces
+that import boundary; `src/dicom_ingest/dvh.py` is the adapter the ingest uses.
+
+Limits (#131):
+
+- Contours are grouped into planes against the first z of each plane: a contour more than `plane_tol_mm`
+  (default 0.05 mm) above it starts a new plane, so a plane's span is bounded.
+- `compute_dvh` requires `sample_mm >= 0.05` mm.
+- `DoseAccumulator` refuses a histogram of more than 1e7 bins (bins per cGy times the maximum dose).
+
+`src/dvh_core` is the source of truth for the standalone `rt_dvh` library (`ddicostanzo/rt_dvh`, currently
+private; current tag `v0.1.2`, which mirrors py_o3 1df6030). Every change to `src/dvh_core` is mirrored there and
+released with a new tag. py_o3 keeps the vendored copy and does not depend on `rt_dvh` while that repository is
+private (see `docs/plans/dvh-library/findings.md`).
+
 ## ETL (experimental)
 
 `src/etl/` and `src/etl_main.py` map the Varian/Aria DWH onto O3: they suggest a DWH-to-O3 crosswalk, build a
@@ -157,6 +276,10 @@ lineage report, and export extract SQL. Treat it as experimental.
   `fieldPolicy`) is the only PHI gate. It names the HIPAA Safe Harbor direct patient identifiers and is
   matched case-insensitively against the column, the alias and every identifier in a model select's expression. Treatment and activity dates are
   still emitted, so the output is a limited data set, not de-identified data.
+- `ETLRunner.export_sql` checks its inputs (#134): an entry point name must match `[A-Za-z0-9_-]+`, every output
+  path must resolve inside `output_dir`, and values written into SQL comments are refused if they contain a control
+  character. One failing entry point no longer stops the others: they are all written, and the failures are raised
+  together as one `RuntimeError`.
 - On its first run `etl_main.py` writes the generated crosswalk to `src/Resources/crosswalk.json`, which is
   gitignored, and stops. Curate it (one confirmed entry per O3 attribute) and re-run to export. Do not commit it.
 
@@ -279,11 +402,38 @@ ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING Applie
 
 ## Environment setup
 
-Database connectivity (optional) requires a `.env` file with prefixed keys. See `.env.example` for the required format. Keys use the pattern `O3_SERVER`, `O3_DATABASE`, `AURA_SERVER`, etc.
+Every command that connects to a database (`MSSQLConnection`: `ingest-dicom` and the Aria queries) needs a `.env`
+file with prefixed keys; `.env.example` is the template. DDL generation, migrations and the ETL export never connect.
+
+`.env` is looked up in this order:
+
+1. `.env` in the current working directory. The working directory's parents are not searched.
+2. When there is none, python-dotenv's `find_dotenv()`, which walks up from the directory of the installed
+   `sql/connection/mssql.py` and uses the first `.env` it finds. In a source checkout that reaches the repository
+   root (and every directory above it); for a venv inside the project (uv's default `.venv`) it also reaches the
+   project root; for a `uv tool` or pipx install it walks up from that tool's environment. In an interactive
+   session or under a debugger, python-dotenv walks up from the working directory instead.
+
+To be sure which file is used, run from the directory that holds `.env`.
+
+Keys, each with an `O3_` prefix (the O3 database) or an `AURA_` prefix (the Aria data warehouse):
+
+| Key | Required | Meaning |
+|---|---|---|
+| `DRIVER` | yes | ODBC driver name, for example `ODBC Driver 18 for SQL Server` |
+| `SERVER` | yes | Server name or address |
+| `DATABASE` | yes | Database name |
+| `SCHEMA` | yes | Schema name |
+| `AUTH` | yes | `SQL` (user and password) or `INTEGRATED` (Windows authentication) |
+| `USERID` | yes | Login name (needs a value even under `INTEGRATED`) |
+| `PASSWORD` | yes | Login password (needs a value even under `INTEGRATED`) |
+| `ENCRYPT` | no | Default `yes`; any value other than exactly `yes` (case-sensitive) warns |
+| `TRUSTSERVERCERTIFICATE` | no | Default `no`; exactly `yes` (case-sensitive) warns that the certificate is not validated |
 
 Values are used as python-dotenv returns them, with interpolation turned off: `${VAR}` is kept as written, not
 expanded. python-dotenv still treats ` #` in an unquoted value as a comment, so single-quote any value that contains
-one. Every required key needs a value; a bare `O3_PASSWORD` line is refused, even under Integrated auth. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
+one. Every required key needs a value; a bare `O3_PASSWORD` line is refused, even under Integrated auth, with a
+`ValueError` that names the key but never a value. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
 starts or ends with whitespace, is wrapped in braces with `}` doubled, so a password such as `a;b}c` works as written.
 `*_DRIVER` may be written with or without its braces (`{ODBC Driver 18 for SQL Server}` or
 `ODBC Driver 18 for SQL Server`); surrounding whitespace is ignored.
@@ -302,10 +452,30 @@ starts or ends with whitespace, is wrapped in braces with `}` doubled, so a pass
 ## Running tests
 
 ```bash
-uv run pytest           # Run all tests
-uv run pytest -v        # Verbose output
-uv run pytest tests/test_table_generator.py  # Run a specific test file
+uv run --extra dev pytest           # Run all tests (container tests are skipped)
+uv run --extra dev pytest -rs       # Also list the skipped tests and why
+uv run --extra dev pytest tests/test_table_generator.py  # Run a specific test file
+uv run --extra dev ruff check .     # Lint (a CI gate)
 ```
+
+The container tests (`tests/test_integration.py`, `tests/test_o3_writer_mssql.py`, the migration tests that need
+SQL Server) run only under `scripts/mssql_integration.sh`, which needs Docker.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and push to master:
+
+- `lint`: `ruff check .`
+- `test`: the test suite on ubuntu-24.04 and windows-latest, Python 3.10 and 3.13
+- `package`: builds the wheel, installs it into a clean venv and runs `tests/test_installed_entry_point.py`
+  (`PY_O3_PACKAGING_TEST=1`), on ubuntu-24.04 and windows-latest
+
+`.github/workflows/integration.yml` runs `integration` (`scripts/mssql_integration.sh`: SQL Server 2022 and
+PostgreSQL 16 containers, DDL loads, writer and migration tests) on push to master, on workflow_dispatch, and on pull
+requests labeled `integration`. Adding the label re-runs only that workflow (#108).
+
+Required checks for merging to master: `lint`, the four `test` jobs and the two `package` jobs. `integration` is not
+required.
 
 ## Line endings
 
@@ -331,12 +501,15 @@ file's working-tree bytes differ from the commit.
 ## Dependencies
 
 - **Python 3.10+**
-- `pyodbc` -- database connectivity (optional, only needed for Aria integration)
+- `numpy`, `pydicom` -- DICOM ingest and the DVH core
+- `pyodbc` -- database connectivity (required: `ingest-dicom` writes through it, and the Aria queries use it)
 - `python-dotenv` -- `.env` file parsing
+- `regex` -- identifier sanitization
 - `pytest` -- testing (dev dependency)
+- `ruff` -- lint (dev dependency)
 - `pglast` -- the PostgreSQL parser (libpg_query), used by the tests to parse the generated PostgreSQL DDL (dev
   dependency)
 
 ## License
 
-See repository for license details.
+MIT, see [`LICENSE`](LICENSE).

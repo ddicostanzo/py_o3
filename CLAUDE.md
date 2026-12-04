@@ -6,14 +6,18 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 ## Tech Stack
 - **Python 3.10+** with **hatchling** build system
 - **uv** for package management (`uv.lock` tracked)
-- **Dependencies**: `pyodbc` (DB connectivity), `python-dotenv` (env config from `.env` files)
+- **Dependencies**: `numpy` and `pydicom` (DICOM ingest, `dvh_core`), `pyodbc` (DB connectivity), `python-dotenv`
+  (env config from `.env` files), `regex` (identifier sanitization)
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
   libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
 - Lint: `ruff check .` (configured in `pyproject.toml`; enforced by CI, not by a commit hook; `ruff format` is not adopted)
 - CI: `.github/workflows/ci.yml` runs `lint`, a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.10 + 3.13) and
   `package` (builds the wheel, installs it into a clean venv, runs `tests/test_installed_entry_point.py` with
   `PY_O3_PACKAGING_TEST=1`) on every PR and push to master; `.github/workflows/integration.yml`
-  (`scripts/mssql_integration.sh`) runs on push to master, workflow_dispatch and PRs labeled `integration`
+  (`scripts/mssql_integration.sh`) runs on push to master, workflow_dispatch and PRs labeled `integration`.
+  Required checks (branch protection): `lint`, `test (ubuntu-24.04, 3.10)`, `test (ubuntu-24.04, 3.13)`,
+  `test (windows-latest, 3.10)`, `test (windows-latest, 3.13)`, `package (ubuntu-24.04)`, `package (windows-latest)`.
+  `integration` is not required; adding the `integration` label to a PR re-runs only `integration.yml` (#108)
 - Packaging: the wheel installs each `src/` module under its own top-level name (`only-include` + `sources = ["src"]`
   in `pyproject.toml`; `etl_main.py` is not shipped). A new top-level module under `src/` must be added to
   `only-include`, or the installed `py-o3` cannot import it
@@ -29,14 +33,19 @@ uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Dr
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
 uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [flags]  # StandardValuesLookup MERGE, same schema version
-uv sync --dev                     # Install all dependencies
+uv sync --extra dev               # Install all dependencies (dev is an optional-dependencies extra, not a group)
 ```
+
+Windows: numpy can fail with `DLL load failed while importing _multiarray_umath` when `.venv` is on a network or UNC
+share. Point `UV_PROJECT_ENVIRONMENT` at a venv on a local disk.
 
 ## Project Structure
 ```
 src/
   api/
     data_model.py              # O3DataModel class — main entry point
+    workflow.py                # create_model, create_tables, ddl_commands (the full CLI DDL), history_preamble,
+                               #   foreign_key_constraints, write_sql_to_text
   base/
     o3_element.py              # O3Element — base class for all O3 entities
     o3_key_element.py          # O3KeyElement — top-level ontology element (extends O3Element)
@@ -50,6 +59,10 @@ src/
   sql/
     column_spec.py             # ColumnSpec (name, sql_type, nullable, default) and render_column(spec, dialect)
     owned_tables.py            # py_o3-owned non-O3 tables: DVHIngestSource, O3SchemaVersion builders
+    dialect.py                 # SQLDialect protocol: the members a custom dialect must implement (#93)
+    dialects/                  # get_dialect() factory; mssql_dialect.py (MSSQL_SCHEMA = dbo, type map, temporal
+                               #   history), psql_dialect.py (type map, history triggers, 63-byte identifier
+                               #   shortening, #80). The O3 -> SQL type maps are each dialect's type_map
     connection/
       mssql.py                 # MSSQLConnection — pyodbc connection via .env config
     data_model_to_sql/
@@ -58,10 +71,10 @@ src/
       attribute_to_column.py   # AttributeToSQLColumn — maps O3 attributes to SQL columns
       relationship_to_column.py # ChildRelationshipToColumn — <Predicate>Id INT NOT NULL foreign key column
       foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands
-      sql_type_from_o3_data_type.py  # sql_data_types dict mapping O3 types → SQL types per server
     aria_integration/
       queried_datatable.py     # Datatable — base class for parameterized SQL queries via pyodbc
       patient.py               # Patient — queries Aria DWH for patient data
+      patient_information.py   # PatientInformation — runs patient_information.sql
     queries/Aura/
       patient.sql              # Patient demographics from Aria DWH
       patient_information.sql  # Patient address/details query (parameterized @mrn)
@@ -77,6 +90,10 @@ src/
     O3_20240918.json           # O3 schema (Sep 2024)
     O3_20240221.json, O3_20220908.json, OORO_20220908.json  # older raw downloads; do not build (see #35)
     cpt_code_list_2025.txt     # CPT code reference data
+    model_registry.json        # ETL registry; fieldPolicyDefaults is the PHI deny list
+    semantic_manifest_*.json   # ETL semantic manifests (Varian DW schema, models)
+    dvh_templates/             # ingest --template stems (*.json), plus SOURCE.md, REFERENCES.md, StructureIdVariants.txt
+    delivery_device_map.json   # ingest machine name -> O3 Delivery Device map
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
@@ -84,22 +101,29 @@ src/
   etl/                         # EXPERIMENTAL, offline only (#43): Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Exports extract SQL + commented O3 target mapping; never loads O3 or hashes MRNs. Generated crosswalk.json is gitignored.
+                               #   export_sql (#134): entry point names must match [A-Za-z0-9_-]+, every output path
+                               #   must resolve inside output_dir, comment values are checked for control characters,
+                               #   and one failing entry point no longer stops the others (one RuntimeError at the end).
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
                                #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
-  dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs; future rtdvh library, #55):
+  dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs): vendored source of truth for the
+                               #   private rt_dvh library (latest tag v0.1.2 = py_o3 1df6030); every change here is
+                               #   mirrored there with a new tag (see docs/plans/dvh-library/findings.md).
                                #   constants, dose_grid, contours, compute, accumulator, metrics, eclipse;
                                #   tests/test_dvh_core_isolation.py enforces the import boundary
-tests/
+tests/                         # One line per group; not every file is listed
   conftest.py                  # Adds src/ to sys.path
-  test_string_helpers.py       # Tests for sanitization functions
-  test_check_sql_server_type.py # Tests for server type validation
-  test_sql_type_mapping.py     # Tests for O3→SQL type mapping (MSSQL + PSQL)
-  test_o3_attribute.py         # Tests for attribute cleaning logic
-  test_o3_standard_value.py    # Tests for standard value parsing
-  test_table_generator.py      # Tests for table creation classes
+  etl/                         # ETL tests (offline-only guard, PHI guard, registry, runner, ...)
+  test_dicom_*.py              # DICOM ingest: discovery, slots, DVH adapter, writer (mocked), CLI, run log
+  test_migration_*.py          # Schema diff, decisions, MSSQL script generation, CLI, release pins
+  test_ddl_golden.py           # Generated DDL against tests/fixtures/ddl/ goldens
+  test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*
+  test_installed_entry_point.py # Wheel install test (runs only with PY_O3_PACKAGING_TEST=1; CI `package` job)
+  test_integration.py, test_o3_writer_mssql.py  # Container tests (scripts/mssql_integration.sh); skipped by default
+  test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
   dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
                                #   golden_core.py checks the core API against tests/fixtures/dvh_golden
   dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
@@ -108,6 +132,10 @@ tests/
                                #   (golden_equal in dvh_core/golden_core.py); DVH_GOLDEN_EXACT=1 for byte-exact.
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
+scripts/
+  compare_eclipse_dvh.py       # Compares ingest --json-out DVH metrics with an Eclipse DVH text export
+  mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer and migration tests
+.env.example                   # Template for the O3_* / AURA_* connection keys (see Database Connectivity)
 Sql_Commands/                  # Generated SQL output (gitignored)
 ```
 
@@ -160,7 +188,8 @@ SQLTable (base: table_name, columns, sql_server_type)
 - **PHI-aware column generation**: Nullable logic flips based on `phi_allowed` flag (e.g., MRN is NOT NULL when PHI allowed, NULL otherwise)
 - **Lazy properties**: `O3DataModel` uses `@property` with private cache (`__standard_value_lists`, etc.)
 - **Cached properties**: `O3KeyElement.child_of_relationships` uses `@cached_property`
-- **Dual SQL dialect support**: All SQL generators branch on `SupportedSQLServers.MSSQL` vs `.PSQL`
+- **Dual SQL dialect support**: SQL generators get their dialect from `get_dialect(server_type)` (`sql/dialects/`)
+  and go through the `SQLDialect` protocol (`sql/dialect.py`) instead of branching on `SupportedSQLServers`
 
 ### Attribute Cleaning (`clean=True`)
 When enabled, `O3Attribute` performs three cleaning steps:
@@ -172,6 +201,14 @@ When enabled, `O3Attribute` performs three cleaning steps:
 - `MSSQLConnection` reads config from `.env` file with prefixed keys (e.g., `O3_SERVER`, `AURA_DATABASE`)
 - Supports SQL auth (UID/PWD) and Windows Integrated auth
 - `ServerToConnect` enum selects O3 or Aura database
+- Keys per prefix: `DRIVER`, `SERVER`, `DATABASE`, `SCHEMA`, `AUTH` (`SQL` or `INTEGRATED`), `USERID`, `PASSWORD`
+  (all required), plus optional `ENCRYPT` (default `yes`) and `TRUSTSERVERCERTIFICATE` (default `no`)
+- `.env` lookup: the working directory's own `.env` first (its parents are not searched); when there is none,
+  `find_dotenv()` walks up from the installed `sql/connection/mssql.py` and uses the first `.env` found (in a
+  checkout or an in-project `.venv` that reaches the project root and above; in a REPL or debugger it walks up from
+  the working directory) (#127, #143)
+- Values are read with `interpolate=False` (#84). A required key with no value raises `ValueError` naming the key,
+  never its value (#83). Values are ODBC-escaped when the connection string is built (#51)
 - `Datatable` base class provides generator-based and batch query execution via pyodbc
 
 ## Code Style
@@ -183,7 +220,8 @@ When enabled, `O3Attribute` performs three cleaning steps:
 - **Forward references** as strings (`"O3KeyElement"`)
 - **Docstrings**: NumPy-style (`Parameters`, `Returns` sections) for classes and main API; Google-style (`Args`, `Returns`) for simple helpers
 - **`if __name__ == "__main__": pass`** guard in most modules
-- Tests use class-based grouping (e.g., `TestCleanStandardValuesList`) with descriptive method names
+- Tests are mostly grouped in classes (e.g., `TestCleanStandardValuesList`) with descriptive method names; module-level
+  test functions are fine where a class adds nothing (e.g., `test_installed_entry_point.py`)
 - Test helpers use `_make_*` factory functions with `MagicMock` for parent objects
 
 ## Project-specific MCP notes
