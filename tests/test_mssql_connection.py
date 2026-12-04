@@ -9,6 +9,7 @@ import pytest
 sys.modules.setdefault('pyodbc', MagicMock())
 
 import sql.connection.mssql as mssql_module  # noqa: E402
+from helpers.enums import ServerToConnect  # noqa: E402
 from sql.connection.mssql import MSSQLConnection, odbc_connection_string, quote_odbc_value  # noqa: E402
 
 
@@ -50,6 +51,24 @@ class TestMissingKeyRaisesValueError:
         del config['DRIVER']
         with pytest.raises(ValueError, match=r"O3_\* or AURA_\*"):
             MSSQLConnection(config)
+
+
+class TestNoneValueRaisesValueError:
+    """#83: a bare key line (python-dotenv gives None) names the key, under either auth mode."""
+
+    @pytest.mark.parametrize("auth", ["SQL", "Integrated"])
+    @pytest.mark.parametrize("key", ['DRIVER', 'SERVER', 'DATABASE', 'SCHEMA', 'AUTH', 'USERID', 'PASSWORD'])
+    def test_none_value_names_the_key(self, key, auth):
+        config = _make_config(AUTH=auth, PASSWORD='FAKE_PASSWORD', USERID='FAKE_USER')
+        config[key] = None
+        with pytest.raises(ValueError, match=key) as ei:
+            MSSQLConnection(config)
+        assert "FAKE_PASSWORD" not in str(ei.value)
+        assert "FAKE_USER" not in str(ei.value)
+
+    def test_all_none_keys_are_named(self):
+        with pytest.raises(ValueError, match="USERID, PASSWORD"):
+            MSSQLConnection(_make_config(**{k: None for k in ("USERID", "PASSWORD")}))
 
 
 class TestTLSWarningEncrypt:
@@ -256,6 +275,11 @@ class TestConnectionStringEscaping:
     def test_driver_braced_once_whether_or_not_config_braces_it(self, monkeypatch, driver):
         assert _connect_string(monkeypatch, DRIVER=driver).startswith('Driver={ODBC Driver 18 for SQL Server};')
 
+    @pytest.mark.parametrize('driver', [' {ODBC Driver 18 for SQL Server} ', '\tODBC Driver 18 for SQL Server '])
+    def test_driver_whitespace_braced_once(self, monkeypatch, driver):
+        """#84: surrounding whitespace is stripped from DRIVER before bracing."""
+        assert _connect_string(monkeypatch, DRIVER=driver).startswith('Driver={ODBC Driver 18 for SQL Server};')
+
     def test_plain_values_unchanged(self, monkeypatch):
         assert _connect_string(monkeypatch) == (
             'Driver={ODBC Driver 17 for SQL Server};Server=localhost;Database=TestDB;Trusted_Connection=no;'
@@ -275,6 +299,28 @@ class TestOdbcQuoting:
         attrs = {'Driver': '{FAKE Driver}', 'Server': 'h;x', 'PWD': 'FAKE}};{'}
         assert _parse_odbc(odbc_connection_string(attrs)) == {
             'DRIVER': 'FAKE Driver', 'SERVER': 'h;x', 'PWD': 'FAKE}};{'}
+
+    def test_driver_whitespace_braced_once(self):
+        """#84: the module helper strips DRIVER whitespace before bracing."""
+        assert odbc_connection_string({"Driver": " {ODBC Driver 18 for SQL Server} "}) == \
+            "Driver={ODBC Driver 18 for SQL Server}"
+
+
+class TestCreateConnectionReadsEnvLiterally:
+    """#84: .env values are read with interpolation off, so ``${VAR}`` is kept as written."""
+
+    @pytest.mark.parametrize("server,prefix", [(ServerToConnect.O3, "O3"), (ServerToConnect.Aura, "AURA")])
+    def test_create_connection_reads_env_without_interpolation(self, monkeypatch, server, prefix):
+        seen = {}
+        cfg = _make_config(PASSWORD="FAKE_PA${SS}")
+
+        def fake_dotenv_values(*args, **kwargs):
+            seen.update(kwargs)
+            return {f"{prefix}_{k}": v for k, v in cfg.items()}
+
+        monkeypatch.setattr(mssql_module, "dotenv_values", fake_dotenv_values)
+        MSSQLConnection.create_connection(server)
+        assert seen.get("interpolate") is False
 
 
 class TestDotenvFromWorkingDirectory:

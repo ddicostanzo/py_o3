@@ -281,11 +281,12 @@ ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING Applie
 
 Database connectivity (optional) requires a `.env` file with prefixed keys. See `.env.example` for the required format. Keys use the pattern `O3_SERVER`, `O3_DATABASE`, `AURA_SERVER`, etc.
 
-Values are used as python-dotenv returns them. python-dotenv still expands `${VAR}` and treats ` #` in an unquoted
-value as a comment, so single-quote any value that contains those. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
+Values are used as python-dotenv returns them, with interpolation turned off: `${VAR}` is kept as written, not
+expanded. python-dotenv still treats ` #` in an unquoted value as a comment, so single-quote any value that contains
+one. Every required key needs a value; a bare `O3_PASSWORD` line is refused, even under Integrated auth. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
 starts or ends with whitespace, is wrapped in braces with `}` doubled, so a password such as `a;b}c` works as written.
 `*_DRIVER` may be written with or without its braces (`{ODBC Driver 18 for SQL Server}` or
-`ODBC Driver 18 for SQL Server`).
+`ODBC Driver 18 for SQL Server`); surrounding whitespace is ignored.
 
 > **Upgrade note (#51):** earlier versions did not escape connection string values. If you worked around that by
 > wrapping a server, database, user or password value in braces yourself in `.env`, remove those braces and write the
@@ -293,6 +294,10 @@ starts or ends with whitespace, is wrapped in braces with `}` doubled, so a pass
 >
 > A value can no longer carry extra ODBC keywords either. A server or database value with an appended `;Keyword=...`
 > is now sent as one literal name and the connection fails.
+
+> **Upgrade note (#84):** `.env` values are no longer interpolated. If a value relied on `${VAR}` expansion (for
+> example `O3_PASSWORD=${DB_PASSWORD}`), write the value itself in `.env`. A value that contains `$` is now read
+> exactly as written.
 
 ## Running tests
 
