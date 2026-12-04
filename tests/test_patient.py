@@ -109,3 +109,19 @@ class TestShippedAuraQueries:
         sql = (datatable_module._QUERIES_DIR / "Aura" / "patient.sql").read_text()
         assert "WHERE dp.PatientId = ?" in sql
         assert "TOP" not in sql.upper()
+
+
+class TestRejectsBlankOrNonStrMrn:
+    """#75: whitespace-only and non-str MRNs are refused before any cursor is opened."""
+
+    @pytest.mark.parametrize("mrn", ["   ", "\t\n", 12345, b"FAKE_MRN_001"])
+    def test_rejects_blank_or_non_str_mrn(self, tmp_path, monkeypatch, mrn):
+        d = tmp_path / "queries" / "Aura"
+        d.mkdir(parents=True)
+        (d / "patient.sql").write_text("SELECT 1 WHERE x = ?")
+        monkeypatch.setattr(datatable_module, "_QUERIES_DIR", tmp_path / "queries")
+        conn = MagicMock()
+        with pytest.raises(ValueError) as ei:
+            Patient(conn).get_data(mrn)
+        assert "FAKE_MRN_001" not in str(ei.value)
+        conn.cursor.assert_not_called()

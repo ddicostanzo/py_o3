@@ -53,6 +53,25 @@ class Extractor:
         self.__manifest = manifest
         self.__registry = registry
 
+    def __denied_by_own_model(self, entry: CrosswalkEntry, model_name: str) -> bool:
+        """Whether the entry's own model denies it (#73).
+
+        An entry from another model can reach this query through a shared base table. Its own
+        model's deny list applies on top of the entry point's, so the union can only remove
+        columns.
+
+        Args:
+            entry: The crosswalk entry to check.
+            model_name: The entry point's preferred conceptual model.
+
+        Returns:
+            True when the entry belongs to a different model whose policy denies it.
+        """
+        if not entry.model_name or entry.model_name == model_name:
+            return False
+        own_policy = self.__registry.policy_for(entry.model_name)
+        return own_policy.denies(entry.dwh_column, entry.model_alias, entry.model_expr)
+
     def generate_query(
         self,
         entry_point: str,
@@ -95,6 +114,7 @@ class Extractor:
             for e in self.__crosswalk
             if e.is_active
             and not policy.denies(e.dwh_column, e.model_alias, e.model_expr)
+            and not self.__denied_by_own_model(e, model_name)
         ]
 
         # Filter to entries related to this model or base table

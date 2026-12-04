@@ -195,6 +195,25 @@ class TestDenyListMatching:
         query = Extractor(entries, _make_manifest(), _make_registry()).generate_query("billing")
         assert "patientssn" not in query.sql.lower()
 
+    def test_other_models_deny_list_applies_to_shared_base_table(self):
+        """#73: an entry from another model on the same base table obeys that model's deny list."""
+        registry = _make_registry()
+        registry.models["dwOtherBillingModel"] = ModelConfig(
+            base_table="DWH.FactActivityBilling",
+            join_policy=JoinPolicy(mode="facts-first", allowed_dimension_joins=[]),
+            time_policy=registry.models["dwActivityBillingModel"].time_policy,
+            field_policy=FieldPolicy(deny_list=["SYNTHETIC_SecretCol"]),
+        )
+        entries = [
+            _make_entry(dwh_column="DimPatientID", model_alias=None, model_expr=None),
+            _make_entry(model_name="dwOtherBillingModel", dwh_column="SYNTHETIC_SecretCol",
+                        model_alias="SYNTHETIC_SecretCol", model_expr="SYNTHETIC_SecretCol",
+                        o3_attribute="Other"),
+        ]
+        query = Extractor(entries, _make_manifest(), registry).generate_query("billing")
+        assert "SYNTHETIC_SecretCol" not in query.sql
+        assert all(e.dwh_column != "SYNTHETIC_SecretCol" for e in query.columns_mapped)
+
 
 class TestIdentifierQuoting:
     """#18: names from the crosswalk and registry are bracket-quoted, never interpolated raw."""
