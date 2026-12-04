@@ -543,6 +543,32 @@ class TestSlotIsolation:
         assert plan["outcome"] == "refused" and plan["reasons"] == ["TypeError"]
         assert not any("DVH computation failed" in r.getMessage() for r in caplog.records)
 
+    @staticmethod
+    def _raised_in(module_file, source):
+        """The exception ``source`` raises, with its innermost frame attributed to ``module_file``."""
+        try:
+            exec(compile(source, module_file, "exec"), {"np": np})
+        except Exception as exc:  # noqa: BLE001 - the test inspects whatever was raised
+            return exc
+        raise AssertionError("nothing raised")
+
+    @pytest.mark.parametrize("source", [
+        "np.zeros(3)[np.int64(7)]",  # numpy raises from C: the innermost Python frame is the caller's line
+        "{}['missing']",
+        "[][0]",
+    ], ids=["numpy-index", "dict-key", "list-index"])
+    def test_lookup_errors_from_our_frames_stay_data_errors(self, source):
+        """Review of #98: an IndexError/KeyError raised by C code has our line as its innermost frame even when the
+        data caused it (e.g. an out-of-range histogram index), so it must stay a slot skip, not refuse the plan."""
+        for module in (ingest_cli.dvh, ingest_cli.dvh_core.compute):
+            assert not ingest_cli._is_own_bug(self._raised_in(module.__file__, source))
+
+    @pytest.mark.parametrize("source", ["f = None; f()", "undefined_name", "None.attr", "assert False"])
+    def test_programming_errors_from_our_frames_are_bugs(self, source):
+        exc = self._raised_in(ingest_cli.dvh.__file__, source)
+        assert ingest_cli._is_own_bug(exc)
+        assert not ingest_cli._is_own_bug(self._raised_in(__file__, source))  # same error outside our packages
+
     def test_a_pydicom_missing_tag_stays_a_slot_skip(self, tmp_path, no_db, monkeypatch):
         """The same class raised from a pydicom frame (a tag missing from the data) is a data error: slot skip."""
         from pydicom.dataset import Dataset

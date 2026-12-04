@@ -69,7 +69,9 @@ def _validate_template(name: str) -> templates.Template:
 
 
 # Exception classes that, raised from a frame of our own packages, mean a bug of ours rather than bad data.
-_PROGRAMMING_ERRORS = (AttributeError, KeyError, IndexError, NameError, TypeError, AssertionError)
+# IndexError and KeyError are left out: numpy/dict lookups raise them from C code, so the innermost Python frame
+# is our calling line even when the data's values caused them (an out-of-range histogram index, say).
+_PROGRAMMING_ERRORS = (AttributeError, NameError, TypeError, AssertionError)
 _OWN_PACKAGES = tuple(Path(m.__file__).resolve().parent for m in (dicom_ingest, dvh_core))
 
 
