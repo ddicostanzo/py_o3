@@ -38,6 +38,14 @@ GOLDEN_DIR = ROOT / "tests" / "fixtures" / "dvh_golden"
 ECLIPSE_FIXTURE = ROOT / "tests" / "fixtures" / "SYNTHETIC_eclipse_dvh_export.txt"
 REGEN_ENV = "DVH_GOLDEN_REGEN"
 
+# numpy major.minor the golden JSON was generated with (the lock's numpy on Python 3.13). With it every comparison
+# is byte-exact. Other numpy releases (2.2.x on Python 3.10) may differ in the last bits of a sum (pairwise
+# summation, SIMD paths), so there every float must match within GOLDEN_ULPS units in the last place and everything
+# else exactly. Same rule as the rt_dvh library (#104).
+GOLDEN_NUMPY = "2.5"
+GOLDEN_EXACT = ".".join(np.__version__.split(".")[:2]) == GOLDEN_NUMPY
+GOLDEN_ULPS = 64
+
 D_METRICS = ["D100%[cGy]", "D95%[cGy]", "D50%[cGy]", "D5%[cGy]", "D1cc[cGy]", "D0.03cc[cGy]", "DMean[cGy]",
              "DMedian[cGy]"]
 V_METRICS = ["V300cGy[%]", "V300cGy[cc]", "V500cGy[%]", "V500cGy[cc]", "V750cGy[%]", "V750cGy[cc]"]
@@ -79,6 +87,40 @@ def dumps(data) -> str:
     """Canonical golden text. Key order is kept (not sorted) and bools print as true/false, so a reordered dict or
     a bool that became an int changes the text."""
     return json.dumps(data, indent=1, ensure_ascii=True) + "\n"
+
+
+def _hex(value: str) -> tuple[str, float] | None:
+    """Split an encoded float (``"0x1.8p+1"`` or ``"np.float64:0x1.8p+1"``) into (prefix, value)."""
+    prefix, _, body = value.rpartition(":")
+    try:
+        return prefix, float.fromhex(body)
+    except ValueError:
+        return None
+
+
+def _close(got, want) -> bool:
+    if type(got) is not type(want):
+        return False
+    if isinstance(got, dict):
+        return list(got) == list(want) and all(_close(got[k], want[k]) for k in got)
+    if isinstance(got, list):
+        return len(got) == len(want) and all(_close(a, b) for a, b in zip(got, want, strict=True))
+    if isinstance(got, str) and got != want:
+        a, b = _hex(got), _hex(want)
+        if a is None or b is None or a[0] != b[0]:
+            return False
+        return abs(a[1] - b[1]) <= GOLDEN_ULPS * float(np.spacing(max(abs(a[1]), abs(b[1]))))
+    return got == want
+
+
+def golden_equal(got, want, *, exact: bool | None = None) -> bool:
+    """``got`` (encoded) matches the golden ``want``: byte-exact text on ``GOLDEN_NUMPY``, ULP-close otherwise.
+
+    ``exact`` overrides the numpy-version choice; the tolerance tests use it to check both modes on one numpy.
+    """
+    if GOLDEN_EXACT if exact is None else exact:
+        return dumps(got) == dumps(want)
+    return _close(json.loads(dumps(got)), json.loads(dumps(want)))
 
 
 def load_golden_text(name: str) -> str:

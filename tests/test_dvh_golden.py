@@ -1,7 +1,9 @@
 """Byte-identity guard for the DVH core extraction (#55): the corpus must reproduce the committed golden JSON.
 
-Floats are stored as ``float.hex()`` strings and the whole document is compared as text (key order, true/false vs
-1/0 included), so there is no tolerance. The default run never writes; ``DVH_GOLDEN_REGEN=1`` rewrites the files
+Floats are stored as ``float.hex()`` strings. On the numpy release the JSON was generated with (``GOLDEN_NUMPY``) the
+whole document is compared as text (key order, true/false vs 1/0 included), so there is no tolerance. On other numpy
+releases floats may differ by at most ``GOLDEN_ULPS`` units in the last place and everything else must match exactly
+(``golden_equal``, #104). The default run never writes; ``DVH_GOLDEN_REGEN=1`` rewrites the files
 (only ever on purpose, and reviewed as a numeric change).
 """
 import json
@@ -9,6 +11,7 @@ import os
 
 import pytest
 
+from tests.dvh_core.golden_core import GOLDEN_EXACT, golden_equal
 from tests.dvh_golden import BUILDERS, REGEN_ENV, dumps, golden_path, load_golden_text, write_golden
 
 
@@ -24,8 +27,9 @@ def test_golden_corpus_is_reproduced_exactly(name, tmp_path):
     want = json.loads(want_text)
     assert list(got) == list(want), "golden case list or order changed"
     for case in want:
-        assert dumps(got[case]) == dumps(want[case]), f"{name}: case {case!r} differs from the golden output"
-    pytest.fail(f"{name}: golden text differs")
+        assert golden_equal(got[case], want[case]), f"{name}: case {case!r} differs from the golden output"
+    if GOLDEN_EXACT:
+        pytest.fail(f"{name}: golden text differs")
 
 
 def test_default_run_never_writes(monkeypatch, tmp_path):
