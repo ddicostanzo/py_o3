@@ -64,6 +64,27 @@ class TestParseExport:
         with pytest.raises(ExportError, match="column header"):
             parse_eclipse_export(text)
 
+    @pytest.mark.parametrize("header,rows", [
+        ("Dose [cGy]    Relative dose [%]    Ratio of Total Structure Volume [%]", "0 0 100\n100 2 0\n"),
+        ("Ratio of Total Structure Volume [%]    Dose [cGy]", "100 0\n0 100\n"),
+        ("Relative dose [%]\tRatio of Total Structure Volume [%]\tDose [Gy]", "0 100 0\n2 0 1\n"),
+    ])
+    def test_columns_located_by_name(self, header, rows):
+        # #12: columns are found by their header names, not by position
+        (s,) = parse_eclipse_export(f"Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n\n{header}\n{rows}")
+        assert s.dose_cgy.tolist() == [0.0, 100.0]
+        assert s.volume_pct.tolist() == [100.0, 0.0]
+
+    @pytest.mark.parametrize("header", [
+        "Dose [cGy]    Dose [Gy]    Ratio of Total Structure Volume [%]",
+        "Dose [cGy]    Ratio of Total Structure Volume [%]    Ratio of Total Structure Volume [%]",
+        "Dose [cGy]Ratio of Total Structure Volume [%]",
+    ])
+    def test_rejects_repeated_or_run_together_columns(self, header):
+        text = f"Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\n\n{header}\n0 0 100\n10 1 0\n"
+        with pytest.raises(ExportError, match="column header"):
+            parse_eclipse_export(text)
+
     def test_rejects_no_structure_block(self):
         with pytest.raises(ExportError, match="Structure"):
             parse_eclipse_export("Patient Name: SYNTHETIC_PATIENT\nDose [cGy]    Ratio of Total Structure Volume [%]\n")

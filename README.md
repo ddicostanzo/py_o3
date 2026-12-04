@@ -133,6 +133,8 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
 1. Run `--dry-run --json-out` on a few real plans per site.
 2. Compare the JSON against Eclipse DVH exports locally:
    `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
+   Besides the template objectives (re-computed from the Eclipse curve), it checks the export's own `Mean`, `Median`
+   and `Max Dose` lines against the JSON. The export may be UTF-8 or UTF-16 with a byte-order mark.
 3. Run without `--dry-run` once the comparison agrees.
 
 ## ETL (experimental)

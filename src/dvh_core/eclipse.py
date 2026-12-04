@@ -1,7 +1,7 @@
 """Eclipse cumulative DVH text export: parser and accumulator.
 
 ``parse_eclipse_export(text)`` -> one ``EclipseStructure`` per ``Structure:`` block (dose in cGy against percent
-of the whole structure volume, plus the ``Volume [cm3]`` line). ``accumulator_from_curve(structure)`` feeds a
+of the whole structure volume, plus the ``Volume [cm3]`` line). Table columns are located by their header names. ``accumulator_from_curve(structure)`` feeds a
 ``DoseAccumulator`` from that piecewise-linear curve, so DVH metrics can be evaluated with exactly the same
 definitions as a computed DVH.
 
@@ -20,7 +20,9 @@ from dvh_core.accumulator import DoseAccumulator
 
 _SUB_SAMPLE_CGY = 0.1  # the accumulator's bin width: each curve interval is spread in samples no wider than this
 _RISE_TOL_PCT = 0.001  # Eclipse prints a few decimals; a cumulative curve may rise by rounding noise this much
-_HEADER = re.compile(r"(Relative dose \[%\]\s+)?Dose \[(cGy|Gy)\]\s+Ratio of Total Structure Volume \[%\]")
+_RATIO = "Ratio of Total Structure Volume [%]"
+_COLUMN = re.compile(r"Relative dose \[%\]|Dose \[(cGy|Gy)\]|" + re.escape(_RATIO))
+_TABLE_START = ("Dose [", "Relative dose [", "Ratio of Total Structure Volume [")
 _VOLUME = re.compile(r"Volume \[cm[^\]]*\]\s*:\s*(\S+)")
 
 
@@ -64,19 +66,41 @@ class EclipseStructure:
     volume_pct: np.ndarray
 
 
+def _columns(header: str) -> tuple[int, int, int, float] | None:
+    """Locate the table columns by name: ``(column count, dose column, ratio column, cGy per dose unit)``.
+
+    The header must consist of whitespace-separated known column names, each at most once: a ``Dose [cGy|Gy]`` and
+    a ``Ratio of Total Structure Volume [%]`` column, optionally a ``Relative dose [%]`` column, in any order.
+    Returns None for any other header.
+    """
+    names: list[str] = []
+    scale = 1.0
+    pos = 0
+    for m in _COLUMN.finditer(header):
+        gap = header[pos:m.start()]
+        if gap.strip() or (names and not gap):
+            return None
+        names.append("dose" if m.group(1) else m.group(0))
+        if m.group(1) == "Gy":
+            scale = 100.0
+        pos = m.end()
+    if header[pos:].strip() or len(set(names)) != len(names) or "dose" not in names or _RATIO not in names:
+        return None
+    return len(names), names.index("dose"), names.index(_RATIO), scale
+
+
 def _parse_block(lines: list[str]) -> EclipseStructure:
     name = lines[0].split(":", 1)[1].strip()
     if not name:
         raise ExportError("a 'Structure:' line has no name")
-    head = next((i for i, ln in enumerate(lines) if ln.strip().startswith(("Dose [", "Relative dose ["))), None)
+    head = next((i for i, ln in enumerate(lines) if ln.strip().startswith(_TABLE_START)), None)
     if head is None:
         raise ExportError("no DVH table (cumulative export with a 'Dose [cGy]' header expected)", name)
-    m = _HEADER.fullmatch(lines[head].strip())
-    if m is None:
+    columns = _columns(lines[head].strip())
+    if columns is None:
         raise ExportError(
-            "unsupported column header; only 'Dose [cGy|Gy]' with "
-            "'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, "
-            "absolute volumes are not", name)
+            "unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column "
+            "(optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not", name)
     volume = None
     for ln in lines[1:head]:
         v = _VOLUME.match(ln.strip())
@@ -88,7 +112,7 @@ def _parse_block(lines: list[str]) -> EclipseStructure:
             break
     if volume is None or not math.isfinite(volume) or volume <= 0:
         raise ExportError("missing or invalid 'Volume [cm3]' line", name)
-    ncols, dose_col = (3, 1) if m.group(1) else (2, 0)
+    ncols, dose_col, ratio_col, cgy_per_unit = columns
     rows = []
     for ln in lines[head + 1:]:
         if not ln.strip():
@@ -106,8 +130,8 @@ def _parse_block(lines: list[str]) -> EclipseStructure:
     if len(rows) < 2:
         raise ExportError("the DVH table needs at least two rows", name)
     table = np.array(rows, dtype=float)
-    dose = table[:, dose_col] * (100.0 if m.group(2) == "Gy" else 1.0)
-    vol = table[:, -1]
+    dose = table[:, dose_col] * cgy_per_unit
+    vol = table[:, ratio_col]
     if not (np.isfinite(dose).all() and np.isfinite(vol).all()):
         raise ExportError("non-finite value in the DVH table", name)
     if dose[0] < 0 or np.any(np.diff(dose) <= 0):

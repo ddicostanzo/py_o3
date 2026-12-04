@@ -183,7 +183,7 @@
  "script": {
   "plan_1": {
    "exit": 1,
-   "stdout": "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_PTV  structure volume  json=100.20  eclipse=100.00  diff=+0.20 cc  (tol 0.50 cc)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D95%[cGy]  json=4910.00  eclipse=4910.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D50%[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  DMean[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  V5000cGy[cc]  json=50.00  eclipse=50.00  diff=+0.00 cc  (tol 0.50 cc)\nFAIL  SYNTHETIC_OAR  structure volume  json=41.00  eclipse=40.00  diff=+1.00 cc  (tol 0.20 cc)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D95%[cGy]  json=1062.50  eclipse=1062.50  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D50cc[cGy]  json=n/a  eclipse=n/a  diff=n/a  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  V2000cGy[%]  json=43.33  eclipse=43.33  diff=+0.00 %-points  (tol 0.50 %-points)\nFAIL  SYNTHETIC_OAR [SYNTHETIC_GROUP]  DMean[cGy]  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP #2]  D5%[cGy]  json=3500.00  eclipse=3500.00  diff=+0.00 cGy  (tol 1.00 cGy)\nnot compared  SYNTHETIC_EXTRA: slot was skipped by the ingest (structure has no usable closed planar contours)\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\ncompared 11 values: 9 within tolerance, 2 outside; 1 json slot(s) unmatched, 1 skipped, 0 export structure(s) unmatched\n",
+   "stdout": "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_PTV  structure volume  json=100.20  eclipse=100.00  diff=+0.20 cc  (tol 0.50 cc)\nPASS  SYNTHETIC_PTV  export Mean Dose  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV  export Max Dose  json=5100.40  eclipse=5100.00  diff=+0.40 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D95%[cGy]  json=4910.00  eclipse=4910.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D50%[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  DMean[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  V5000cGy[cc]  json=50.00  eclipse=50.00  diff=+0.00 cc  (tol 0.50 cc)\nFAIL  SYNTHETIC_OAR  structure volume  json=41.00  eclipse=40.00  diff=+1.00 cc  (tol 0.20 cc)\nFAIL  SYNTHETIC_OAR  export Mean Dose  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D95%[cGy]  json=1062.50  eclipse=1062.50  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D50cc[cGy]  json=n/a  eclipse=n/a  diff=n/a  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  V2000cGy[%]  json=43.33  eclipse=43.33  diff=+0.00 %-points  (tol 0.50 %-points)\nFAIL  SYNTHETIC_OAR [SYNTHETIC_GROUP]  DMean[cGy]  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP #2]  D5%[cGy]  json=3500.00  eclipse=3500.00  diff=+0.00 cGy  (tol 1.00 cGy)\nnot compared  SYNTHETIC_EXTRA: slot was skipped by the ingest (structure has no usable closed planar contours)\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\ncompared 14 values: 11 within tolerance, 3 outside; 1 json slot(s) unmatched, 1 skipped, 0 export structure(s) unmatched\n",
    "stderr": ""
   },
   "plan_2": {
@@ -209,27 +209,27 @@
   "bad_header_absolute_volume": {
    "exit": 2,
    "stdout": "",
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column (optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not\n"
   },
   "bad_header_ratio_cm3": {
    "exit": 2,
    "stdout": "",
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column (optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not\n"
   },
   "bad_header_sv": {
    "exit": 2,
    "stdout": "",
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column (optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not\n"
   },
   "bad_header_relative_only": {
    "exit": 2,
    "stdout": "",
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column (optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not\n"
   },
   "bad_header_extra_column": {
    "exit": 2,
    "stdout": "",
-   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; only 'Dose [cGy|Gy]' with 'Ratio of Total Structure Volume [%]' (optionally after 'Relative dose [%]') is supported, absolute volumes are not\n"
+   "stderr": "Error: structure 'SYNTHETIC_A': unsupported column header; a 'Dose [cGy|Gy]' and a 'Ratio of Total Structure Volume [%]' column (optionally 'Relative dose [%]', in any order) are supported, absolute volumes are not\n"
   },
   "bad_no_structure": {
    "exit": 2,
@@ -325,6 +325,21 @@
    "exit": 2,
    "stdout": "",
    "stderr": "Error: json-out file is not schema_version 1 output of ingest-dicom\n"
+  },
+  "export_utf16_bom": {
+   "exit": 1,
+   "stdout": "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_PTV  structure volume  json=100.20  eclipse=100.00  diff=+0.20 cc  (tol 0.50 cc)\nPASS  SYNTHETIC_PTV  export Mean Dose  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV  export Max Dose  json=5100.40  eclipse=5100.00  diff=+0.40 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D95%[cGy]  json=4910.00  eclipse=4910.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  D50%[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  DMean[cGy]  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_PTV [SYNTHETIC_PTV (Rx)]  V5000cGy[cc]  json=50.00  eclipse=50.00  diff=+0.00 cc  (tol 0.50 cc)\nFAIL  SYNTHETIC_OAR  structure volume  json=41.00  eclipse=40.00  diff=+1.00 cc  (tol 0.20 cc)\nFAIL  SYNTHETIC_OAR  export Mean Dose  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D95%[cGy]  json=1062.50  eclipse=1062.50  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  D50cc[cGy]  json=n/a  eclipse=n/a  diff=n/a  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP]  V2000cGy[%]  json=43.33  eclipse=43.33  diff=+0.00 %-points  (tol 0.50 %-points)\nFAIL  SYNTHETIC_OAR [SYNTHETIC_GROUP]  DMean[cGy]  json=1990.00  eclipse=1975.00  diff=+15.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_OAR [SYNTHETIC_GROUP #2]  D5%[cGy]  json=3500.00  eclipse=3500.00  diff=+0.00 cGy  (tol 1.00 cGy)\nnot compared  SYNTHETIC_EXTRA: slot was skipped by the ingest (structure has no usable closed planar contours)\nunmatched  json structure not in the export (not compared): SYNTHETIC_MISSING\ncompared 14 values: 11 within tolerance, 3 outside; 1 json slot(s) unmatched, 1 skipped, 0 export structure(s) unmatched\n",
+   "stderr": ""
+  },
+  "export_utf16_le_no_bom": {
+   "exit": 2,
+   "stdout": "",
+   "stderr": "Error: the Eclipse export contains NUL bytes: it looks like UTF-16 without a byte-order mark; save it as UTF-8 or as UTF-16 with a byte-order mark\n"
+  },
+  "export_columns_reordered": {
+   "exit": 0,
+   "stdout": "plan 5: tolerance 0.5 (percent / percentage points), 1.0 cGy\nPASS  SYNTHETIC_A  structure volume  json=10.00  eclipse=10.00  diff=+0.00 cc  (tol 0.05 cc)\nPASS  SYNTHETIC_A  DMean[cGy]  json=50.00  eclipse=50.00  diff=-0.00 cGy  (tol 1.00 cGy)\nPASS  SYNTHETIC_A  D50%[cGy]  json=50.00  eclipse=50.00  diff=+0.00 cGy  (tol 1.00 cGy)\ncompared 3 values: 3 within tolerance, 0 outside; 0 json slot(s) unmatched, 0 skipped, 0 export structure(s) unmatched\n",
+   "stderr": ""
   },
   "missing_export_file": {
    "exit": 2,
