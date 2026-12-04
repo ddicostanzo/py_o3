@@ -210,3 +210,8 @@ class TestExportSql:
         with pytest.raises(RuntimeError, match=r"(?s)1 entry point.*'scheduling'.*bad registry entry"):
             ETLRunner(ext, _mock_loader()).export_sql(str(tmp_path))
         assert [p.name for p in tmp_path.iterdir()] == ["billing_etl.sql"]
+
+    def test_a_refused_entry_point_name_is_not_echoed(self, tmp_path):
+        with pytest.raises(RuntimeError, match="entry point #1") as err:
+            ETLRunner(_mock_extractor(), _mock_loader()).export_sql(str(tmp_path), entry_points=["../SYNTHETIC_ESC"])
+        assert "SYNTHETIC_ESC" not in str(err.value)

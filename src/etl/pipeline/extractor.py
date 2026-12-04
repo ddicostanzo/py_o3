@@ -166,7 +166,7 @@ class Extractor:
         if not model_entries:
             raise ValueError(
                 f"No crosswalk entries match entry point '{entry_point}' "
-                f"(model='{model_name}', base_table='{base_table}'). "
+                f"(model={model_name!r}, base_table={base_table!r}). "
                 f"Check the crosswalk or registry configuration."
             )
 

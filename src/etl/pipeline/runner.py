@@ -113,14 +113,16 @@ class ETLRunner:
         names = entry_points if entry_points else self.__extractor.entry_point_names
 
         errors: list[str] = []
-        for name in names:
+        for number, name in enumerate(names, 1):
+            # a name that breaks the rule is not echoed; it is named by its position instead
+            label = repr(name) if _ENTRY_POINT_NAME.fullmatch(name) else f"entry point #{number}"
             try:
                 path = _output_path(output_dir, name)
                 text = self.__render(name, date_basis, lookback_days)
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
             except Exception as e:
-                errors.append(f"Export failed for {name!r}: {type(e).__name__}: {e}")
+                errors.append(f"Export failed for {label}: {type(e).__name__}: {e}")
 
         if errors:
             raise RuntimeError(
