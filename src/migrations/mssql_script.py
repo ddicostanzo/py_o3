@@ -25,7 +25,8 @@ from helpers.string_helpers import (
 )
 from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint, sha256_of
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
-from sql.data_model_to_sql.table_generator import DVHIngestSource, KeyElementTableCreator, PatientIdentifierHash
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
+from sql.owned_tables import DVHIngestSource
 
 _MSSQL = SupportedSQLServers.MSSQL
 PREFIX = "IF @@TRANCOUNT = 0 SET NOEXEC ON;"

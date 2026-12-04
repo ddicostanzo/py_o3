@@ -9,12 +9,12 @@ from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import (
-    DVHIngestSource,
     KeyElementTableCreator,
     LookupTableCreator,
     StandardListTableCreator,
 )
 from sql.dialects import get_dialect
+from sql.owned_tables import DVHIngestSource
 
 
 def create_key_element_tables(model: O3DataModel,
