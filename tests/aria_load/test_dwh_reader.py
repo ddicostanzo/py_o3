@@ -554,3 +554,17 @@ class TestBundles:
         source = Path(dwh_reader.__file__).read_text(encoding="utf-8") + Path(queries.__file__).read_text(
             encoding="utf-8")
         assert "logging" not in source and "print(" not in source
+
+
+class TestReviewFilters:
+    """Wave-3 review: placeholder ICD codes and reversed charges must not drive a clinical decision."""
+
+    def test_primary_icd_excludes_blank_and_placeholder_codes(self):
+        sql = queries.courses_query(1)
+        assert "dd.DiagnosisCode IS NOT NULL" in sql
+        assert "NOT IN ('', 'NA')" in sql
+
+    def test_billing_excludes_credited_and_deleted_charges(self):
+        sql = queries.billing_query(1)
+        assert "fab.CreditedDateTime IS NULL" in sql
+        assert "ISNULL(fab.ObjectStatus, '') <> 'Deleted'" in sql

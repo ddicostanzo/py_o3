@@ -156,7 +156,7 @@ class DwhReader:
     # ------------------------------------------------------------------------------------------ plumbing
     def _fetch(self, name: str, sql: str, params: Sequence[Any]) -> list[Any]:
         """Run one statement and return all rows. ``name`` is a fixed label used in the error."""
-        if len(params) > MAX_PARAMETERS:
+        if len(params) >= MAX_PARAMETERS:
             raise ValueError("too many parameters for one statement")
         try:
             cursor = self._connection.cursor()

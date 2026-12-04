@@ -307,3 +307,16 @@ unchanged (no field was missing).
 - `FactTreatmentHistory` has no `ctrPlanSetupSer`; records and plans are joined through `DimPlanID -> DimPlan.ctrPlanSetupSer`.
   `DimPlan` has no patient or machine column: the patient comes from `DimCourse.DimPatientID`, the planned machine from the history rows.
 - All treatment-record rows of a chunk are in memory at once (about 150 delivered rows per plan); lower `chunk_size` if needed.
+
+## review-3 (task-05)
+- No BLOCKING. Fixed: W1 the primary ICD ignores blank and `NA` (placeholder) codes, which had resolved to a
+  "known other" site and skipped the target-name source; W2 credited or deleted charges are ignored (a reversed
+  stereotactic charge made a plan stereotactic and any voided row blocked the no-billing fallback); N5 parameter
+  guard is `>=`.
+- Accepted: W4 `DWH_COLUMNS` is hand-written next to the SQL and a test checks both directions (same guarantee
+  as building from it); N1 `DimCourse` has no `HstryDateTime`, so `--since` uses patient/plan history and delivery
+  dates (spec amended); N4 planned machine is `MIN(DimPlanMachineID)` over real machines.
+- Deferred to data checks in `validation_queries_r7.sql` (R24–R29): W1 primary-diagnosis status / multiple
+  primaries (R27); W3 prescription placeholder serial (R29; stage 5.8 must exclude it); N2 placeholders by natural
+  id `NA` (dry-run counts confirm); N3 how often the no-billing fallback can fire; energy, isotope and Y-90 spellings
+  from review-2 (R24–R26); credited stereotactic charges (R28).

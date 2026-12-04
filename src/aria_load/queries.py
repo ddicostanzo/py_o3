@@ -58,7 +58,9 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "ctrPrescriptionSer",
     ),
     "FactBrachyTreatment": ("DimPlanID", "SourceIsotopeName", "DeliveredNumberOfPulses"),
-    "FactActivityBilling": ("DimPatientID", "DimProcedureCodeID", "FromDateOfService"),
+    "FactActivityBilling": (
+        "DimPatientID", "DimProcedureCodeID", "FromDateOfService", "CreditedDateTime", "ObjectStatus",
+    ),
     "DimProcedureCode": ("DimProcedureCodeID", "ProcedureCode", "ProcedureBillingCode"),
     "DimMachine": ("DimMachineID", "MachineId", "ctrResourceSer"),
     "DimResource": ("DimResourceID", "ctrResourceSer"),
@@ -193,6 +195,7 @@ OUTER APPLY (SELECT TOP 1 dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId
              FROM DWH.FactCourseDiagnosis cd
              JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
              WHERE cd.DimCourseID = c.DimCourseID AND cd.IsPrimary = 1
+               AND dd.DiagnosisCode IS NOT NULL AND LTRIM(RTRIM(dd.DiagnosisCode)) NOT IN ('', '{PLACEHOLDER}')
              ORDER BY cd.FactCourseDiagnosisID) dx
 WHERE c.DimPatientID IN ({marks(count)})
   AND c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'
@@ -240,13 +243,16 @@ ORDER BY c.DimPatientID, pl.ctrPlanSetupSer, b.SourceIsotopeName"""
 
 def billing_query(count: int) -> str:
     """Billing by patient and calendar day: one row per stereotactic code of the day, plus one row (code NULL) for
-    days with other charges. ``ProcedureCode`` is used, ``ProcedureBillingCode`` only when it is blank."""
+    days with other charges. ``ProcedureCode`` is used, ``ProcedureBillingCode`` only when it is blank. Credited
+    (``CreditedDateTime`` set) and deleted (``ObjectStatus`` Deleted) charges are ignored: a reversed charge is no
+    evidence of a stereotactic delivery."""
     return f"""SELECT bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
 FROM (SELECT fab.DimPatientID, CAST(fab.FromDateOfService AS date) AS ServiceDate,
              CASE WHEN {_BILLING_CODE} IN ({_literals(STEREOTACTIC_CODES)}) THEN {_BILLING_CODE} END AS StereotacticCode
       FROM DWH.FactActivityBilling fab
       LEFT JOIN DWH.DimProcedureCode pc ON pc.DimProcedureCodeID = fab.DimProcedureCodeID
-      WHERE fab.DimPatientID IN ({marks(count)}) AND fab.FromDateOfService IS NOT NULL) bd
+      WHERE fab.DimPatientID IN ({marks(count)}) AND fab.FromDateOfService IS NOT NULL
+        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> 'Deleted') bd
 GROUP BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
 ORDER BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode"""
 
