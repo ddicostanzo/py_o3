@@ -194,10 +194,10 @@ every row changed in one transaction gets the same time. A transaction that star
 or deletes was written would store a period that ends before it starts; it fails with `serialization_failure`
 (retry it), as SQL Server refuses the same case (error 13535). The capture trigger looks the history table up in the
 changed table's own schema, never through `search_path`. A `<T>History` name over PostgreSQL's 63-byte limit is
-shortened to 47 characters of `<T>`, `_`, 8 hex digits of its SHA-256 and `History`.
+shortened to 47 bytes of `<T>`, `_`, 8 hex digits of its SHA-256 and `History`.
 
 PostgreSQL silently truncates any identifier over 63 bytes, so two long names sharing a 63-byte prefix would collide.
-The PSQL DDL shortens every such table, column, index and constraint name the same way: its first 54 characters, `_`
+The PSQL DDL shortens every such table, column, index and constraint name the same way: its first 54 bytes, `_`
 and 8 hex digits of the SHA-256 of the full name. Nothing the CLI emits is that long; only the Python API's individual
 standard value tables (`create_individual_standard_value_tables`), named by attribute string codes of up to 69
 characters, get shortened names. The PSQL build raises `ValueError` if any two table, history table or index names, or
