@@ -83,3 +83,26 @@ afterloaders `H64A067` (GammaMedPlus iX), `H651517` (Bravos); `Y-90`; placeholde
   (`InvolvesReirradiation` joins the changed rename candidates). Updated to the new exact values; no test loosened.
   Plan oversight, logged here rather than editing the criterion.
 - Task worktrees live under `../worktrees-aria-load/` (`../worktrees/` belongs to another project).
+
+## task-01
+
+Fix rule 6: 21 attributes relaxed to `AllowNullValues: "Yes"` in `tools/fix_o3_schema.py` (`NULLABLE_RELAXATIONS`,
+`relax_nullability()`, stat key `r6`); `O3_20261106_Fixed.json/.md` regenerated; both migration fixtures regenerated.
+
+Files changed: `tools/fix_o3_schema.py`, `src/Resources/O3_20261106_Fixed.json`, `src/Resources/O3_20261106_Fixed.md`,
+`tests/test_fix_o3_schema.py`, `tests/test_o3_2026_ddl.py`, `tests/test_migration_script.py`,
+`tests/test_migration_mssql.py`, `tests/test_migration_decisions.py`, `tests/test_migration_diff.py`, and the two
+migration fixtures (new `to.sha256` `7698f097...30a0`; ReasonForAdaptationOrRevision backfill removed from both).
+
+Decisions and gotchas:
+- `fix_schema()` and `run()` take an optional `relaxations=` (default: the curated list); synthetic unit tests pass `()`.
+- Entries are keyed by (key element StringCode, attribute StringCode, ValueName); 0 or 2+ matches raise `ValueError`.
+- DDL column names of coded rule-6 attributes carry the `Id` suffix: SexAtBirthId, VitalStatusId, TechniqueId,
+  ModalityId, AdaptationOrRevisionId, DoseDeliveryCategoryId, DeliveryDeviceId. Others are plain (DateOfBirth, Energy ...).
+- Two migration tests outside the plan's file list also pinned rule-6 facts and were updated (orchestrator-approved):
+  `test_migration_decisions.py` (real draft backfill count 10 -> 9) and `test_migration_diff.py`
+  (`test_named_rename_candidates`: InvolvesReirradiation is now also a changed rename candidate, NOT NULL -> NULL).
+- `test_migration_script.py`: real script now has `ALTER COLUMN [InvolvesReIrradiation] bit NULL`, 8 (was 9) backfill
+  `WITH VALUES`, and drops/re-adds `fk_PatientIdentifierHash_Patient` (Patient is now altered).
+- `test_migration_mssql.py` (container tests, not run locally): ReasonForAdaptationOrRevision removed from the backfill list.
+- `test_line_endings` passes only once the regenerated Fixed files are committed.

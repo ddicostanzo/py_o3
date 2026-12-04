@@ -117,7 +117,7 @@ class TestRealPairDraft:
 
     def test_counts_and_numeric_code_pairs_only_in_renames_and_toggles(self, draft):
         assert len(draft["renames"]["columns"]) == 6 and len(draft["toggles"]) == 12
-        assert len(draft["type_changes"]) == 7 and len(draft["removals"]) == 14 and len(draft["backfills"]) == 10
+        assert len(draft["type_changes"]) == 7 and len(draft["removals"]) == 14 and len(draft["backfills"]) == 9
         paired = {(e["table"], c) for e in draft["renames"]["columns"] + draft["toggles"] for c in (e["from"], e["to"])}
         listed = {(e["table"], e["column"]) for e in draft["removals"] + draft["backfills"]}
         assert not paired & listed

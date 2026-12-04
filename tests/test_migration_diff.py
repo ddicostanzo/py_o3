@@ -384,7 +384,7 @@ class TestRealPair:
         # findings.md says 7, but names 6 and an independent global NumericCode match finds 6 (plus the 12 toggles)
         assert len(found) == 6
         changed = {c.old for c in real_diff.rename_candidates if c.comparison.changed}
-        assert changed == {"AlchoholDrinksPerWeekId"}  # the relabel: same type, different value list
+        assert changed == {"AlchoholDrinksPerWeekId", "InvolvesReirradiation"}  # the relabel (value list), and rule 6 (nullability)
 
     def test_named_toggle(self, real_diff):
         found = {(t.table, t.old, t.new): t for t in real_diff.toggles}

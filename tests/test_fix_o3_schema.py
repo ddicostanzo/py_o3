@@ -56,8 +56,10 @@ def _schema(attrs, with_rels=True):
     return [_ke("K0", "K", attrs), _ke("R0", "R", rels=rels)]
 
 
-def _fix(new_attrs, old_raw_attrs=(), old_fixed_attrs=()):
-    return fx.fix_schema(_schema(new_attrs), _schema(old_raw_attrs, False), _schema(old_fixed_attrs, False))
+def _fix(new_attrs, old_raw_attrs=(), old_fixed_attrs=(), relaxations=()):
+    """Run fix_schema on synthetic data; rule 6 gets an empty list unless a test passes one."""
+    return fx.fix_schema(_schema(new_attrs), _schema(old_raw_attrs, False), _schema(old_fixed_attrs, False),
+                         relaxations=relaxations)
 
 
 def _attrs(data):
@@ -84,7 +86,7 @@ def test_rule1_edits_relationships():
 
 def test_rule1_missing_target_fails():
     with pytest.raises(ValueError, match="not found"):
-        fx.fix_schema(_schema([], with_rels=False), _schema([], False), _schema([], False))
+        fx.fix_schema(_schema([], with_rels=False), _schema([], False), _schema([], False), relaxations=())
 
 
 @pytest.mark.parametrize("dup", [("DiagStagingLung", "DiagnosisAndStaging"), ("O3Measurement", "An O3 Key Element")])
@@ -92,7 +94,7 @@ def test_rule1_duplicate_target_fails(dup):
     raw = _schema([])
     raw[0]["list_relationships"].append(_rel(*dup))  # a second copy, in another key element
     with pytest.raises(ValueError, match="duplicate"):
-        fx.fix_schema(raw, _schema([], False), _schema([], False))
+        fx.fix_schema(raw, _schema([], False), _schema([], False), relaxations=())
 
 
 # --- rule 2 -----------------------------------------------------------------------------------------------------
@@ -124,7 +126,7 @@ def test_rule2_key_element_numeric_code_must_match():
     old_raw_schema[0]["keyelementdetail"]["NumericCode"] = "OTHER"
     old_fixed_schema = _schema(old_fixed, False)
     old_fixed_schema[0]["keyelementdetail"]["NumericCode"] = "OTHER"
-    data, _ = fx.fix_schema(_schema(new), old_raw_schema, old_fixed_schema)
+    data, _ = fx.fix_schema(_schema(new), old_raw_schema, old_fixed_schema, relaxations=())
     assert _attrs(data)["A"]["ReferenceSystemForValues"] == "same"
 
 
@@ -233,6 +235,87 @@ def test_rule5_leaves_longer_lists_alone():
     assert _attrs(data)["A"]["StandardValuesList"] == values
 
 
+# --- rule 6 -----------------------------------------------------------------------------------------------------
+
+_SPEC_RELAXED = {
+    "Patient": ["DateOfBirth", "YearOfBirth", "AgeAtDeath", "SexAtBirth"],
+    "PatientInformation": ["VitalStatus"],
+    "RTCourse": ["Facility", "FacilityPostalCode", "InvolvesReIrradiation"],
+    "RTPhase": ["Technique", "Modality"],
+    "RTTreatedPlan": ["NFractionsIntended", "AdaptationOrRevision", "ReasonForAdaptationOrRevision", "Modality",
+                      "DoseDeliveryCategory"],
+    "RTTreatedPlanDetailsXRT": ["Technique", "DeliveryDevice", "Energy"],
+    "RTTreatedPlanDetailsBrachytherapy": ["Technique", "DeliveryDevice", "Energy"],
+}
+
+
+def _entry_codes():
+    return {(e[0], e[1]) for e in fx.NULLABLE_RELAXATIONS}
+
+
+def test_rule6_list_matches_spec_6_1():
+    assert len(fx.NULLABLE_RELAXATIONS) == 21
+    assert _entry_codes() == {(ke, f"{ke}_{a}") for ke, attrs in _SPEC_RELAXED.items() for a in attrs}
+    assert all(len(e) == 4 and all(isinstance(x, str) and x for x in e) for e in fx.NULLABLE_RELAXATIONS)
+    assert "r6" in fx.STAT_KEYS
+
+
+def _nullable_schema():
+    attrs = [_attr("N1", "K_A", ValueName="Alpha", AllowNullValues="No"),
+             _attr("N2", "K_B", ValueName="Beta", AllowNullValues="No")]
+    return _schema(attrs)
+
+
+def test_rule6_sets_listed_entry_to_yes_and_leaves_others():
+    data, report = fx.fix_schema(_nullable_schema(), _schema([], False), _schema([], False),
+                                 relaxations=[("K", "K_A", "Alpha", "synthetic reason")])
+    attrs = _attrs(data)
+    assert attrs["K_A"]["AllowNullValues"] == "Yes" and attrs["K_B"]["AllowNullValues"] == "No"
+    assert report["stats"]["r6"] == 1
+    assert report["relaxations"] == [("K", "K_A", "Alpha", "synthetic reason")]
+
+
+def test_rule6_does_not_modify_the_input():
+    raw = _nullable_schema()
+    fx.fix_schema(raw, _schema([], False), _schema([], False), relaxations=[("K", "K_A", "Alpha", "r")])
+    assert raw[0]["list_attributes"][0]["AllowNullValues"] == "No"
+
+
+@pytest.mark.parametrize("entry", [("K", "K_Missing", "Alpha", "r"), ("K", "K_A", "Wrong name", "r"),
+                                   ("Other", "K_A", "Alpha", "r")])
+def test_rule6_entry_matching_nothing_fails_naming_the_entry(entry):
+    with pytest.raises(ValueError, match="rule 6") as exc:
+        fx.fix_schema(_nullable_schema(), _schema([], False), _schema([], False), relaxations=[entry])
+    assert entry[1] in str(exc.value) and entry[0] in str(exc.value)
+
+
+def test_rule6_entry_matching_more_than_one_fails_naming_the_entry():
+    raw = _schema([_attr("N1", "K_A", ValueName="Alpha", AllowNullValues="No"),
+                   _attr("N2", "K_A", ValueName="Alpha", AllowNullValues="No")])
+    with pytest.raises(ValueError, match="rule 6") as exc:
+        fx.fix_schema(raw, _schema([], False), _schema([], False), relaxations=[("K", "K_A", "Alpha", "r")])
+    assert "K_A" in str(exc.value) and "more than one" in str(exc.value)
+
+
+def test_rule6_manifest_lists_each_relaxation_with_its_reason():
+    _, report = fx.fix_schema(_nullable_schema(), _schema([], False), _schema([], False),
+                              relaxations=[("K", "K_A", "Alpha", "SYNTHETIC reason text")])
+    manifest = fx.build_manifest([("raw", "x.json", "0" * 64)], report, True)
+    assert "## Nullability relaxations (rule 6)" in manifest
+    assert "- `K.K_A` (Alpha): SYNTHETIC reason text" in manifest
+    assert "- r6: 1" in manifest
+
+
+def test_rule6_real_manifest_lists_all_21_with_reasons():
+    text = MANIFEST.read_text(encoding="utf-8")
+    assert "- r6: 21" in text
+    body = text.split("## Nullability relaxations (rule 6)")[1].split("\n## ")[0]
+    lines = [ln for ln in body.splitlines() if ln.startswith("- ")]
+    assert len(lines) == 21
+    for ke, code, name, reason in fx.NULLABLE_RELAXATIONS:
+        assert f"- `{ke}.{code}` ({name}): {reason}" in lines
+
+
 # --- run(): unexpected input, determinism, verification ---------------------------------------------------------
 
 
@@ -248,7 +331,7 @@ def test_unexpected_input_is_processed_and_flagged(tmp_path):
     _write_inputs(tmp_path)
     out = tmp_path / "out" / "Fixed.json"
     out.parent.mkdir()
-    fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", out)
+    fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", out, relaxations=())
     manifest = out.with_suffix(".md").read_text(encoding="utf-8")
     assert manifest.splitlines()[0] == "# O3 schema fix manifest (unexpected input)"
     assert str(tmp_path) not in manifest and "raw.json" in manifest
@@ -256,7 +339,7 @@ def test_unexpected_input_is_processed_and_flagged(tmp_path):
     assert fixed[0]["list_attributes"][0]["ReferenceSystemForValues"] == ""
     # deterministic
     first = (out.read_bytes(), out.with_suffix(".md").read_bytes())
-    fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", out)
+    fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", out, relaxations=())
     assert first == (out.read_bytes(), out.with_suffix(".md").read_bytes())
 
 
@@ -270,7 +353,8 @@ def test_run_rejects_raw_the_encoder_cannot_reproduce(tmp_path):
     text = (tmp_path / "raw.json").read_bytes().decode("utf-8").replace("\r\n", "\n")
     (tmp_path / "raw.json").write_text(text, encoding="utf-8", newline="")
     with pytest.raises(AssertionError, match="byte for byte"):
-        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json",
+               relaxations=())
 
 
 def test_run_reparse_check_fails_when_output_differs(tmp_path, monkeypatch):
@@ -283,7 +367,8 @@ def test_run_reparse_check_fails_when_output_differs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(fx, "encode", fake)
     with pytest.raises(AssertionError, match="parse back"):
-        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json",
+               relaxations=())
     assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
 
 
@@ -296,7 +381,8 @@ def test_run_removes_output_when_the_written_file_differs(tmp_path, monkeypatch)
 
     monkeypatch.setattr(Path, "write_text", short_write)
     with pytest.raises(AssertionError, match="written output"):
-        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json",
+               relaxations=())
     assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
 
 
@@ -341,6 +427,8 @@ def test_ac3_raw_and_fixed_differ_only_where_allowed():
     raw, fixed = _load(RAW), _load(FIXED)
     assert len(raw) == len(fixed)
     removed = 0
+    rule6 = _entry_codes()
+    rule6_seen: set = set()
     for rk, fk in zip(raw, fixed, strict=True):
         assert rk.keys() == fk.keys()
         for key in rk:
@@ -358,8 +446,15 @@ def test_ac3_raw_and_fixed_differ_only_where_allowed():
         assert len(rk["list_attributes"]) == len(fk["list_attributes"])
         for ra, fa in zip(rk["list_attributes"], fk["list_attributes"], strict=True):
             assert ra.keys() == fa.keys()
+            relaxed = (rk["keyelementdetail"]["StringCode"], ra["StringCode"]) in rule6
+            changed_null = ra["AllowNullValues"] != fa["AllowNullValues"]
+            assert changed_null == relaxed, ra["StringCode"]  # AllowNullValues differs only on the rule-6 list
+            if relaxed:
+                assert fa["AllowNullValues"] == "Yes"
+                rule6_seen.add((rk["keyelementdetail"]["StringCode"], ra["StringCode"]))
             for key in ra:
-                if key not in ("ReferenceSystemForValues", "StandardValuesUse", "StandardValuesList"):
+                if key not in ("ReferenceSystemForValues", "StandardValuesUse", "StandardValuesList",
+                               "AllowNullValues"):
                     assert ra[key] == fa[key], key
             gone, kept = [], iter(fa["StandardValuesList"])
             want = next(kept, None)
@@ -372,6 +467,7 @@ def test_ac3_raw_and_fixed_differ_only_where_allowed():
             assert all(_is_removable(v) for v in gone)
             removed += len(gone)
     assert removed > 0
+    assert rule6_seen == rule6 and len(rule6_seen) == 21
 
 
 def test_ac4_standard_value_names_survive_and_encoding_is_kept():

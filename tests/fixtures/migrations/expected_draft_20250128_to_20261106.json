@@ -6,7 +6,7 @@
   },
   "to": {
     "file": "O3_20261106_Fixed.json",
-    "sha256": "62aa5cc777ad1bec6bc141569baeff707776559c90e55495f4278dfba86c4111"
+    "sha256": "7698f0975474817844c7244444b4d4937d26d174a28822b8b314fdb7f38c30a0"
   },
   "renames": {
     "tables": [],
@@ -344,12 +344,6 @@
     {
       "table": "RTPlanningStructure",
       "column": "LocInstName",
-      "value": "TODO",
-      "reason": "TODO"
-    },
-    {
-      "table": "RTTreatedPlan",
-      "column": "ReasonForAdaptationOrRevision",
       "value": "TODO",
       "reason": "TODO"
     }
