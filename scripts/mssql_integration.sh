@@ -222,14 +222,14 @@ done
 # [ -e ] filter drops tracked files deleted locally. Any skipped test fails the run (a missing driver would otherwise
 # skip silently).
 (cd "$REPO" && git ls-files -z --cached --others --exclude-standard \
-  | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
+  | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done \
   | tar --null -T - -cf "$WORK/src.tar") || fail "could not build the source tarball"
 echo "== writer test (2026 _Fixed, Pelvis - Prostate) and migration tests (AC6-AC11, AC13)"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$WORK/src.tar":/src.tar:ro -v "$UV":/usr/local/bin/uv:ro \
   -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
   "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /work -xf /src.tar \
-    && { [ -z "$(find /work -name ".env*" ! -name .env.example)" ] || { echo "FAIL: ignored env file copied" >&2; exit 1; }; } \
+    && { [ -z "$(find /work \( -name .env -o -name ".env.*" \) ! -name .env.example)" ] || { echo "FAIL: ignored env file copied" >&2; exit 1; }; } \
     && cd /work && uv run --locked -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
 
