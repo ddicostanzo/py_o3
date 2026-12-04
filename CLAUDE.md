@@ -10,9 +10,13 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
   libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
 - Lint: `ruff check .` (configured in `pyproject.toml`; enforced by CI, not by a commit hook; `ruff format` is not adopted)
-- CI: `.github/workflows/ci.yml` runs `lint` and a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.10 + 3.13)
-  on every PR and push to master; the `integration` job (`scripts/mssql_integration.sh`) runs on push to master,
-  workflow_dispatch and PRs labeled `integration`
+- CI: `.github/workflows/ci.yml` runs `lint`, a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.10 + 3.13) and
+  `package` (builds the wheel, installs it into a clean venv, runs `tests/test_installed_entry_point.py` with
+  `PY_O3_PACKAGING_TEST=1`) on every PR and push to master; `.github/workflows/integration.yml`
+  (`scripts/mssql_integration.sh`) runs on push to master, workflow_dispatch and PRs labeled `integration`
+- Packaging: the wheel installs each `src/` module under its own top-level name (`only-include` + `sources = ["src"]`
+  in `pyproject.toml`; `etl_main.py` is not shipped). A new top-level module under `src/` must be added to
+  `only-include`, or the installed `py-o3` cannot import it
 
 ## Commands
 ```bash
@@ -20,10 +24,10 @@ uv run --extra dev pytest                  # Run all tests (container integratio
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
 uv run --extra dev ruff check .           # Lint (CI gate)
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
-uv run python src/cli.py -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL; `py-o3` is broken until #7)
-uv run python src/cli.py migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
-uv run python src/cli.py migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
-uv run python src/cli.py migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
+uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL)
+uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
+uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
+uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
 uv sync --dev                     # Install all dependencies
 ```
 

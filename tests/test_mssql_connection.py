@@ -275,3 +275,42 @@ class TestOdbcQuoting:
         attrs = {'Driver': '{FAKE Driver}', 'Server': 'h;x', 'PWD': 'FAKE}};{'}
         assert _parse_odbc(odbc_connection_string(attrs)) == {
             'DRIVER': 'FAKE Driver', 'SERVER': 'h;x', 'PWD': 'FAKE}};{'}
+
+
+class TestDotenvFromWorkingDirectory:
+    """An installed ``py-o3`` reads ``.env`` from the operator's working directory, not site-packages (#7)."""
+
+    @pytest.mark.parametrize('server,prefix', [('O3', 'O3'), ('Aura', 'AURA')])
+    def test_reads_env_file_in_cwd(self, tmp_path, monkeypatch, server, prefix):
+        from helpers.enums import ServerToConnect
+
+        values = _make_config(SERVER='SYNTHETIC_HOST', DATABASE='SYNTHETIC_DB', PASSWORD='FAKE_PASSWORD')
+        (tmp_path / '.env').write_text(''.join(f'{prefix}_{k}={v}\n' for k, v in values.items()), encoding='utf-8')
+        monkeypatch.chdir(tmp_path)
+        conn = MSSQLConnection.create_connection(getattr(ServerToConnect, server))
+        # Compare to a bool so a failure never prints whatever another .env supplied.
+        read_from_cwd = (conn.host, conn.database) == ('SYNTHETIC_HOST', 'SYNTHETIC_DB')
+        assert read_from_cwd, '.env in the working directory was not used'
+
+    def test_env_file_in_a_parent_of_cwd_is_not_used(self, tmp_path, monkeypatch):
+        """Only the working directory itself counts: a parent's .env must not choose the server (#7 review)."""
+        from dotenv import find_dotenv as real_find_dotenv
+
+        from helpers.enums import ServerToConnect
+
+        def write_env(folder, host):
+            folder.mkdir(parents=True, exist_ok=True)
+            env = folder / '.env'
+            env.write_text(''.join(f'O3_{k}={v}\n' for k, v in _make_config(SERVER=host).items()), encoding='utf-8')
+            return str(env)
+
+        write_env(tmp_path / 'work', 'SYNTHETIC_PARENT_HOST')
+        module_relative = write_env(tmp_path / 'checkout', 'SYNTHETIC_CHECKOUT_HOST')
+        (tmp_path / 'work' / 'run1').mkdir()
+        monkeypatch.chdir(tmp_path / 'work' / 'run1')
+        # The module-relative walk (no usecwd) stands in for a source checkout's own .env.
+        monkeypatch.setattr(mssql_module, 'find_dotenv',
+                            lambda *a, usecwd=False, **k: real_find_dotenv(usecwd=True) if usecwd else module_relative)
+        conn = MSSQLConnection.create_connection(ServerToConnect.O3)
+        used_checkout = conn.host == 'SYNTHETIC_CHECKOUT_HOST'
+        assert used_checkout, "a parent directory's .env was used"
