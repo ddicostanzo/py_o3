@@ -300,6 +300,8 @@ pyrightconfig.json
 [Ss]cripts
 pyvenv.cfg
 pip-selfcheck.json
+# ...but the repo's own scripts/ folder is source (the venv pattern above would ignore every new file in it)
+!/scripts/
 
 # Environment variable files (all variants)
 .env.*
