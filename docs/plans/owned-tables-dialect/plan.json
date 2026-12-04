@@ -1,0 +1,104 @@
+{
+  "metadata": {
+    "issue": 49,
+    "spec": "docs/triage/49-owned-tables-dialect.md and the #49 triage comment (TDD cycles 1-6)",
+    "branch": "fix/49-owned-tables-dialect",
+    "target": "master",
+    "baseline": "16-file CLI DDL snapshot on master eebf878 (4 schemas x {mssql, psql} x {no flags, all flags})"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Move DVHIngestSource into sql/owned_tables.py",
+      "depends_on": [],
+      "files": ["src/sql/owned_tables.py", "src/sql/data_model_to_sql/table_generator.py", "src/api/workflow.py",
+                "src/migrations/mssql_script.py", "tests/test_owned_tables.py"],
+      "file_ops": {"src/sql/owned_tables.py": "create", "src/sql/data_model_to_sql/table_generator.py": "modify",
+                   "src/api/workflow.py": "modify", "src/migrations/mssql_script.py": "modify",
+                   "tests/test_owned_tables.py": "create"},
+      "test_approach": "RED: import DVHIngestSource from sql.owned_tables and assert table_generator no longer defines it.",
+      "criteria": [
+        "sql.owned_tables.DVHIngestSource exists and table_generator.py no longer defines it (no re-export)",
+        "dvh_ingest_source_table(server) == [DVHIngestSource(server).sql_table(), .foreign_key] for both servers",
+        "16-file DDL diff against the fresh baseline is empty; test_ddl_golden.py passes with goldens unedited"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Build O3SchemaVersion from dialect primitives (byte-identical)",
+      "depends_on": ["task-01"],
+      "files": ["src/sql/owned_tables.py", "src/sql/dialect.py", "src/sql/dialects/mssql_dialect.py",
+                "src/sql/dialects/psql_dialect.py", "src/api/workflow.py", "tests/test_owned_tables.py",
+                "tests/test_sql_dialect.py"],
+      "file_ops": {"src/sql/owned_tables.py": "modify", "src/sql/dialect.py": "modify",
+                   "src/sql/dialects/mssql_dialect.py": "modify", "src/sql/dialects/psql_dialect.py": "modify",
+                   "src/api/workflow.py": "modify", "tests/test_owned_tables.py": "modify",
+                   "tests/test_sql_dialect.py": "modify"},
+      "test_approach": "RED: schema_version_create uses identity_column and the new utc_now_column; exact utc_now_column text per dialect.",
+      "criteria": [
+        "SQLDialect Protocol and both dialects have utc_now_column(name)",
+        "owned_tables.schema_version_create / schema_version_insert exist; workflow.o3_schema_version_table delegates; _SCHEMA_VERSION_CREATE is gone",
+        "O3SchemaVersion has no SYSTEM_VERSIONING, history table or REFERENCES",
+        "o3_schema_version_table signature and return shape unchanged; 16-file DDL diff empty"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "workflow.ddl_commands composes the CLI DDL",
+      "depends_on": ["task-02"],
+      "files": ["src/api/workflow.py", "src/cli.py", "tests/test_owned_tables.py"],
+      "file_ops": {"src/api/workflow.py": "modify", "src/cli.py": "modify", "tests/test_owned_tables.py": "modify"},
+      "test_approach": "RED: \"\".join(ddl_commands(...)) equals the CLI output file for both servers, with and without all flags.",
+      "criteria": [
+        "cli.py gets its DDL from workflow.ddl_commands and no longer appends tables by hand",
+        "create_tables is unchanged",
+        "16-file DDL diff empty"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "PSQL AppliedAt is timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "depends_on": ["task-03"],
+      "files": ["src/sql/dialects/psql_dialect.py", "tests/test_workflow.py", "tests/test_sql_dialect.py", "README.md"],
+      "file_ops": {"src/sql/dialects/psql_dialect.py": "modify", "tests/test_workflow.py": "modify",
+                   "tests/test_sql_dialect.py": "modify", "README.md": "modify"},
+      "test_approach": "RED: update _PSQL_CREATE pin and the PSQL utc_now_column exact-text test.",
+      "criteria": [
+        "PSQL AppliedAt is 'timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP' with no 'at time zone' in the default",
+        "README documents the optional conversion SQL including AT TIME ZONE 'UTC'",
+        "16-file DDL diff: only the PSQL AppliedAt line"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "MSSQL SchemaFile nvarchar(256) with N'...' literal (#21 item)",
+      "depends_on": ["task-04"],
+      "files": ["src/sql/owned_tables.py", "tests/test_workflow.py", "tests/test_cli.py", "tests/test_owned_tables.py"],
+      "file_ops": {"src/sql/owned_tables.py": "modify", "tests/test_workflow.py": "modify",
+                   "tests/test_cli.py": "modify", "tests/test_owned_tables.py": "modify"},
+      "test_approach": "RED: _MSSQL_CREATE pin with nvarchar(256); MSSQL INSERT pins with N'...'; non-ASCII basename test.",
+      "criteria": [
+        "MSSQL SchemaFile is nvarchar(256) and the build INSERT uses N'...'; PSQL literal unchanged",
+        "BuildFlags stays varchar(256) on MSSQL",
+        "Quote doubling stays in one place",
+        "16-file DDL diff: only the PSQL AppliedAt line and the two MSSQL hunks"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Name the MSSQL schema once (MSSQL_SCHEMA) and update docs",
+      "depends_on": ["task-05"],
+      "files": ["src/sql/dialects/mssql_dialect.py", "src/migrations/mssql_script.py", "tests/test_sql_dialect.py",
+                "CLAUDE.md", "README.md"],
+      "file_ops": {"src/sql/dialects/mssql_dialect.py": "modify", "src/migrations/mssql_script.py": "modify",
+                   "tests/test_sql_dialect.py": "modify", "CLAUDE.md": "modify", "README.md": "modify"},
+      "test_approach": "RED: MSSQL_SCHEMA == 'dbo' and table_suffix uses it.",
+      "criteria": [
+        "MSSQL_SCHEMA = 'dbo' in mssql_dialect.py, used by table_suffix and mssql_script._t()",
+        "README states py_o3 targets dbo on SQL Server; CLAUDE.md structure lists sql/owned_tables.py",
+        "16-file DDL diff and test_migration_script.py unchanged; full suite 0 failures; ruff clean; pglast PSQL parser test passes"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02"], ["task-03"], ["task-04"], ["task-05"], ["task-06"]]
+}
