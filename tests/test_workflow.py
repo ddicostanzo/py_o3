@@ -13,6 +13,7 @@ from api.workflow import (
     create_model,
     create_standard_value_lookup_table,
     create_tables,
+    ddl_commands,
     foreign_key_constraints,
     get_table_names_from_relationships,
     o3_schema_version_table,
@@ -20,6 +21,7 @@ from api.workflow import (
     write_sql_to_text,
 )
 from helpers.enums import SupportedSQLServers
+from sql.owned_tables import aria_source_key_create
 
 
 def _mock_relationship(subject="Patient", category="ChildElement-Of", predicate="Diagnosis"):
@@ -381,3 +383,21 @@ class TestCanonicalBuildFlags:
     def test_flags_are_keyword_only(self):
         with pytest.raises(TypeError):
             canonical_build_flags(True)  # type: ignore[misc]
+
+
+_FIXED_2026 = os.path.join(os.path.dirname(__file__), '..', 'src', 'Resources', 'O3_20261106_Fixed.json')
+
+
+class TestAriaSourceKeyInDDL:
+    @pytest.mark.parametrize("server", list(SupportedSQLServers))
+    @pytest.mark.parametrize("flags", [{}, {"clean": True, "phi_allowed": True, "include_lookup": True,
+                                            "include_patient_hash": True}], ids=["no-flags", "all-flags"])
+    def test_emitted_exactly_once_before_the_schema_version(self, server, flags):
+        model = create_model(_FIXED_2026, clean=flags.get("clean", False))
+
+        commands = ddl_commands(model, server, _FIXED_2026, **flags)
+
+        create = aria_source_key_create(server)
+        assert commands.count(create) == 1
+        assert "".join(commands).count("CREATE TABLE AriaSourceKey ") == 1
+        assert commands[commands.index(create) + 1].startswith("CREATE TABLE O3SchemaVersion")

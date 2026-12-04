@@ -106,3 +106,22 @@ Decisions and gotchas:
   `WITH VALUES`, and drops/re-adds `fk_PatientIdentifierHash_Patient` (Patient is now altered).
 - `test_migration_mssql.py` (container tests, not run locally): ReasonForAdaptationOrRevision removed from the backfill list.
 - `test_line_endings` passes only once the regenerated Fixed files are committed.
+
+## task-02
+
+Files: `src/sql/owned_tables.py` (`aria_source_key_create`, `ARIA_SOURCE_KEY_CONSTRAINTS`), `src/api/workflow.py`
+(`ddl_commands` emits it, `_check_psql_relations` gained `plain_indexes`, `_check_psql_ddl_names` lists
+AriaSourceKey and its two constraint names), tests in `test_owned_tables.py`, `test_workflow.py`,
+`test_ddl_golden.py`, `test_psql_history.py`, plus one collision test in `test_psql_identifier_length.py`.
+
+- Placement in the DDL: after the DVHIngestSource FK and its `"\n"` separator, immediately before the O3SchemaVersion
+  CREATE. So the golden delta is `"\n" + aria_source_key_create(server) + create + insert`. Goldens are untouched.
+- One line `CREATE TABLE AriaSourceKey (...);\n`, like `schema_version_create`; the two unique constraints are written
+  as `CONSTRAINT <name> UNIQUE (cols)` in both dialects (the dialect's `unique_constraint` takes one column and drops
+  the name on PSQL, so it is not used).
+- PSQL timestamps are plain `timestamp` (naive), per spec 6.2, not the dialect's `timestamptz`; the loader must
+  supply naive UTC values for FirstLoadedAt / LastSeenAt. MSSQL: `datetime2`.
+- PostgreSQL builds an index relation per unique constraint, so the constraint names go into the relation
+  namespace check (`plain_indexes`).
+- `HistoryUser` is `string_type_short(64)` NOT NULL (varchar(64) / text), not the dialect's `history_user_column()`.
+- Gotcha: `tests/test_psql_history.py` has a `_PLAIN` set of history-less owned tables; add future ones there.

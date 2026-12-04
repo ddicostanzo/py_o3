@@ -16,7 +16,13 @@ from sql.data_model_to_sql.table_generator import (
 )
 from sql.dialects import get_dialect
 from sql.dialects.psql_dialect import PSQLDialect
-from sql.owned_tables import DVHIngestSource, schema_version_create, schema_version_insert
+from sql.owned_tables import (
+    ARIA_SOURCE_KEY_CONSTRAINTS,
+    DVHIngestSource,
+    aria_source_key_create,
+    schema_version_create,
+    schema_version_insert,
+)
 
 
 def create_key_element_tables(model: O3DataModel,
@@ -76,7 +82,7 @@ def create_individual_standard_value_tables(model: O3DataModel,
 
 
 def _check_psql_relations(history_tables: list[str], index_names: list[str],
-                          plain_tables: tuple[str, ...] = ()) -> None:
+                          plain_tables: tuple[str, ...] = (), plain_indexes: tuple[str, ...] = ()) -> None:
     """
     Refuse a PostgreSQL build whose tables, history tables and indexes (one pg_class namespace per schema) would
     collide or be truncated (#80)
@@ -88,7 +94,10 @@ def _check_psql_relations(history_tables: list[str], index_names: list[str],
     index_names: list[str]
         logical index names
     plain_tables: tuple[str, ...]
-        logical names of tables without history (O3SchemaVersion)
+        logical names of tables without history (O3SchemaVersion, AriaSourceKey)
+    plain_indexes: tuple[str, ...]
+        names of the indexes PostgreSQL builds for the plain tables' unique constraints (their relation names
+        share the namespace)
 
     Raises
     ------
@@ -96,7 +105,7 @@ def _check_psql_relations(history_tables: list[str], index_names: list[str],
         if two relation names collide or one is over 63 bytes
     """
     dialect = PSQLDialect()
-    physical = [dialect.identifier(n).strip('"') for n in (*history_tables, *index_names, *plain_tables)]
+    physical = [dialect.identifier(n).strip('"') for n in (*history_tables, *index_names, *plain_tables, *plain_indexes)]
     physical += [dialect.history_table_name(n) for n in history_tables]
     PSQLDialect.check_unique_identifiers("relation", physical)
 
@@ -271,7 +280,8 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     """
     The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the optional lookup
     and PatientIdentifierHash tables, the O3 foreign keys, the DVHIngestSource table and its foreign key (after the
-    DVHCurve foreign keys), then the O3SchemaVersion table and the INSERT that records the build
+    DVHCurve foreign keys), the AriaSourceKey table, then the O3SchemaVersion table and the INSERT that records the
+    build
 
     Parameters
     ----------
@@ -311,6 +321,7 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 (DVHCurve) FKs
     # the DVHIngestSource FK has no trailing newline, so separate the version table from it
     commands.append("\n")
+    commands.append(aria_source_key_create(sql_type))  # py_o3-owned plain table, always emitted
     build_flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
                                         include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
     commands.extend(o3_schema_version_table(schema_file, sql_type, build_flags))  # last statements of the DDL
@@ -353,7 +364,8 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_lookup: bool, include_p
         lookup = LookupTableCreator(SupportedSQLServers.PSQL, [])
         tables.append(lookup.table_name)
         indexes.append(lookup.index_name)
-    _check_psql_relations(tables, indexes, plain_tables=("O3SchemaVersion",))
+    _check_psql_relations(tables, indexes, plain_tables=("O3SchemaVersion", "AriaSourceKey"),
+                          plain_indexes=ARIA_SOURCE_KEY_CONSTRAINTS)
     _check_psql_foreign_keys(foreign_keys)
 
 
