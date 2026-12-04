@@ -222,7 +222,8 @@ def compute_dvh(
     plane_tol_mm : float, optional
         Plane grouping tolerance in mm (keyword only; finite and non-negative; default ``PLANE_TOL_MM``, 0.05 mm).
         Contours sorted by z start a new plane when the gap to the previous contour's z exceeds it. The same
-        tolerance decides whether a plane lies on the frame of a single-frame dose grid.
+        tolerance decides how far a plane may lie beyond the first or last dose frame (the only frame of a
+        single-frame grid) and still be sampled, at that frame's dose (merging moves a plane to its mean z).
     bin_width_cgy : float, optional
         Histogram bin width in cGy (``DoseAccumulator``).
     max_dose_cgy : float, optional

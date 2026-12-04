@@ -421,6 +421,15 @@ class TestPlaneTolerance:
         assert res.in_grid_volume_cc == pytest.approx(400 * 3 / 1000, rel=0.005)
         assert res.mean_dose_cgy == pytest.approx(5000.0)
 
+    def test_merged_plane_at_the_last_frame_stays_in_the_grid(self, tmp_path):
+        # review #96: 10.0 and 10.006 merge to z = 10.003, just beyond the last frame (10.0); it must not drop out
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-2, 10, 3))
+        sq = rect_xy((0, 0), (20, 20))
+        planes = [np.column_stack([sq, np.full(4, z)]) for z in (4.0, 7.0)]
+        res = compute_dvh([*planes, np.column_stack([sq, np.full(4, 10.0)]),
+                           np.column_stack([rect_xy((0, 0), (4, 4)), np.full(4, 10.006)])], grid)
+        assert res.in_grid_fraction == 1.0 and not res.warnings
+
     def test_single_frame_grid_rejects_a_plane_outside_the_tolerance(self, tmp_path):
         grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), [0.0])
         sq = rect_xy((0, 0), (20, 20))

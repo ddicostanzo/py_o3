@@ -94,10 +94,10 @@ class _Reject(Exception):
 
 
 def _z_tol(z_tol_mm: float) -> float:
-    """Validate a single-frame z tolerance (mm): finite and non-negative."""
+    """Validate a z-end tolerance (mm): finite and non-negative; never tighter than ``GRID_EPS_MM``."""
     if not (math.isfinite(z_tol_mm) and z_tol_mm >= 0):
         raise ValueError("z_tol_mm must be finite and non-negative")
-    return float(z_tol_mm)
+    return max(float(z_tol_mm), _EPS)
 
 
 @dataclass
@@ -117,9 +117,9 @@ class DoseGrid:
     def _locate(self, axis: np.ndarray, p: np.ndarray, tol: float = _EPS):
         """Return (lower index, fraction, in-range mask) of coordinates ``p`` on ``axis``.
 
-        ``tol`` widens the range only for a single-element axis (a single-frame grid); otherwise ``_EPS`` applies.
+        ``tol`` is how far beyond the first/last element a coordinate still counts as inside; such a coordinate is
+        clamped to that end element (the fraction is clipped to [0, 1]), never extrapolated.
         """
-        tol = tol if len(axis) == 1 else _EPS
         ok = (p >= axis[0] - tol) & (p <= axis[-1] + tol)
         if len(axis) == 1:
             return np.zeros(p.shape, dtype=int), np.zeros(p.shape), ok
@@ -130,8 +130,8 @@ class DoseGrid:
     def contains(self, points, *, z_tol_mm: float = _EPS) -> np.ndarray:
         """Boolean mask: points (N, 3) of patient (x, y, z) mm within the span of voxel centers, inclusive.
 
-        ``z_tol_mm`` (keyword only) is how far a point's z may lie from the frame of a single-frame grid (default
-        ``GRID_EPS_MM``); multi-frame grids always use ``GRID_EPS_MM`` at their z ends.
+        ``z_tol_mm`` (keyword only) is how far a point's z may lie beyond the first or last frame (the only frame of a
+        single-frame grid) and still count as inside, taking that frame's dose. Default and minimum ``GRID_EPS_MM``.
         """
         pts = np.asarray(points, dtype=float).reshape(-1, 3)
         return (self._locate(self.x, pts[:, 0])[2] & self._locate(self.y, pts[:, 1])[2]
@@ -140,7 +140,7 @@ class DoseGrid:
     def sample(self, points, *, z_tol_mm: float = _EPS) -> np.ndarray:
         """Trilinear dose (cGy) at points (N, 3) of patient (x, y, z) mm; NaN outside the grid (no extrapolation).
 
-        ``z_tol_mm`` is as in ``contains``: a point within it of a single frame takes that frame's dose.
+        ``z_tol_mm`` is as in ``contains``: a point within it beyond an end frame takes that frame's dose.
         """
         pts = np.asarray(points, dtype=float).reshape(-1, 3)
         ix, tx, okx = self._locate(self.x, pts[:, 0])

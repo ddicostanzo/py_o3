@@ -230,10 +230,17 @@ class TestSampling:
         assert got[:2] == pytest.approx(grid.sample(np.zeros((2, 3))))
         assert np.isnan(got[2])
 
-    def test_z_tolerance_does_not_widen_a_multi_frame_grid(self, grid):
-        pts = np.array([[5.0, 1.0, -0.004], [5.0, 1.0, 7.504]])
-        assert grid.contains(pts, z_tol_mm=0.05).tolist() == [False, False]
-        assert np.isnan(grid.sample(pts, z_tol_mm=0.05)).all()
+    def test_z_tolerance_clamps_to_the_end_frames_of_a_multi_frame_grid(self, grid):
+        pts = np.array([[5.0, 1.0, -0.004], [5.0, 1.0, 7.504], [5.0, 1.0, 7.6]])
+        assert grid.contains(pts).tolist() == [False, False, False]
+        assert grid.contains(pts, z_tol_mm=0.05).tolist() == [True, True, False]
+        got = grid.sample(pts, z_tol_mm=0.05)
+        assert got[:2] == pytest.approx(grid.sample(np.array([[5.0, 1.0, 0.0], [5.0, 1.0, 7.5]])))
+        assert np.isnan(got[2])
+
+    def test_zero_z_tolerance_is_never_tighter_than_grid_eps(self, tmp_path):
+        grid = read_dose_grid(_build(tmp_path, dose_gy=_cube(1, 3, 3), frame_offsets=[0])).grid
+        assert grid.contains(np.array([[0.0, 0.0, 1e-9]]), z_tol_mm=0.0).tolist() == [True]
 
     @pytest.mark.parametrize("tol", [-0.01, float("nan"), float("inf")])
     def test_z_tolerance_must_be_finite_and_non_negative(self, grid, tol):
