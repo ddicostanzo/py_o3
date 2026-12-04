@@ -7,6 +7,13 @@ migration ships yet: the 2026-11-06 schema is the baseline.
 
 ## Workflow
 
+The commands below are written as `py-o3 ...`. From a source checkout run them as `uv run py-o3 ...`; an installed
+`py-o3` console script works as written (#7).
+
+Exit codes: `migration-draft` and `migrate` exit 0 on success, including when the database is already up to date,
+and 1 when a step is invalid, a schema cannot be built (#130), or `--refresh-lookup` refuses (#135). A refusal
+explains itself on stderr and writes no file.
+
 1. **Draft.** `py-o3 migration-draft --from <old schema>.json --to <new schema>.json -o NNNN_<from>_to_<to>.json
    [build flags]`. The draft lists only what needs a decision. Each entry is `"TODO"` unless pre-filled.
 2. **Curate.** Replace every `"TODO"` decision and reason. A coded backfill value must be a member of the new
