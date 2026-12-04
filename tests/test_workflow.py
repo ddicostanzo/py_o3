@@ -98,7 +98,9 @@ class TestCreateIndividualStandardValueTables:
                                                   ("Tumor", "Tumor_Laterality"): sv2})
 
         with patch("api.workflow.StandardListTableCreator") as mock_creator:
-            mock_creator.return_value.sql_table.return_value = "SQL"
+            # distinct names per table, as the real creator gives, for the PSQL name check (#80)
+            mock_creator.side_effect = lambda _server, name, _items: MagicMock(
+                table_name=name, index_name=f"IX_{name}_NumericCode", **{"sql_table.return_value": "SQL"})
             result = create_individual_standard_value_tables(model, SupportedSQLServers.PSQL)
 
         assert sorted(result) == ["Patient_Gender", "Tumor_Laterality"]  # named by attribute string code (#40)

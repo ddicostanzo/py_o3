@@ -1,0 +1,60 @@
+{
+  "spec": "GitHub #80 triage comment and docs/triage/80-psql-identifier-length.md",
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "dialect.identifier and PSQL _shorten rule",
+      "depends_on": [],
+      "files": ["src/sql/dialect.py", "src/sql/dialects/psql_dialect.py", "src/sql/dialects/mssql_dialect.py", "tests/test_psql_identifier_length.py"],
+      "file_ops": {"tests/test_psql_identifier_length.py": "create"},
+      "test_approach": "TestShorten (triage cycle 1)",
+      "criteria": [
+        "PSQL identifier(name) is quote_identifier(name) when name is at most 63 bytes, else name[:54] + '_' + sha256(name)[:8]",
+        "history_table_name output unchanged for every input (now _shorten(T, 'History'))",
+        "MSSQL identifier is quote_identifier; quote_identifier unchanged on both dialects"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Route every emitted PSQL name through dialect.identifier",
+      "depends_on": ["task-01"],
+      "files": ["src/sql/dialects/psql_dialect.py", "src/sql/data_model_to_sql/table_generator.py", "src/sql/data_model_to_sql/foreign_keys.py", "src/sql/column_spec.py", "src/sql/owned_tables.py", "tests/test_psql_identifier_length.py"],
+      "file_ops": {},
+      "test_approach": "Triage cycles 2-4: long standard-value table self-consistent; every API schema raw/clean has no identifier >63 bytes and no relation collision; FKs to a long key element reference the created table and columns",
+      "criteria": [
+        "table_prefix, identity_column, render_column, create_index, INSERT INTO, table_suffix, ForeignKeysConstraints, PatientIdentifierHash and DVHIngestSource FKs use dialect.identifier",
+        "No PSQL identifier over 63 bytes on the API path for every buildable schema, raw and clean (scanner tokens)",
+        "Golden DDL and the 16-config CLI DDL byte-identical; MSSQL API-path DDL byte-identical"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Build-time check_unique_identifiers",
+      "depends_on": ["task-02"],
+      "files": ["src/sql/dialects/psql_dialect.py", "src/api/workflow.py", "tests/test_psql_identifier_length.py"],
+      "file_ops": {},
+      "test_approach": "Triage cycle 5 plus CLI guard cycle 6",
+      "criteria": [
+        "check_unique_identifiers raises ValueError naming both logical names on >63 bytes or case-insensitive duplicates",
+        "ddl_commands (PSQL) checks relations (tables, history tables, indexes, owned tables) and FK names per table",
+        "create_individual_standard_value_tables (PSQL) checks tables, history tables and indexes",
+        "CLI DDL for every buildable schema has no identifier >63 bytes"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Refactor tests that disclaimed #80",
+      "depends_on": ["task-03"],
+      "files": ["tests/test_standard_list_constraint_names.py", "tests/test_psql_history.py"],
+      "file_ops": {},
+      "test_approach": "Existing tests updated; full suite green",
+      "criteria": [
+        "_names in test_standard_list_constraint_names folds PSQL names to physical names; #80 disclaimers removed",
+        "test_psql_history uses shortened base names instead of t[:63]",
+        "Full suite: 0 failures"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02"], ["task-03"], ["task-04"]],
+  "metadata": {"issue": 80, "base": "c306501", "out_of_scope": ["#106 explicit PSQL unique-constraint naming"]}
+}

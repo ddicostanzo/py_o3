@@ -185,7 +185,8 @@ class TestPSQLDialect:
         assert name_a.startswith("A" * 47 + "_") and name_a.endswith("History")
         assert name_a != long_a[:63] and name_a == self.dialect.history_table_name(long_a)  # deterministic
         assert f"o3_history_capture('{name_a}')" in self.dialect.table_suffix(long_a)
-        assert f"CREATE TABLE {name_a} (LIKE {long_a});" in self.dialect.table_suffix(long_a)
+        # the base table name is over 63 bytes too, so LIKE names it shortened the same way CREATE TABLE does (#80)
+        assert f"CREATE TABLE {name_a} (LIKE {self.dialect.identifier(long_a)});" in self.dialect.table_suffix(long_a)
 
     def test_string_type_short_returns_text(self):
         assert self.dialect.string_type_short() == "text"

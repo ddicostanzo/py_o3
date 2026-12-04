@@ -38,7 +38,7 @@ class ForeignKeysConstraints:
         self.sql_server_type = sql_server_type
         self._on_delete = on_delete if on_delete is not None else dialect.on_delete_restrict
         self._on_update = dialect.on_update
-        self._quote = dialect.quote_identifier
+        self._quote = dialect.identifier  # shortens (PSQL, #80) and quotes reserved words
         self.subject_element = relationship.subject_element
         self.subject_table_name = leave_only_letters_numbers_or_underscore(relationship.subject_element)
         self.predicate_element = relationship.predicate_element

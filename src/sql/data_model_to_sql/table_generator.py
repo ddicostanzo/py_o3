@@ -65,7 +65,7 @@ class SQLTable:
             str
                 the table creation prefix
         """
-        return f'CREATE TABLE {self.dialect.quote_identifier(self.table_name)}'
+        return f'CREATE TABLE {self.dialect.identifier(self.table_name)}'
 
     @property
     def table_suffix(self) -> str:
@@ -281,6 +281,7 @@ class StandardListTableCreator(CustomTable):
         super().__init__(sql_server_type, title, static_columns)
 
         self.items = items
+        self.index_name = index_name
         self.columns = [self.identity_column,
                         self.static_columns["key_element"],
                         self.static_columns["attribute"],
@@ -318,7 +319,7 @@ class StandardListTableCreator(CustomTable):
             _rows.append(f"('{_ke_code}', '{_attr_code}', '{_value_name}', "
                          f"'{_numeric_code}', 'db_creation')")
 
-        _insert_prefix = (f"INSERT INTO {self.table_name} (KeyElement, Attribute, "
+        _insert_prefix = (f"INSERT INTO {self.dialect.identifier(self.table_name)} (KeyElement, Attribute, "
                           f"StandardValueItemName, NumericCode, HistoryUser) VALUES\n")
 
         for i in range(0, len(_rows), batch_size):
@@ -392,8 +393,10 @@ class PatientIdentifierHash(CustomTable):
                         self.history_user_column,
                         self.history_timestamp_column,
                         ]
-        self.foreign_key = (f'ALTER TABLE {self.table_name} '
-                            f'ADD CONSTRAINT fk_{self.table_name}_Patient '
+        _id = self.dialect.identifier
+        self.foreign_key_name = f"fk_{self.table_name}_Patient"
+        self.foreign_key = (f'ALTER TABLE {_id(self.table_name)} '
+                            f'ADD CONSTRAINT {_id(self.foreign_key_name)} '
                             f'FOREIGN KEY (PatientId) REFERENCES Patient (PatientId) '
                             f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE {self.dialect.on_update};')
 

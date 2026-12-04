@@ -14,14 +14,18 @@ from sql.data_model_to_sql.table_generator import LookupTableCreator, StandardLi
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _SERVERS = [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL]
+_PG_NAMEDATALEN = 63
 _NAME = re.compile(r"\b(?:CONSTRAINT|INDEX)\s+\[?(\w+)", re.I)
 
 
-def _names(ddl: str) -> Counter:
-    """Constraint and index names, case-folded (unquoted identifiers are case-insensitive on both servers).
-
-    PostgreSQL's 63-character identifier truncation is not modelled here; it is tracked in #80."""
-    return Counter(n.lower() for n in _NAME.findall(ddl))
+def _names(ddl: str, server: SupportedSQLServers = SupportedSQLServers.MSSQL) -> Counter:
+    """Constraint and index names, case-folded (unquoted identifiers are case-insensitive on both servers) and, for
+    PostgreSQL, cut to the 63 bytes it keeps, so a name it would silently truncate into another counts as a
+    duplicate (#80)."""
+    names = (n.lower() for n in _NAME.findall(ddl))
+    if server is SupportedSQLServers.PSQL:
+        names = (n.encode()[:_PG_NAMEDATALEN].decode(errors="ignore") for n in names)
+    return Counter(names)
 
 
 def _ddl(creator: StandardListTableCreator) -> str:
@@ -50,16 +54,18 @@ class TestStandardListNames:
             assert "CONSTRAINT AK_NumericCode Unique(NumericCode)" in ddl
 
 
+# O3_20261106 (raw) has two attribute codes that share a 63-byte prefix, so it collided on PSQL before #80
+@pytest.mark.parametrize("schema", ["O3_20261106_Fixed", "O3_20261106"])
 @pytest.mark.parametrize("server", _SERVERS, ids=lambda s: s.name)
-def test_individual_tables_for_a_real_schema_have_unique_names(server):
+def test_individual_tables_for_a_real_schema_have_unique_names(server, schema):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = O3DataModel(str(_RESOURCES / "O3_20261106_Fixed.json"))
+        model = O3DataModel(str(_RESOURCES / f"{schema}.json"))
     ddl = "\n".join(create_individual_standard_value_tables(model, server).values())
     # the workflow emits sql_table() only; each table's index comes from insert_commands()[0]
     ddl += "".join(StandardListTableCreator(server, attr, items).insert_commands()[0]
                    for (_, attr), items in model.standard_value_lists.items())
-    dupes = {n: c for n, c in _names(ddl).items() if c > 1}
+    dupes = {n: c for n, c in _names(ddl, server).items() if c > 1}
     assert not dupes
 
 
@@ -70,5 +76,5 @@ def test_full_cli_build_has_unique_constraint_and_index_names(server, tmp_path):
         warnings.simplefilter("ignore")
         assert cli_main(["-i", str(_RESOURCES / "O3_20261106_Fixed.json"), "-o", str(out), "-s", server,
                          "--include-lookup", "--include-patient-hash"]) == 0
-    names = _names(out.read_text(encoding="utf-8"))
+    names = _names(out.read_text(encoding="utf-8"), SupportedSQLServers[server.upper()])
     assert names and not {n: c for n, c in names.items() if c > 1}
