@@ -1,0 +1,19 @@
+{
+  "description": "DimPlan.RTTreatmentTechnique -> O3 EBRT Technique (spec 5.6). Matching is case-insensitive.",
+  "o3_column": "RTTreatedPlanDetailsXRT_Technique",
+  "entries": {
+    "ARC VMAT": "VMAT",
+    "SRS VMAT": "VMAT",
+    "STATIC IMRT": "IMRT",
+    "SRS IMRT": "IMRT",
+    "STATIC": "3D",
+    "SRS STATIC": "3D",
+    "ARC DYNAMIC": "3D",
+    "ARC": "3D",
+    "MODULAT_SCANNING": null,
+    "Mixed": null,
+    "Other": null,
+    "TOTAL": null,
+    "HDTSE": null
+  }
+}

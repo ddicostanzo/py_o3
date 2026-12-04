@@ -125,3 +125,29 @@ AriaSourceKey and its two constraint names), tests in `test_owned_tables.py`, `t
   namespace check (`plain_indexes`).
 - `HistoryUser` is `string_type_short(64)` NOT NULL (varchar(64) / text), not the dialect's `history_user_column()`.
 - Gotcha: `tests/test_psql_history.py` has a `_PLAIN` set of history-less owned tables; add future ones there.
+
+## task-03
+
+Files: `src/aria_load/__init__.py`, `src/aria_load/maps.py`, `src/Resources/aria_maps/*.json` (12 maps),
+`tests/aria_load/__init__.py`, `tests/aria_load/test_maps.py`.
+
+- No spec deviation: every spec output exists in the Fixed schema. Checked: Mandarin, Cantonese and Sign Language
+  are `PatientInformation_LanguageSpokenAtHome` values; `Indeterminate` is a `Patient_Race` value; `Not Disclosed` is a
+  `Patient_SexAtBirth` value; `Hispanic or Latino` is a `Patient_Ethnicity` value; `IORT` is a Technique and a Dose
+  Delivery Category value; `RADPHARM` is a Modality value; `Definitive` and `Palliative` are Course Objective values.
+- API: `load_maps(directory=None, device_map_path=None) -> AriaMaps`. `CodedMap.lookup / is_known / report_label /
+  allowed_inputs`; `MachineMap.override_for`, `FacilityMap.lookup`, `IcdSiteMap.lookup`,
+  `TargetSiteKeywords.classify`, `AriaMaps.palliative_schedules` (Decimal totals), `AriaMaps.delivery_devices` (the
+  shared map via `load_delivery_device_map`, no second map). `MapError` (a `ValueError`) names the file only.
+- Race: `race.json` carries an `ethnicity_entries` side map (Hispanic -> Hispanic or Latino); `AriaMaps.ethnicity` has
+  the same allowed inputs as `race`.
+- Site classes (`dx_site`, `icd_site`, `target_site_keywords`) are not O3 values: `dx_site` gives brain, bone, other or
+  `unknown` (NA, unresolved: try the next source) and a named site off the list gives `other`. `icd_site` matches
+  prefixes with case and dots ignored (so `198.3` and `1983` both match; ICD-9 and ICD-10 do not collide in
+  practice). `target_site_keywords.classify` returns `brain`, `spine` or None; the caller treats `spine` as bone.
+  `GTV_met` is the token sequence (`gtv`, `met`); `met` alone does not match.
+- `UnmappedCounter.record(map, value)` counts a nonblank value whose lookup is NULL, under the map's spelling when the
+  value is on its allowed list (e.g. language `UNDEFINED`, sex `Other`, race `Hispanic`), else under `<other>`.
+  Explicitly-NULL mappings are therefore counted too (they are NULL outcomes the §5.4 / run report wants to show).
+- Packaging: `src/aria_load` is not yet in `only-include` in `pyproject.toml` (the spec's packaging item belongs to the
+  CLI task); the installed wheel does not ship it until then. `src/Resources` already ships `aria_maps/`.

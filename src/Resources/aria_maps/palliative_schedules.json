@@ -1,0 +1,85 @@
+{
+  "description": "Palliative fractionation schedules (spec 5.4 step 2), fractions x total Gy, with the R12 counts (non-SRS treated EBRT plans by course intent) from docs/plans/aria-load/findings.md.",
+  "schedules": [
+    {
+      "fractions": 5,
+      "total_gy": "20.00",
+      "n_palliative": 2549,
+      "n_curative": 45,
+      "n_unknown": 1487,
+      "n_plans": 4081
+    },
+    {
+      "fractions": 10,
+      "total_gy": "30.00",
+      "n_palliative": 1767,
+      "n_curative": 92,
+      "n_unknown": 1779,
+      "n_plans": 3638
+    },
+    {
+      "fractions": 1,
+      "total_gy": "8.00",
+      "n_palliative": 682,
+      "n_curative": 47,
+      "n_unknown": 328,
+      "n_plans": 1057
+    },
+    {
+      "fractions": 4,
+      "total_gy": "14.80",
+      "n_palliative": 401,
+      "n_curative": 34,
+      "n_unknown": 237,
+      "n_plans": 672
+    },
+    {
+      "fractions": 4,
+      "total_gy": "16.00",
+      "n_palliative": 38,
+      "n_curative": 3,
+      "n_unknown": 27,
+      "n_plans": 68
+    },
+    {
+      "fractions": 7,
+      "total_gy": "21.00",
+      "n_palliative": 24,
+      "n_curative": 2,
+      "n_unknown": 34,
+      "n_plans": 60
+    },
+    {
+      "fractions": 3,
+      "total_gy": "21.00",
+      "n_palliative": 25,
+      "n_curative": 2,
+      "n_unknown": 6,
+      "n_plans": 33
+    },
+    {
+      "fractions": 9,
+      "total_gy": "27.00",
+      "n_palliative": 25,
+      "n_curative": 1,
+      "n_unknown": 44,
+      "n_plans": 70
+    },
+    {
+      "fractions": 10,
+      "total_gy": "9.00",
+      "n_palliative": 24,
+      "n_curative": 1,
+      "n_unknown": 23,
+      "n_plans": 48
+    },
+    {
+      "fractions": 1,
+      "total_gy": "4.00",
+      "n_palliative": 21,
+      "n_curative": 2,
+      "n_unknown": 12,
+      "n_plans": 35
+    }
+  ]
+}

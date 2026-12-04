@@ -1,0 +1,31 @@
+{
+  "description": "DimPatient.Race label -> O3 Patient Reported Race (spec 5.9). Hispanic gives no race; the ethnicity map sets Patient Reported Ethnicity instead (spec 5.1). Matching is case-insensitive.",
+  "o3_column": "Patient_Race",
+  "entries": {
+    "White": "White",
+    "Black or African American": "Black or African American",
+    "Black": "Black or African American",
+    "African": "Black or African American",
+    "Asian": "Asian",
+    "Chinese": "Asian",
+    "Japanese": "Asian",
+    "Korean": "Asian",
+    "Vietnamese": "Asian",
+    "Cambodian": "Asian",
+    "East Indian": "Asian",
+    "American Indian or Alaska Native": "American Indian or Alaska Native",
+    "American Indian": "American Indian or Alaska Native",
+    "Native Hawaiian or Other Pacific Islander": "Native Hawaiian or Other Pacific Islander",
+    "Other": "Other",
+    "Mixed Race": "Other",
+    "Middle Eastern Or North African": "Other",
+    "Unknown": "Indeterminate",
+    "Patient does not know": "Indeterminate",
+    "Patient asked but has not provided": "Indeterminate",
+    "Hispanic": null
+  },
+  "ethnicity_o3_column": "Patient_Ethnicity",
+  "ethnicity_entries": {
+    "Hispanic": "Hispanic or Latino"
+  }
+}
