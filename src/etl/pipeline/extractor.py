@@ -59,6 +59,13 @@ class Extractor:
         An entry from another model can reach this query through a shared base table. Its own
         model's deny list applies on top of the entry point's, so the union can only remove
         columns.
+
+        Args:
+            entry: The crosswalk entry to check.
+            model_name: The entry point's preferred conceptual model.
+
+        Returns:
+            True when the entry belongs to a different model whose policy denies it.
         """
         if not entry.model_name or entry.model_name == model_name:
             return False
