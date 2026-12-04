@@ -3,9 +3,10 @@
 ``snapshot_model`` / ``snapshot_schema`` turn an O3 model into per-table column definitions taken from the SQL
 generator itself (``KeyElementTableCreator``, ``AttributeToSQLColumn``, ``ForeignKeysConstraints``, MSSQL), so a
 snapshot equals what a fresh build emits. Column fields come from each generator's structured ``column_spec``, not
-from parsing its DDL text, so the text format can change without changing the snapshot. ``classify_diff`` compares two snapshots and sorts every difference into
-a kind. The diff never decides a rename: NumericCode matches are only ever *candidates*, and every candidate or
-toggle carries the comparison of its old/new pair as if it had been applied.
+from parsing its DDL text, so the text format can change without changing the snapshot. ``classify_diff`` compares
+two snapshots and sorts every difference into a kind. The diff never decides a rename: NumericCode matches are only
+ever *candidates*, and every candidate or toggle carries the comparison of its old/new pair as if it had been
+applied.
 
 Scope: O3 key-element tables only. The identity column, ``HistoryUser`` and the period columns are the same in
 every table and are not in the snapshot. py_o3-owned tables (``StandardValuesLookup``, ``PatientIdentifierHash``,
