@@ -25,7 +25,38 @@ RES = os.path.join(os.path.dirname(__file__), "..", "..", "src", "Resources")
 DB_MODULES = ("pyodbc", "sql.connection", "sql.aria_integration")
 DB_CALLS = {"cursor", "execute", "executemany", "commit", "rollback", "fetchone", "fetchall", "fetchmany"}
 DML = re.compile(r"\b(INSERT|MERGE|UPDATE|DELETE)\b", re.IGNORECASE)
-MAPPING_LINE = re.compile(r"^-- (\w+)\.\[(\w+)\] <- \[(\w+)\]$", re.MULTILINE)
+_BRACKETED = r"\[((?:[^\]]|\]\])+)\]"  # a bracket-quoted name, ]] inside it (#95)
+MAPPING_LINE = re.compile(rf"^-- (\w+)\.{_BRACKETED} <- {_BRACKETED}$", re.MULTILINE)
+ANY_MAPPING = re.compile(r"^-- .* <- .*$", re.MULTILINE)  # every mapping line, parsed or not
+
+
+def _imported(tree: ast.AST) -> set[str]:
+    """Every module an import statement names, with ``module.name`` for each ``from module import name``."""
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            names.add(n.module or "")
+            names |= {f"{n.module}.{a.name}" for a in n.names}
+    return names
+
+
+def _is_db(module: str) -> bool:
+    """A DB module or a submodule of one; ``sql.connectionpool`` is not ``sql.connection``."""
+    return any(module == d or module.startswith(d + ".") for d in DB_MODULES)
+
+
+def _violations(tree: ast.AST) -> set[str]:
+    """DB imports, dynamic imports (``importlib``, ``__import__``) and DB-API calls in a module."""
+    imported = _imported(tree)
+    found = {m for m in imported if _is_db(m)}
+    found |= {m for m in imported if m == "importlib" or m.startswith("importlib.")}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            if isinstance(n.func, ast.Name) and n.func.id == "__import__":
+                found.add("__import__")
+            elif isinstance(n.func, ast.Attribute) and n.func.attr in DB_CALLS:
+                found.add(n.func.attr)
+    return found
 
 
 def _code_lines(text: str) -> str:
@@ -44,15 +75,20 @@ class TestNoLiveExecution:
 
     @pytest.mark.parametrize("path", sorted(SRC_ETL.rglob("*.py")), ids=lambda p: p.relative_to(SRC_ETL).as_posix())
     def test_module_never_touches_a_database(self, path):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        imported |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        called = {
-            n.func.attr for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-        }
-        assert not {m for m in imported if m.startswith(DB_MODULES)}
-        assert not called & DB_CALLS
+        assert not _violations(ast.parse(path.read_text(encoding="utf-8")))
+
+    @pytest.mark.parametrize("src", [
+        "import pyodbc", "import sql.connection.mssql", "from sql import connection", "from sql.connection import mssql",
+        "from sql import aria_integration", "import importlib", "from importlib import import_module",
+        "x = __import__('pyodbc')", "conn.cursor()",
+    ])
+    def test_guard_catches_every_way_in(self, src):
+        # #95: the guard is tested by itself, so a blind spot cannot hide behind a clean src/etl
+        assert _violations(ast.parse(src)), src
+
+    @pytest.mark.parametrize("src", ["import sql.connectionpool", "from sql import dialects", "import re"])
+    def test_guard_does_not_flag_lookalikes(self, src):
+        assert not _violations(ast.parse(src)), src
 
 
 def _curated(extractor: Extractor, entry_point: str) -> list:
@@ -87,14 +123,16 @@ class TestRealArtifactExport:
             os.path.join(RES, "semantic_manifest_from_variandw_schema.json"),
             os.path.join(RES, "semantic_manifest_with_models.json"),
         )
-        # Scoring the whole manifest takes about 90 s. The extractor only reads entries whose model
-        # is an entry point's model or whose table is an entry point's base table, so score just those.
-        base_tables = {ep.base_table for ep in registry.entry_points.values()}
-        models = {ep.preferred_conceptual_model for ep in registry.entry_points.values()}
+        # Scoring the whole manifest takes about 90 s, so score only what the extractor reads. The trim uses the
+        # extractor's own filter, Extractor.reads, with the (model_name, dwh_table) each crosswalk entry gets: a
+        # table's columns have no model, a model's columns have its base table (#95).
+        eps = registry.entry_points.values()
         reachable = dataclasses.replace(
             manifest,
-            tables={k: t for k, t in manifest.tables.items() if t.full_name in base_tables},
-            models=[m for m in manifest.models if m.name in models or m.base_table in base_tables],
+            tables={k: t for k, t in manifest.tables.items()
+                    if any(Extractor.reads(ep, None, t.full_name) for ep in eps)},
+            models=[m for m in manifest.models
+                    if any(Extractor.reads(ep, m.name, m.base_table or "") for ep in eps)],
         )
         assert reachable.tables and reachable.models
         confirmed = [
@@ -118,14 +156,15 @@ class TestRealArtifactExport:
 
             assert _code_lines(text).lstrip().startswith("SELECT"), ep
             assert not DML.search(_code_lines(text)), ep
-            assert not {n for n in PATIENT_IDENTIFIERS if re.search(rf"\b{n}\b", text)}, ep
+            # case-insensitive, as FieldPolicy.denies is (#95)
+            assert not {n for n in PATIENT_IDENTIFIERS if re.search(rf"\b{n}\b", text, re.IGNORECASE)}, ep
 
             mapped = MAPPING_LINE.findall(text)
-            assert mapped, ep
+            assert mapped and len(mapped) == len(ANY_MAPPING.findall(text)), ep  # every mapping line parsed
             for table, column, alias in mapped:
                 assert table in tables, (ep, table)
-                assert column in tables[table], (ep, table, column)
-                assert re.search(rf"(AS |base\.)\[{alias}\],?$", text, re.MULTILINE), (ep, alias)
+                assert column.replace("]]", "]") in tables[table], (ep, table, column)
+                assert re.search(rf"(AS |base\.)\[{re.escape(alias)}\],?$", text, re.MULTILINE), (ep, alias)
 
         assert sorted(p.name for p in tmp_path.iterdir()) == sorted(f"{ep}_etl.sql" for ep in registry.entry_points)
 
@@ -134,4 +173,4 @@ class TestRealArtifactExport:
         runner = ETLRunner(Extractor(confirmed, manifest, registry), Loader(o3))
         with pytest.raises(RuntimeError, match="already mapped") as err:
             runner.export_sql(str(tmp_path))
-        assert not {n for n in PATIENT_IDENTIFIERS if re.search(rf"\b{n}\b", str(err.value))}
+        assert not {n for n in PATIENT_IDENTIFIERS if re.search(rf"\b{n}\b", str(err.value), re.IGNORECASE)}

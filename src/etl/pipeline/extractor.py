@@ -6,7 +6,25 @@ from dataclasses import dataclass
 
 from etl.manifest import SemanticManifest
 from etl.mapping.mapping_store import CrosswalkEntry
-from etl.registry import JoinSpec, ModelRegistry
+from etl.registry import EntryPoint, JoinSpec, ModelRegistry
+
+
+def check_no_control_characters(text: str) -> str:
+    """Refuse text that would break out of a ``--`` comment or an identifier in the exported SQL (#91, #94).
+
+    Args:
+        text: A name or header value written into an exported SQL file.
+
+    Returns:
+        ``text`` unchanged.
+
+    Raises:
+        ValueError: If the text contains a control character (a line break would end a ``--`` comment).
+            The text itself is not echoed.
+    """
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("Identifier contains a control character; fix the crosswalk or registry entry.")
+    return text
 
 
 def bracket(name: str) -> str:
@@ -22,9 +40,12 @@ def bracket(name: str) -> str:
         ValueError: If the name contains a control character. A line break would also end a ``--``
             comment in the exported SQL. The name itself is not echoed.
     """
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        raise ValueError("Identifier contains a control character; fix the crosswalk or registry entry.")
-    return "[" + name.replace("]", "]]") + "]"
+    return "[" + check_no_control_characters(name).replace("]", "]]") + "]"
+
+
+def _qualified(name: str) -> str:
+    """Bracket-quote each part of a dotted registry table name, e.g. ``[DWH].[FactActivityBilling]`` (#94)."""
+    return ".".join(bracket(part) for part in name.split("."))
 
 
 @dataclass
@@ -52,6 +73,28 @@ class Extractor:
         self.__crosswalk = crosswalk
         self.__manifest = manifest
         self.__registry = registry
+
+    @property
+    def entry_point_names(self) -> tuple[str, ...]:
+        """The registry's entry point names, in registry order."""
+        return tuple(self.__registry.entry_points)
+
+    @staticmethod
+    def reads(entry_point: EntryPoint, model_name: str | None, dwh_table: str) -> bool:
+        """Whether ``generate_query`` for ``entry_point`` reads a crosswalk entry with this model and DWH table.
+
+        The one filter between the crosswalk and an extract (the PHI deny list is applied separately, by
+        ``FieldPolicy.denies``); tests that trim the manifest use it too (#95).
+
+        Args:
+            entry_point: The registry entry point.
+            model_name: The crosswalk entry's model, or None for a table column.
+            dwh_table: The crosswalk entry's DWH table.
+
+        Returns:
+            True when the entry belongs to the entry point's model or base table.
+        """
+        return model_name == entry_point.preferred_conceptual_model or dwh_table == entry_point.base_table
 
     def __denied_by_own_model(self, entry: CrosswalkEntry, model_name: str) -> bool:
         """Whether the entry's own model denies it (#73).
@@ -118,15 +161,12 @@ class Extractor:
         ]
 
         # Filter to entries related to this model or base table
-        model_entries = [
-            e for e in relevant
-            if e.model_name == model_name or e.dwh_table == base_table
-        ]
+        model_entries = [e for e in relevant if self.reads(ep, e.model_name, e.dwh_table)]
 
         if not model_entries:
             raise ValueError(
                 f"No crosswalk entries match entry point '{entry_point}' "
-                f"(model='{model_name}', base_table='{base_table}'). "
+                f"(model={model_name!r}, base_table={base_table!r}). "
                 f"Check the crosswalk or registry configuration."
             )
 
@@ -156,13 +196,14 @@ class Extractor:
         # Build SQL
         row_limit = self.__registry.global_policy.query_safety.default_row_limit
         select_clause = f"SELECT TOP {row_limit}\n" + ",\n".join(select_columns)
-        from_clause = f"FROM {base_table} AS base"
+        # quoted only here: requires_date and joined_tables compare the raw registry names
+        from_clause = f"FROM {_qualified(base_table)} AS base"
 
         join_clauses = []
         for join in needed_joins:
             join_alias = bracket(join.table.split(".")[-1])
             join_clauses.append(
-                f"LEFT JOIN {join.table} AS {join_alias}\n"
+                f"LEFT JOIN {_qualified(join.table)} AS {join_alias}\n"
                 f"  ON base.{bracket(join.from_column)} = {join_alias}.{bracket(join.to_column)}"
             )
 
