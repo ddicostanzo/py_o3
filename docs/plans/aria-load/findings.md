@@ -320,3 +320,89 @@ unchanged (no field was missing).
   primaries (R27); W3 prescription placeholder serial (R29; stage 5.8 must exclude it); N2 placeholders by natural
   id `NA` (dry-run counts confirm); N3 how often the no-billing fallback can fire; energy, isotope and Y-90 spellings
   from review-2 (R24–R26); credited stereotactic charges (R28).
+
+## task-06
+
+Files: `src/aria_load/rows.py`, `tests/aria_load/test_rows.py`, `tests/aria_load/test_required_columns.py`.
+`models.py`, `rules.py`, `maps.py` are unchanged.
+
+### Public API (`aria_load.rows`)
+- `RowSchema(model, *, phi_allowed=True, sql_server_type=MSSQL)`: build once per run from the `O3DataModel`. Reads the
+  `ColumnSpec`s from `KeyElementTableCreator(...).columns` after `sql_table()` (the objects that render the DDL).
+  `column(table, string_code)` (= `column_name_for`), `parent_column(table, parent_table)` (= `ChildRelationshipToColumn`),
+  `identity_column(table)` (first token of the generator's identity text, `<Table>Id`), `specs(table)`,
+  `required_columns(table)` (NOT NULL, no DEFAULT, not the parent FK).
+- Builders: `build_bundle_rows(bundle, maps, schema, *, patids="Aria") -> tuple[O3Row, ...]` (parents first) and the
+  single-row builders `build_patient_row`, `build_patient_information_row`, `build_course_row`, `build_plan_row`,
+  `build_plan_details_row` (None for RADPHARM), `build_target_dose_row` (None unless EBRT with VolumeId and dose).
+- `required_column_gaps(schema, sources=None) -> [(table, column)]` (static, the 7.2 unit test and `--dry-run`) and
+  `missing_required_values(row, schema) -> tuple[column names]` (run time: the writer refuses with
+  `required value missing: <Table>.<Column>` for the first one).
+- Constants: table names (`PATIENT`, `PATIENT_INFORMATION`, `COURSE`, `PLAN`, `XRT_DETAILS`, `BRACHY_DETAILS`,
+  `TARGET_DOSE`), `WRITTEN_TABLES`, `TABLE_COLUMNS` (string codes the loader sets per table, owned vs shared),
+  `NON_NULL_SOURCES`, `HISTORY_USER`, `DEFAULT_PATIDS`.
+
+### Row data contract for task-07 (also the `rows.py` module docstring)
+`O3Row(table, natural_key, natural_scope, source_table, source_key, patient_source_key, owned, shared, parent,
+parent_column, history_user, facts, unmapped)`; `row.ref = RowRef(table, source_key)`.
+- `owned`: DDL column name -> value for every loader-owned column of spec 5, NULLs included (a NULL is the loader's
+  value, so a changed source becomes an UPDATE to NULL). Nothing else is ever set. Never contains the parent FK, the
+  identity, `HistoryUser`, or the ingest-owned plan columns. Includes the always-NULL listed columns
+  (`InvolvesReIrradiation`, `AdaptationOrRevisionId`, `ReasonForAdaptationOrRevision`, `IMRTLeafMotionId`, brachy
+  `DeliveryDeviceId`).
+- `shared`: `RTTreatedPlan.PatientPositionId` and `RTTreatedPlanDetailsXRT.DeliveryDeviceId` only (spec 7.4), disjoint
+  from `owned`; `{}` elsewhere. The writer applies the 7.4 rule and stores the written values in `SharedValues`.
+- Values are `str` (coded columns hold the O3 value name), `int` (bit columns 0/1), `Decimal` (ages 4 places, dose as
+  read), `datetime.date` (all date/datetime2 columns, including `DateOfDeath`) or `None`.
+- `parent` / `parent_column`: the writer sets the parent FK column from the resolved O3 id of the row `parent` names
+  (`RowRef` = an earlier row's `ref` in the same bundle). Patient has none. Details and target dose rows share the
+  plan's serial as `source_key` (the sidecar key includes the O3 table, so they do not collide).
+- `natural_key` (column -> value, subset of `owned`) + `natural_scope`: `root` (Patient: MRN alone), `parent` (parent id
+  plus `natural_key`: RTCourse Name; PatientInformation and the two details tables have an empty `natural_key`, i.e.
+  the parent's only row; target dose VolumeName), `patient_checked` (RTTreatedPlan: DicomPlanUID alone, then check the
+  course's patient). A `None` natural key value (blank name, no PlanUID) cannot adopt: sidecar or INSERT only.
+- `history_user` = `py-o3 load-aria`: the builders carry it; the writer binds it to `HistoryUser` on INSERT and every
+  UPDATE (not in `owned`, not compared). Decision: it stays out of `owned` so "no other column is set" holds and the
+  compare step never sees it.
+- `facts` (`objective_source` intent|schedule|none, `facility_source` delivered|plan|none, `plan_class`,
+  `dose_category_path`, `site_unknown`) and `unmapped` (`(map name, label, count)`) are per row. The runner adds them
+  to the report only for a patient it commits. `unmapped` covers sex, race (never `ethnicity`, review-1 N1), language,
+  course_intent, xrt_technique, brachy_technique, plus `patient_position` and `delivery_device` as `<other>` (those two
+  are not `CodedMap`s; an unmapped device is only counted when the plan has a real treating machine, so ProBeam and
+  the HDR afterloaders show up as `delivery_device <other>`, as intended-NULL noise).
+- Order of `build_bundle_rows`: Patient, PatientInformation, then per course RTCourse followed per plan by
+  RTTreatedPlan, details, target dose. A plan whose course is not in the bundle raises `ValueError` (no value in the
+  message).
+
+### Decisions on spec ambiguities
+- "Name fallbacks" (criterion): the spec invents no placeholder (spec 2, NOT NULL gaps), so there is no made-up name.
+  Names are the DWH text unchanged when it has a non-blank character, else None: RTCourse.Name is nullable (a blank name
+  is a NULL natural key), RTTreatedPlan.Name and MRN are NOT NULL, so a blank one reaches `missing_required_values` and
+  the writer's refusal. The only real fallback is `PatIDS` (blank or None gives `Aria`).
+- Text is stored exactly as read (no strip of MRN or names), so adoption by natural key compares what ingest-dicom
+  compares.
+- Proton unit: `CGE` when `TreatmentType` is Proton (case-insensitive) or the plan modality is Proton; the criterion says
+  "proton plans" without defining them.
+- A target dose with `PrimaryRefPointPlanned` 0 is still written (the spec says "present"); only None skips it.
+- Course `DateOfRecord` / `AgeAtRecord` / `NSessionsInCourse` use all delivered records of all the course's plans
+  (`rules.first_delivered`, `rules.count_sessions`); the objective uses only plans `classify_plan` calls EBRT.
+- Facility name is kept when the hospital is not on `facilities.json` (postal code and address NULL), as in task-04.
+- A Hispanic race label is counted under `race <Hispanic>` in `unmapped` (race.json maps it to NULL, task-03).
+- `Patient.AnonPatID` and `CauseOfDeathAttribution` are not set (not in spec 5.1).
+- NOT NULL columns with a DEFAULT are treated as satisfied by the DB (none exist on the written tables today).
+
+### Required-column check (7.2)
+`NON_NULL_SOURCES` lists the attributes the builders always fill: Patient MRN, PatIDS; PatientInformation DateOfRecord;
+RTCourse DateOfRecord, NSessionsInCourse; RTTreatedPlan Name, NFractionsDelivered and the three Is* flags; target dose
+VolumeName, VolumeDose, DoseUnit. `test_required_columns.py` builds the specs from `O3DataModel` (same objects as the
+DDL; a test renders them and finds the text in `create_tables`), asserts no gap, and for each of the 19 rule-6
+relaxations on written tables reverts it in the JSON (`AllowNullValues` back to No, `O3DataModel.from_dict`) and expects
+exactly that `(table, column)` gap. The two RTPhase relaxations are irrelevant to stage 1 and tested as such.
+
+### Gotchas
+- O3 string codes are not always the obvious concatenation: `RTTreatedPlan_DicomPlan_UID` (underscore before UID), so the
+  DDL column is `DicomPlanUID`. Always resolve through `RowSchema.column`; `rows.py` holds only string codes, and
+  `test_rows_py_hard_codes_no_column_name` scans its string literals against every column and identity name.
+- Dataclass `O3Row` holds dicts, so it is equal-comparable but not hashable; use `row.ref` (hashable) as a key.
+- `RowSchema` defaults to the MSSQL dialect and `phi_allowed=True` (MRN, PatIDS NOT NULL). PostgreSQL identifiers could
+  be shortened by the PSQL dialect; the loader only writes MSSQL.
