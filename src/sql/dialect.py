@@ -1,7 +1,10 @@
 """Protocol definitions for SQL dialect and column generator interfaces."""
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from sql.column_spec import ColumnSpec
 
 
 @runtime_checkable
@@ -251,15 +254,21 @@ class SQLDialect(Protocol):
 @runtime_checkable
 class ColumnGenerator(Protocol):
     """
-    Protocol for objects that generate SQL column creation text.
+    Protocol for objects that generate an O3 table column.
 
-    Satisfied by AttributeToSQLColumn, RelationshipToColumn, and similar
-    column-generating classes.
+    Satisfied by AttributeToSQLColumn and ChildRelationshipToColumn. ``column_spec``
+    is the structured column (read by the migration snapshot); ``column_creation_text``
+    is rendered from it.
     """
 
     @property
+    def column_spec(self) -> ColumnSpec:
+        """The column as structured data (name, type text, nullability, default)."""
+        ...
+
+    @property
     def column_creation_text(self) -> str:
-        """The SQL column definition text."""
+        """The SQL column definition text, rendered from ``column_spec``."""
         ...
 
 

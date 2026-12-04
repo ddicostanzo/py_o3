@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from helpers.enums import SupportedSQLServers
+from sql.column_spec import ColumnSpec
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
@@ -82,6 +83,13 @@ class TestColumnQuoting:
         # a whole-identifier match: the derived column name "<X>Id" is checked, not X
         assert ChildRelationshipToColumn(_relationship("Child", "Key"), server).column_creation_text.startswith(
             "KeyId ")
+
+
+@pytest.mark.parametrize("server, sql_type", [(MSSQL, "INT"), (PSQL, "INTEGER")])
+def test_child_relationship_spec(server, sql_type):
+    col = ChildRelationshipToColumn(_relationship("SYNTHETICChild", "SYNTHETICParent"), server)
+    assert col.column_spec == ColumnSpec("SYNTHETICParentId", sql_type, nullable=False)
+    assert col.column_creation_text == f"SYNTHETICParentId {sql_type} NOT NULL"
 
 
 @pytest.mark.parametrize("server", [MSSQL, PSQL])
