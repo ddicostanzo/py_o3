@@ -15,7 +15,11 @@ _NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; longer ones are sil
 # Server period columns; a transaction that started before the version it changes was written would store a period
 # that ends before it starts, so it fails with serialization_failure instead (SQL Server refuses this, error 13535).
 # o3_history_no_truncate refuses TRUNCATE, which row triggers never see (SQL Server refuses TRUNCATE on a temporal
-# table too).
+# table too); it is on both <T> and <T>History. o3_history_read_only makes <T>History read-only, as SQL Server refuses
+# DML on a history table for every principal (error 13559, #92). It lets through only an INSERT made from inside
+# another trigger: o3_history_capture runs at trigger depth 1, so its INSERT reaches the guard at depth 2, while a
+# client statement arrives at depth 1. There is no session flag to switch it off (any role can SET one); maintenance
+# disables the trigger, which needs table ownership, as SYSTEM_VERSIONING = OFF needs ALTER on SQL Server.
 _HISTORY_PREAMBLE = """\
 CREATE OR REPLACE FUNCTION o3_history_stamp() RETURNS trigger LANGUAGE plpgsql AS $o3$
 BEGIN
@@ -40,6 +44,15 @@ $o3$;
 CREATE OR REPLACE FUNCTION o3_history_no_truncate() RETURNS trigger LANGUAGE plpgsql AS $o3$
 BEGIN
     RAISE EXCEPTION 'TRUNCATE is not allowed on history-tracked table %', TG_TABLE_NAME;
+END;
+$o3$;
+
+CREATE OR REPLACE FUNCTION o3_history_read_only() RETURNS trigger LANGUAGE plpgsql AS $o3$
+BEGIN
+    IF TG_OP = 'INSERT' AND pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION '% is not allowed on history table %', TG_OP, TG_TABLE_NAME;
 END;
 $o3$;
 
@@ -215,6 +228,10 @@ class PSQLDialect:
         return (f';\n'
                 f'CREATE TABLE {history} (LIKE {table});\n'
                 f'ALTER TABLE {history} ADD COLUMN ValidTo timestamptz NOT NULL;\n'
+                f'CREATE TRIGGER o3_history_read_only BEFORE INSERT OR UPDATE OR DELETE ON {history} '
+                f'FOR EACH ROW EXECUTE FUNCTION o3_history_read_only();\n'
+                f'CREATE TRIGGER o3_history_no_truncate BEFORE TRUNCATE ON {history} '
+                f'FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate();\n'
                 f'CREATE TRIGGER o3_history_stamp BEFORE INSERT OR UPDATE ON {table} '
                 f'FOR EACH ROW EXECUTE FUNCTION o3_history_stamp();\n'
                 f'CREATE TRIGGER o3_history_capture AFTER UPDATE OR DELETE ON {table} '

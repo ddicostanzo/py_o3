@@ -111,8 +111,10 @@ def test_a_long_standard_value_table_is_named_consistently():
     creates = [s for s in stmts if isinstance(s, ast.CreateStmt)]
     (table,) = [s.relation.relname for s in creates if any(isinstance(e, ast.ColumnDef) for e in s.tableElts)]
     likes = {e.relation.relname for s in creates for e in s.tableElts if isinstance(e, ast.TableLikeClause)}
+    (history,) = [s.relation.relname for s in creates if any(isinstance(e, ast.TableLikeClause) for e in s.tableElts)]
     targets = {s.relation.relname for s in stmts if isinstance(s, (ast.IndexStmt, ast.InsertStmt, ast.CreateTrigStmt))}
-    assert likes == targets == {table}
+    assert likes == targets - {history} == {table}  # the history table carries only its own guard triggers (#92)
+    assert {s.relation.relname for s in stmts if isinstance(s, ast.CreateTrigStmt)} == {table, history}
     assert table != title[:63].lower()  # shortened, not truncated
 
 

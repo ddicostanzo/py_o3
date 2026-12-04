@@ -5,7 +5,7 @@
 #     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row
 #     (file, hash and the literal BuildFlags of each load). On PostgreSQL it also counts the <T>History tables and
 #     the history triggers (#44) and, for 2026 _Fixed, runs one synthetic row through INSERT, UPDATE, DELETE and
-#     TRUNCATE on StandardValuesLookup to check the trigger-based history periods.
+#     TRUNCATE on StandardValuesLookup to check the trigger-based history periods and the read-only history guard (#92).
 #  3. Runs tests/test_o3_writer_mssql.py and tests/test_migration_mssql.py (pyodbc and sqlcmd; the server image doubles
 #     as the client) in one pytest run and fails on any skip in either file.
 # One private network, --rm containers, no published ports; the trap removes every container and the network.
@@ -120,10 +120,10 @@ load() { # <schema file> <server> <sql file>
     check "history file" "$(occurrences 'History (LIKE ' "$file")" "$history"
     tracked=$(q "SELECT COUNT(DISTINCT c.relname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal")
-    check "tracked tbls" "$history" "$tracked"
-    check "triggers" "$(( 3 * history ))" "$(q "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    check "tracked tbls" "$(( 2 * history ))" "$tracked"  # <T> and <T>History (#92)
+    check "triggers" "$(( 5 * history ))" "$(q "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal
-      AND t.tgname IN ('o3_history_stamp', 'o3_history_capture', 'o3_history_no_truncate')")"
+      AND t.tgname IN ('o3_history_stamp', 'o3_history_capture', 'o3_history_no_truncate', 'o3_history_read_only')")"
     if [ "$schema" = O3_20261106_Fixed.json ]; then
       psql_history_lifecycle "$db"
     fi
@@ -188,7 +188,26 @@ psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the histor
     *) echo "$out" >&2; fail "TRUNCATE failed, but not by the o3_history_no_truncate trigger" ;;
   esac
   check "truncate" t "$(hq "SELECT COUNT(*) > 0 FROM StandardValuesLookup")"
-  psql_ -d "$db" -c "DELETE FROM StandardValuesLookupHistory WHERE NumericCode IN ('SYNTHETIC_44', 'SYNTHETIC_45')" >/dev/null  # leave no synthetic rows behind
+  # the history table is read-only except to o3_history_capture (#92), as SQL Server refuses DML on it (13559)
+  local stmt
+  for stmt in "UPDATE StandardValuesLookupHistory SET StandardValueItemName = 'SYNTHETIC_X' WHERE $key"               "DELETE FROM StandardValuesLookupHistory WHERE $key"               "INSERT INTO StandardValuesLookupHistory SELECT * FROM StandardValuesLookupHistory WHERE $key"               "TRUNCATE StandardValuesLookupHistory"; do
+    if out=$(psql_ -d "$db" -c "$stmt" 2>&1); then fail "history table accepted: ${stmt%% *}"; fi
+    local want="${stmt%% *} is not allowed on history table"  # o3_history_read_only
+    [ "${stmt%% *}" = TRUNCATE ] && want="TRUNCATE is not allowed on history-tracked table"  # o3_history_no_truncate
+    case "$out" in
+      *"$want"*) ;;
+      *) echo "$out" >&2; fail "${stmt%% *} on a history table failed, but not by its guard trigger" ;;
+    esac
+  done
+  check "history kept" 2 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE $key")"
+  # maintenance: the table owner disables the guard in one transaction; leave no synthetic rows behind
+  psql_ -d "$db" -c "BEGIN; ALTER TABLE StandardValuesLookupHistory DISABLE TRIGGER o3_history_read_only;
+      DELETE FROM StandardValuesLookupHistory WHERE NumericCode IN ('SYNTHETIC_44', 'SYNTHETIC_45');
+      ALTER TABLE StandardValuesLookupHistory ENABLE TRIGGER o3_history_read_only; COMMIT;" >/dev/null
+  check "synthetic gone" 0 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory
+      WHERE NumericCode IN ('SYNTHETIC_44', 'SYNTHETIC_45')")"
+  check "guard enabled" O "$(hq "SELECT tgenabled FROM pg_trigger WHERE tgname = 'o3_history_read_only'
+      AND tgrelid = 'standardvalueslookuphistory'::regclass")"
 }
 
 for v in "${VARIANTS[@]}"; do

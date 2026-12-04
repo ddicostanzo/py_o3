@@ -188,9 +188,12 @@ Every table that MSSQL makes system-versioned (all but `O3SchemaVersion`) gets, 
 - an `o3_history_capture` trigger that, after each UPDATE or DELETE, copies the old row into `<T>History` with
   `ValidTo = now()`. Columns are matched by name, so column order in the two tables never matters;
 - an `o3_history_no_truncate` trigger that refuses `TRUNCATE` (row triggers never see it, and SQL Server refuses
-  `TRUNCATE` on a temporal table).
+  `TRUNCATE` on a temporal table);
+- on `<T>History` itself, an `o3_history_read_only` trigger that refuses UPDATE, DELETE and any INSERT not made from
+  inside a trigger such as `o3_history_capture`, and the same `o3_history_no_truncate` trigger (#92), as SQL Server
+  refuses DML on a history table (error 13559).
 
-The three trigger functions are created once at the top of the DDL (with the Python API, write
+The four trigger functions are created once at the top of the DDL (with the Python API, write
 `history_preamble(sql_type)` first). `now()` is the transaction start time, as for SQL Server's period columns, so
 every row changed in one transaction gets the same time. A transaction that started before the row version it updates
 or deletes was written would store a period that ends before it starts; it fails with `serialization_failure`
@@ -205,9 +208,28 @@ standard value tables (`create_individual_standard_value_tables`), named by attr
 characters, get shortened names. The PSQL build raises `ValueError` if any two table, history table or index names, or
 two foreign key names on one table, would still be the same identifier in PostgreSQL.
 
-Unlike SQL Server, the history tables themselves accept UPDATE, DELETE and TRUNCATE; restrict them with privileges.
+The read-only guard lets an INSERT through only when it comes from inside another trigger (`pg_trigger_depth() > 1`),
+which is how `o3_history_capture` writes; a client statement is refused. It guards against mistakes, not against a
+role that writes its own trigger to insert history rows (that INSERT also arrives from inside a trigger). It has no
+session switch, since any role can
+`SET` one. To remove history rows (the counterpart of `SYSTEM_VERSIONING = OFF`, which needs `ALTER`), the table
+owner disables the guard inside one transaction, so a failure leaves it on:
+
+```sql
+BEGIN;
+ALTER TABLE PatientHistory DISABLE TRIGGER o3_history_read_only;
+DELETE FROM PatientHistory WHERE ...;
+ALTER TABLE PatientHistory ENABLE TRIGGER o3_history_read_only;
+COMMIT;
+```
+
+`ALTER TABLE ... DISABLE TRIGGER` needs ownership of the table, so keep ownership of the history tables away from
+application roles. Those roles still need `SELECT` and `INSERT` on the history tables: `o3_history_capture` is not
+`SECURITY DEFINER`, so its INSERT runs with the privileges of the role that changed `<T>`, and without `INSERT` every
+UPDATE and DELETE on `<T>` fails. The guard, not the privilege, refuses their direct writes.
+`session_replication_role = replica`, which skips all triggers, needs superuser.
 Restore data-only dumps with `pg_restore --data-only --disable-triggers`, or the stamp trigger replaces every
-restored `HistoryDateTime` with the restore time.
+restored `HistoryDateTime` with the restore time and the read-only guard refuses every history row.
 
 | MSSQL | PostgreSQL |
 |---|---|
@@ -224,8 +246,13 @@ SELECT PatientId, HistoryDateTime /* , ...columns */ FROM PatientHistory WHERE H
 ```
 
 PostgreSQL databases built before this change have neither the history tables nor the triggers, and no adopt script
-ships: rebuild them from the current DDL. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
+ships: rebuild them from the current DDL. Databases built between #44 and #92 have history tables without the
+read-only guard; rebuild them, or run the current `history_preamble()` and, for each history table, the two
+`CREATE TRIGGER ... ON <T>History` statements from `table_suffix`. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
 will have to change `<T>` and `<T>History` together.
+
+A custom `SQLDialect` must implement `history_preamble()` (#44) and `identifier()` (#80): `SQLTable` checks the
+protocol with `isinstance`, so an object written against the older protocol is refused (#93).
 
 `O3SchemaVersion.AppliedAt` is `timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` in PostgreSQL (#49), like every other
 PostgreSQL time column; MSSQL keeps `datetime2 ... DEFAULT SYSUTCDATETIME()`. Databases built earlier have a

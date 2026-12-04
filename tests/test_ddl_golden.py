@@ -37,7 +37,9 @@ _LOOKUP_INSERT = re.compile(
 
 
 # one PostgreSQL history block (#44): what PSQLDialect.table_suffix adds after a table's ";"
-_HISTORY_BLOCK = re.compile(r"(?<=\n;)\nCREATE TABLE (\w+)History \(LIKE \w+\);\n.*?o3_history_no_truncate\(\);", re.S)
+# It ends at the base table's TRUNCATE trigger: the history table's own one (#92) comes first.
+_HISTORY_BLOCK = re.compile(r"(?<=\n;)\nCREATE TABLE (\w+)History \(LIKE \w+\);\n.*?"
+                            r"ON \1 FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate\(\);", re.S)
 _GOLDEN_TABLES = 56  # CREATE TABLE statements in each PostgreSQL golden, all carrying HistoryDateTime
 
 
