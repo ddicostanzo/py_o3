@@ -147,6 +147,10 @@ class TestPSQLDialect:
             ";\n"
             "CREATE TABLE PatientHistory (LIKE Patient);\n"
             "ALTER TABLE PatientHistory ADD COLUMN ValidTo timestamptz NOT NULL;\n"
+            "CREATE TRIGGER o3_history_read_only BEFORE INSERT OR UPDATE OR DELETE ON PatientHistory "
+            "FOR EACH ROW EXECUTE FUNCTION o3_history_read_only();\n"
+            "CREATE TRIGGER o3_history_no_truncate BEFORE TRUNCATE ON PatientHistory "
+            "FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate();\n"
             "CREATE TRIGGER o3_history_stamp BEFORE INSERT OR UPDATE ON Patient "
             "FOR EACH ROW EXECUTE FUNCTION o3_history_stamp();\n"
             "CREATE TRIGGER o3_history_capture AFTER UPDATE OR DELETE ON Patient "
@@ -170,6 +174,9 @@ class TestPSQLDialect:
         assert "(quote_ident(TG_TABLE_SCHEMA) || '.' || TG_ARGV[0])::regclass" in sql
         assert "'validto', now()" in sql
         assert "CREATE OR REPLACE FUNCTION o3_history_no_truncate() RETURNS trigger" in sql
+        # #92: history tables refuse DML except the capture trigger's INSERT (trigger depth > 1)
+        assert "CREATE OR REPLACE FUNCTION o3_history_read_only() RETURNS trigger" in sql
+        assert "IF TG_OP = 'INSERT' AND pg_trigger_depth() > 1 THEN" in sql
         assert sql.endswith("\n\n")
         assert "CREATE TABLE" not in sql and "FOREIGN KEY" not in sql  # the integration script counts these
 

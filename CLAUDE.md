@@ -143,8 +143,9 @@ SQLTable (base: table_name, columns, sql_server_type)
     persisted in decisions files, so it must stay byte-exact
   - History columns (MSSQL: temporal tables with SYSTEM_VERSIONING; PSQL: HistoryDateTime plus, via
     `PSQLDialect.table_suffix`, a `<T>History (LIKE <T>)` table with `ValidTo` and the `o3_history_stamp` /
-    `o3_history_capture` / `o3_history_no_truncate` triggers, whose functions `history_preamble()` emits once at the
-    top of the DDL; see README "PostgreSQL history", #44)
+    `o3_history_capture` / `o3_history_no_truncate` triggers, plus `o3_history_read_only` / `o3_history_no_truncate`
+    on `<T>History` so only the capture trigger writes there (#92), whose functions `history_preamble()` emits once at
+    the top of the DDL; see README "PostgreSQL history", #44)
 - `ForeignKeysConstraints` generates ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY commands
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with INSERT commands
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient

@@ -28,7 +28,9 @@ _BUILDABLE = ["O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
               "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
 _ALL_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
 _PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; the PSQL dialect shortens longer names (#80)
-_FUNCTIONS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate"}
+_FUNCTIONS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate", "o3_history_read_only"}
+_BASE_TRIGGERS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate"}  # on each <T>
+_HISTORY_TRIGGERS = {"o3_history_read_only", "o3_history_no_truncate"}  # on each <T>History (#92)
 
 
 def _psql_ddl(tmp_path, schema: str, clean: bool, flags: list[str]) -> str:
@@ -93,7 +95,7 @@ class TestEveryBuildableSchema:
         ddl, tree = built
         assert ddl.startswith(PSQLDialect().history_preamble())
         assert set(tree.functions) == _FUNCTIONS
-        assert sum(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts) == 3
+        assert sum(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts) == 4
         first_table = next(i for i, s in enumerate(tree.stmts) if isinstance(s, ast.CreateStmt))
         assert all(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts[:first_table])
 
@@ -104,7 +106,7 @@ class TestEveryBuildableSchema:
         assert {"patient", "patientidentifierhash", "standardvalueslookup", "dvhingestsource"} <= bearing
         assert bearing == set(tree.columns) - {"o3schemaversion"}
         assert tree.like == {f"{t}history": t for t in bearing}
-        assert set(tree.triggers) == bearing
+        assert set(tree.triggers) == bearing | set(tree.like)
         assert set(tree.added) == set(tree.like)
 
     def test_history_table_adds_a_not_null_validto(self, built):
@@ -121,8 +123,9 @@ class TestEveryBuildableSchema:
         before, after = pglast.enums.TRIGGER_TYPE_BEFORE, pglast.enums.TRIGGER_TYPE_AFTER
         ins, upd, dele, trunc = (pglast.enums.TRIGGER_TYPE_INSERT, pglast.enums.TRIGGER_TYPE_UPDATE,
                                  pglast.enums.TRIGGER_TYPE_DELETE, pglast.enums.TRIGGER_TYPE_TRUNCATE)
-        for table, triggers in tree.triggers.items():
-            assert set(triggers) == _FUNCTIONS, table
+        for table in tree.history_bearing():
+            triggers = tree.triggers[table]
+            assert set(triggers) == _BASE_TRIGGERS, table
             for name, trig in triggers.items():
                 assert _names(trig.funcname) == [name]
             stamp, capture, truncate = (triggers[n] for n in
@@ -134,6 +137,22 @@ class TestEveryBuildableSchema:
             assert argument.lower() == f"{table}history"  # cast to regclass, it folds like an unquoted name
             assert tree.like[argument.lower()] == table
             assert (truncate.timing, truncate.events, truncate.row, truncate.args) == (before, trunc, False, None)
+
+    def test_history_tables_refuse_dml_and_truncate(self, built):
+        # #92: only o3_history_capture writes history rows, as SQL Server refuses DML on a history table (13559)
+        _, tree = built
+        e = pglast.enums
+        assert tree.like
+        for history in tree.like:
+            triggers = tree.triggers.get(history, {})
+            assert set(triggers) == _HISTORY_TRIGGERS, history
+            for name, trig in triggers.items():
+                assert _names(trig.funcname) == [name]
+            guard, trunc = triggers["o3_history_read_only"], triggers["o3_history_no_truncate"]
+            assert (guard.timing, guard.events, guard.row, guard.args) == (
+                e.TRIGGER_TYPE_BEFORE, e.TRIGGER_TYPE_INSERT | e.TRIGGER_TYPE_UPDATE | e.TRIGGER_TYPE_DELETE, True, None)
+            assert (trunc.timing, trunc.events, trunc.row, trunc.args) == (
+                e.TRIGGER_TYPE_BEFORE, e.TRIGGER_TYPE_TRUNCATE, False, None)
 
     def test_history_names_fit_in_a_postgresql_identifier(self, built):
         # measured on the DDL text: the parser has already truncated names to 63 bytes in the tree
@@ -166,7 +185,7 @@ class TestPreamblePlpgsql:
 
     def test_each_function_body_and_expression_parses(self):
         functions = self._function_sql()
-        assert len(functions) == 3
+        assert len(functions) == 4
         seen = []
         for sql in functions:
             parsed = pglast.parse_plpgsql(sql)
@@ -182,6 +201,7 @@ class TestPreamblePlpgsql:
         assert any(q.startswith("format(") for q in seen)  # the EXECUTE string
         assert any(q.startswith("to_jsonb(OLD)") for q in seen)  # the USING value
         assert "TG_TABLE_NAME" in seen  # the RAISE parameter
+        assert "TG_OP = 'INSERT' AND pg_trigger_depth() > 1" in seen  # the read-only guard's capture exception
 
     def test_the_dynamic_insert_parses_for_a_history_table(self):
         # format('...%1$s...', regclass) substitutes the history table name, schema-qualified when it is not the
@@ -199,6 +219,7 @@ class TestPreamblePlpgsql:
         # SQL Server refuses this too (error 13535); serialization_failure tells the client to retry
         preamble = PSQLDialect().history_preamble()
         capture = preamble[preamble.index("o3_history_capture()"):preamble.index("o3_history_no_truncate()")]
+        assert "o3_history_read_only" not in capture
         assert "IF now() < OLD.HistoryDateTime THEN" in capture
         assert "USING ERRCODE = 'serialization_failure'" in capture
         assert capture.index("RAISE EXCEPTION") < capture.index("EXECUTE format(")
@@ -218,11 +239,12 @@ class TestOtherHistoryTables:
         assert len(shortened) == 8
         tree = _Tree(dialect.history_preamble() + "".join(sql.values()))
         assert len(tree.columns) == len(tree.like) == len(tables)
-        assert tree.history_bearing() == set(tree.columns) == set(tree.triggers)
+        assert tree.history_bearing() == set(tree.columns)
+        assert set(tree.triggers) == set(tree.columns) | set(tree.like)
         assert tree.like == {dialect.history_table_name(t).lower(): dialect.identifier(t).lower() for t in tables}
         assert any(dialect.identifier(t) != t for t in tables)  # the API path has base names over 63 bytes
-        for table, triggers in tree.triggers.items():
-            (argument,) = _names(triggers["o3_history_capture"].args)
+        for table in tree.columns:
+            (argument,) = _names(tree.triggers[table]["o3_history_capture"].args)
             assert tree.like[argument.lower()] == table
         for t in tables:
             assert len(dialect.history_table_name(t).encode()) <= _PG_NAMEDATALEN, t
@@ -235,11 +257,13 @@ class TestOtherHistoryTables:
                              + list(create_tables(model, SupportedSQLServers.PSQL, phi_allowed=True).values())))
         called = {_names(t.funcname)[-1] for triggers in tree.triggers.values() for t in triggers.values()}
         assert called == _FUNCTIONS == set(tree.functions)
-        assert set(tree.triggers) == tree.history_bearing() == set(tree.columns)
+        assert set(tree.triggers) == tree.history_bearing() | set(tree.like)
+        assert tree.history_bearing() == set(tree.columns)
 
     def test_without_optional_tables_the_ddl_still_has_history(self, tmp_path):
         tree = _Tree(_psql_ddl(tmp_path, "O3_20261106_Fixed.json", False, []))
-        assert set(tree.triggers) == tree.history_bearing() == set(tree.columns) - {"o3schemaversion"}
+        assert tree.history_bearing() == set(tree.columns) - {"o3schemaversion"}
+        assert set(tree.triggers) == tree.history_bearing() | set(tree.like)
 
     def test_mssql_ddl_has_no_psql_history_objects(self, tmp_path):
         out = tmp_path / "o3.sql"
