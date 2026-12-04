@@ -39,13 +39,14 @@ src/
     enums.py                   # SupportedSQLServers, SQLColumnDataTypes, ServerToConnect, SQLAuthentication
     validate_sql_server_type.py # Validation function: check_sql_server_type() (the single server-type check)
   sql/
+    column_spec.py             # ColumnSpec (name, sql_type, nullable, default) and render_column(spec, dialect)
     connection/
       mssql.py                 # MSSQLConnection — pyodbc connection via .env config
     data_model_to_sql/
       table_generator.py       # SQLTable, KeyElementTableCreator, CustomTable, StandardListTableCreator,
                                #   LookupTableCreator, PatientIdentifierHash
       attribute_to_column.py   # AttributeToSQLColumn — maps O3 attributes to SQL columns
-      relationship_to_column.py # RelationshipToColumn, ChildRelationshipToColumn
+      relationship_to_column.py # ChildRelationshipToColumn — <Predicate>Id INT NOT NULL foreign key column
       foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands
       sql_type_from_o3_data_type.py  # sql_data_types dict mapping O3 types → SQL types per server
     aria_integration/
@@ -130,6 +131,9 @@ SQLTable (base: table_name, columns, sql_server_type)
   - Identity column (INT IDENTITY for MSSQL, SERIAL for PSQL)
   - Attribute columns via `AttributeToSQLColumn` (data type mapping chain)
   - Foreign key columns via `ChildRelationshipToColumn` (from "ChildElement-Of" relationships)
+  - Both column classes expose `column_spec` (`sql/column_spec.py`); `column_creation_text` is rendered from it and
+    the migration snapshot (`migrations/diff.py`) reads the spec, never the DDL text. `ColumnSpec.sql_type` is
+    persisted in decisions files, so it must stay byte-exact
   - History columns (MSSQL: temporal tables with SYSTEM_VERSIONING; PSQL: HistoryDateTime plus, via
     `PSQLDialect.table_suffix`, a `<T>History (LIKE <T>)` table with `ValidTo` and the `o3_history_stamp` /
     `o3_history_capture` / `o3_history_no_truncate` triggers, whose functions `history_preamble()` emits once at the

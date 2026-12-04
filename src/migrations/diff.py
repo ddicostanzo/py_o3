@@ -2,9 +2,11 @@
 
 ``snapshot_model`` / ``snapshot_schema`` turn an O3 model into per-table column definitions taken from the SQL
 generator itself (``KeyElementTableCreator``, ``AttributeToSQLColumn``, ``ForeignKeysConstraints``, MSSQL), so a
-snapshot equals what a fresh build emits. ``classify_diff`` compares two snapshots and sorts every difference into
-a kind. The diff never decides a rename: NumericCode matches are only ever *candidates*, and every candidate or
-toggle carries the comparison of its old/new pair as if it had been applied.
+snapshot equals what a fresh build emits. Column fields come from each generator's structured ``column_spec``, not
+from parsing its DDL text, so the text format can change without changing the snapshot. ``classify_diff`` compares
+two snapshots and sorts every difference into a kind. The diff never decides a rename: NumericCode matches are only
+ever *candidates*, and every candidate or toggle carries the comparison of its old/new pair as if it had been
+applied.
 
 Scope: O3 key-element tables only. The identity column, ``HistoryUser`` and the period columns are the same in
 every table and are not in the snapshot. py_o3-owned tables (``StandardValuesLookup``, ``PatientIdentifierHash``,
@@ -22,13 +24,10 @@ from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+from sql.dialect import ColumnGenerator
 
 _DIALECT = SupportedSQLServers.MSSQL
 
-# name (bracketed when reserved), type text, NULL / NOT NULL, optional DEFAULT expression
-_COLUMN_RE = re.compile(
-    r"^\[?(?P<name>[^\]\s]+)\]?\s+(?P<type>.+?)\s+(?P<null>NOT NULL|NULL)(?:\s+DEFAULT\s+(?P<default>.+))?$"
-)
 _TYPE_RE = re.compile(r"(\w+)\s*(?:\(\s*(\w+)\s*(?:,\s*(\d+)\s*)?\))?")
 _INT_DIGITS = {"tinyint": 3, "smallint": 5, "int": 10, "integer": 10, "bigint": 19}
 _TEXT_TYPES = {"varchar", "nvarchar", "char", "nchar"}
@@ -441,23 +440,18 @@ def _flags(phi_allowed: bool, clean: bool, include_lookup: bool, include_patient
     return tuple(filter(None, flags.split(",")))
 
 
-def _column_def(table: str, column) -> ColumnDef:
-    text = column.column_creation_text
-    match = _COLUMN_RE.match(text)
-    if match is None:
-        raise ValueError(f"Unparseable generated column text in table '{table}': {text!r}")
-    sql_type = match.group("type")
-    family, length, precision, scale = parse_sql_type(sql_type)
+def _column_def(column: ColumnGenerator) -> ColumnDef:
+    spec = column.column_spec
+    family, length, precision, scale = parse_sql_type(spec.sql_type)
     if isinstance(column, AttributeToSQLColumn):
         attribute = column.attribute
         values = tuple(dict.fromkeys(str(v) for v in attribute.standard_values_list))
         numeric_code, coded, source = attribute.numeric_code, bool(values), "attribute"
     else:
         numeric_code, coded, values, source = None, False, (), "relationship"
-    return ColumnDef(name=match.group("name"), text=text, sql_type=sql_type, family=family, length=length,
-                     precision=precision, scale=scale, nullable=match.group("null") == "NULL",
-                     default=match.group("default"), numeric_code=numeric_code, coded=coded, values=values,
-                     source=source)
+    return ColumnDef(name=spec.name, text=column.column_creation_text, sql_type=spec.sql_type, family=family,
+                     length=length, precision=precision, scale=scale, nullable=spec.nullable, default=spec.default,
+                     numeric_code=numeric_code, coded=coded, values=values, source=source)
 
 
 def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool = False,
@@ -484,14 +478,14 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
     Raises
     ------
     ValueError
-        On a duplicate table name, a duplicate column name within a table, or an unparseable generated column.
+        On a duplicate table name, a duplicate column name within a table, or an unparseable column type text.
     """
     tables: dict[str, TableSnapshot] = {}
     for element in model.key_elements.values():
         creator = KeyElementTableCreator(_DIALECT, element, phi_allowed=phi_allowed)
         creator.sql_table()  # public way to populate creator.columns (it builds them when empty)
         name = creator.table_name
-        columns = tuple(_column_def(name, c) for c in creator.columns)
+        columns = tuple(_column_def(c) for c in creator.columns)
         if name in tables:
             raise ValueError(f"duplicate table '{name}'")
         names = [c.name for c in columns]

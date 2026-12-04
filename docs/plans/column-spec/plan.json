@@ -1,0 +1,80 @@
+{
+  "metadata": {
+    "issue": 47,
+    "spec": "docs/triage/47-column-spec.md and the #47 triage comment (TDD cycles 1-4, owner decisions 1-5 all recommended)",
+    "branch": "fix/47-column-spec",
+    "target": "master",
+    "gate": "20-artifact characterization snapshot (snapshot_47.sh) byte-identical to master after every GREEN; git diff --exit-code origin/master -- tests/fixtures/ clean"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "ColumnSpec dataclass and render_column in sql/column_spec.py",
+      "depends_on": [],
+      "files": ["src/sql/column_spec.py", "tests/test_column_spec.py"],
+      "file_ops": {"src/sql/column_spec.py": "create", "tests/test_column_spec.py": "create"},
+      "test_approach": "RED parametrized render tests for both dialects (reserved quoting, DEFAULT) and a frozen-dataclass test, then implement.",
+      "criteria": [
+        "ColumnSpec is a frozen dataclass (name, sql_type, nullable: bool, default: str | None = None) with a NumPy docstring stating sql_type is persisted in decisions files",
+        "render_column(spec, dialect) emits '{quote(name)} {sql_type} NULL|NOT NULL[ DEFAULT {default}]'",
+        "No caller changes"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "AttributeToSQLColumn.column_spec; column_creation_text rendered from it",
+      "depends_on": ["task-01"],
+      "files": ["src/sql/data_model_to_sql/attribute_to_column.py", "tests/test_attribute_to_column.py"],
+      "file_ops": {"src/sql/data_model_to_sql/attribute_to_column.py": "modify", "tests/test_attribute_to_column.py": "modify"},
+      "test_approach": "RED TestColumnSpec (DEFAULT rides in default, MRN nullability is a bool) and an invariant over every attribute of every buildable schema x dialect x PHI flag.",
+      "criteria": [
+        "Nullability stored as bool plus default, not a SQL fragment; unrecognised-wording ValueError kept",
+        "column_nullable is a read-only derived string; existing assertions unchanged",
+        "column_creation_text == render_column(column_spec, dialect) for every attribute",
+        "20-artifact diff -r empty"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "ChildRelationshipToColumn.column_spec; fold RelationshipToColumn into it",
+      "depends_on": ["task-01"],
+      "files": ["src/sql/data_model_to_sql/relationship_to_column.py", "src/sql/dialect.py", "tests/test_reserved_words.py"],
+      "file_ops": {"src/sql/data_model_to_sql/relationship_to_column.py": "modify", "src/sql/dialect.py": "modify", "tests/test_reserved_words.py": "modify"},
+      "test_approach": "RED test_child_relationship_spec (INT / INTEGER, NOT NULL), then fold the base class.",
+      "criteria": [
+        "RelationshipToColumn and its element_field/nullable parameters are gone",
+        "column_spec type is dialect.integer_type.upper() (byte-exact INT/INTEGER)",
+        "ColumnGenerator protocol gains column_spec and its docstring names the current classes",
+        "20-artifact diff -r empty"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Migration snapshot reads column_spec; delete _COLUMN_RE",
+      "depends_on": ["task-02", "task-03"],
+      "files": ["src/migrations/diff.py", "tests/test_migration_diff.py"],
+      "file_ops": {"src/migrations/diff.py": "modify", "tests/test_migration_diff.py": "modify"},
+      "test_approach": "RED TestSnapshotIndependentOfTextFormat: monkeypatched reformatting of column_creation_text (quoted identifiers, CHECK after DEFAULT, lowercase NULL) leaves every snapshot field unchanged.",
+      "criteria": [
+        "No regex over column DDL text in migrations/diff.py; name/sql_type/nullable/default from column_spec; family etc. from parse_sql_type(spec.sql_type)",
+        "ColumnDef field set unchanged; ColumnDef.text still the generator's column text",
+        "Real and synthetic decisions fixtures still validate; 20-artifact diff -r empty"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Delete dead alter_table_add_column; docs",
+      "depends_on": ["task-04"],
+      "files": ["src/sql/dialect.py", "src/sql/dialects/mssql_dialect.py", "src/sql/dialects/psql_dialect.py", "tests/test_sql_dialect.py", "CLAUDE.md"],
+      "file_ops": {"src/sql/dialect.py": "modify", "src/sql/dialects/mssql_dialect.py": "modify", "src/sql/dialects/psql_dialect.py": "modify", "tests/test_sql_dialect.py": "modify", "CLAUDE.md": "modify"},
+      "test_approach": "Refactor: full suite green, 20-artifact diff -r empty.",
+      "criteria": [
+        "alter_table_add_column gone from the protocol, both dialects and its 4 tests",
+        "CLAUDE.md project structure lists sql/column_spec.py and the relationship_to_column.py line is current",
+        "No edits to table_generator.py, test_ddl_golden.py, or history/suffix/identity dialect methods",
+        "git diff --exit-code origin/master -- tests/fixtures/ clean; full suite 0 failures"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02", "task-03"], ["task-04"], ["task-05"]]
+}

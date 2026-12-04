@@ -19,6 +19,8 @@ from migrations.diff import (
     snapshot_model,
     snapshot_schema,
 )
+from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
+from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 
 RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
@@ -137,6 +139,36 @@ class TestSnapshot:
         snap = snapshot_schema(NEW_REAL, phi_allowed=True, include_patient_hash=True, clean=False)
         assert snap.build_flags == ("include_patient_hash", "phi_allowed")
         assert snap.schema_file == NEW_REAL.name
+
+
+_SNAPSHOT_FIELDS = ("name", "sql_type", "family", "length", "precision", "scale", "nullable", "default")
+
+
+def _shape(snap) -> dict:
+    return {(t, i): tuple(getattr(c, f) for f in _SNAPSHOT_FIELDS)
+            for t, ts in snap.tables.items() for i, c in enumerate(ts.columns)}
+
+
+class TestSnapshotIndependentOfTextFormat:
+    """The snapshot reads column_spec, not the DDL text, so reformatting the text changes no field (#47)."""
+
+    @pytest.mark.parametrize("reformat", [
+        pytest.param(lambda s: s.replace("[", '"').replace("]", '"'), id="double-quoted-identifiers"),
+        pytest.param(lambda s: s + " CHECK (1 = 1)" if "DEFAULT" in s else s, id="check-after-default"),
+        pytest.param(lambda s: s.replace("NOT NULL", "not null").replace(" NULL", " null"), id="lowercase-null"),
+    ])
+    def test_reformatted_column_text_gives_the_same_snapshot(self, monkeypatch, reformat):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            before = snapshot_schema(NEW_REAL)
+            for cls in (AttributeToSQLColumn, ChildRelationshipToColumn):
+                original = cls.column_creation_text.fget
+                monkeypatch.setattr(cls, "column_creation_text",
+                                    property(lambda self, o=original: reformat(o(self))))
+            reformatted = snapshot_schema(NEW_REAL)
+        texts = [[c.text for t in snap.tables.values() for c in t.columns] for snap in (before, reformatted)]
+        assert texts[0] != texts[1]  # the rewrite really changed the column text
+        assert _shape(reformatted) == _shape(before)
 
 
 class TestParseSqlType:
