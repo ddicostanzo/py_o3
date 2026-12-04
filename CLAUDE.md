@@ -99,8 +99,8 @@ tests/
                                #   golden_core.py checks the core API against tests/fixtures/dvh_golden
   dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
   dvh_golden.py                # Golden DVH corpus builders (float.hex); DVH_GOLDEN_REGEN=1 rewrites the JSON.
-                               #   Byte-exact on numpy GOLDEN_NUMPY (2.5, py3.13); other numpy: floats within 64 ULP
-                               #   (golden_equal in dvh_core/golden_core.py). Regenerate only on GOLDEN_NUMPY.
+                               #   Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest exact
+                               #   (golden_equal in dvh_core/golden_core.py); DVH_GOLDEN_EXACT=1 for byte-exact.
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
 Sql_Commands/                  # Generated SQL output (gitignored)

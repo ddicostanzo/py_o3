@@ -5,9 +5,9 @@ Floats are stored as ``float.hex()`` (numpy scalars get an ``np.<type>:`` prefix
 types shows up too); skip reasons, curve strings, error text and WARNING log lines are stored verbatim.
 
 The JSON under ``tests/fixtures/dvh_golden/`` was generated on the unmodified baseline (98b0c0d) with
-``DVH_GOLDEN_REGEN=1``. ``tests/test_dvh_golden.py`` compares exactly on the numpy release that generated them
-(``GOLDEN_NUMPY``, otherwise floats within ``GOLDEN_ULPS``, #104) and never rewrites without that variable.
-Regenerate only on ``GOLDEN_NUMPY`` (Python 3.13 under the lock) and update ``GOLDEN_NUMPY`` if numpy moves.
+``DVH_GOLDEN_REGEN=1``. ``tests/test_dvh_golden.py`` compares floats within ``GOLDEN_ULPS`` units in the last place
+and everything else exactly (#104), and never rewrites without that variable. After regenerating, run the golden
+tests with ``DVH_GOLDEN_EXACT=1`` on the same machine to confirm the byte-exact round trip.
 All data is synthetic (SYNTHETIC_ identifiers); no paths or UIDs are stored.
 """
 from __future__ import annotations

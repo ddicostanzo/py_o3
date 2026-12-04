@@ -5,18 +5,20 @@ module checks the core-level part of the same JSON through ``dvh_core`` alone: t
 accumulator queries, the Eclipse parser and ``compute_dvh`` / ``read_contours`` (result fields and returned
 warnings). It never writes the golden files.
 
-On the numpy release the JSON was generated with (``GOLDEN_NUMPY``) every comparison is byte-exact; on other
-releases floats may differ by at most ``GOLDEN_ULPS`` units in the last place (see ``golden_equal``, #104).
+Floats may differ by at most ``GOLDEN_ULPS`` units in the last place (numpy release and CPU-dependent SIMD paths);
+everything else is exact. ``DVH_GOLDEN_EXACT=1`` makes every comparison byte-exact (see ``golden_equal``, #104).
 """
 from __future__ import annotations
 
 import json
+import os
 
 import numpy as np
 import pytest
 
 from dvh_core import DVHSkip, MetricParseError, SkipReason, compute_dvh, read_contours
 from tests.dvh_core.golden_core import (
+    EXACT_ENV,
     GOLDEN_EXACT,
     GOLDEN_ULPS,
     acc_core_case,
@@ -28,8 +30,10 @@ from tests.dvh_core.golden_core import (
     eclipse_parsed,
     enc,
     golden_equal,
+    golden_report,
     load_golden,
     load_golden_text,
+    max_ulps,
 )
 
 # The adapter's fixed skip strings as stored in the golden JSON (dicom_ingest.dvh maps SkipReason to these).
@@ -62,7 +66,7 @@ def _check_compute(res, want: dict, label: str) -> None:
         assert list(result) == [*list(FIELDS)[:-1], "curve", "metrics"], label
         for key, attr in FIELDS.items():
             got = dict(getattr(res, attr)) if key == "metrics" else getattr(res, attr)
-            assert golden_equal(enc(got), result[key]), f"{label}: {key}"
+            assert golden_equal(enc(got), result[key]), f"{label}: {key}: {golden_report(enc(got), result[key])}"
     assert [w.message for w in res.warnings] == _messages(want["log"], want["ref"], "structure"), label
 
 
@@ -70,7 +74,7 @@ def test_dose_grid_golden_is_reproduced_exactly(tmp_path):
     got = build_dose_grid(tmp_path)
     if GOLDEN_EXACT:
         assert dumps(got) == load_golden_text("dose_grid")
-    assert golden_equal(got, load_golden("dose_grid"))
+    assert golden_equal(got, load_golden("dose_grid")), golden_report(got, load_golden("dose_grid"))
 
 
 def test_accumulator_golden_minus_the_curve(tmp_path):
@@ -80,11 +84,13 @@ def test_accumulator_golden_minus_the_curve(tmp_path):
         got[label] = acc_core_case(accumulator_from_samples(doses, weights, chunks), chunks)
     assert list(got) == list(want)
     for label, case in got.items():
-        assert golden_equal(case, {k: v for k, v in want[label].items() if k != "curve"}), label
+        expected = {k: v for k, v in want[label].items() if k != "curve"}
+        assert golden_equal(case, expected), f"{label}: {golden_report(case, expected)}"
 
 
 def test_eclipse_parser_golden_parsed_part():
-    assert golden_equal(eclipse_parsed(), load_golden("eclipse_parser")["parsed"])
+    got, want = eclipse_parsed(), load_golden("eclipse_parser")["parsed"]
+    assert golden_equal(got, want), golden_report(got, want)
 
 
 def test_compute_golden_through_compute_dvh_and_read_contours(tmp_path):
@@ -106,7 +112,8 @@ def test_compute_golden_through_compute_dvh_and_read_contours(tmp_path):
         else:
             ds, number, ref, grid, objectives = args
             contour_set = read_contours(ds, number)
-            assert golden_equal(enc(list(contour_set.contours)), case["contours"]), label
+            got = enc(list(contour_set.contours))
+            assert golden_equal(got, case["contours"]), f"{label}: {golden_report(got, case['contours'])}"
             assert [w.message for w in contour_set.warnings] == _messages(case["log"], ref, f"ROI {number}"), label
             _check_compute(compute_dvh(contour_set, grid, objectives), case["compute"], label)
     assert seen == list(want)
@@ -160,3 +167,9 @@ def test_golden_corpus_rejects_a_perturbed_value_in_both_modes():
     assert not golden_equal(got, want, exact=True)
     assert not golden_equal(got, want, exact=False)
     assert not golden_equal(got, want)
+    assert max_ulps(got, want) == GOLDEN_ULPS + 1
+
+
+def test_default_mode_is_tolerant_unless_dvh_golden_exact_is_set():
+    """CI runs without DVH_GOLDEN_EXACT, so the default comparison is the ULP one."""
+    assert GOLDEN_EXACT is (os.environ.get(EXACT_ENV) == "1")

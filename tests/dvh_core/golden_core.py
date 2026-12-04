@@ -8,6 +8,7 @@ inputs means the two cannot drift apart. Floats are encoded with ``float.hex()``
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -38,12 +39,13 @@ GOLDEN_DIR = ROOT / "tests" / "fixtures" / "dvh_golden"
 ECLIPSE_FIXTURE = ROOT / "tests" / "fixtures" / "SYNTHETIC_eclipse_dvh_export.txt"
 REGEN_ENV = "DVH_GOLDEN_REGEN"
 
-# numpy major.minor the golden JSON was generated with (the lock's numpy on Python 3.13). With it every comparison
-# is byte-exact. Other numpy releases (2.2.x on Python 3.10) may differ in the last bits of a sum (pairwise
-# summation, SIMD paths), so there every float must match within GOLDEN_ULPS units in the last place and everything
-# else exactly. Same rule as the rt_dvh library (#104).
-GOLDEN_NUMPY = "2.5"
-GOLDEN_EXACT = ".".join(np.__version__.split(".")[:2]) == GOLDEN_NUMPY
+# Floats in the golden JSON may differ in the last bits between numpy releases (2.2.x on Python 3.10 vs 2.5.x on
+# 3.13) and even between machines on the same numpy (numpy picks CPU-dependent SIMD paths; seen on GitHub runners in
+# rt_dvh). So by default every float must match within GOLDEN_ULPS units in the last place and everything else
+# exactly (#104). DVH_GOLDEN_EXACT=1 makes the comparison byte-exact text, for checking a regeneration on the machine
+# that wrote the files.
+EXACT_ENV = "DVH_GOLDEN_EXACT"
+GOLDEN_EXACT = os.environ.get(EXACT_ENV) == "1"
 GOLDEN_ULPS = 64
 
 D_METRICS = ["D100%[cGy]", "D95%[cGy]", "D50%[cGy]", "D5%[cGy]", "D1cc[cGy]", "D0.03cc[cGy]", "DMean[cGy]",
@@ -113,10 +115,42 @@ def _close(got, want) -> bool:
     return got == want
 
 
-def golden_equal(got, want, *, exact: bool | None = None) -> bool:
-    """``got`` (encoded) matches the golden ``want``: byte-exact text on ``GOLDEN_NUMPY``, ULP-close otherwise.
+def max_ulps(got, want) -> float:
+    """Largest float difference between ``got`` and ``want`` in units in the last place (0.0 when none differ).
 
-    ``exact`` overrides the numpy-version choice; the tolerance tests use it to check both modes on one numpy.
+    Walks the parts of the two documents that line up; used only in failure messages, so a mismatch elsewhere is the
+    job of ``golden_equal``.
+    """
+    got, want = json.loads(dumps(got)), json.loads(dumps(want))
+    worst = 0.0
+
+    def walk(a, b):
+        nonlocal worst
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in a.keys() & b.keys():
+                walk(a[k], b[k])
+        elif isinstance(a, list) and isinstance(b, list):
+            for x, y in zip(a, b, strict=False):
+                walk(x, y)
+        elif isinstance(a, str) and isinstance(b, str) and a != b:
+            x, y = _hex(a), _hex(b)
+            if x is not None and y is not None and x[0] == y[0]:
+                worst = max(worst, abs(x[1] - y[1]) / float(np.spacing(max(abs(x[1]), abs(y[1])))))
+
+    walk(got, want)
+    return worst
+
+
+def golden_report(got, want) -> str:
+    """Failure-message detail: the largest float difference found, against the ULP limit."""
+    return f"max float difference {max_ulps(got, want):g} ULP (limit {GOLDEN_ULPS}; {EXACT_ENV}={int(GOLDEN_EXACT)})"
+
+
+def golden_equal(got, want, *, exact: bool | None = None) -> bool:
+    """``got`` (encoded) matches the golden ``want``: floats within ``GOLDEN_ULPS`` ULP and everything else exact.
+
+    With ``DVH_GOLDEN_EXACT=1`` (or ``exact=True``) the comparison is byte-exact text instead. ``exact`` overrides
+    the environment; the tolerance tests use it to check both modes.
     """
     if GOLDEN_EXACT if exact is None else exact:
         return dumps(got) == dumps(want)
