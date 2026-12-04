@@ -136,7 +136,10 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 - `--template` is a file stem from `src/Resources/dvh_templates/` (case-insensitive); it is stored as
   `DVHIngestSource.Template`. An unknown stem, an objective the metric parser rejects, or a bad
   `src/Resources/delivery_device_map.json` aborts (exit 2) before any DICOM is read. The delivery map is read from
-  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`. Machine
+  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`. It ships
+  with this site's Aria machine ids (TrueBeams, STX1 and the Siemens Primus machines -> Linac, `HA_ET_2062` ->
+  Ring Linac, Gamma Knife -> Multi-Source); ProBeam, the HDR afterloaders and Y-90 have no O3 device and are left
+  out. Edit it when a machine is added or renamed. Machine
   names (and DICOM patient position codes) match case-insensitively, ignoring surrounding whitespace, so a map
   whose keys differ only that way (`"TrueBeam1"` and `"TRUEBEAM1"`) also aborts.
 - `--dry-run` computes everything and never constructs a DB connection. It refuses the same plans as the

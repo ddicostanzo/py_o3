@@ -1,1 +1,22 @@
-{}
+{
+  "Gamma Knife": "Multi-Source",
+  "HA_ET_2062": "Ring Linac",
+  "Mobetron": "Linac",
+  "MXE": "Linac",
+  "SBRT": "Linac",
+  "STX1": "Linac",
+  "TB_HD_1164": "Linac",
+  "TB_HD_2027": "Linac",
+  "TB_HD_2040": "Linac",
+  "TB_HD_5820": "Linac",
+  "TB_HD_6082": "Linac",
+  "TB_HD_6283": "Linac",
+  "TB_SD_2022": "Linac",
+  "TB_SD_2023": "Linac",
+  "TB_SD_2060": "Linac",
+  "TB_SD_2061": "Linac",
+  "TB_SD_5315": "Linac",
+  "TB_SD_7694": "Linac",
+  "TrueB1": "Linac",
+  "TrueB2": "Linac"
+}
