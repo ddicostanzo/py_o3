@@ -89,6 +89,9 @@ class TestMSSQLDialect:
     def test_boolean_default_true(self):
         assert self.dialect.boolean_default_true == "DEFAULT 1"
 
+    def test_utc_now_column(self):
+        assert self.dialect.utc_now_column("AppliedAt") == "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME()"
+
 
 class TestPSQLDialect:
     """Tests for PSQLDialect implementation."""
@@ -208,6 +211,9 @@ class TestPSQLDialect:
 
     def test_boolean_default_true(self):
         assert self.dialect.boolean_default_true == "DEFAULT TRUE"
+
+    def test_utc_now_column(self):
+        assert self.dialect.utc_now_column("AppliedAt") == "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc')"
 
 
 class TestGetDialectFactory:

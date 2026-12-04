@@ -1,9 +1,7 @@
 """Workflow functions for O3 model creation, SQL generation, and file output."""
 from __future__ import annotations
 
-import hashlib
 import logging
-import os
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
@@ -14,7 +12,7 @@ from sql.data_model_to_sql.table_generator import (
     StandardListTableCreator,
 )
 from sql.dialects import get_dialect
-from sql.owned_tables import DVHIngestSource
+from sql.owned_tables import DVHIngestSource, schema_version_create, schema_version_insert
 
 
 def create_key_element_tables(model: O3DataModel,
@@ -154,20 +152,6 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
     return [_table.sql_table(), _table.foreign_key]
 
 
-_SCHEMA_VERSION_CREATE = {
-    SupportedSQLServers.MSSQL: (
-        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
-        "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
-        "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
-    ),
-    SupportedSQLServers.PSQL: (
-        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
-        "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags text NOT NULL, "
-        "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
-    ),
-}
-
-
 def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, include_patient_hash: bool = False,
                           phi_allowed: bool = False) -> str:
     """
@@ -219,13 +203,8 @@ def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServe
             The CREATE TABLE statement followed by the INSERT statement (SchemaFile is the file's basename,
             SchemaSha256 the lowercase hex SHA-256 of the file's bytes, BuildFlags the given flag string)
     """
-    with open(schema_file, "rb") as file:
-        sha256 = hashlib.sha256(file.read()).hexdigest()
-    basename = os.path.basename(schema_file).replace("'", "''")
-    flags = build_flags.replace("'", "''")
-    insert = (f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
-              f"VALUES ('{basename}', '{sha256}', '{flags}');\n")
-    return [_SCHEMA_VERSION_CREATE[sql_server_type], insert]
+    return [schema_version_create(sql_server_type),
+            schema_version_insert(schema_file, sql_server_type, build_flags)]
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:

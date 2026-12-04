@@ -70,6 +70,9 @@ class MSSQLDialect:
     def history_user_column(self) -> str:
         return 'HistoryUser varchar(max) NOT NULL'
 
+    def utc_now_column(self, name: str) -> str:
+        return f'{name} datetime2 NOT NULL DEFAULT SYSUTCDATETIME()'
+
     def history_preamble(self) -> str:
         return ''  # SYSTEM_VERSIONING needs no shared objects
 

@@ -1,6 +1,9 @@
 """Tables py_o3 owns that are not part of O3: the DVHIngestSource sidecar and the O3SchemaVersion log (#49)."""
 from __future__ import annotations
 
+import hashlib
+import os
+
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.table_generator import CustomTable
 from sql.dialects import get_dialect
@@ -50,6 +53,68 @@ class DVHIngestSource(CustomTable):
                             f'ADD CONSTRAINT fk_{self.table_name}_DVHCurve '
                             f'FOREIGN KEY (DVHCurveId) REFERENCES DVHCurve (DVHCurveId) '
                             f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE {self.dialect.on_update};')
+
+
+def schema_version_create(sql_server_type: SupportedSQLServers) -> str:
+    """
+    Creates the CREATE TABLE statement for O3SchemaVersion, the append-only log of the schema file a database was
+    built from
+
+    A plain table: no history (system versioning or history triggers) and no foreign key.
+
+    Parameters
+    ----------
+    sql_server_type: SupportedSQLServers
+        The sql server type to create the command for
+
+    Returns
+    -------
+        str
+            The CREATE TABLE statement, on one line
+    """
+    dialect = get_dialect(sql_server_type)
+    columns = [
+        dialect.identity_column("O3SchemaVersion"),
+        f"SchemaFile {dialect.string_type_short(256)} NOT NULL",
+        "SchemaSha256 char(64) NOT NULL",
+        f"BuildFlags {dialect.string_type_short(256)} NOT NULL",
+        dialect.utc_now_column("AppliedAt"),
+    ]
+    return f"CREATE TABLE O3SchemaVersion ({', '.join(columns)});\n"
+
+
+def _string_literal(value: str) -> str:
+    """A SQL string literal with single quotes doubled."""
+    escaped = value.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def schema_version_insert(schema_file: str, sql_server_type: SupportedSQLServers, build_flags: str) -> str:
+    """
+    Creates the INSERT that records the schema file a database was built from in O3SchemaVersion
+
+    A DDL file cannot carry parameters, so the values go in as SQL string literals with single quotes doubled.
+
+    Parameters
+    ----------
+    schema_file: str
+        Path to the O3 JSON schema file the DDL is generated from
+    sql_server_type: SupportedSQLServers
+        The sql server type to create the command for
+    build_flags: str
+        The canonical build flag string, recorded in BuildFlags
+
+    Returns
+    -------
+        str
+            The INSERT statement: SchemaFile is the file's basename, SchemaSha256 the lowercase hex SHA-256 of the
+            file's bytes, BuildFlags the given flag string
+    """
+    with open(schema_file, "rb") as file:
+        sha256 = hashlib.sha256(file.read()).hexdigest()
+    return (f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
+            f"VALUES ({_string_literal(os.path.basename(schema_file))}, '{sha256}', "
+            f"{_string_literal(build_flags)});\n")
 
 
 if __name__ == "__main__":
