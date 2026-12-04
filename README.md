@@ -118,8 +118,9 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
 - `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [build flags]`:
   bring `StandardValuesLookup` up to date on a database already at that schema (#135).
 
-`migrate` and `migration-draft` exit 0 on success, including "up to date", and 1 on any refusal (an invalid step,
-a schema that cannot be built (#130), or a refused `--refresh-lookup`); a refusal writes no file.
+`migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
+schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
+writes no file; an I/O error while writing several step scripts can leave the earlier ones behind.
 
 ## Ingest DICOM metadata and DVHs
 
@@ -161,7 +162,7 @@ Every reason is fixed text: it never carries a patient value, UID, path or ROI n
 | Refused before the DB (same in `--dry-run`) | `every DVH slot failed` | The plan has slots and every one raised on its data. |
 | Refused before the DB (same in `--dry-run`) | `slot result incomplete` | A slot to write lacks a value its `NOT NULL` column needs. |
 | Refused by the writer | `patient not matched` | Not exactly one O3 `Patient` row has the DICOM PatientID as its `MRN`. |
-| Refused by the writer | `plan not matched` | Not exactly one `RTTreatedPlan` row has the RTPLAN SOP Instance UID as its `DicomPlanUID`. |
+| Refused by the writer | `plan not matched` | Not exactly one `RTTreatedPlan` row, joined to its `RTCourse`, has the RTPLAN SOP Instance UID as its `DicomPlanUID`. |
 | Refused by the writer | `plan belongs to another patient` | The matched plan's `RTCourse` belongs to a different `Patient` row. |
 | Refused by the writer | an exception class name | A database or data error; the transaction is rolled back and only the class name is logged. |
 | Partial (structures skipped) | `RTPLAN references no RTSTRUCT` | The RTPLAN has no `ReferencedStructureSetSequence` entry. |
@@ -172,7 +173,7 @@ Every reason is fixed text: it never carries a patient value, UID, path or ROI n
 | Partial (DVH skipped) | `no RTDOSE found for the plan` | No RTDOSE references the plan. |
 | Partial (DVH skipped) | `no eligible RTDOSE (needs summation PLAN and type PHYSICAL or EFFECTIVE)` | RTDOSE files reference the plan, but none is a PLAN sum of type PHYSICAL or EFFECTIVE. |
 | Partial (DVH skipped) | `more than one eligible RTDOSE for the plan` | The dose to use is ambiguous. |
-| Partial (DVH skipped) | `RTDOSE PixelSpacing is not a pair of values` | The dose's `PixelSpacing` is malformed; the dose-grid reader then decides whether a DVH can be computed. |
+| Partial (DVH may still be computed) | `RTDOSE PixelSpacing is not a pair of values` | The dose's `PixelSpacing` is malformed. The dose stays paired and the dose-grid reader decides whether a DVH can be computed. |
 | Partial | a dose-grid rejection reason | The dose grid reader rejected the RTDOSE; the DVH is skipped. |
 | Partial (summary) | `no structure set read`, `dvh not written`, `no DVH slots to write`, `<n> slot(s) skipped` | Added after the reasons above to say what was left out. |
 
@@ -404,10 +405,16 @@ ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING Applie
 Every command that connects to a database (`MSSQLConnection`: `ingest-dicom` and the Aria queries) needs a `.env`
 file with prefixed keys; `.env.example` is the template. DDL generation, migrations and the ETL export never connect.
 
-`.env` is read from the current working directory itself; a `.env` in a parent directory is never used. When the
-working directory has none, a source checkout falls back to python-dotenv's search relative to the py_o3 modules;
-for an installed `py-o3` that search starts in site-packages, so in practice there is no fallback: run it from the
-directory that holds `.env`.
+`.env` is looked up in this order:
+
+1. `.env` in the current working directory. The working directory's parents are not searched.
+2. When there is none, python-dotenv's `find_dotenv()`, which walks up from the directory of the installed
+   `sql/connection/mssql.py` and uses the first `.env` it finds. In a source checkout that reaches the repository
+   root (and every directory above it); for a venv inside the project (uv's default `.venv`) it also reaches the
+   project root; for a `uv tool` or pipx install it walks up from that tool's environment. In an interactive
+   session or under a debugger, python-dotenv walks up from the working directory instead.
+
+To be sure which file is used, run from the directory that holds `.env`.
 
 Keys, each with an `O3_` prefix (the O3 database) or an `AURA_` prefix (the Aria data warehouse):
 
@@ -420,8 +427,8 @@ Keys, each with an `O3_` prefix (the O3 database) or an `AURA_` prefix (the Aria
 | `AUTH` | yes | `SQL` (user and password) or `INTEGRATED` (Windows authentication) |
 | `USERID` | yes | Login name (needs a value even under `INTEGRATED`) |
 | `PASSWORD` | yes | Login password (needs a value even under `INTEGRATED`) |
-| `ENCRYPT` | no | Default `yes`; any other value warns |
-| `TRUSTSERVERCERTIFICATE` | no | Default `no`; `yes` warns that the certificate is not validated |
+| `ENCRYPT` | no | Default `yes`; any value other than exactly `yes` (case-sensitive) warns |
+| `TRUSTSERVERCERTIFICATE` | no | Default `no`; exactly `yes` (case-sensitive) warns that the certificate is not validated |
 
 Values are used as python-dotenv returns them, with interpolation turned off: `${VAR}` is kept as written, not
 expanded. python-dotenv still treats ` #` in an unquoted value as a comment, so single-quote any value that contains

@@ -71,27 +71,47 @@ def _readme_reason_table() -> str:
     return match.group(1)
 
 
-def _fixed_reasons() -> dict[str, str]:
-    """Every ingest reason defined in src/: module-level ``REASON_* = "..."`` constants and ``_Refused("...")`` literals."""
-    reasons = {}
+# ``_Refused`` arguments that are not a literal or a module constant, each checked by hand: ``refusal`` is the return
+# value of ``pre_db_refusal``, which is always a ``REASON_*`` constant. A new entry needs the same check.
+_KNOWN_DYNAMIC_REFUSALS = {"o3_writer.py:refusal"}
+
+
+def _fixed_reasons() -> tuple[dict[str, str], set[str]]:
+    """Every ingest reason defined in src/, and the ``_Refused`` arguments that could not be resolved.
+
+    Reasons are module-level ``REASON_* = "..."`` constants and ``_Refused(...)`` arguments that are a string literal
+    or a module-level string constant. Any other ``_Refused`` argument (a local name, an f-string) is returned as
+    unresolved, so a new dynamic refusal cannot slip past the README table.
+    """
+    reasons, unresolved = {}, set()
     for path in sorted((ROOT / "src").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = {}
         for node in tree.body:
             if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
                     and isinstance(node.value.value, str)):
                 for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id.startswith("REASON_"):
-                        reasons[f"{path.name}:{target.id}"] = node.value.value
+                    if isinstance(target, ast.Name):
+                        constants[target.id] = node.value.value
+                        if target.id.startswith("REASON_"):
+                            reasons[f"{path.name}:{target.id}"] = node.value.value
         for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_Refused"
-                    and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
-                reasons[f"{path.name}:_Refused({node.args[0].value!r})"] = node.args[0].value
-    return reasons
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_Refused"):
+                continue
+            arg = node.args[0] if node.args else None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                reasons[f"{path.name}:_Refused({arg.value!r})"] = arg.value
+            elif isinstance(arg, ast.Name) and arg.id in constants:
+                reasons[f"{path.name}:_Refused({arg.id})"] = constants[arg.id]
+            else:
+                unresolved.add(f"{path.name}:{arg.id if isinstance(arg, ast.Name) else ast.dump(arg) if arg else ''}")
+    return reasons, unresolved
 
 
 def test_readme_lists_every_ingest_reason():
     """#54: the README reason table must name every fixed refusal and partial reason the ingest can report."""
-    reasons = _fixed_reasons()
+    reasons, unresolved = _fixed_reasons()
+    assert unresolved == _KNOWN_DYNAMIC_REFUSALS, f"_Refused arguments to check against the README by hand: {unresolved}"
     assert len(reasons) >= 16, sorted(reasons)  # 13 REASON_* constants + 3 writer refusals when this was written
     table = _readme_reason_table()
     rows = [line for line in table.splitlines() if line.startswith("| ")]

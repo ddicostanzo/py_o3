@@ -92,7 +92,7 @@ src/
     cpt_code_list_2025.txt     # CPT code reference data
     model_registry.json        # ETL registry; fieldPolicyDefaults is the PHI deny list
     semantic_manifest_*.json   # ETL semantic manifests (Varian DW schema, models)
-    dvh_templates/             # ingest --template stems (*.json), plus SOURCE.md and REFERENCES.md
+    dvh_templates/             # ingest --template stems (*.json), plus SOURCE.md, REFERENCES.md, StructureIdVariants.txt
     delivery_device_map.json   # ingest machine name -> O3 Delivery Device map
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
@@ -203,9 +203,10 @@ When enabled, `O3Attribute` performs three cleaning steps:
 - `ServerToConnect` enum selects O3 or Aura database
 - Keys per prefix: `DRIVER`, `SERVER`, `DATABASE`, `SCHEMA`, `AUTH` (`SQL` or `INTEGRATED`), `USERID`, `PASSWORD`
   (all required), plus optional `ENCRYPT` (default `yes`) and `TRUSTSERVERCERTIFICATE` (default `no`)
-- `.env` is read from the working directory itself; a `.env` in a parent directory is never used. When there is
-  none there, a source checkout falls back to python-dotenv's module-relative search; for an installed `py-o3` that
-  search starts in site-packages, so in practice there is no fallback (#127, #143)
+- `.env` lookup: the working directory's own `.env` first (its parents are not searched); when there is none,
+  `find_dotenv()` walks up from the installed `sql/connection/mssql.py` and uses the first `.env` found (in a
+  checkout or an in-project `.venv` that reaches the project root and above; in a REPL or debugger it walks up from
+  the working directory) (#127, #143)
 - Values are read with `interpolate=False` (#84). A required key with no value raises `ValueError` naming the key,
   never its value (#83). Values are ODBC-escaped when the connection string is built (#51)
 - `Datatable` base class provides generator-based and batch query execution via pyodbc
