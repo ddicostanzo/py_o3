@@ -3,7 +3,9 @@
 ``migration_script`` turns a ``ValidatedDecisions`` (task-03) into one sqlcmd script (``GO`` separators) that
 migrates a database from the ``from`` schema to the ``to`` schema with DDL only, inside one transaction.
 ``adopt_build_flags_script`` writes the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built
-before that column existed. Neither function writes a file; task-06 wires the CLI.
+before that column existed. ``lookup_refresh_script`` writes the same ``StandardValuesLookup`` MERGE for a database
+already on its schema (#56), with no ``O3SchemaVersion`` row. None of these functions writes a file;
+``migrations.cli`` wires the CLI.
 
 Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header, guard (ends with
 ``BEGIN TRANSACTION``), pre-checks, FK drops, table renames, table drops, column renames, column DDL, temporary
@@ -233,7 +235,7 @@ def _lookup_merge_lines(model: O3DataModel) -> list[str]:
     for x in items:  # the same sanitizers StandardListTableCreator.insert_commands applies
         code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
         if code in rows:
-            raise MigrationScriptError(f"NumericCode {code} appears twice in the target value lists; the "
+            raise MigrationScriptError(f"NumericCode {code} appears twice in the schema's value lists; the "
                                        f"StandardValuesLookup MERGE needs unique codes")
         rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
                       leave_only_letters_numbers_or_underscore(x.attribute.string_code),
