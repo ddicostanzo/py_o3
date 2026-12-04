@@ -228,28 +228,6 @@ class SQLDialect(Protocol):
         """
         ...
 
-    def alter_table_add_column(self, table: str, col_name: str, col_type: str, nullable: str) -> str:
-        """
-        Generate an ALTER TABLE ADD COLUMN statement.
-
-        Parameters
-        ----------
-        table : str
-            the table name
-        col_name : str
-            the column name
-        col_type : str
-            the column type
-        nullable : str
-            the nullable constraint (e.g., 'NULL', 'NOT NULL')
-
-        Returns
-        -------
-        str
-            the ALTER TABLE statement
-        """
-        ...
-
 
 @runtime_checkable
 class ColumnGenerator(Protocol):

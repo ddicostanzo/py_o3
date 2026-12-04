@@ -64,14 +64,6 @@ class TestMSSQLDialect:
         assert "SYSTEM_VERSIONING" in result
         assert "PatientHistory" in result
 
-    def test_alter_table_add_column(self):
-        result = self.dialect.alter_table_add_column("Patient", "Age", "int", "NULL")
-        assert result == "ALTER TABLE Patient ADD Age int NULL;"
-
-    def test_alter_table_add_column_not_null(self):
-        result = self.dialect.alter_table_add_column("Patient", "Name", "varchar(max)", "NOT NULL")
-        assert result == "ALTER TABLE Patient ADD Name varchar(max) NOT NULL;"
-
     def test_string_type_short_default(self):
         assert self.dialect.string_type_short() == "varchar(256)"
 
@@ -191,14 +183,6 @@ class TestPSQLDialect:
         assert name_a != long_a[:63] and name_a == self.dialect.history_table_name(long_a)  # deterministic
         assert f"o3_history_capture('{name_a}')" in self.dialect.table_suffix(long_a)
         assert f"CREATE TABLE {name_a} (LIKE {long_a});" in self.dialect.table_suffix(long_a)
-
-    def test_alter_table_add_column(self):
-        result = self.dialect.alter_table_add_column("Patient", "Age", "integer", "NULL")
-        assert result == "ALTER TABLE Patient ADD COLUMN Age integer NULL;"
-
-    def test_alter_table_add_column_not_null(self):
-        result = self.dialect.alter_table_add_column("Patient", "Name", "text", "NOT NULL")
-        assert result == "ALTER TABLE Patient ADD COLUMN Name text NOT NULL;"
 
     def test_string_type_short_returns_text(self):
         assert self.dialect.string_type_short() == "text"
