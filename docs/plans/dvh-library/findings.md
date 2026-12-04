@@ -180,3 +180,16 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
 - CLI goldens (`cli_dry_run.json`) untouched by task-09 (no failing slot in the corpus); test_dvh_golden green.
 - Deferred and filed: #97 (no upper bound on chaining), #98 (CLI follow-ups: double warning, programming errors
   shown as skips, a read_roi_contours test, a TestPhi monkeypatch).
+
+## rt_dvh library (task-10) and the vendored copy
+
+- The library lives in the private repo `ddicostanzo/rt_dvh` (MIT), tag `v0.1.0`, ported from `src/dvh_core`
+  at 7f70ce5. CI covers ubuntu and windows on Python 3.10 and 3.13 plus a lowest-direct-dependencies job.
+- Until `rt_dvh` is public, py_o3 keeps `src/dvh_core` vendored and does not depend on `rt_dvh` (py_o3 is public;
+  a private git dependency would need credentials for every install and CI run). Task-11 waits for that.
+- **`src/dvh_core` is the source of truth.** Any change to it must be mirrored into `rt_dvh` (same commit
+  content, renamed imports `dvh_core` -> `rt_dvh`) and released with a new tag; note the py_o3 commit in the
+  `rt_dvh` CHANGELOG.
+- Golden floats: byte-exact comparison is machine-dependent even with the same numpy (CPU-specific SIMD paths;
+  the first `rt_dvh` CI run differed on GitHub runners with numpy 2.5.5). `rt_dvh` compares floats within 64 ULP
+  by default and byte-exact only with `DVH_GOLDEN_EXACT=1`; py_o3 adopts the same rule in #104.
