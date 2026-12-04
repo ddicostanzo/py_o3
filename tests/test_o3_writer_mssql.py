@@ -4,9 +4,11 @@ built through the same workflow helpers as the CLI DDL.
 Skipped unless PY_O3_IT_MSSQL_HOST / PY_O3_IT_MSSQL_PASSWORD are set; ``scripts/mssql_integration.sh``
 sets them for an ephemeral SQL Server container. Synthetic data only.
 """
+import contextlib
 import json
 import logging
 import os
+import time
 import uuid
 from datetime import datetime
 
@@ -144,15 +146,33 @@ def test_connection_escapes_special_character_password(password):
         finally:
             conn.close()
     finally:
-        # conn.close() returns the connection to the pyodbc pool, so the login can still have a session. DROP LOGIN
-        # then fails with Msg 15434, so end its sessions first (#84).
-        cursor = master.cursor()
+        try:
+            _drop_login(master, login)
+        finally:
+            master.close()
+
+
+def _drop_login(master, login, attempts=20):
+    """Drop a test login once its sessions are gone (#84).
+
+    A closed connection's session can still be listed for a moment (or be held by a connection pool), and DROP LOGIN
+    then fails with Msg 15434. End any listed session, tolerating one that ends between the SELECT and the KILL
+    (Msg 6106), and retry the drop briefly.
+    """
+    cursor = master.cursor()
+    for attempt in range(attempts):
         sessions = cursor.execute(
             "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login).fetchall()
         for (sid,) in sessions:
-            cursor.execute(f"KILL {int(sid)}")
-        cursor.execute(f"DROP LOGIN [{login}]")
-        master.close()
+            with contextlib.suppress(pyodbc.Error):  # already ended (Msg 6106)
+                cursor.execute(f"KILL {int(sid)}")
+        try:
+            cursor.execute(f"DROP LOGIN [{login}]")
+            return
+        except pyodbc.Error:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.25)
 
 
 def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog):
