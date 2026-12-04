@@ -561,8 +561,22 @@ class TestLoad:
         old.write_bytes((committed_eol.join(lines) + committed_eol).encode("utf-8"))
         dec["from"]["sha256"] = sha256_of(old)
         old.write_bytes((checked_out_eol.join(lines) + checked_out_eol).encode("utf-8"))
-        with pytest.raises(DecisionsError, match="SHA-256 mismatch for 'from'.*line endings differ"):
+        with pytest.raises(DecisionsError) as info:
             load_decisions(dec, tmp_path)
+        msg = str(info.value)
+        assert "SHA-256 mismatch for 'from'" in msg
+        assert "differs from the recorded SHA-256 only in line endings (CRLF/LF)" in msg
+        assert "committed file" not in msg
+
+    def test_mismatched_schema_file_is_read_once(self, tmp_path, monkeypatch):
+        dec = self._schemas(tmp_path)
+        dec["from"]["sha256"] = "0" * 64
+        reads = []
+        real = Path.read_bytes
+        monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self.name) or real(self))
+        with pytest.raises(DecisionsError):
+            load_decisions(dec, tmp_path)
+        assert reads.count("O3_A.json") == 1
 
     def test_content_mismatch_has_no_line_ending_hint(self, tmp_path):
         dec = self._schemas(tmp_path)
