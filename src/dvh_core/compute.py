@@ -225,7 +225,7 @@ def compute_dvh(
     objectives : iterable of str, optional
         Metric strings; every one must parse (``MetricParseError`` otherwise, raised only when a DVH is computed).
     sample_mm : float, optional
-        In-plane sample spacing in mm (keyword only; finite and at least 0.05 mm, which bounds the raster size).
+        In-plane sample spacing in mm (keyword only; finite and at least 0.05 mm, so at most 20 samples per mm of extent).
     plane_tol_mm : float, optional
         Plane grouping tolerance in mm (keyword only; finite and non-negative; default ``PLANE_TOL_MM``, 0.05 mm).
         Contours sorted by z start a new plane when their z is more than this above the first z of the current

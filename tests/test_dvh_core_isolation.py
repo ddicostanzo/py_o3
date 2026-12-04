@@ -114,10 +114,9 @@ def _forbidden_after_importing(modules: list[str]) -> list[str]:
     code = (f"import sys, json, os; sys.path.insert(0, {str(SRC)!r}); "
             + "; ".join(f"import {m}" for m in modules)
             + f"; src = os.path.normcase({str(SRC)!r}); core = os.path.join(src, 'dvh_core'); "
-            + "files = {n: os.path.normcase(os.path.abspath(getattr(m, '__file__', None) or '')) "
-            + "for n, m in list(sys.modules.items())}; "
-            + f"print(json.dumps(sorted(n for n, f in files.items() if n.split('.')[0] in {BANNED!r} "
-            + "or (f.startswith(src + os.sep) and not f.startswith(core + os.sep)))))")
+            + "f = lambda m: os.path.normcase(os.path.abspath(m.__file__)) if getattr(m, '__file__', None) else ''; "
+            + f"print(json.dumps(sorted(n for n, m in list(sys.modules.items()) if n.split('.')[0] in {BANNED!r} "
+            + "or (f(m).startswith(src + os.sep) and not f(m).startswith(core + os.sep)))))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 

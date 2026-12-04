@@ -13,7 +13,7 @@ PLANE_TOL_MM = 0.05  # contours (sorted by z) within this of the first contour o
 PLANAR_TOL_MM = 0.01  # a CLOSED_PLANAR contour must lie within this z spread (mm)
 GRID_EPS_MM = 1e-6  # tolerance for dose grid edges and frame offset comparisons (mm)
 _MAX_HIST_BINS = 10_000_000  # largest dose histogram (bins per cGy x max dose); the defaults need 1e6
-_MIN_SAMPLE_MM = 0.05  # smallest in-plane sample spacing compute_dvh accepts (mm); bounds the raster size
+_MIN_SAMPLE_MM = 0.05  # smallest in-plane sample spacing compute_dvh accepts (mm); bounds samples per mm of extent
 
 
 if __name__ == "__main__":
