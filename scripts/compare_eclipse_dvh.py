@@ -55,15 +55,24 @@ def _read_export(path: str) -> str:
             data = f.read()
     except OSError:
         raise BadInput("cannot read the Eclipse export file") from None
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):  # before UTF-16: FF FE 00 00 starts with FF FE
+        raise BadInput("the Eclipse export is UTF-32; save it as UTF-8 or as UTF-16 with a byte-order mark")
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         try:
             return data.decode("utf-16")
         except UnicodeDecodeError:
             raise BadInput("the Eclipse export starts with a UTF-16 byte-order mark but is not valid UTF-16") from None
-    if b"\x00" in data:
-        raise BadInput("the Eclipse export contains NUL bytes: it looks like UTF-16 without a byte-order mark; "
+    if _looks_like_utf16(data):
+        raise BadInput("the Eclipse export looks like UTF-16 without a byte-order mark; "
                        "save it as UTF-8 or as UTF-16 with a byte-order mark")
     return data.decode("utf-8-sig", errors="replace")
+
+
+def _looks_like_utf16(data: bytes) -> bool:
+    """True when NUL bytes fill the odd or the even positions of the first bytes, as in BOM-less UTF-16 text."""
+    head = data[:512]
+    halves = (head[0::2], head[1::2])
+    return len(head) >= 8 and any(h.count(0) >= 0.9 * len(h) for h in halves)
 
 
 def _export_stats(text: str) -> dict[str, dict[str, float | None]]:
@@ -147,7 +156,7 @@ def run(args) -> int:
     accs: dict[str, DoseAccumulator] = {}
     used: set[str] = set()
     volume_checked: set[str] = set()
-    stats_checked: set[str] = set()
+    stats_checked: set[tuple[str, str]] = set()
     unmatched_json: list[str] = []
     rows = failed = skipped = 0
     print(f"plan {args.plan}: tolerance {args.tolerance_pct} (percent / percentage points), {args.tolerance_cgy} cGy")
@@ -177,23 +186,23 @@ def run(args) -> int:
             failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {roi}  structure volume  json={_fmt(float(total))}  "
                   f"eclipse={_fmt(ecl)}  diff={float(total) - ecl:+.2f} cc  (tol {tol:.2f} cc)")
-        if roi not in stats_checked:
-            stats_checked.add(roi)
-            found = export_stats.get(roi, {})
-            for stat, field in _STAT_FIELDS.items():
-                expected = slot.get(field)
-                if stat not in found or expected is None:
-                    continue
-                value = found[stat]
-                if value is None:
-                    print(f"not compared  {roi}: the export's {stat} Dose line is not a number")
-                    continue
-                diff = float(expected) - value
-                ok = abs(diff) <= args.tolerance_cgy + 1e-9
-                rows += 1
-                failed += not ok
-                print(f"{'PASS' if ok else 'FAIL'}  {roi}  export {stat} Dose  json={_fmt(float(expected))}  "
-                      f"eclipse={_fmt(value)}  diff={diff:+.2f} cGy  (tol {args.tolerance_cgy:.2f} cGy)")
+        found = export_stats.get(roi, {})
+        for stat, field in _STAT_FIELDS.items():
+            expected = slot.get(field)
+            if expected is None or (roi, stat) in stats_checked:
+                continue  # compared once per structure, from the first slot that carries the json value
+            stats_checked.add((roi, stat))
+            value = found.get(stat)
+            if value is None:
+                why = "is not a number" if stat in found else "is missing (or not in cGy or Gy)"
+                print(f"not compared  {roi}: the export's {stat} Dose line {why}")
+                continue
+            diff = float(expected) - value
+            ok = abs(diff) <= args.tolerance_cgy + 1e-9
+            rows += 1
+            failed += not ok
+            print(f"{'PASS' if ok else 'FAIL'}  {roi}  export {stat} Dose  json={_fmt(float(expected))}  "
+                  f"eclipse={_fmt(value)}  diff={diff:+.2f} cGy  (tol {args.tolerance_cgy:.2f} cGy)")
         for objective in slot.get("objectives") or []:
             try:
                 metric = parse_metric(objective)

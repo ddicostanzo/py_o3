@@ -1,9 +1,9 @@
 """Eclipse cumulative DVH text export: parser and accumulator.
 
 ``parse_eclipse_export(text)`` -> one ``EclipseStructure`` per ``Structure:`` block (dose in cGy against percent
-of the whole structure volume, plus the ``Volume [cm3]`` line). Table columns are located by their header names. ``accumulator_from_curve(structure)`` feeds a
-``DoseAccumulator`` from that piecewise-linear curve, so DVH metrics can be evaluated with exactly the same
-definitions as a computed DVH.
+of the whole structure volume, plus the ``Volume [cm3]`` line). Table columns are located by their header names.
+``accumulator_from_curve(structure)`` feeds a ``DoseAccumulator`` from that piecewise-linear curve, so DVH metrics
+can be evaluated with exactly the same definitions as a computed DVH.
 
 Everything before the first ``Structure:`` line (the export's patient header) is ignored. Error messages are fixed
 text: the structure name of a failing block is on ``ExportError.structure``, never in ``str(error)``.

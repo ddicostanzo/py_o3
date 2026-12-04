@@ -203,12 +203,13 @@ class TestExportSummaryLines:
         j = _write_json(tmp_path, [_plan(1, self._slots(mean_dose=5000.0, max_dose=5100.0, median_dose=5000.0))])
         code, out, _ = _run(capsys, FIXTURE, j)
         assert code == 0, out
-        stats = [ln for ln in out.splitlines() if "export " in ln and " Dose " in ln]
+        stats = [ln for ln in out.splitlines() if " Dose " in ln and "export" in ln]
         assert stats == [
             "PASS  SYNTHETIC_PTV  export Mean Dose  json=5000.00  eclipse=5000.00  diff=+0.00 cGy  (tol 1.00 cGy)",
+            "not compared  SYNTHETIC_PTV: the export's Median Dose line is missing (or not in cGy or Gy)",
             "PASS  SYNTHETIC_PTV  export Max Dose  json=5100.00  eclipse=5100.00  diff=+0.00 cGy  (tol 1.00 cGy)",
             "PASS  SYNTHETIC_OAR  export Mean Dose  json=1975.00  eclipse=1975.00  diff=+0.00 cGy  (tol 1.00 cGy)",
-        ]  # the fixture has no Median line, so median_dose is not compared
+        ]  # the fixture has no Median line: said so, not silently skipped
 
     def test_export_mean_differing_from_the_json_fails(self, tmp_path, capsys):
         # the objectives still pass: a mean definition error in the ingest shows only against Eclipse's own line
@@ -226,6 +227,24 @@ class TestExportSummaryLines:
         j = _write_json(tmp_path, [_plan(1, slots)])
         _, out, _ = _run(capsys, FIXTURE, j)
         assert out.count("SYNTHETIC_PTV  export Mean Dose") == 1
+
+    def test_compared_from_the_first_slot_that_has_the_value(self, tmp_path, capsys):
+        slots = _good_slots()  # the first SYNTHETIC_PTV slot has no mean_dose
+        slots.append(_slot("SYNTHETIC_PTV", ["DMean[cGy]"], {"DMean[cGy]": 5000.0}, slot_name="SYNTHETIC_G"))
+        slots[-1]["mean_dose"] = 4000.0
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        code, out, _ = _run(capsys, FIXTURE, j)
+        assert code == 1 and "FAIL  SYNTHETIC_PTV  export Mean Dose  json=4000.00" in out
+
+    def test_relative_dose_statistics_are_reported_not_compared(self, tmp_path, capsys):
+        export = _export(tmp_path, "Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\nMean Dose [%]: 98.2\n\n"
+                                   "Dose [cGy]    Ratio of Total Structure Volume [%]\n0 100\n100 0\n")
+        slot = _slot("SYNTHETIC_A", ["DMean[cGy]"], {"DMean[cGy]": 50.0})
+        slot["mean_dose"] = 50.0
+        j = _write_json(tmp_path, [_plan(1, [slot])])
+        code, out, _ = _run(capsys, export, j)
+        assert code == 0
+        assert "not compared  SYNTHETIC_A: the export's Mean Dose line is missing (or not in cGy or Gy)" in out
 
     def test_median_line_and_gy_units(self, tmp_path, capsys):
         export = _export(tmp_path, "Structure: SYNTHETIC_A\nVolume [cm³]: 10.0\nMedian Dose [Gy]: 0.5\n"
@@ -265,6 +284,22 @@ class TestEncoding:
         assert code == 2
         assert "UTF-16 without a byte-order mark" in err and "Structure" not in err
         _assert_no_header(out, err)
+
+    @pytest.mark.parametrize("encoding", ["utf-32", "utf-32-be-bom"])
+    def test_utf32_is_refused_clearly(self, tmp_path, capsys, encoding):
+        text = FIXTURE.read_text(encoding="utf-8")
+        export = tmp_path / "e.txt"
+        export.write_bytes(text.encode("utf-32") if encoding == "utf-32"
+                           else codecs.BOM_UTF32_BE + text.encode("utf-32-be"))
+        code, out, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 2 and "UTF-32" in err
+        _assert_no_header(out, err)
+
+    def test_a_stray_nul_byte_in_utf8_is_still_read(self, tmp_path, capsys):
+        export = tmp_path / "e.txt"
+        export.write_bytes(FIXTURE.read_bytes().replace(b"\n", b"\n\x00", 1))  # a NUL in the ignored file header
+        code, _, err = _run(capsys, export, self._json(tmp_path))
+        assert code == 0, err
 
 
 class TestRoundTrip:
