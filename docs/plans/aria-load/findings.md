@@ -232,3 +232,78 @@ There is no separate diagnosis record: the primary ICD code and scheme live on `
   N5 Y-90 records' TreatmentDeliveryType (RADPHARM detection uses treatment records only); N3 DOB after the record
   date gives a negative age; N6 spec wording of the facility fallback (hospital of the planned machine).
 - Task-05 implementer: the reader must fill `BillingDay` per calendar day; datetimes are accepted.
+
+## task-05
+
+Files: `src/aria_load/queries.py`, `src/aria_load/dwh_reader.py`, `tests/aria_load/test_dwh_reader.py`. `models.py` is
+unchanged (no field was missing).
+
+### Public API
+- `queries.DWH_COLUMNS: dict[str, tuple[str, ...]]`: every DWH table -> columns the reader touches (select list, joins,
+  filters), 19 tables. A test checks it against the SQL text in both directions (alias.Column references resolved
+  through the fixed alias table) and against `docs/resources/schema_columns.csv`. Task-09 generates the fixture
+  schema from it.
+- `queries.cohort_query(limit, ids, mrns, since_cutoff) -> (sql, params)` and one builder per chunk read:
+  `patients_query(n)`, `courses_query(n)`, `plans_query(n)`, `treatment_records_query(n)`, `brachy_records_query(n)`,
+  `billing_query(n)`, `machines_query(n)` (n = number of `?` markers in the IN list).
+- `dwh_reader.DwhReader(connection, chunk_size=1000)` (connection = anything with `cursor()`; a cursor is opened and
+  closed per statement):
+  - `select_cohort(*, limit=None, since=None, mrns=None) -> Cohort(dim_patient_ids: tuple[int, ...], unknown_mrn_count)`
+  - `read_bundles(dim_patient_ids) -> Iterator[PatientBundle]` (one chunk at a time, in id order)
+  - `DwhReadError(RuntimeError)`; `normalize_mrns`, `since_cutoff`, `MAX_CHUNK_SIZE = 2000`, `MAX_PARAMETERS = 2100`.
+
+### Predicates used (exact text lives in `queries.py`)
+- Cohort: `DimPatient p` with `ISNULL(IsMOTestPatient, 0) <> 1`, `PatientId` not null / not blank / not `NA`,
+  `EXISTS FactPatient fp ON fp.DimPatientID = p.DimPatientID AND fp.MOROIndicator = 'RO'`, and `EXISTS` a course
+  (`CourseId <> 'NA'`) with a plan (`PlanSetupId <> 'NA'`) that is a treated plan. `ORDER BY p.DimPatientID`.
+  Patient-level tables are joined on `DimPatientID` only; `ctrPatientSer` is selected, never joined.
+- Delivered record: `th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')`.
+- Treated plan: `ISNULL(PlanIntent, '') NOT IN ('VERIFICATION', 'MACHINE_QA', 'SERVICE')`, not placeholder, and
+  `EXISTS` a delivered `FactTreatmentHistory` row of the plan. Brachy rows: `pl.TreatmentType = 'Brachy'` plus the treated plan.
+- Treatment records read: delivered rows only (port-film and setup included: sessions, first date and facility need them;
+  `rules.treatment_records` still filters to TREATMENT / CONTINUATION). Ordered by plan, time, row id.
+- Billing: `FactActivityBilling fab LEFT JOIN DimProcedureCode pc`, code = `COALESCE(NULLIF(LTRIM(RTRIM(ProcedureCode)),
+  ''), LTRIM(RTRIM(ProcedureBillingCode)))` (fallback only when `ProcedureCode` is blank), one row per
+  (`DimPatientID`, `CAST(FromDateOfService AS date)`, stereotactic code or NULL). The reader folds those into one
+  `BillingDay` per patient and calendar day with `has_any_charge=True` and the day's stereotactic codes. All days are
+  read, not only plan days.
+- Machine hospital: `DimMachine.ctrResourceSer -> DimResource.ctrResourceSer`, `DimResourceDepartmentHospital.DimResourceID
+  = DimResource.DimResourceID`, `DimHospitalDepartment.DimHospitalDepartmentID`; `MIN(HospitalName)` per machine.
+  Read once per distinct machine key (cache across chunks), keyed by `DimMachineID`.
+- Planned machine (`PlanRecord.planned_machine_id` / hospital): `MIN(FactTreatmentHistory.DimPlanMachineID)` over the plan's
+  delivered rows whose machine is a real one (`MachineId` not blank / `NA`). `PlanRecord.ctr_prescription_ser` =
+  `MIN(ctrPrescriptionSer)` over the plan's delivered rows.
+- Demographics: gender and race labels via `DimLookup.LookupDescriptionENU` on the RO `FactPatient` row; postal code via
+  that row's `DimLocationID`. Course intent via `DimCourse.DimLookupID_TreatmentIntentType`; site via `DimCourse.DimDxSiteID`
+  -> `DimDxSite.SiteDescENU`; primary ICD code and scheme from `OUTER APPLY (TOP 1 ... FactCourseDiagnosis cd, IsPrimary = 1
+  ORDER BY FactCourseDiagnosisID)`, so a course never fans out.
+- `--since DATE`: cutoff = midnight of DATE minus 7 days, passed as a datetime parameter three times: a delivered
+  record of a treated plan `>=` cutoff, `DimPatient.HstryDateTime >=`, a treated `DimPlan.HstryDateTime >=`.
+- `--limit N`: `SELECT TOP (?) ... ORDER BY DimPatientID`.
+- `--mrn-file`: MRNs are stripped, blanks dropped, de-duplicated case-insensitively, and sent as `PatientId IN (?, ...)`
+  chunks (never returned). Unknown = distinct requested MRNs minus distinct matched `DimPatientID`s, so it does not depend on
+  Python-side string comparison and never needs the MRN back. With `--since` the MRN stage runs without the window (so
+  "unknown" means "no cohort patient"), then a second stage filters the ids by the window; `--limit` slices the ascending ids last.
+
+### Decisions on spec ambiguities
+- `DimCourse` has no `HstryDateTime` column in `schema_columns.csv`, so the spec's "or `DimCourse` rows" part of
+  `--since` cannot be applied. The window uses `DimPatient` and treated `DimPlan` `HstryDateTime` plus delivered dates;
+  a new course implies a plan or delivered record in the window anyway. `CourseRecord.hstry_datetime` is left None.
+- Placeholder rows are identified by natural id `NA` (`PatientId`, `CourseId`, `PlanSetupId`), the way R14/R21 identify the
+  placeholder machine and course. They have no delivered records, so the filters are defense in depth; confirm in the manual
+  dry run that the cohort count matches section 3 (about 35.6k patients).
+- Fixed spec constants (`'RO'`, `'Brachy'`, statuses, intents, stereotactic codes) are SQL literals; only values that vary
+  by input are `?` parameters (the criterion's "no DWH value is formatted into SQL" holds, a test checks it).
+- A patient without an RO `DimPatient` row is skipped by `read_bundles`; duplicate RO `FactPatient` rows keep the first.
+- Text columns that are blank-only become None (`death_cause`, `postal_code`, labels); non-blank text is untouched.
+  Floats from the driver go to `Decimal` through `repr` (as `rules._dec`).
+- A driver error becomes `DwhReadError("DWH query failed: <fixed query name> (<ExceptionClassName>)")`, raised outside the
+  `except` block (no `__cause__`/`__context__`). Statements over 2,100 parameters raise `ValueError` before running.
+
+### Gotchas
+- The SQL is T-SQL (`TOP (?)`, `OUTER APPLY`) and was not run against SQL Server here; task-09's container run is its first execution.
+- `ctr_prescription_ser` may be the DWH placeholder prescription's serial (not filtered); the Prescription/Phase stage must
+  treat it like the other `NA` rows.
+- `FactTreatmentHistory` has no `ctrPlanSetupSer`; records and plans are joined through `DimPlanID -> DimPlan.ctrPlanSetupSer`.
+  `DimPlan` has no patient or machine column: the patient comes from `DimCourse.DimPatientID`, the planned machine from the history rows.
+- All treatment-record rows of a chunk are in memory at once (about 150 delivered rows per plan); lower `chunk_size` if needed.

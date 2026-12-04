@@ -1,0 +1,402 @@
+"""Reads the Aria DWH into per-patient bundles (spec 2026-12-04-aria-load.md, 3, 4, 7.3, 8).
+
+``DwhReader`` takes a pyodbc-style connection (anything with ``cursor()`` returning a DB-API cursor). It selects the
+cohort first (ordered ``DimPatientID`` values), then reads everything else set-based in chunks of patients that keep
+every statement under 2,100 parameters, groups the rows by patient in memory and yields ``models.PatientBundle``
+objects. All SQL text is in ``queries``; every value goes in as a ``?`` parameter.
+
+PHI: this module never logs. MRNs are only sent as parameters and are never returned, stored or echoed (unknown MRNs
+are counted); a driver error is replaced by ``DwhReadError`` carrying the fixed query name and the exception class
+name only, because a driver message can quote a bound value.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any
+
+from aria_load import queries
+from aria_load.models import (
+    BillingDay,
+    BrachyRecord,
+    CourseRecord,
+    PatientBundle,
+    PatientRecord,
+    PlanRecord,
+    TreatmentRecord,
+)
+
+MAX_PARAMETERS = queries.MAX_PARAMETERS
+DEFAULT_CHUNK_SIZE = 1000
+MAX_CHUNK_SIZE = 2000  # leaves room under 2,100 for the few extra parameters of a statement
+SINCE_OVERLAP = timedelta(days=7)
+
+
+class DwhReadError(RuntimeError):
+    """A DWH query failed. The message holds the fixed query name and the exception class name, never a value."""
+
+
+@dataclass(frozen=True)
+class Cohort:
+    """The selected patients.
+
+    Attributes
+    ----------
+    dim_patient_ids : tuple[int, ...]
+        ``DimPatientID`` of each selected patient, ascending.
+    unknown_mrn_count : int
+        With ``--mrn-file``: the number of distinct requested MRNs that match no cohort patient. The MRNs
+        themselves are never kept. Zero without an MRN list.
+    """
+
+    dim_patient_ids: tuple[int, ...]
+    unknown_mrn_count: int = 0
+
+
+@dataclass(frozen=True)
+class _Machine:
+    machine_id: str | None
+    hospital_name: str | None
+
+
+def normalize_mrns(mrns: Iterable[str]) -> list[str]:
+    """The distinct, non-blank MRNs of a list, stripped, in first-seen order (case-insensitive distinct).
+
+    Parameters
+    ----------
+    mrns : Iterable[str]
+        MRNs as read from the ``--mrn-file``.
+
+    Returns
+    -------
+    list[str]
+        Stripped values without blanks or case-insensitive duplicates.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in mrns:
+        value = raw.strip()
+        key = value.casefold()
+        if value and key not in seen:
+            seen.add(key)
+            out.append(value)
+    return out
+
+
+def since_cutoff(since: date | datetime) -> datetime:
+    """The lower bound of a ``--since`` window: midnight of ``since`` minus the 7-day overlap.
+
+    Parameters
+    ----------
+    since : date or datetime
+        The ``--since`` date.
+
+    Returns
+    -------
+    datetime
+        ``since`` at 00:00 minus 7 days.
+    """
+    day = since.date() if isinstance(since, datetime) else since
+    return datetime.combine(day, time.min) - SINCE_OVERLAP
+
+
+def _chunks(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _text(value: Any) -> str | None:
+    """A text column: None for NULL and for blank-only text; other text unchanged."""
+    if value is None:
+        return None
+    text = str(value)
+    return text if text.strip() else None
+
+
+def _int(value: Any) -> int | None:
+    return None if value is None else int(value)
+
+
+def _decimal(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+
+
+class DwhReader:
+    """Reads the cohort and the per-patient bundles from the Aria DWH.
+
+    The connection is not closed or managed here; a cursor is opened and closed per statement.
+
+    Parameters
+    ----------
+    connection : pyodbc.Connection
+        An open connection to the Aria DWH (anything with ``cursor()``).
+    chunk_size : int, default 1000
+        Patients per chunk (and MRNs per lookup statement). Between 1 and 2,000 so every statement stays under
+        2,100 parameters.
+
+    Raises
+    ------
+    ValueError
+        If ``chunk_size`` is out of range.
+    """
+
+    def __init__(self, connection: Any, chunk_size: int = DEFAULT_CHUNK_SIZE):
+        if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
+            raise ValueError(f"chunk_size must be between 1 and {MAX_CHUNK_SIZE}")
+        self._connection = connection
+        self._chunk_size = chunk_size
+        self._machines: dict[int, _Machine] = {}
+
+    # ------------------------------------------------------------------------------------------ plumbing
+    def _fetch(self, name: str, sql: str, params: Sequence[Any]) -> list[Any]:
+        """Run one statement and return all rows. ``name`` is a fixed label used in the error."""
+        if len(params) > MAX_PARAMETERS:
+            raise ValueError("too many parameters for one statement")
+        try:
+            cursor = self._connection.cursor()
+            try:
+                cursor.execute(sql, tuple(params))
+                return list(cursor.fetchall())
+            finally:
+                cursor.close()
+        except Exception as exc:
+            label = type(exc).__name__
+        # raised outside the except block: neither __cause__ nor __context__ holds the driver error
+        raise DwhReadError(f"DWH query failed: {name} ({label})")
+
+    # ----------------------------------------------------------------------------------------- cohort (4)
+    def select_cohort(
+        self,
+        *,
+        limit: int | None = None,
+        since: date | datetime | None = None,
+        mrns: Iterable[str] | None = None,
+    ) -> Cohort:
+        """Select the cohort: RO patients with at least one treated plan, ordered by ``DimPatientID``.
+
+        The options combine as an intersection. ``mrns`` of ``None`` means no restriction (an empty list selects
+        nobody). With ``mrns`` the unknown ones are counted, never returned.
+
+        Parameters
+        ----------
+        limit : int, optional
+            Keep only the first N patients by ``DimPatientID``.
+        since : date or datetime, optional
+            Keep the patients with a delivered record on or after ``since`` minus 7 days, or a ``HstryDateTime`` on
+            or after it on their ``DimPatient`` or a treated ``DimPlan`` row (best effort, spec 4).
+        mrns : Iterable[str], optional
+            Keep only these MRNs.
+
+        Returns
+        -------
+        Cohort
+            The ``DimPatientID`` values and the unknown-MRN count.
+
+        Raises
+        ------
+        ValueError
+            If ``limit`` is not a positive integer.
+        DwhReadError
+            If a query fails.
+        """
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+            raise ValueError("limit must be a positive integer")
+        cutoff = since_cutoff(since) if since is not None else None
+        if mrns is None:
+            sql, params = queries.cohort_query(limit=limit, since_cutoff=cutoff)
+            rows = self._fetch("cohort", sql, params)
+            return Cohort(tuple(int(row[0]) for row in rows))
+
+        requested = normalize_mrns(mrns)
+        found: set[int] = set()
+        for chunk in _chunks(requested, self._chunk_size):
+            sql, params = queries.cohort_query(mrns=chunk)
+            found.update(int(row[0]) for row in self._fetch("cohort_mrn", sql, params))
+        unknown = len(requested) - len(found)
+        ids = sorted(found)
+        if cutoff is not None and ids:
+            in_window: set[int] = set()
+            for chunk in _chunks(ids, self._chunk_size):
+                sql, params = queries.cohort_query(ids=chunk, since_cutoff=cutoff)
+                in_window.update(int(row[0]) for row in self._fetch("cohort_since", sql, params))
+            ids = sorted(in_window)
+        if limit is not None:
+            ids = ids[:limit]
+        return Cohort(tuple(ids), max(unknown, 0))
+
+    # ---------------------------------------------------------------------------------------- bundles (7.3)
+    def read_bundles(self, dim_patient_ids: Sequence[int]) -> Iterator[PatientBundle]:
+        """Read the patients' data set-based, chunk by chunk, and yield one bundle per patient.
+
+        Bundles come in the order of ``dim_patient_ids``; a patient without an RO ``DimPatient`` row is skipped.
+
+        Parameters
+        ----------
+        dim_patient_ids : Sequence[int]
+            ``DimPatientID`` values, normally ``Cohort.dim_patient_ids``.
+
+        Yields
+        ------
+        PatientBundle
+            The patient with its courses, treated plans, delivered treatment records, brachy rows and billing days.
+
+        Raises
+        ------
+        DwhReadError
+            If a query fails.
+        """
+        ids = list(dim_patient_ids)
+        for chunk in _chunks(ids, self._chunk_size):
+            yield from self._read_chunk([int(i) for i in chunk])
+
+    def _read_chunk(self, chunk: Sequence[int]) -> Iterator[PatientBundle]:
+        n = len(chunk)
+        patient_rows = self._fetch("patients", queries.patients_query(n), chunk)
+        course_rows = self._fetch("courses", queries.courses_query(n), chunk)
+        plan_rows = self._fetch("plans", queries.plans_query(n), chunk)
+        record_rows = self._fetch("treatment_records", queries.treatment_records_query(n), chunk)
+        brachy_rows = self._fetch("brachy_records", queries.brachy_records_query(n), chunk)
+        billing_rows = self._fetch("billing", queries.billing_query(n), chunk)
+
+        self._load_machines(
+            {int(r[16]) for r in plan_rows if r[16] is not None}
+            | {int(r[8]) for r in record_rows if r[8] is not None}
+        )
+
+        patients: dict[int, PatientRecord] = {}
+        for row in patient_rows:
+            patients.setdefault(int(row[0]), self._patient(row))
+        courses: dict[int, list[CourseRecord]] = {}
+        for row in course_rows:
+            courses.setdefault(int(row[0]), []).append(self._course(row))
+        plans: dict[int, list[PlanRecord]] = {}
+        for row in plan_rows:
+            plans.setdefault(int(row[0]), []).append(self._plan(row))
+        records: dict[int, list[TreatmentRecord]] = {}
+        for row in record_rows:
+            records.setdefault(int(row[0]), []).append(self._record(row))
+        brachy: dict[int, list[BrachyRecord]] = {}
+        for row in brachy_rows:
+            brachy.setdefault(int(row[0]), []).append(
+                BrachyRecord(int(row[1]), _text(row[2]), _int(row[3])))
+        billing = self._billing_days(billing_rows)
+
+        for patient_id in chunk:
+            patient = patients.get(patient_id)
+            if patient is None:
+                continue
+            yield PatientBundle(
+                patient=patient,
+                courses=tuple(courses.get(patient_id, ())),
+                plans=tuple(plans.get(patient_id, ())),
+                treatment_records=tuple(records.get(patient_id, ())),
+                brachy_records=tuple(brachy.get(patient_id, ())),
+                billing_days=tuple(billing.get(patient_id, ())),
+            )
+
+    def _load_machines(self, keys: set[int]) -> None:
+        """Fill the machine cache for the keys not seen yet (machines are few and shared by all chunks)."""
+        missing = sorted(keys - self._machines.keys())
+        for chunk in _chunks(missing, self._chunk_size):
+            for row in self._fetch("machines", queries.machines_query(len(chunk)), chunk):
+                self._machines[int(row[0])] = _Machine(_text(row[1]), _text(row[2]))
+            for key in chunk:
+                self._machines.setdefault(int(key), _Machine(None, None))
+
+    def _machine(self, key: Any) -> _Machine:
+        if key is None:
+            return _Machine(None, None)
+        return self._machines.get(int(key), _Machine(None, None))
+
+    # ----------------------------------------------------------------------------------------- row mappers
+    @staticmethod
+    def _patient(row: Sequence[Any]) -> PatientRecord:
+        return PatientRecord(
+            dim_patient_id=int(row[0]),
+            ctr_patient_ser=int(row[1]),
+            patient_id=str(row[2]),
+            date_of_birth=row[3],
+            death_date=row[4],
+            death_status=_text(row[5]),
+            death_cause=_text(row[6]),
+            language=_text(row[7]),
+            clinical_trial=_text(row[8]),
+            hstry_datetime=row[9],
+            gender=_text(row[10]),
+            race=_text(row[11]),
+            postal_code=_text(row[12]),
+        )
+
+    @staticmethod
+    def _course(row: Sequence[Any]) -> CourseRecord:
+        return CourseRecord(
+            ctr_course_ser=int(row[1]),
+            course_id=str(row[2]),
+            intent_label=_text(row[3]),
+            dx_site_label=_text(row[4]),
+            primary_icd_code=_text(row[5]),
+            primary_icd_scheme=_int(row[6]),
+        )
+
+    def _plan(self, row: Sequence[Any]) -> PlanRecord:
+        planned = self._machine(row[16])
+        return PlanRecord(
+            ctr_plan_setup_ser=int(row[1]),
+            ctr_course_ser=int(row[2]),
+            plan_setup_id=str(row[3]),
+            plan_uid=_text(row[4]),
+            plan_intent=_text(row[5]),
+            treatment_type=_text(row[6]),
+            treatment_technique=_text(row[7]),
+            rt_treatment_technique=_text(row[8]),
+            energy_mode=_text(row[9]),
+            volume_id=_text(row[10]),
+            primary_ref_point_planned=_decimal(row[11]),
+            no_fractions=_int(row[12]),
+            no_fractions_treated=_int(row[13]),
+            treatment_orientation=_text(row[14]),
+            planned_machine_id=planned.machine_id,
+            planned_machine_hospital_name=planned.hospital_name,
+            hstry_datetime=row[15],
+            ctr_prescription_ser=_int(row[17]),
+        )
+
+    def _record(self, row: Sequence[Any]) -> TreatmentRecord:
+        machine = self._machine(row[8])
+        return TreatmentRecord(
+            ctr_plan_setup_ser=int(row[1]),
+            record_time=row[2],
+            record_status=_text(row[3]),
+            treatment_delivery_type=_text(row[4]),
+            radiation_type=_text(row[5]),
+            nominal_energy=_decimal(row[6]),
+            fraction_number=_int(row[7]),
+            dim_actual_machine_id=_int(row[8]),
+            actual_machine_id=machine.machine_id,
+            machine_hospital_name=machine.hospital_name,
+        )
+
+    @staticmethod
+    def _billing_days(rows: Iterable[Sequence[Any]]) -> dict[int, list[BillingDay]]:
+        """Group (patient, day, stereotactic code or NULL) rows into one ``BillingDay`` per patient and day."""
+        by_day: dict[tuple[int, date], set[str]] = {}
+        for patient_id, service_day, code in ((int(r[0]), r[1], r[2]) for r in rows):
+            if isinstance(service_day, datetime):
+                service_day = service_day.date()
+            codes = by_day.setdefault((patient_id, service_day), set())
+            if code is not None and str(code).strip():
+                codes.add(str(code).strip().upper())
+        out: dict[int, list[BillingDay]] = {}
+        for (patient_id, service_day), codes in sorted(by_day.items(), key=lambda kv: kv[0]):
+            out.setdefault(patient_id, []).append(BillingDay(service_day, frozenset(codes), has_any_charge=True))
+        return out
+
+
+if __name__ == "__main__":
+    pass
