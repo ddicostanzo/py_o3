@@ -42,7 +42,24 @@ dev = ["pytest>=7.0", "ruff>=0.8", "pglast>=7.0"]  # pglast: libpg_query, the re
 py-o3 = "cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+# Each module installs under its own top-level name (api, cli, sql, ...), which is how the code imports its siblings
+# and what the `cli:main` entry point needs (#7). `sources` strips the `src/` prefix; src/__init__.py is left out.
+# etl_main.py is not shipped: the ETL is experimental and offline only, and it writes next to its own file (#43).
+# These generic top-level names can clash with other distributions in a shared environment; install py-o3 into its
+# own environment (`uv run`, `uv tool install`, pipx).
+only-include = [
+    "src/api",
+    "src/base",
+    "src/cli.py",
+    "src/dicom_ingest",
+    "src/dvh_core",
+    "src/etl",
+    "src/helpers",
+    "src/migrations",
+    "src/sql",
+    "src/Resources",
+]
+sources = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

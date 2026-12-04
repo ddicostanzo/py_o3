@@ -45,7 +45,7 @@ psql_() { docker exec -e PGPASSWORD "$TAG-pg" psql -h 127.0.0.1 -U postgres -X -
 # 1. DDL on the host (flags as in the README: 2026 adds the lookup; 2025 _Fixed has a duplicate NumericCode)
 gen() { # <schema file> <server> <out> [extra flags]
   local schema=$1 server=$2 out=$3; shift 3
-  (cd "$REPO" && uv run python src/cli.py -i "src/Resources/$schema" -o "$out" -s "$server" --phi-allowed \
+  (cd "$REPO" && uv run --locked py-o3 -i "src/Resources/$schema" -o "$out" -s "$server" --phi-allowed \
     --include-patient-hash "$@" >/dev/null)
 }
 VARIANTS=("O3_20250128_Fixed.json:" "O3_20261106_Fixed.json:--include-lookup")
@@ -223,7 +223,7 @@ docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint b
   -v "$REPO":/src:ro -v "$UV":/usr/local/bin/uv:ro \
   -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
   "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
-    && cd /work && uv run -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
+    && cd /work && uv run --locked -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
 
 echo "OK: all loads, writer tests and migration tests passed"

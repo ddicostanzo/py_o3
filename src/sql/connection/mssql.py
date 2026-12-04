@@ -1,8 +1,9 @@
 """MSSQL database connection management using pyodbc and .env configuration."""
 import warnings
+from pathlib import Path
 
 import pyodbc
-from dotenv import dotenv_values
+from dotenv import dotenv_values, find_dotenv
 
 from helpers.enums import ServerToConnect, SQLAuthentication
 
@@ -82,13 +83,19 @@ class MSSQLConnection:
             returns the MSSQLConnection object that is instantiated by the
             server and .env file.
         """
+        # A .env in the working directory itself (not a parent: a stray .env higher up must never pick the server),
+        # else the module-relative walk a bare dotenv_values() does, so a source checkout behaves as before. That walk
+        # alone would search site-packages for an installed py-o3.
+        cwd_env = Path.cwd() / '.env'
+        # interpolate=False: values are literal, ${VAR} is not expanded (#84).
+        env = dotenv_values(cwd_env if cwd_env.is_file() else find_dotenv(), interpolate=False)
         if sql_server == ServerToConnect.O3:
             # Strip the "O3_" prefix from .env keys (e.g., "O3_SERVER" -> "SERVER")
             # so the config dict uses generic key names for the constructor
-            return cls({k.split('_')[1]: v for k, v in dotenv_values(interpolate=False).items() if 'O3' in k})
+            return cls({k.split('_')[1]: v for k, v in env.items() if 'O3' in k})
         elif sql_server == ServerToConnect.Aura:
             # Strip the "AURA_" prefix from .env keys (e.g., "AURA_DATABASE" -> "DATABASE")
-            return cls({k.split('_')[1]: v for k, v in dotenv_values(interpolate=False).items() if 'AURA' in k})
+            return cls({k.split('_')[1]: v for k, v in env.items() if 'AURA' in k})
         else:
             raise ValueError("Provided server not supported.")
 

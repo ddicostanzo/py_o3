@@ -1,0 +1,36 @@
+name: Integration
+
+# SQL Server 2022 + PostgreSQL 16 containers (scripts/mssql_integration.sh). Not a required check.
+# Its own workflow (#108): adding a label re-runs only this, and its concurrency group never cancels the main CI run.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  integration:
+    # On a `labeled` event only the `integration` label itself starts a run, so labelling an already-labelled PR
+    # does not cancel and restart the run in progress.
+    if: >-
+      github.event_name != 'pull_request' || (
+        contains(github.event.pull_request.labels.*.name, 'integration') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'integration'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: bash scripts/mssql_integration.sh

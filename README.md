@@ -8,6 +8,11 @@ A Python library to parse the [O3 (Ontology for Oncology)](https://aapmbdsc.azur
 uv sync --dev
 ```
 
+The `py-o3` command is then available through `uv run py-o3 --help`. The wheel installs its modules under generic
+top-level names (`api`, `sql`, `helpers`, `migrations`, ...), so install it into its own environment
+(`uv tool install .` or pipx), not next to other packages. `py-o3 ingest-dicom` reads `.env` from the current working
+directory.
+
 ## Usage
 
 ### Parse the O3 JSON schema
@@ -62,7 +67,7 @@ write_sql_to_text("output.sql", fk_commands)
 ## Ingest DICOM metadata and DVHs
 
 ```bash
-uv run python src/cli.py ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
+uv run py-o3 ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
 ```
 
 Reads the RTPLAN, RTSTRUCT and RTDOSE files in a DICOM_Transport or rt-dataprep folder, pairs them by UID, and
