@@ -283,7 +283,7 @@ _MSSQL_CREATE = (
 _PSQL_CREATE = (
     "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
     "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags text NOT NULL, "
-    "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
+    "AppliedAt timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP);\n"
 )
 
 

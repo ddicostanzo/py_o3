@@ -212,8 +212,10 @@ class TestPSQLDialect:
     def test_boolean_default_true(self):
         assert self.dialect.boolean_default_true == "DEFAULT TRUE"
 
-    def test_utc_now_column(self):
-        assert self.dialect.utc_now_column("AppliedAt") == "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc')"
+    def test_utc_now_column_is_timestamptz_with_session_independent_default(self):
+        col = self.dialect.utc_now_column("AppliedAt")
+        assert col == "AppliedAt timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        assert "at time zone" not in col.lower()  # naive-UTC default on timestamptz shifts by the session offset
 
 
 class TestGetDialectFactory:
