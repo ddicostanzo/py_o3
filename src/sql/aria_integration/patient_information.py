@@ -33,7 +33,8 @@ class PatientInformation(Datatable):
         Parameters
         ----------
         mrn : str
-            The medical record number to query.
+            The medical record number to query. Must be a string that is not
+            empty or whitespace only. It is bound as given, not stripped.
         num_results : int, optional
             Maximum number of rows to return. If None, returns a generator.
 
@@ -41,8 +42,14 @@ class PatientInformation(Datatable):
         -------
         Iterable[pyodbc.Row] | Generator[pyodbc.Row, None, None]
             Query results as a list (if num_results specified) or generator.
+
+        Raises
+        ------
+        ValueError
+            If ``mrn`` is not a string, or is empty or whitespace only. The
+            message never contains the value.
         """
-        if not mrn:
+        if not isinstance(mrn, str) or not mrn.strip():
             raise ValueError("mrn must be a non-empty string")
         return self._get_data(num_results=num_results, params=(mrn,))
 

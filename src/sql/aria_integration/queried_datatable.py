@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Generator, Iterable
 from pathlib import Path
 
@@ -9,6 +10,43 @@ import pyodbc
 from pyodbc import Connection
 
 _QUERIES_DIR = Path(__file__).resolve().parent.parent / "queries"
+
+_SQLSTATE = re.compile(r"[0-9A-Z]{5}")
+
+
+def _sqlstate(error: Exception) -> str:
+    """Return the SQLSTATE from a pyodbc error, or ``"unknown"``.
+
+    Args:
+        error: The ``pyodbc.Error`` raised by the driver.
+
+    Returns:
+        ``error.args[0]`` when it is a five-character SQLSTATE, otherwise ``"unknown"``.
+    """
+    state = error.args[0] if error.args else None
+    if isinstance(state, str) and _SQLSTATE.fullmatch(state):
+        return state
+    return "unknown"
+
+
+def _query_error(query_location: str, state: str) -> RuntimeError:
+    """Build the error raised for a failed query, without the driver message (#74).
+
+    The driver message can quote a bound parameter (SQL Server Msg 245 quotes the value it
+    failed to convert), so only the query path and the SQLSTATE are reported. Callers raise
+    it outside the ``except`` block so that the original error is not chained either.
+
+    Args:
+        query_location: Path of the query file.
+        state: SQLSTATE from :func:`_sqlstate`.
+
+    Returns:
+        The RuntimeError to raise.
+    """
+    return RuntimeError(
+        f"Error executing query from '{query_location}' (SQLSTATE {state}); "
+        "driver message withheld"
+    )
 
 
 class Datatable:
@@ -83,9 +121,12 @@ class Datatable:
             finally:
                 cursor.close()
         except pyodbc.Error as e:
-            raise RuntimeError(
-                f"Error executing query from '{self.query_location}': {e}"
-            ) from e
+            state = _sqlstate(e)
+        else:
+            return
+        # Raised outside the except block so neither __cause__ nor __context__ holds the
+        # driver error, whose message can quote a bound value (#74).
+        raise _query_error(self.query_location, state)
 
     def __data_rows(
         self, num_results: int, params: tuple[str, ...] | None = None
@@ -98,11 +139,11 @@ class Datatable:
             finally:
                 cursor.close()
         except pyodbc.Error as e:
-            raise RuntimeError(
-                f"Error executing query from '{self.query_location}': {e}"
-            ) from e
-
-        return rows
+            state = _sqlstate(e)
+        else:
+            return rows
+        # Raised outside the except block; see __data_generator (#74).
+        raise _query_error(self.query_location, state)
 
 
 if __name__ == "__main__":

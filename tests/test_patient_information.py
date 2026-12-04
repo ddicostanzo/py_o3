@@ -109,3 +109,19 @@ class TestPatientInformationGetDataWithNumResults:
         assert isinstance(result, list)
         mock_cursor.execute.assert_called_once_with(pi.query, ('12345',))
         mock_cursor.execute.return_value.fetchmany.assert_called_once_with(10)
+
+
+class TestRejectsBlankOrNonStrMrn:
+    """#75: whitespace-only and non-str MRNs are refused before any cursor is opened."""
+
+    @pytest.mark.parametrize("mrn", ["   ", "\t\n", 12345, b"FAKE_MRN_001"])
+    def test_rejects_blank_or_non_str_mrn(self, tmp_path, monkeypatch, mrn):
+        d = tmp_path / "queries" / "Aura"
+        d.mkdir(parents=True)
+        (d / "patient_information.sql").write_text("SELECT 1 WHERE x = ?")
+        monkeypatch.setattr(datatable_module, "_QUERIES_DIR", tmp_path / "queries")
+        conn = MagicMock()
+        with pytest.raises(ValueError) as ei:
+            PatientInformation(conn).get_data(mrn)
+        assert "FAKE_MRN_001" not in str(ei.value)
+        conn.cursor.assert_not_called()

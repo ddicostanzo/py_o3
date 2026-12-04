@@ -290,3 +290,40 @@ class TestCursorLifecycle:
         with pytest.raises(RuntimeError):
             list(dt._get_data(num_results=None))
         cursor.close.assert_called_once()
+
+
+class TestDriverMessageWithheld:
+    """#74: the pyodbc driver message can quote bound values, so it never reaches the RuntimeError."""
+
+    @pytest.mark.parametrize("num_results", [None, 10])
+    def test_driver_message_not_in_runtime_error(self, tmp_path, num_results):
+        pyodbc = sys.modules['pyodbc']
+        q = tmp_path / "q.sql"
+        q.write_text("SELECT 1 WHERE x = ?")
+        conn = MagicMock()
+        conn.cursor.return_value.execute.side_effect = pyodbc.Error(
+            "22018", "[22018] Conversion failed when converting the nvarchar value "
+                     "'FAKE_MRN_001' to data type int. (245)")
+        dt = Datatable(conn, str(q))
+        with pytest.raises(RuntimeError) as ei:
+            r = dt._get_data(num_results=num_results, params=("FAKE_MRN_001",))
+            if num_results is None:
+                next(r)
+        exc = ei.value
+        assert "q.sql" in str(exc) and "22018" in str(exc)
+        assert exc.__cause__ is None and exc.__context__ is None
+        for e in (exc, exc.__cause__, exc.__context__):
+            assert e is None or "FAKE_MRN_001" not in str(e)
+
+    @pytest.mark.parametrize("args", [(), ("FAKE_MRN_001",), ("not a state", "x"), (12345,)])
+    def test_unrecognised_sqlstate_reported_as_unknown(self, tmp_path, args):
+        pyodbc = sys.modules['pyodbc']
+        q = tmp_path / "q.sql"
+        q.write_text("SELECT 1")
+        conn = MagicMock()
+        conn.cursor.return_value.execute.side_effect = pyodbc.Error(*args)
+        dt = Datatable(conn, str(q))
+        with pytest.raises(RuntimeError) as ei:
+            dt._get_data(num_results=1)
+        assert "SQLSTATE unknown" in str(ei.value)
+        assert "FAKE_MRN_001" not in str(ei.value)
