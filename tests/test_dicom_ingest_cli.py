@@ -236,6 +236,44 @@ class TestReal:
         assert by[2][0] == "partial"
         assert by[3] == ("partial", ["no DVH slots to write"])
 
+    def test_dry_run_refuses_an_incomplete_slot_like_the_writer(self, tmp_path, fake_db, monkeypatch):
+        """#72: the writer's pre-DB "slot result incomplete" refusal has a dry-run counterpart."""
+        _good_plan(tmp_path / "in")
+        real = ingest_cli.dvh.compute_slot
+        monkeypatch.setattr(ingest_cli.dvh, "compute_slot", lambda *a, **k: {**real(*a, **k), "median_dose": None})
+        dry, out = tmp_path / "dry.json", tmp_path / "real.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", dry) == 1
+        assert _run(tmp_path / "in", "--template", "Default", "--json-out", out) == 1
+        d, r = (json.loads(p.read_text())["plans"][0] for p in (dry, out))
+        assert r["outcome"] == "refused" and r["reasons"] == ["slot result incomplete"]
+        assert d["outcome"] == "dry-run refused" and d["reasons"] == r["reasons"]
+        assert fake_db.conns == []  # refused before connecting
+
+    @pytest.mark.parametrize("dose_kw", [dict(orientation=(0.9, 0.1, 0, 0, 1, 0)), dict(dose_units="RELATIVE")],
+                             ids=["oblique", "relative"])
+    def test_rejected_grid_leaves_dose_columns_untouched(self, tmp_path, fake_db, dose_kw):
+        """#13: a grid the dose reader rejects clears DicomDoseUID/DoseCalculationVoxelSize from the plan update."""
+        _good_plan(tmp_path / "in", dose_kwargs=dose_kw)
+        js = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--json-out", js) == 0
+        (upd,) = [s for s, _ in fake_db.log if s.startswith("UPDATE RTTreatedPlan SET")]
+        assert "DicomDoseUID" not in upd and "DoseCalculationVoxelSize" not in upd
+        assert "DicomStructureSetUID" in upd
+        assert not [s for s, _ in fake_db.log if "DVH" in s]
+        (plan,) = json.loads(js.read_text())["plans"]
+        assert plan["outcome"] == "partial" and plan["dvh_status"] == "skipped"
+
+    def test_structure_names_use_group_names_when_dvh_is_skipped(self, tmp_path, fake_db):
+        """#22: with no dose, _compute returns the assigned slots early; the writer still names ROIs by group."""
+        z = plane_centers(5, 25, 4)
+        organ = box_contours((0, 0, 15), (10, 10, 10), z_planes=z)
+        build_plan_set(tmp_path / "in", layout="dataprep", dose=None,
+                       rois=[*_rois(with_bladder=False), RoiSpec(3, "Rectum1", organ)],
+                       plan_kwargs={"dose_references": [DoseRef(roi_number=1)]})
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate") == 0
+        rows = [p for s, p in fake_db.log if s.startswith("INSERT INTO RTPlanningStructure ")]
+        assert sorted((p[1], p[2]) for p in rows) == sorted([("Rectum", "Rectum1"), (ROI_PTV, ROI_PTV)])
+
 
 class TestAbort:
     def test_unknown_template_lists_stems_and_reads_nothing(self, tmp_path, no_db, monkeypatch, capsys):
@@ -454,6 +492,77 @@ class TestSlotIsolation:
         assert any("skipped, nothing written (DVH computation failed (RuntimeError))" in m for m in msgs)
         _assert_no_phi(caplog, capsys, tmp_path)
 
+    def test_failing_contour_read_is_skipped_and_others_compute(self, tmp_path, no_db, monkeypatch, caplog, capsys):
+        """#98: the contour read is inside the per-slot guard too, not only compute_slot."""
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        orig = ingest_cli.dvh.read_roi_contours
+
+        def read_roi_contours(rtstruct, roi_number, ref=""):
+            if roi_number == 2:
+                raise ValueError(f"{MRN} {NAME} {ROI_PTV} Bladder")
+            return orig(rtstruct, roi_number, ref)
+
+        monkeypatch.setattr(ingest_cli.dvh, "read_roi_contours", read_roi_contours)
+        js = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run", "--json-out", js) == 0
+        (plan,) = json.loads(js.read_text())["plans"]
+        assert plan["outcome"] == "dry-run partial" and plan["reasons"] == ["1 slot(s) skipped"]
+        by_roi = {s["roi_number"]: s for s in plan["slots"]}
+        assert by_roi[2]["skip_reason"] == "DVH computation failed (ValueError)"
+        assert by_roi[1]["skip_reason"] is None and by_roi[1]["mean_dose"] == pytest.approx(5000.0, rel=1e-3)
+        _assert_no_phi(caplog, capsys, tmp_path, extra=["Bladder"])
+
+    @pytest.mark.parametrize("dry", [True, False], ids=["dry-run", "real"])
+    def test_every_slot_failing_refuses_the_plan(self, tmp_path, fake_db, monkeypatch, caplog, capsys, dry):
+        """#98: when every slot raised, the plan is refused rather than PARTIAL "no DVH slots to write"."""
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        monkeypatch.setattr(ingest_cli.dvh, "compute_slot", lambda *a, **k: (_ for _ in ()).throw(TypeError("x")))
+        j = tmp_path / "o.json"
+        args = ["--dry-run"] if dry else []
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", *args, "--json-out", j) == 1
+        (plan,) = json.loads(j.read_text())["plans"]
+        assert plan["outcome"] == ("dry-run refused" if dry else "refused")
+        assert plan["reasons"] == ["every DVH slot failed"]
+        assert len(plan["slots"]) == 2
+        assert fake_db.conns == []
+        assert any(r.getMessage() == f"plan #1: {plan['outcome']} (every DVH slot failed)"
+                   and r.levelno == logging.ERROR for r in caplog.records)
+        assert "0 written, 0 partial, 1 refused" in capsys.readouterr().out
+
+    def test_a_bug_in_our_code_refuses_the_plan_instead_of_skipping_slots(self, tmp_path, no_db, monkeypatch, caplog):
+        """#98: a TypeError raised in a dicom_ingest/dvh_core frame is our bug: it propagates out of the slot guard
+        and refuses the plan by class name, instead of passing as a skipped slot."""
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        monkeypatch.setattr(ingest_cli.dvh, "compute_dvh", None)  # dicom_ingest/dvh.py then calls None(...)
+        j = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run", "--json-out", j) == 1
+        (plan,) = json.loads(j.read_text())["plans"]
+        assert plan["outcome"] == "refused" and plan["reasons"] == ["TypeError"]
+        assert not any("DVH computation failed" in r.getMessage() for r in caplog.records)
+
+    def test_a_pydicom_missing_tag_stays_a_slot_skip(self, tmp_path, no_db, monkeypatch):
+        """The same class raised from a pydicom frame (a tag missing from the data) is a data error: slot skip."""
+        from pydicom.dataset import Dataset
+
+        _good_plan(tmp_path / "in")
+        orig = ingest_cli.dvh.read_roi_contours
+
+        def read_roi_contours(rtstruct, roi_number, ref=""):
+            if roi_number == 2:
+                return Dataset().ContourSequence  # AttributeError raised inside pydicom
+            return orig(rtstruct, roi_number, ref)
+
+        monkeypatch.setattr(ingest_cli.dvh, "read_roi_contours", read_roi_contours)
+        j = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run", "--json-out", j) == 0
+        (plan,) = json.loads(j.read_text())["plans"]
+        assert plan["outcome"] == "dry-run partial"
+        skips = {s["roi_number"]: s["skip_reason"] for s in plan["slots"]}
+        assert skips[2] == "DVH computation failed (AttributeError)"
+
     def test_metric_parse_error_still_refuses_the_plan(self, tmp_path, no_db, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG)
         _good_plan(tmp_path / "in")
@@ -465,7 +574,7 @@ class TestSlotIsolation:
 
 
 class TestPhi:
-    def test_full_suite_paths_are_phi_free(self, tmp_path, fake_db, caplog, capsys):
+    def test_full_suite_paths_are_phi_free(self, tmp_path, fake_db, monkeypatch, caplog, capsys):
         caplog.set_level(logging.DEBUG)
         root = tmp_path / "in"
         _good_plan(root)  # 1 success
@@ -482,12 +591,9 @@ class TestPhi:
             return orig(ds, n, ref)
 
         boom.calls = 0
-        ingest_cli.dvh.read_roi_contours = boom
-        try:
-            code = _run(root, "--template", "Pelvis - Prostate", "--report", tmp_path / "r.csv",
-                        "--json-out", tmp_path / "j.json")
-        finally:
-            ingest_cli.dvh.read_roi_contours = orig
+        monkeypatch.setattr(ingest_cli.dvh, "read_roi_contours", boom)
+        code = _run(root, "--template", "Pelvis - Prostate", "--report", tmp_path / "r.csv",
+                    "--json-out", tmp_path / "j.json")
         assert code == 1
         msgs = [r.getMessage() for r in caplog.records]
         assert any("DVH computation failed (ValueError)" in m for m in msgs)  # slot-level since #10

@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from api.workflow import create_model, create_tables, dvh_ingest_source_table
+from api.workflow import create_model, dvh_ingest_source_table
 from dicom_ingest import coded_values
 from dicom_ingest.coded_values import (
     DELIVERY_DEVICES,
     DeliveryDeviceMapError,
+    delivery_device_for,
     load_delivery_device_map,
     position_to_o3,
     structure_type_to_o3,
@@ -26,9 +27,11 @@ from dicom_ingest.models import (
     SlotResult,
     StructureSetFacts,
 )
-from dicom_ingest.o3_writer import O3Writer
+from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.slots import RX_TYPES
 from helpers.enums import SupportedSQLServers
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+from sql.owned_tables import DVHIngestSource
 
 O3_JSON = Path(__file__).resolve().parent.parent / "src" / "Resources" / "O3_20261106_Fixed.json"
 MRN = "FAKE_MRN_0001"
@@ -185,6 +188,33 @@ class TestCodedValues:
     def test_structure_type(self, roi_type, value):
         assert structure_type_to_o3(roi_type) == value
 
+    @pytest.mark.parametrize("code", ["hfs", " HFS ", "Hfs", "HFS	"])
+    def test_position_matches_case_and_whitespace_insensitively(self, code):
+        assert position_to_o3(code) == "Supine"
+
+    def test_machine_map_matches_case_and_whitespace_insensitively(self, tmp_path):
+        p = tmp_path / "map.json"
+        p.write_text(json.dumps({"SYNTHETIC_TrueBeam1": "Linac"}), encoding="utf-8")
+        machine_map = load_delivery_device_map(p)
+        assert delivery_device_for(machine_map, " synthetic_truebeam1 ") == "Linac"
+        assert delivery_device_for(machine_map, "SYNTHETIC_TrueBeam2") is None
+        assert delivery_device_for(machine_map, None) is None
+        _, conn = run(make_facts(machine_name="synthetic_truebeam1 "), machine_map=machine_map)
+        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == ["Linac"]
+
+    def test_writer_normalizes_a_raw_map(self):
+        _, conn = run(make_facts(machine_name="fake_machine"), machine_map={" FAKE_Machine": "Ring Linac"})
+        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == ["Ring Linac"]
+
+    def test_machine_map_refuses_keys_that_collide_after_normalizing(self, tmp_path, capsys):
+        p = tmp_path / "map.json"
+        p.write_text(json.dumps({"SYNTHETIC_A": "Linac", " synthetic_a": "MR Linac"}), encoding="utf-8")
+        with pytest.raises(DeliveryDeviceMapError) as exc:
+            load_delivery_device_map(p)
+        assert "SYNTHETIC" not in str(exc.value).upper()  # the message names no machine
+        with pytest.raises(DeliveryDeviceMapError):
+            O3Writer(Factory(), "T", {"SYNTHETIC_A": "Linac", "synthetic_a": "Linac"})
+
     def test_shipped_map_is_empty_object(self):
         assert json.loads(coded_values.DELIVERY_DEVICE_MAP_PATH.read_text()) == {}
         assert load_delivery_device_map() == {}
@@ -275,6 +305,29 @@ class TestTransaction:
         factory = Factory()
         outcome = writer(factory).write_plan(make_facts(), [make_slot(curve=None)])
         assert outcome.status is PlanStatus.REFUSED and factory.conns == []
+        assert outcome.reasons == ["slot result incomplete"]
+
+    def test_every_slot_failing_is_refused_before_connecting(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        failed = dict(min_dose=None, curve=None, volume_cc=None)
+        slots = [make_slot("A", 1, skip_reason=slot_failure_reason(TypeError(EXC_TEXT)), **failed),
+                 make_slot("B", 2, skip_reason=slot_failure_reason(RuntimeError(EXC_TEXT)), **failed)]
+        factory = Factory()
+        outcome = writer(factory).write_plan(make_facts(), slots)
+        assert outcome.status is PlanStatus.REFUSED and outcome.reasons == ["every DVH slot failed"]
+        assert factory.conns == []
+        assert any("plan #1: refused (every DVH slot failed)" in r.getMessage() for r in caplog.records)
+        assert EXC_TEXT not in caplog.text
+
+    @pytest.mark.parametrize("other", [
+        dict(skip_reason="structure has no usable closed planar contours", min_dose=None, curve=None, volume_cc=None),
+        dict()], ids=["data-skip", "written"])
+    def test_not_every_slot_failing_is_not_refused(self, other):
+        failed = make_slot("A", 1, skip_reason=slot_failure_reason(TypeError()), min_dose=None, curve=None,
+                           volume_cc=None)
+        assert pre_db_refusal(make_facts(), [failed, make_slot("B", 2, **other)]) is None
+        assert pre_db_refusal(make_facts(dvh_status="skipped"), [failed]) is None
+        assert pre_db_refusal(make_facts(), []) is None
 
 
 # --- plan, EBRT ------------------------------------------------------------------------------------------------
@@ -534,21 +587,30 @@ SQL_WORDS = {
 
 
 def ddl_schema():
-    """{table: {column: not_null}} from the 2026 _Fixed MSSQL DDL (workflow functions) plus DVHIngestSource."""
+    """{table: {column: not_null}} for the 2026 _Fixed MSSQL build (phi_allowed) plus DVHIngestSource.
+
+    O3 columns come from each generator's structured ``column_spec`` (the source the DDL text is rendered from), so
+    no column type can be missed (#22). The identity, HistoryUser and temporal columns are added from the table
+    creator's own fixed columns; ValidFrom/ValidTo are generated, so never required.
+    """
     model = create_model(str(O3_JSON), clean=False)
-    ddls = list(create_tables(model, SupportedSQLServers.MSSQL, phi_allowed=True).values())
-    ddls.append(dvh_ingest_source_table(SupportedSQLServers.MSSQL)[0])
     schema = {}
-    for ddl in ddls:
-        ddl = ddl.replace("[", "").replace("]", "")  # reserved words are bracket-quoted (e.g. [References])
-        table = re.match(r"CREATE TABLE (\w+)", ddl).group(1)
-        cols = {}
-        for line in ddl.splitlines():
-            m = re.match(r"(\w+) (INT|int|varchar|datetime2|decimal|bit)", line.strip())
-            if m:
-                cols[m.group(1)] = "NOT NULL" in line
-        schema[table] = cols
+    for element in model.key_elements.values():
+        creator = KeyElementTableCreator(SupportedSQLServers.MSSQL, element, phi_allowed=True)
+        creator.sql_table()  # populates creator.columns
+        cols = {c.column_spec.name: not c.column_spec.nullable for c in creator.columns}
+        schema[creator.table_name] = cols | _fixed_columns(creator)
+    side = DVHIngestSource(SupportedSQLServers.MSSQL)
+    schema[side.table_name] = {name: "NOT NULL" in text for name, text in side.static_columns.items()} | _fixed_columns(
+        side)
     return schema
+
+
+def _fixed_columns(table):
+    assert table.identity_column.startswith(f"{table.table_name}Id ") and "NOT NULL" in table.identity_column
+    assert table.history_user_column.startswith("HistoryUser ")
+    return {f"{table.table_name}Id": True, "HistoryUser": "NOT NULL" in table.history_user_column,
+            "ValidFrom": False, "ValidTo": False}
 
 
 class TestSchemaConformance:
@@ -558,6 +620,7 @@ class TestSchemaConformance:
         assert schema["DVHMetric"]["ComparisonTypeId"] is True
         assert schema["RTPlanningStructure"]["LocInstName"] is True
         assert "DicomStructureSetUID" in schema["RTTreatedPlan"]
+        assert schema["O3Measurement"]["KeyElementGUID"] is True  # uniqueidentifier: the old DDL regex skipped it
 
     def test_every_name_exists_and_not_null_columns_are_filled(self):
         schema = ddl_schema()
@@ -568,13 +631,23 @@ class TestSchemaConformance:
             words = set(re.findall(r"[A-Za-z_]\w*", sql)) - SQL_WORDS
             tables = words & set(schema)
             assert tables, sql
-            # each column must belong to a table the same statement names
-            columns = {c for t in tables for c in schema[t]}
-            unknown = words - tables - columns
-            assert not unknown, (sql, unknown)
-            m = re.match(r"INSERT INTO (\w+) \(([^)]*)\)", sql)
-            if m:
-                table, cols = m.group(1), [c.strip() for c in m.group(2).split(",")]
+            ins = re.fullmatch(r"INSERT INTO (\w+) \(([^)]*)\)(?: OUTPUT INSERTED\.(\w+))? VALUES \([?, ]*\)", sql)
+            upd = re.fullmatch(r"UPDATE (\w+) SET (.*) WHERE (\w+) = \?", sql)
+            if ins:  # every column of a single-table write must be in that table (#13), not in any named table
+                table, cols = ins.group(1), [c.strip() for c in ins.group(2).split(",")]
+                named = cols + ([ins.group(3)] if ins.group(3) else [])
+            elif upd:
+                table, cols = upd.group(1), re.findall(r"(\w+) = \?", upd.group(2))
+                assert len(cols) == upd.group(2).count("?"), sql
+                named = cols + [upd.group(3)]
+            if ins or upd:
+                assert words == {table, *named}, (sql, words - {table, *named})
+                assert set(named) <= set(schema[table]), (sql, set(named) - set(schema[table]))
+            else:  # SELECT/DELETE with joins or subqueries: each column must belong to a table the statement names
+                columns = {c for t in tables for c in schema[t]}
+                unknown = words - tables - columns
+                assert not unknown, (sql, unknown)
+            if ins:
                 inserted.add(table)
                 required = {c for c, nn in schema[table].items() if nn and c != f"{table}Id"}
                 assert required <= set(cols), (table, required - set(cols))

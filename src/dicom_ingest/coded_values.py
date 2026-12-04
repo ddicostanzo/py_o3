@@ -37,14 +37,53 @@ class DeliveryDeviceMapError(ValueError):
     """The machine-to-delivery-device map is malformed or names a value outside the O3 list."""
 
 
+def _norm(code: str) -> str:
+    """The match key of a DICOM code or machine name: surrounding whitespace dropped, upper case."""
+    return code.strip().upper()
+
+
 def position_to_o3(code: str | None) -> str | None:
-    """Map a DICOM patient position code to an O3 Patient Position value, or None when unmapped."""
-    return POSITION_MAP.get(code) if code else None
+    """Map a DICOM patient position code (case and surrounding whitespace ignored) to an O3 Patient Position
+    value, or None when unmapped."""
+    return POSITION_MAP.get(_norm(code)) if code else None
 
 
 def structure_type_to_o3(interpreted_type: str | None) -> str | None:
     """Map an RTROIInterpretedType to an O3 Planning Structure Type value, or None (NULL) when unmapped."""
-    return STRUCTURE_TYPE_MAP.get(interpreted_type.strip().upper()) if interpreted_type else None
+    return STRUCTURE_TYPE_MAP.get(_norm(interpreted_type)) if interpreted_type else None
+
+
+def normalize_delivery_device_map(data: dict[str, str]) -> dict[str, str]:
+    """Key a machine map by normalized machine name (``strip().upper()``), refusing keys that collide.
+
+    Args:
+        data: TreatmentMachineName -> O3 Delivery Device.
+
+    Returns:
+        The same mapping keyed by normalized name.
+
+    Raises:
+        DeliveryDeviceMapError: Two keys normalize to the same name (e.g. ``"A"`` and ``" a"``): which one a plan
+            matches would be arbitrary.
+    """
+    out: dict[str, str] = {}
+    for key, value in data.items():
+        norm = _norm(key)
+        if norm in out:
+            raise DeliveryDeviceMapError(
+                "delivery device map has machine names that differ only in case or surrounding whitespace")
+        out[norm] = value
+    return out
+
+
+def delivery_device_for(machine_map: dict[str, str], machine_name: str | None) -> str | None:
+    """The O3 Delivery Device of ``machine_name`` (case and surrounding whitespace ignored), or None.
+
+    Args:
+        machine_map: A map from ``normalize_delivery_device_map`` / ``load_delivery_device_map``.
+        machine_name: The plan's TreatmentMachineName, or None.
+    """
+    return machine_map.get(_norm(machine_name)) if machine_name else None
 
 
 def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
@@ -54,11 +93,11 @@ def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
         path: Map file; the shipped (empty) map when None.
 
     Returns:
-        The machine-name to delivery-device mapping.
+        The machine-name to delivery-device mapping, keyed by normalized machine name (``delivery_device_for``).
 
     Raises:
-        DeliveryDeviceMapError: The file is not a JSON object of strings, or a value is not in the O3 list.
-            The run must abort.
+        DeliveryDeviceMapError: The file is not a JSON object of strings, a value is not in the O3 list, or two
+            machine names differ only in case or surrounding whitespace. The run must abort.
     """
     with open(path or DELIVERY_DEVICE_MAP_PATH, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -66,7 +105,7 @@ def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
         raise DeliveryDeviceMapError("delivery device map must be a JSON object of strings")
     if any(v not in DELIVERY_DEVICES for v in data.values()):
         raise DeliveryDeviceMapError("delivery device map has a value not in the O3 Delivery Device list")
-    return data
+    return normalize_delivery_device_map(data)
 
 
 if __name__ == "__main__":

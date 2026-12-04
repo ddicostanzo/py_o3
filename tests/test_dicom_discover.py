@@ -232,6 +232,60 @@ def test_duplicate_sop_copy_is_not_a_second_dose_or_struct(tmp_path):
     assert f.rtdose_path == min(ps.dose.path, ps.directory / "RD_copy.dcm")
 
 
+def test_conflicting_duplicate_sop_uid_keeps_the_first_copy(tmp_path):
+    """#9: a second file with the same SOPInstanceUID but different content is counted as a duplicate; the copy
+    first in sorted path order is the one paired and gated, whatever the later copy holds."""
+    from pydicom import dcmread
+    ps = _build(tmp_path, "transport")
+    ds = dcmread(ps.dose.path)
+    ds.PatientID = "SYNTHETIC_OTHER"
+    ds.FrameOfReferenceUID = generate_uid()
+    later = ps.dose.path.with_name("zz_" + ps.dose.path.name)
+    assert later > ps.dose.path
+    ds.save_as(later)
+    res = discover(tmp_path)
+    assert res.duplicate_files == 1 and res.refused == []
+    (plan,) = res.plans
+    f = plan.facts
+    assert f.rtdose_path == ps.dose.path and f.rtdose_uid == ps.dose.sop_instance_uid
+    assert f.dvh_status == "pending" and f.skip_reasons == []
+
+
+def test_roi_item_without_roi_number_is_a_malformed_struct_not_an_unreadable_file(tmp_path, caplog):
+    """#9: the RTSTRUCT is read; the plan says why its structures are skipped instead of "not found"."""
+    from pydicom import dcmread
+    ps = _build(tmp_path)
+    ds = dcmread(ps.struct.path)
+    del ds.StructureSetROISequence[1].ROINumber
+    ds.save_as(ps.struct.path)
+    res = discover(tmp_path)
+    assert res.unreadable_files == 0 and res.refused == []
+    f = res.plans[0].facts
+    assert f.skip_reasons == [D.REASON_STRUCT_MALFORMED_ROI]
+    assert D.REASON_STRUCT_NOT_FOUND not in f.skip_reasons
+    assert f.structure_set is None and f.rtstruct_path is None and f.dvh_status == "skipped"
+    assert f.rtdose_uid == ps.dose.sop_instance_uid  # the dose part is unaffected
+    assert_no_phi(caplog, _phi_needles(tmp_path, ps))
+
+
+def test_single_valued_dose_pixel_spacing_is_reported_not_an_unreadable_file(tmp_path, caplog):
+    """#9: a one-value PixelSpacing reads as a float (len() raised before). The dose stays paired, without a
+    voxel size, and the plan carries the reason instead of "no RTDOSE found"."""
+    from pydicom import dcmread
+    ps = _build(tmp_path)
+    ds = dcmread(ps.dose.path)
+    ds.PixelSpacing = 2.0
+    ds.save_as(ps.dose.path)
+    res = discover(tmp_path)
+    assert res.unreadable_files == 0 and res.refused == []
+    f = res.plans[0].facts
+    assert f.skip_reasons == [D.REASON_DOSE_BAD_PIXEL_SPACING]
+    assert D.REASON_NO_DOSE not in f.skip_reasons
+    assert f.rtdose_uid == ps.dose.sop_instance_uid and f.dose_pixel_spacing is None
+    assert f.structure_set is not None
+    assert_no_phi(caplog, _phi_needles(tmp_path, ps))
+
+
 def test_dose_referencing_several_plans_is_not_paired(tmp_path):
     from pydicom import dcmread
     from pydicom.dataset import Dataset
