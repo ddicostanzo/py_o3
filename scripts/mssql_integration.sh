@@ -192,8 +192,10 @@ psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the histor
   local stmt
   for stmt in "UPDATE StandardValuesLookupHistory SET StandardValueItemName = 'SYNTHETIC_X' WHERE $key"               "DELETE FROM StandardValuesLookupHistory WHERE $key"               "INSERT INTO StandardValuesLookupHistory SELECT * FROM StandardValuesLookupHistory WHERE $key"               "TRUNCATE StandardValuesLookupHistory"; do
     if out=$(psql_ -d "$db" -c "$stmt" 2>&1); then fail "history table accepted: ${stmt%% *}"; fi
+    local want="${stmt%% *} is not allowed on history table"  # o3_history_read_only
+    [ "${stmt%% *}" = TRUNCATE ] && want="TRUNCATE is not allowed on history-tracked table"  # o3_history_no_truncate
     case "$out" in
-      *"${stmt%% *} is not allowed on history table"*|*"TRUNCATE is not allowed on history-tracked table"*) ;;
+      *"$want"*) ;;
       *) echo "$out" >&2; fail "${stmt%% *} on a history table failed, but not by its guard trigger" ;;
     esac
   done
