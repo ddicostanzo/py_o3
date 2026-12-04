@@ -668,3 +668,16 @@ def test_vital_status(status, death, expected):
                                              ("", None), ("Unknown", None)])
 def test_clinical_trial(value, expected):
     assert rules.has_been_on_clinical_trial(patient(clinical_trial=value)) == expected
+
+
+def test_billing_day_with_a_datetime_service_date_still_matches(maps):
+    # FactActivityBilling.FromDateOfService arrives as a datetime; a 3 fx x 24 Gy lung plan billed 77373 is SBRT
+    p = plan(no_fractions=3, primary_ref_point_planned=D("24"))
+    noon = datetime.combine(D1, datetime.min.time()).replace(hour=12)
+    assert BillingDay(noon).service_date == D1
+    assert cat(maps, p, c=course(dx_site_label="Lung"), billing=[bill("77373", day=noon)]) == "SBRT"
+
+
+def test_plan_without_delivered_records_is_never_stereotactic(maps):
+    p = plan(no_fractions=1, primary_ref_point_planned=D("18"), rt_treatment_technique="SRS VMAT")
+    assert cat(maps, p, c=course(dx_site_label="Brain"), records=[]) != "SRS"

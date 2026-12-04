@@ -78,6 +78,7 @@ class PlanRecord:
     planned_machine_id: str | None = None
     planned_machine_hospital_name: str | None = None
     hstry_datetime: datetime | None = None
+    ctr_prescription_ser: int | None = None  # via FactTreatmentHistory; used by the Prescription/Phase stage (5.8)
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,11 @@ class BillingDay:
     service_date: date
     stereotactic_codes: frozenset[str] = frozenset()
     has_any_charge: bool = False
+
+    def __post_init__(self) -> None:
+        # FactActivityBilling.FromDateOfService is a datetime: keep only the calendar day, or no plan day matches
+        if isinstance(self.service_date, datetime):
+            object.__setattr__(self, "service_date", self.service_date.date())
 
 
 @dataclass(frozen=True)

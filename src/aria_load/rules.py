@@ -593,9 +593,9 @@ def dose_delivery_category(
 
     fractions = plan.no_fractions
     gamma_knife = machine is not None and _fold(machine.machine_id) == _fold(GAMMA_KNIFE_MACHINE_ID)
-    if fractions is not None and 1 <= fractions <= 5:
-        days = {r.record_time.date() for r in delivered_records(records)}
-        on_days = [b for b in billing_days if b.service_date in days]
+    days = {r.record_time.date() for r in delivered_records(records)}
+    if fractions is not None and 1 <= fractions <= 5 and days:
+        on_days = [b for b in billing_days if _to_date(b.service_date) in days]
         codes = _stereotactic_codes(on_days)
         unbilled = not any(b.has_any_charge or b.stereotactic_codes for b in on_days)
         if codes or (unbilled and (_is_srs_technique(plan) or gamma_knife)):

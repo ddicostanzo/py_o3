@@ -204,7 +204,7 @@ There is no separate diagnosis record: the primary ICD code and scheme live on `
   plan on Y-90 is RADPHARM: no category, no details row.
 - Energy: `FFF` is appended directly (`6XFFF`). `EnergyMode` is split on `, ; / |` into parts; a part names an energy
   with a whole token `6`, `6X`, `6MV` or `6MeV`; an FFF part naming no energy applies to every photon energy; `16X-FFF`
-  does not give `6X` FFF. A proton plan prints both ends even when equal (`70-70 MeV`), literally per "min-max MeV".
+  does not give `6X` FFF. A single proton energy prints as `70 MeV` (orchestrator fix ddae0ac; was `70-70 MeV`).
   Electrons with FFF in EnergyMode get no FFF. Energies <= 0 or NULL are ignored; unknown radiation types are ignored.
 - Stereotactic "no billing that day" means no `BillingDay` on the plan's delivered days with `has_any_charge` or a
   stereotactic code. A charge on a non-delivered day is ignored. Gamma Knife is recognised by `MachineId`
@@ -221,3 +221,14 @@ There is no separate diagnosis record: the primary ICD code and scheme live on `
   `course_facility` and `count_sessions` but a plan's records to the rest.
 - Only treatment records feed machine, modality, energy, technique and fraction count; delivered records (port film
   included) feed sessions, first-delivered date, facility and the billing days.
+
+## review-2 (task-04)
+- No BLOCKING. Fixed: W1 `BillingDay.service_date` is coerced to a date (a datetime silently matched no plan day,
+  turning billed SBRT into a fractionation band; test added); N4 a plan with no delivered records is never
+  stereotactic; W2 `PlanRecord.ctr_prescription_ser` added now (task-05 reads it; 5.8 uses it); N7 findings text.
+- W3 settled by R14: the DWH placeholder machine row has `MachineId` `NA`, which rules treat as placeholder.
+- Deferred, need DWH value checks (validation queries in the next aria-load run; file as `hardening`):
+  N1 EnergyMode spellings (space-separated lists, `6FFF`); N2 `SourceIsotopeName` spellings (`Iridium-192`?);
+  N5 Y-90 records' TreatmentDeliveryType (RADPHARM detection uses treatment records only); N3 DOB after the record
+  date gives a negative age; N6 spec wording of the facility fallback (hospital of the planned machine).
+- Task-05 implementer: the reader must fill `BillingDay` per calendar day; datetimes are accepted.
