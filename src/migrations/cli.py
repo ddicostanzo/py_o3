@@ -12,7 +12,12 @@ from pathlib import Path
 
 from api.workflow import canonical_build_flags
 from migrations.decisions import DecisionsError, draft_decisions, load_decisions, write_decisions
-from migrations.mssql_script import MigrationScriptError, adopt_build_flags_script, migration_script
+from migrations.mssql_script import (
+    MigrationScriptError,
+    adopt_build_flags_script,
+    lookup_refresh_script,
+    migration_script,
+)
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "Resources"  # not the CWD: the package ships the defaults
 DEFAULT_MIGRATIONS_DIR = RESOURCES_DIR / "migrations"
@@ -41,12 +46,15 @@ def _build_parser() -> argparse.ArgumentParser:
     m.add_argument("--from", dest="from_file", metavar="BASENAME",
                    help="Basename of the schema file the database was built from.")
     m.add_argument("-o", "--output", required=True,
-                   help="Directory for the scripts (a file with --adopt-build-flags).")
+                   help="Directory for the scripts (a file with --adopt-build-flags or --refresh-lookup).")
     m.add_argument("-s", "--server", choices=["mssql", "psql"], default="mssql", help="Target server (default: mssql).")
     m.add_argument("--migrations-dir", default=str(DEFAULT_MIGRATIONS_DIR), help="Directory of decisions files.")
     m.add_argument("--schemas-dir", default=str(RESOURCES_DIR), help="Directory of O3 schema files.")
     m.add_argument("--adopt-build-flags", action="store_true",
                    help="Write the one-off script that adds O3SchemaVersion.BuildFlags to an older database.")
+    m.add_argument("--refresh-lookup", action="store_true",
+                   help="Write a script that brings StandardValuesLookup up to date on a database built from --from "
+                        "(no schema change, no O3SchemaVersion row; needs --include-lookup).")
     _add_build_flags(m)
     return parser
 
@@ -96,11 +104,36 @@ def _read_steps(migrations_dir: Path) -> tuple[list[tuple[Path, dict]], list[str
     return steps, problems
 
 
+def _refresh_lookup(args: argparse.Namespace, build_flags: str, out: Path) -> int:
+    if args.adopt_build_flags:
+        return _error("--refresh-lookup and --adopt-build-flags are separate scripts; give one")
+    if not args.include_lookup:
+        return _error("--refresh-lookup needs --include-lookup (a database built without StandardValuesLookup has "
+                      "nothing to refresh)")
+    base = args.from_file
+    if not base or Path(base).name != base:
+        return _error("--from must be the basename of a schema file")
+    schema = Path(args.schemas_dir) / base
+    if not schema.is_file():
+        return _error(f"{base} is not a schema file in the schemas directory")
+    try:
+        text = lookup_refresh_script(schema, build_flags)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8", newline="\n")
+    except (OSError, ValueError, KeyError) as exc:
+        return _error(f"cannot refresh StandardValuesLookup from {base}: {exc}")
+    print(f"StandardValuesLookup refresh script written to {out}")
+    return 0
+
+
 def _migrate(args: argparse.Namespace) -> int:
     if args.server == "psql":
         return _error(PSQL_MESSAGE)
     build_flags = canonical_build_flags(**_flags(args))
     out = Path(args.output)
+
+    if args.refresh_lookup:
+        return _refresh_lookup(args, build_flags, out)
 
     if args.adopt_build_flags:
         if args.from_file:

@@ -10,7 +10,7 @@ import pytest
 import cli
 from api.workflow import canonical_build_flags
 from migrations.decisions import sha256_of, write_decisions
-from migrations.mssql_script import adopt_build_flags_script
+from migrations.mssql_script import adopt_build_flags_script, lookup_refresh_script
 
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ROOT / "fixtures" / "migrations"
@@ -250,3 +250,40 @@ class TestUnrecognisedWordingExitsCleanly:
         assert _WORDING in err
         assert "Traceback" not in err
         assert _sql(out) == []
+
+
+class TestRefreshLookup:
+    def test_writes_one_script(self, tmp_path):
+        out = tmp_path / "sub" / "refresh.sql"
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out),
+                         "--include-lookup"]) == 0
+        text = out.read_text(encoding="ascii")
+        assert "MERGE [dbo].[StandardValuesLookup]" in text
+        assert "INSERT INTO [dbo].[O3SchemaVersion]" not in text
+        assert out.read_bytes() == lookup_refresh_script(RESOURCES / "O3_20261106_Fixed.json",
+                                                         "include_lookup").encode("ascii")
+
+    @pytest.mark.parametrize("extra", [(), ("--include-lookup", "--adopt-build-flags"),
+                                       ("--include-lookup", "-s", "psql")],
+                             ids=["no_include_lookup", "with_adopt", "psql"])
+    def test_refusals_write_nothing(self, tmp_path, capsys, extra):
+        out = tmp_path / "refresh.sql"
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out),
+                         *extra]) == 1
+        assert not out.exists() and "Error:" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("start", [None, "nope.json", "../O3_20261106_Fixed.json"],
+                             ids=["missing", "not_in_schemas_dir", "not_a_basename"])
+    def test_from_must_name_a_schema_file_in_the_schemas_dir(self, tmp_path, capsys, start):
+        out = tmp_path / "refresh.sql"
+        args = ["migrate", "--refresh-lookup", "-o", str(out), "--include-lookup"]
+        if start is not None:
+            args += ["--from", start]
+        assert cli.main(args) == 1
+        assert not out.exists() and "Error:" in capsys.readouterr().err
+
+    def test_duplicate_numeric_code_schema_is_refused(self, tmp_path, capsys):
+        out = tmp_path / "refresh.sql"  # O3_20250128_Fixed still has the #20 duplicate NumericCode
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20250128_Fixed.json", "-o", str(out),
+                         "--include-lookup"]) == 1
+        assert not out.exists() and "appears twice" in capsys.readouterr().err

@@ -28,6 +28,7 @@ uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --cl
 uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
+uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [flags]  # StandardValuesLookup MERGE, same schema version
 uv sync --dev                     # Install all dependencies
 ```
 
@@ -79,7 +80,7 @@ src/
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
-                               #   mssql_script.py (MSSQL migration and adopt scripts), cli.py
+                               #   mssql_script.py (MSSQL migration, adopt and lookup refresh scripts), cli.py
   etl/                         # EXPERIMENTAL, offline only (#43): Varian/Aria DWH -> O3 crosswalk, lineage, extract SQL.
                                #   registry.py (FieldPolicy.denies: the only PHI gate), mapping/, lineage/, pipeline/.
                                #   Exports extract SQL + commented O3 target mapping; never loads O3 or hashes MRNs. Generated crosswalk.json is gitignored.

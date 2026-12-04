@@ -3,7 +3,9 @@
 ``migration_script`` turns a ``ValidatedDecisions`` (task-03) into one sqlcmd script (``GO`` separators) that
 migrates a database from the ``from`` schema to the ``to`` schema with DDL only, inside one transaction.
 ``adopt_build_flags_script`` writes the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built
-before that column existed. Neither function writes a file; task-06 wires the CLI.
+before that column existed. ``lookup_refresh_script`` writes the same ``StandardValuesLookup`` MERGE for a database
+already on its schema (#56), with no ``O3SchemaVersion`` row. None of these functions writes a file;
+``migrations.cli`` wires the CLI.
 
 Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header, guard (ends with
 ``BEGIN TRANSACTION``), pre-checks, FK drops, table renames, table drops, column renames, column DDL, temporary
@@ -167,6 +169,98 @@ def _guard_row(table: str, col: ColumnDef | None) -> str:
     prec, sc = (precision, scale) if base in ("decimal", "numeric") else (None, None)
     return (f"({_lit(table)}, {_lit(col.name)}, {_lit(base)}, {_num(size)}, {_num(prec)}, {_num(sc)}, "
             f"{1 if col.nullable else 0})")
+
+
+def _version_guard(sha256: str, build_flags: str, schema: str) -> list[str]:
+    """
+    Guard lines that ``THROW`` unless the newest ``O3SchemaVersion`` row records ``sha256`` and ``build_flags``.
+
+    ``schema`` says in the message what the SHA-256 identifies, for example "the schema this script migrates from".
+    """
+    # the guard's N'dbo' / dbo.O3SchemaVersion literals are MSSQL_SCHEMA spelled out in T-SQL
+    return [
+        "SET XACT_ABORT ON;",
+        "DECLARE @msg nvarchar(2048), @sha varchar(64), @flags varchar(256), @bad nvarchar(max);",
+        "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'O3SchemaVersion' AND schema_id = SCHEMA_ID(N'dbo'))",
+        f"    THROW {_GUARD_ERROR}, N'guard: table O3SchemaVersion not found', 1;",
+        "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.O3SchemaVersion') "
+        "AND name = N'BuildFlags')",
+        f"    THROW {_GUARD_ERROR}, N'guard: O3SchemaVersion has no BuildFlags column (run the "
+        f"--adopt-build-flags script first)', 1;",
+        # dynamic SQL: a static reference to a missing column would fail at compile time, before the THROW above
+        "EXEC sp_executesql N'SELECT TOP (1) @sha = SchemaSha256, @flags = BuildFlags FROM dbo.O3SchemaVersion "
+        "ORDER BY O3SchemaVersionId DESC;', N'@sha varchar(64) OUTPUT, @flags varchar(256) OUTPUT', "
+        "@sha OUTPUT, @flags OUTPUT;",
+        f"IF @sha IS NULL OR @sha <> {_lit(sha256)}",
+        f"    THROW {_GUARD_ERROR}, N'guard: the newest O3SchemaVersion row is not {schema} (SHA-256 differs)', 1;",
+        f"IF @flags <> {_lit(build_flags)}",
+        f"    THROW {_GUARD_ERROR}, N'guard: the database build flags differ from the flags this script was "
+        f"generated with', 1;",
+    ]
+
+
+def _catalog_guard(rows: list[str]) -> list[str]:
+    """Guard lines that ``THROW`` unless the database catalog matches every ``_guard_row`` in ``rows``."""
+    lines = ["DECLARE @exp TABLE (T nvarchar(128) NOT NULL, C nvarchar(128) NULL, Ty nvarchar(128) NULL, Len int NULL, "
+             "Prec int NULL, Sc int NULL, Nul bit NULL);"]
+    for i in range(0, len(rows), _ROWS_PER_INSERT):
+        lines.append("INSERT INTO @exp (T, C, Ty, Len, Prec, Sc, Nul) VALUES\n"
+                     + ",\n".join(rows[i:i + _ROWS_PER_INSERT]) + ";")
+    join = (f"FROM @exp e LEFT JOIN sys.tables t ON t.name {_BIN2} = e.T {_BIN2} AND t.schema_id = SCHEMA_ID(N'dbo')")
+    lines += [
+        f"SELECT @bad = STRING_AGG(CAST(e.T AS nvarchar(max)), N', ') {join}",
+        "    LEFT JOIN sys.tables h ON h.object_id = t.history_table_id",
+        f"    WHERE e.C IS NULL AND (t.object_id IS NULL OR t.temporal_type <> 2 "
+        f"OR h.name {_BIN2} <> (e.T + N'History') {_BIN2});",
+        "IF @bad IS NOT NULL",
+        f"BEGIN SET @msg = LEFT(CONCAT(N'guard: table missing or not system-versioned with its <Table>History: ', "
+        f"@bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
+        f"SELECT @bad = STRING_AGG(CAST(e.T + N'.' + e.C AS nvarchar(max)), N', ') {join}",
+        f"    LEFT JOIN sys.columns c ON c.object_id = t.object_id AND c.name {_BIN2} = e.C {_BIN2}",
+        "    LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id",
+        "    WHERE e.C IS NOT NULL AND (c.column_id IS NULL OR ty.name <> e.Ty OR c.is_nullable <> e.Nul",
+        "        OR (e.Len IS NOT NULL AND c.max_length <> e.Len)",
+        "        OR (e.Prec IS NOT NULL AND (c.precision <> e.Prec OR c.scale <> e.Sc)));",
+        "IF @bad IS NOT NULL",
+        f"BEGIN SET @msg = LEFT(CONCAT(N'guard: column missing or its type, length or nullability differs from the "
+        f"from schema: ', @bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
+    ]
+    return lines
+
+
+def _lookup_merge_lines(model: O3DataModel) -> list[str]:
+    """The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists."""
+    items = create_standard_value_lookup_table(model, _MSSQL).items
+    rows: dict[str, tuple[str, str, str, str]] = {}
+    for x in items:  # the same sanitizers StandardListTableCreator.insert_commands applies
+        code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
+        if code in rows:
+            raise MigrationScriptError(f"NumericCode {code} appears twice in the schema's value lists; the "
+                                       f"StandardValuesLookup MERGE needs unique codes")
+        rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
+                      leave_only_letters_numbers_or_underscore(x.attribute.string_code),
+                      leave_letters_numbers_spaces_underscores_dashes(x.value_name), code)
+    user = _lit(HISTORY_USER)
+    lines = ["DECLARE @src TABLE (KeyElement varchar(256) NOT NULL, Attribute varchar(256) NOT NULL, "
+             "StandardValueItemName varchar(1024) NOT NULL, NumericCode varchar(32) NOT NULL PRIMARY KEY);"]
+    values = ["(" + ", ".join(_lit(v) for v in row) + ")" for row in rows.values()]
+    for i in range(0, len(values), _ROWS_PER_INSERT):
+        lines.append("INSERT INTO @src (KeyElement, Attribute, StandardValueItemName, NumericCode) VALUES\n"
+                     + ",\n".join(values[i:i + _ROWS_PER_INSERT]) + ";")
+    differs = " OR ".join(f"t.{c} {_BIN2} <> s.{c} {_BIN2}" for c in ("KeyElement", "Attribute", "StandardValueItemName"))
+    lines += [
+        f"MERGE {_t('StandardValuesLookup')} AS t",
+        "USING @src AS s ON t.NumericCode = s.NumericCode",
+        f"WHEN MATCHED AND (t.ActiveFlag = 0 OR {differs}) THEN",
+        f"    UPDATE SET KeyElement = s.KeyElement, Attribute = s.Attribute, "
+        f"StandardValueItemName = s.StandardValueItemName, ActiveFlag = 1, HistoryUser = {user}",
+        "WHEN NOT MATCHED BY TARGET THEN",
+        "    INSERT (KeyElement, Attribute, StandardValueItemName, NumericCode, HistoryUser)",
+        f"    VALUES (s.KeyElement, s.Attribute, s.StandardValueItemName, s.NumericCode, {user})",
+        "WHEN NOT MATCHED BY SOURCE AND t.ActiveFlag = 1 THEN",
+        f"    UPDATE SET ActiveFlag = 0, HistoryUser = {user};",
+    ]
+    return lines
 
 
 # ---------------------------------------------------------------- the builder
@@ -478,37 +572,7 @@ class _Builder:
         return [creators[name].sql_table().rstrip("\n") for name in self.diff.added_tables]
 
     def lookup_merge(self) -> list[str]:
-        items = create_standard_value_lookup_table(self.model(), _MSSQL).items
-        rows: dict[str, tuple[str, str, str, str]] = {}
-        for x in items:  # the same sanitizers StandardListTableCreator.insert_commands applies
-            code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
-            if code in rows:
-                raise MigrationScriptError(f"NumericCode {code} appears twice in the target value lists; the "
-                                           f"StandardValuesLookup MERGE needs unique codes")
-            rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
-                          leave_only_letters_numbers_or_underscore(x.attribute.string_code),
-                          leave_letters_numbers_spaces_underscores_dashes(x.value_name), code)
-        user = _lit(HISTORY_USER)
-        lines = ["DECLARE @src TABLE (KeyElement varchar(256) NOT NULL, Attribute varchar(256) NOT NULL, "
-                 "StandardValueItemName varchar(1024) NOT NULL, NumericCode varchar(32) NOT NULL PRIMARY KEY);"]
-        values = ["(" + ", ".join(_lit(v) for v in row) + ")" for row in rows.values()]
-        for i in range(0, len(values), _ROWS_PER_INSERT):
-            lines.append("INSERT INTO @src (KeyElement, Attribute, StandardValueItemName, NumericCode) VALUES\n"
-                         + ",\n".join(values[i:i + _ROWS_PER_INSERT]) + ";")
-        differs = " OR ".join(f"t.{c} {_BIN2} <> s.{c} {_BIN2}" for c in ("KeyElement", "Attribute", "StandardValueItemName"))
-        lines += [
-            f"MERGE {_t('StandardValuesLookup')} AS t",
-            "USING @src AS s ON t.NumericCode = s.NumericCode",
-            f"WHEN MATCHED AND (t.ActiveFlag = 0 OR {differs}) THEN",
-            f"    UPDATE SET KeyElement = s.KeyElement, Attribute = s.Attribute, "
-            f"StandardValueItemName = s.StandardValueItemName, ActiveFlag = 1, HistoryUser = {user}",
-            "WHEN NOT MATCHED BY TARGET THEN",
-            "    INSERT (KeyElement, Attribute, StandardValueItemName, NumericCode, HistoryUser)",
-            f"    VALUES (s.KeyElement, s.Attribute, s.StandardValueItemName, s.NumericCode, {user})",
-            "WHEN NOT MATCHED BY SOURCE AND t.ActiveFlag = 1 THEN",
-            f"    UPDATE SET ActiveFlag = 0, HistoryUser = {user};",
-        ]
-        return lines
+        return _lookup_merge_lines(self.model())
 
     # -- rendering
 
@@ -517,53 +581,8 @@ class _Builder:
         rows = [_guard_row(t, None) for t in sorted(self.guard_tables | ({"StandardValuesLookup"}
                                                                           if "include_lookup" in self.flag_set else set()))]
         rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
-        # the guard's N'dbo' / dbo.O3SchemaVersion literals are MSSQL_SCHEMA spelled out in T-SQL
-        lines = [
-            "SET XACT_ABORT ON;",
-            "DECLARE @msg nvarchar(2048), @sha varchar(64), @flags varchar(256), @bad nvarchar(max);",
-            "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'O3SchemaVersion' AND schema_id = SCHEMA_ID(N'dbo'))",
-            f"    THROW {_GUARD_ERROR}, N'guard: table O3SchemaVersion not found', 1;",
-            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.O3SchemaVersion') "
-            "AND name = N'BuildFlags')",
-            f"    THROW {_GUARD_ERROR}, N'guard: O3SchemaVersion has no BuildFlags column (run the "
-            f"--adopt-build-flags script first)', 1;",
-            # dynamic SQL: a static reference to a missing column would fail at compile time, before the THROW above
-            "EXEC sp_executesql N'SELECT TOP (1) @sha = SchemaSha256, @flags = BuildFlags FROM dbo.O3SchemaVersion "
-            "ORDER BY O3SchemaVersionId DESC;', N'@sha varchar(64) OUTPUT, @flags varchar(256) OUTPUT', "
-            "@sha OUTPUT, @flags OUTPUT;",
-            f"IF @sha IS NULL OR @sha <> {_lit(d['from']['sha256'])}",
-            f"    THROW {_GUARD_ERROR}, N'guard: the newest O3SchemaVersion row is not the schema this script migrates "
-            f"from (SHA-256 differs)', 1;",
-            f"IF @flags <> {_lit(self.flags)}",
-            f"    THROW {_GUARD_ERROR}, N'guard: the database build flags differ from the flags this script was "
-            f"generated with', 1;",
-            "DECLARE @exp TABLE (T nvarchar(128) NOT NULL, C nvarchar(128) NULL, Ty nvarchar(128) NULL, Len int NULL, "
-            "Prec int NULL, Sc int NULL, Nul bit NULL);",
-        ]
-        for i in range(0, len(rows), _ROWS_PER_INSERT):
-            lines.append("INSERT INTO @exp (T, C, Ty, Len, Prec, Sc, Nul) VALUES\n"
-                         + ",\n".join(rows[i:i + _ROWS_PER_INSERT]) + ";")
-        join = (f"FROM @exp e LEFT JOIN sys.tables t ON t.name {_BIN2} = e.T {_BIN2} AND t.schema_id = SCHEMA_ID(N'dbo')")
-        lines += [
-            f"SELECT @bad = STRING_AGG(CAST(e.T AS nvarchar(max)), N', ') {join}",
-            "    LEFT JOIN sys.tables h ON h.object_id = t.history_table_id",
-            f"    WHERE e.C IS NULL AND (t.object_id IS NULL OR t.temporal_type <> 2 "
-            f"OR h.name {_BIN2} <> (e.T + N'History') {_BIN2});",
-            "IF @bad IS NOT NULL",
-            f"BEGIN SET @msg = LEFT(CONCAT(N'guard: table missing or not system-versioned with its <Table>History: ', "
-            f"@bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
-            f"SELECT @bad = STRING_AGG(CAST(e.T + N'.' + e.C AS nvarchar(max)), N', ') {join}",
-            f"    LEFT JOIN sys.columns c ON c.object_id = t.object_id AND c.name {_BIN2} = e.C {_BIN2}",
-            "    LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id",
-            "    WHERE e.C IS NOT NULL AND (c.column_id IS NULL OR ty.name <> e.Ty OR c.is_nullable <> e.Nul",
-            "        OR (e.Len IS NOT NULL AND c.max_length <> e.Len)",
-            "        OR (e.Prec IS NOT NULL AND (c.precision <> e.Prec OR c.scale <> e.Sc)));",
-            "IF @bad IS NOT NULL",
-            f"BEGIN SET @msg = LEFT(CONCAT(N'guard: column missing or its type, length or nullability differs from the "
-            f"from schema: ', @bad), 2000); THROW {_GUARD_ERROR}, @msg, 1; END;",
-            "BEGIN TRANSACTION;",
-        ]
-        return lines
+        return [*_version_guard(d["from"]["sha256"], self.flags, "the schema this script migrates from"),
+                *_catalog_guard(rows), "BEGIN TRANSACTION;"]
 
     def batches(self) -> list[list[str]]:
         """Every batch after the guard, in order, without the ``@@TRANCOUNT`` prefix."""
@@ -698,7 +717,58 @@ def adopt_build_flags_script(build_flags: str) -> str:
     return "\n".join(parts) + "\n"
 
 
-__all__ = ["HISTORY_USER", "PREFIX", "MigrationScriptError", "adopt_build_flags_script", "migration_script"]
+def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
+    """
+    Generate the script that brings ``StandardValuesLookup`` up to date on a database whose schema version is current.
+
+    Databases built before #40 lack lookup rows; a migration step's MERGE fixes that, but a database already on the
+    newest schema has no step to run (#56). This script runs the same MERGE (insert missing codes, re-activate and
+    relabel changed ones, deactivate codes not in the schema) under a guard that ``THROW``s unless the newest
+    ``O3SchemaVersion`` row records this schema file's SHA-256 and ``build_flags``, and ``StandardValuesLookup`` exists
+    system-versioned with its ``StandardValuesLookupHistory``. It writes no ``O3SchemaVersion`` row: the schema
+    version does not change.
+
+    Parameters
+    ----------
+    schema_path : str | Path
+        The O3 schema file the database was built from (its bytes must hash to the recorded ``SchemaSha256``).
+    build_flags : str
+        The canonical build flag string (``api.workflow.canonical_build_flags``); it must include ``include_lookup``.
+
+    Returns
+    -------
+    str
+        The script text: pure ASCII, ``\\n`` line ends, ``GO`` on a line of its own between batches.
+
+    Raises
+    ------
+    ValueError
+        If ``build_flags`` is not canonical or lacks ``include_lookup``.
+    MigrationScriptError
+        If a NumericCode appears twice in the schema's value lists (the MERGE needs unique codes, see #20).
+    """
+    _check_flags(build_flags)
+    flag_set = {n for n in build_flags.split(",") if n}
+    if "include_lookup" not in flag_set:
+        raise ValueError("refreshing StandardValuesLookup needs the include_lookup build flag")
+    path = Path(schema_path)
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    merge = _lookup_merge_lines(O3DataModel(str(path), clean="clean" in flag_set))
+    header = [
+        ":on error exit",
+        f"-- py-o3 StandardValuesLookup refresh: {path.name} (SHA-256 {sha256})",
+        f"-- build flags: {build_flags}",
+        "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+    ]
+    guard = [*_version_guard(sha256, build_flags, "the schema this script refreshes"),
+             *_catalog_guard([_guard_row("StandardValuesLookup", None)]), "BEGIN TRANSACTION;"]
+    parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, _batch_text(merge), "COMMIT TRANSACTION;",
+             "GO"]
+    return "\n".join(parts) + "\n"
+
+
+__all__ = ["HISTORY_USER", "PREFIX", "MigrationScriptError", "adopt_build_flags_script", "lookup_refresh_script",
+           "migration_script"]
 
 if __name__ == "__main__":
     pass
