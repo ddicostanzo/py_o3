@@ -287,6 +287,19 @@ def test_run_reparse_check_fails_when_output_differs(tmp_path, monkeypatch):
     assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
 
 
+def test_run_removes_output_when_the_written_file_differs(tmp_path, monkeypatch):
+    _write_inputs(tmp_path)
+    real_write = Path.write_text
+
+    def short_write(self, text, *args, **kwargs):  # simulate a truncated write
+        return real_write(self, text[:-1], *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", short_write)
+    with pytest.raises(AssertionError, match="written output"):
+        fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
+    assert not (tmp_path / "o.json").exists() and not (tmp_path / "o.md").exists()
+
+
 def test_out_must_be_json(tmp_path):
     with pytest.raises(ValueError):
         fx.run(tmp_path / "a", tmp_path / "b", tmp_path / "c", tmp_path / "out.txt")

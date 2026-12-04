@@ -315,6 +315,9 @@ def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: 
         raise AssertionError("output does not parse back to the edited data")
     # newline="" keeps CRLF as is.
     out_path.write_text(out_text, encoding="utf-8", newline="")
+    if out_path.read_bytes().decode("utf-8") != out_text:  # catch a short or altered write
+        out_path.unlink()
+        raise AssertionError("written output does not match the encoded text")
 
     sha = _sha256(raw_bytes)
     inputs = [
