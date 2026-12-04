@@ -29,7 +29,8 @@ def quote_odbc_value(value: str) -> str:
 
 
 def _quote_odbc_driver(value: str) -> str:
-    """Brace a driver name exactly once; ``{Name}`` and ``Name`` give the same result."""
+    """Brace a driver name exactly once; ``{Name}``, ``Name`` and `` {Name} `` give the same result."""
+    value = value.strip()
     if len(value) >= 2 and value[0] == '{' and value[-1] == '}':
         value = value[1:-1]
     return '{' + value.replace('}', '}}') + '}'
@@ -59,7 +60,9 @@ class MSSQLConnection:
 
     Config values are taken literally and quoted for ODBC when the connection string is built, so they must not be
     pre-braced (``PASSWORD={abc;def}`` is the password ``{abc;def}``). ``DRIVER`` is the exception: it may be
-    given as ``{ODBC Driver 18 for SQL Server}`` or without the braces.
+    given as ``{ODBC Driver 18 for SQL Server}`` or without the braces, and surrounding whitespace is stripped.
+    ``.env`` is read with interpolation off, so ``${VAR}`` is kept as written. Every required key must have a value,
+    including ``USERID`` and ``PASSWORD`` under Integrated auth.
     """
 
     @classmethod
@@ -82,14 +85,22 @@ class MSSQLConnection:
         if sql_server == ServerToConnect.O3:
             # Strip the "O3_" prefix from .env keys (e.g., "O3_SERVER" -> "SERVER")
             # so the config dict uses generic key names for the constructor
-            return cls({k.split('_')[1]: v for k, v in dotenv_values().items() if 'O3' in k})
+            return cls({k.split('_')[1]: v for k, v in dotenv_values(interpolate=False).items() if 'O3' in k})
         elif sql_server == ServerToConnect.Aura:
             # Strip the "AURA_" prefix from .env keys (e.g., "AURA_DATABASE" -> "DATABASE")
-            return cls({k.split('_')[1]: v for k, v in dotenv_values().items() if 'AURA' in k})
+            return cls({k.split('_')[1]: v for k, v in dotenv_values(interpolate=False).items() if 'AURA' in k})
         else:
             raise ValueError("Provided server not supported.")
 
     def __init__(self, config):
+        # A bare key line in .env ("O3_PASSWORD") gives None. Name the keys, never the values (#83). This applies
+        # to every required key, including USERID/PASSWORD under Integrated auth.
+        empty = [k for k in _REQUIRED_KEYS if k in config and config[k] is None]
+        if empty:
+            raise ValueError(
+                f"Config key(s) {', '.join(empty)} have no value in the .env file. "
+                f"Required keys are: {', '.join(_REQUIRED_KEYS)}."
+            )
         try:
             self.__driver = config['DRIVER']
             self.host = config['SERVER']

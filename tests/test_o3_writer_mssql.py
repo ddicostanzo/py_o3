@@ -144,7 +144,14 @@ def test_connection_escapes_special_character_password(password):
         finally:
             conn.close()
     finally:
-        master.cursor().execute(f"DROP LOGIN [{login}]")
+        # conn.close() returns the connection to the pyodbc pool, so the login can still have a session. DROP LOGIN
+        # then fails with Msg 15434, so end its sessions first (#84).
+        cursor = master.cursor()
+        sessions = cursor.execute(
+            "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login).fetchall()
+        for (sid,) in sessions:
+            cursor.execute(f"KILL {int(sid)}")
+        cursor.execute(f"DROP LOGIN [{login}]")
         master.close()
 
 
