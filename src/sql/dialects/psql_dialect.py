@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 
 _NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; longer ones are silently truncated
 
@@ -95,8 +96,82 @@ class PSQLDialect:
     def quote_identifier(self, name: str) -> str:
         return f'"{name}"' if name.upper() in _RESERVED_KEYWORDS else name
 
+    @staticmethod
+    def _shorten(name: str, suffix: str = "") -> str:
+        """
+        ``name + suffix`` when it fits PostgreSQL's 63-byte identifier limit; otherwise the first
+        ``63 - 9 - len(suffix)`` bytes of ``name``, ``_``, 8 hex digits of the SHA-256 of ``name``, then ``suffix``
+        (63 bytes). Deterministic, so every reference to a name shortens it the same way, and two long names that
+        share a 63-byte prefix (which PostgreSQL would silently truncate to the same identifier) stay distinct (#80).
+
+        Parameters
+        ----------
+        name : str
+            the logical (unquoted) name
+        suffix : str
+            text kept whole at the end of the result, e.g. ``History``
+
+        Returns
+        -------
+        str
+            the physical name, at most 63 bytes
+        """
+        full = f'{name}{suffix}'
+        if len(full.encode()) <= _NAMEDATALEN:
+            return full
+        digest = hashlib.sha256(name.encode()).hexdigest()[:8]
+        keep = _NAMEDATALEN - len(digest) - 1 - len(suffix.encode())
+        prefix = name.encode()[:keep].decode(errors="ignore")  # never split a multi-byte character
+        return f'{prefix}_{digest}{suffix}'
+
+    def identifier(self, name: str) -> str:
+        """
+        The identifier as emitted: shortened to 63 bytes when longer (see ``_shorten``), then quoted when it is a
+        reserved word.
+
+        Parameters
+        ----------
+        name : str
+            the logical (unquoted) name of a table, column, index or constraint
+
+        Returns
+        -------
+        str
+            the identifier to write into the DDL
+        """
+        return self.quote_identifier(self._shorten(name))
+
+    @staticmethod
+    def check_unique_identifiers(namespace: str, names: Iterable[str]) -> None:
+        """
+        Refuse a set of emitted identifiers that PostgreSQL would truncate or merge: one over 63 bytes, or two that
+        are equal ignoring case (unquoted identifiers fold to lower case) (#80).
+
+        Parameters
+        ----------
+        namespace : str
+            what the names share, for the error message (e.g. ``relation``, ``foreign key on Plan``)
+        names : Iterable[str]
+            the identifiers as emitted, unquoted
+
+        Raises
+        ------
+        ValueError
+            naming the offending identifier(s)
+        """
+        seen: dict[str, str] = {}
+        for name in names:
+            if len(name.encode()) > _NAMEDATALEN:
+                raise ValueError(f"PostgreSQL {namespace} name {name!r} is over {_NAMEDATALEN} bytes; "
+                                 f"PostgreSQL would truncate it")
+            folded = name.lower()
+            if folded in seen:
+                raise ValueError(f"PostgreSQL {namespace} names {seen[folded]!r} and {name!r} collide: "
+                                 f"PostgreSQL would create both as {folded!r}")
+            seen[folded] = name
+
     def identity_column(self, table_name: str) -> str:
-        return f'{table_name}Id SERIAL PRIMARY KEY'
+        return f'{self.identifier(f"{table_name}Id")} SERIAL PRIMARY KEY'
 
     def history_timestamp_columns(self) -> str:
         return 'HistoryDateTime timestamptz DEFAULT CURRENT_TIMESTAMP'
@@ -116,30 +191,26 @@ class PSQLDialect:
     def history_table_name(table_name: str) -> str:
         """
         The name of a table's history table: ``<T>History``, or, when that passes PostgreSQL's 63-byte identifier
-        limit, the first 47 characters of ``<T>``, ``_``, 8 hex digits of its SHA-256, then ``History`` (63 bytes).
+        limit, the first 47 bytes of ``<T>``, ``_``, 8 hex digits of its SHA-256, then ``History`` (63 bytes).
         PostgreSQL would otherwise truncate it, and a ``<T>`` of 63 bytes or more would truncate to the same name as
-        ``<T>`` itself. Base table names over 63 bytes are #80.
+        ``<T>`` itself.
 
         Parameters
         ----------
         table_name : str
-            the (unquoted) table name
+            the logical (unquoted) table name
 
         Returns
         -------
         str
-            the history table name, at most 63 bytes for an ASCII table name
+            the history table name, at most 63 bytes
         """
-        name = f'{table_name}History'
-        if len(name.encode()) <= _NAMEDATALEN:
-            return name
-        digest = hashlib.sha256(table_name.encode()).hexdigest()[:8]
-        return f'{table_name[:_NAMEDATALEN - len(digest) - len("_History")]}_{digest}History'
+        return PSQLDialect._shorten(table_name, "History")
 
     def table_suffix(self, table_name: str) -> str:
         # The history table name is passed to the capture trigger, never derived in SQL, so an identifier shortener
         # can rename it. Trigger names are per table in PostgreSQL, so fixed names cannot collide.
-        table = self.quote_identifier(table_name)
+        table = self.identifier(table_name)
         history = self.history_table_name(table_name)
         return (f';\n'
                 f'CREATE TABLE {history} (LIKE {table});\n'
@@ -160,7 +231,7 @@ class PSQLDialect:
     def create_index(self, index_name: str, table_name: str, column: str,
                      include_columns: list[str]) -> str:
         includes = ", ".join(include_columns)
-        return (f"CREATE INDEX {index_name} ON {table_name} "
+        return (f"CREATE INDEX {self.identifier(index_name)} ON {self.identifier(table_name)} "
                 f"({column}) INCLUDE ({includes});\n")
 
     @property

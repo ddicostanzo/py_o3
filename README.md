@@ -196,6 +196,13 @@ or deletes was written would store a period that ends before it starts; it fails
 changed table's own schema, never through `search_path`. A `<T>History` name over PostgreSQL's 63-byte limit is
 shortened to 47 characters of `<T>`, `_`, 8 hex digits of its SHA-256 and `History`.
 
+PostgreSQL silently truncates any identifier over 63 bytes, so two long names sharing a 63-byte prefix would collide.
+The PSQL DDL shortens every such table, column, index and constraint name the same way: its first 54 characters, `_`
+and 8 hex digits of the SHA-256 of the full name. Nothing the CLI emits is that long; only the Python API's individual
+standard value tables (`create_individual_standard_value_tables`), named by attribute string codes of up to 69
+characters, get shortened names. The PSQL build raises `ValueError` if any two table, history table or index names, or
+two foreign key names on one table, would still be the same identifier in PostgreSQL.
+
 Unlike SQL Server, the history tables themselves accept UPDATE, DELETE and TRUNCATE; restrict them with privileges.
 Restore data-only dumps with `pg_restore --data-only --disable-triggers`, or the stamp trigger replaces every
 restored `HistoryDateTime` with the restore time.

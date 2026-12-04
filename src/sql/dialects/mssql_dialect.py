@@ -63,6 +63,23 @@ class MSSQLDialect:
     def quote_identifier(self, name: str) -> str:
         return f"[{name}]" if name.upper() in _RESERVED_KEYWORDS else name
 
+    def identifier(self, name: str) -> str:
+        """
+        The identifier as emitted: quoted when it is a reserved word. SQL Server's 128-character limit is never
+        reached by O3 names (the longest is 84), so nothing is shortened.
+
+        Parameters
+        ----------
+        name : str
+            the logical (unquoted) name of a table, column, index or constraint
+
+        Returns
+        -------
+        str
+            the identifier to write into the DDL
+        """
+        return self.quote_identifier(name)
+
     def identity_column(self, table_name: str) -> str:
         return f'{table_name}Id INT IDENTITY(1, 1) NOT NULL PRIMARY KEY'
 

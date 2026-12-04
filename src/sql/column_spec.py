@@ -45,14 +45,14 @@ def render_column(spec: ColumnSpec, dialect: SQLDialect) -> str:
     spec : ColumnSpec
         The column.
     dialect : SQLDialect
-        The dialect; it quotes the name when it is a reserved word.
+        The dialect; it emits the name (PSQL shortens one over 63 bytes) and quotes a reserved word.
 
     Returns
     -------
     str
         ``{name} {sql_type} NULL|NOT NULL[ DEFAULT {default}]``, e.g. ``[Key] int NULL``.
     """
-    text = f"{dialect.quote_identifier(spec.name)} {spec.sql_type} {'NULL' if spec.nullable else 'NOT NULL'}"
+    text = f"{dialect.identifier(spec.name)} {spec.sql_type} {'NULL' if spec.nullable else 'NOT NULL'}"
     if spec.default is not None:
         text += f" DEFAULT {spec.default}"
     return text

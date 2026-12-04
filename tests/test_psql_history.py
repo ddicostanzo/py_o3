@@ -27,7 +27,7 @@ _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _BUILDABLE = ["O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
               "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
 _ALL_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
-_PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; longer names are silently truncated (#80)
+_PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; the PSQL dialect shortens longer names (#80)
 _FUNCTIONS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate"}
 
 
@@ -208,8 +208,8 @@ class TestOtherHistoryTables:
     def test_individual_standard_value_tables_parse_with_history(self):
         # API only (the CLI never emits these). Their names are attribute string codes of up to 69 characters, so 8
         # plain <T>History names would pass 63 bytes, and 3 would truncate to their own base table's name. The
-        # shortened history names keep every history table distinct. (Base names over 63 bytes are #80: PostgreSQL
-        # truncates them, consistently, so the tree holds their first 63 characters.)
+        # shortened history names keep every history table distinct, and base names over 63 bytes are shortened the
+        # same way (#80), so the tree holds the shortened name, never a truncated one.
         dialect = PSQLDialect()
         model = O3DataModel(str(_RESOURCES / "O3_20261106_Fixed.json"), clean=False)
         sql = create_individual_standard_value_tables(model, SupportedSQLServers.PSQL)
@@ -219,7 +219,8 @@ class TestOtherHistoryTables:
         tree = _Tree(dialect.history_preamble() + "".join(sql.values()))
         assert len(tree.columns) == len(tree.like) == len(tables)
         assert tree.history_bearing() == set(tree.columns) == set(tree.triggers)
-        assert tree.like == {dialect.history_table_name(t).lower(): t[:_PG_NAMEDATALEN].lower() for t in tables}
+        assert tree.like == {dialect.history_table_name(t).lower(): dialect.identifier(t).lower() for t in tables}
+        assert any(dialect.identifier(t) != t for t in tables)  # the API path has base names over 63 bytes
         for table, triggers in tree.triggers.items():
             (argument,) = _names(triggers["o3_history_capture"].args)
             assert tree.like[argument.lower()] == table

@@ -58,6 +58,26 @@ class SQLDialect(Protocol):
         """
         ...
 
+    def identifier(self, name: str) -> str:
+        """
+        The identifier as emitted for a logical name; every table, column, index and constraint name in the DDL
+        goes through this, so all references to one name agree.
+
+        PSQL shortens a name over 63 bytes to its first bytes, ``_`` and 8 hex digits of its SHA-256 (PostgreSQL
+        would otherwise silently truncate it, #80), then quotes reserved words. MSSQL only quotes reserved words.
+
+        Parameters
+        ----------
+        name : str
+            the logical (unquoted) name
+
+        Returns
+        -------
+        str
+            the identifier to write into the DDL
+        """
+        ...
+
     def identity_column(self, table_name: str) -> str:
         """
         Generate the identity/primary key column definition for a table.

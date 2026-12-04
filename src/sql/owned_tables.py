@@ -49,8 +49,10 @@ class DVHIngestSource(CustomTable):
                         self.history_user_column,
                         self.history_timestamp_column,
                         ]
-        self.foreign_key = (f'ALTER TABLE {self.table_name} '
-                            f'ADD CONSTRAINT fk_{self.table_name}_DVHCurve '
+        _id = self.dialect.identifier
+        self.foreign_key_name = f"fk_{self.table_name}_DVHCurve"
+        self.foreign_key = (f'ALTER TABLE {_id(self.table_name)} '
+                            f'ADD CONSTRAINT {_id(self.foreign_key_name)} '
                             f'FOREIGN KEY (DVHCurveId) REFERENCES DVHCurve (DVHCurveId) '
                             f'ON DELETE {self.dialect.on_delete_restrict} ON UPDATE {self.dialect.on_update};')
 

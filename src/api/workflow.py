@@ -5,6 +5,7 @@ import logging
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import (
     KeyElementTableCreator,
@@ -13,6 +14,7 @@ from sql.data_model_to_sql.table_generator import (
     StandardListTableCreator,
 )
 from sql.dialects import get_dialect
+from sql.dialects.psql_dialect import PSQLDialect
 from sql.owned_tables import DVHIngestSource, schema_version_create, schema_version_insert
 
 
@@ -62,10 +64,64 @@ def create_individual_standard_value_tables(model: O3DataModel,
             A dictionary with key of table name and value as sql command
     """
     _tables: dict = {}
+    _creators = []
     for (_, table_name), data in model.standard_value_lists.items():
-        _tables[table_name] = StandardListTableCreator(sql_type, table_name, data).sql_table()
+        _creators.append(StandardListTableCreator(sql_type, table_name, data))
+        _tables[table_name] = _creators[-1].sql_table()
 
+    if sql_type is SupportedSQLServers.PSQL:
+        _check_psql_relations([c.table_name for c in _creators], [c.index_name for c in _creators])
     return _tables
+
+
+def _check_psql_relations(history_tables: list[str], index_names: list[str],
+                          plain_tables: tuple[str, ...] = ()) -> None:
+    """
+    Refuse a PostgreSQL build whose tables, history tables and indexes (one pg_class namespace per schema) would
+    collide or be truncated (#80)
+
+    Parameters
+    ----------
+    history_tables: list[str]
+        logical names of the history-tracked tables; each contributes itself and its history table
+    index_names: list[str]
+        logical index names
+    plain_tables: tuple[str, ...]
+        logical names of tables without history (O3SchemaVersion)
+
+    Raises
+    ------
+    ValueError
+        if two relation names collide or one is over 63 bytes
+    """
+    dialect = PSQLDialect()
+    physical = [dialect.identifier(n).strip('"') for n in (*history_tables, *index_names, *plain_tables)]
+    physical += [dialect.history_table_name(n) for n in history_tables]
+    PSQLDialect.check_unique_identifiers("relation", physical)
+
+
+def _check_psql_foreign_keys(foreign_keys: list[tuple[str, str]]) -> None:
+    """
+    Refuse PostgreSQL foreign key names that would collide on one table or be truncated (#80); constraint names are
+    unique per table in PostgreSQL
+
+    Parameters
+    ----------
+    foreign_keys: list[tuple[str, str]]
+        (logical table name, logical constraint name) for every foreign key in the build
+
+    Raises
+    ------
+    ValueError
+        if two constraint names on one table collide or one is over 63 bytes
+    """
+    dialect = PSQLDialect()
+    by_table: dict[str, list[str]] = {}
+    for table, name in foreign_keys:
+        by_table.setdefault(dialect.identifier(table).strip('"').lower(), []).append(
+            dialect.identifier(name).strip('"'))
+    for table, names in by_table.items():
+        PSQLDialect.check_unique_identifiers(f"foreign key on {table}", names)
 
 
 def create_standard_value_lookup_table(model: O3DataModel,
@@ -257,7 +313,47 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     build_flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
                                         include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
     commands.extend(o3_schema_version_table(schema_file, sql_type, build_flags))  # last statements of the DDL
+
+    if sql_type is SupportedSQLServers.PSQL:
+        _check_psql_ddl_names(model, include_lookup=include_lookup, include_patient_hash=include_patient_hash)
     return commands
+
+
+def _check_psql_ddl_names(model: O3DataModel, *, include_lookup: bool, include_patient_hash: bool) -> None:
+    """
+    Refuse the PostgreSQL DDL that ``ddl_commands`` built when any of its relation or foreign key names would collide
+    or be truncated (#80)
+
+    Parameters
+    ----------
+    model: O3DataModel
+        The O3 data model the DDL was built from
+    include_lookup: bool
+        The DDL includes the StandardValuesLookup table and its index
+    include_patient_hash: bool
+        The DDL includes the PatientIdentifierHash table and its foreign key
+
+    Raises
+    ------
+    ValueError
+        if two names collide or one is over 63 bytes
+    """
+    tables = [leave_only_letters_numbers_or_underscore(ke.string_code) for ke in model.key_elements.values()]
+    owned = [DVHIngestSource(SupportedSQLServers.PSQL)]
+    if include_patient_hash:
+        owned.append(PatientIdentifierHash(SupportedSQLServers.PSQL, "PatientIdentifierHash"))
+    tables += [t.table_name for t in owned]
+    indexes = []
+    foreign_keys = [(fk.subject_table_name, fk.fk_name)
+                    for ke in model.key_elements.values() for rel in ke.child_of_relationships
+                    for fk in [ForeignKeysConstraints(rel, SupportedSQLServers.PSQL)]]
+    foreign_keys += [(t.table_name, t.foreign_key_name) for t in owned]
+    if include_lookup:
+        lookup = LookupTableCreator(SupportedSQLServers.PSQL, [])
+        tables.append(lookup.table_name)
+        indexes.append(lookup.index_name)
+    _check_psql_relations(tables, indexes, plain_tables=("O3SchemaVersion",))
+    _check_psql_foreign_keys(foreign_keys)
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:
