@@ -1,0 +1,78 @@
+# aria-load: shared findings
+
+Spec: `docs/specs/2026-12-04-aria-load.md`. Plan: `docs/plans/aria-load/plan.json`. Tasks append under `## <task-id>`
+(append only).
+
+## Data for the maps (from validation rounds; aggregate output, no patient data)
+
+### Palliative schedules (R12, non-SRS treated EBRT plans; counts by course intent)
+
+| fx | total Gy | n_palliative | n_curative | n_unknown | n_plans |
+|---|---|---|---|---|---|
+| 5 | 20.00 | 2549 | 45 | 1487 | 4081 |
+| 10 | 30.00 | 1767 | 92 | 1779 | 3638 |
+| 1 | 8.00 | 682 | 47 | 328 | 1057 |
+| 4 | 14.80 | 401 | 34 | 237 | 672 |
+| 9 | 27.00 | 25 | 1 | 44 | 70 |
+| 4 | 16.00 | 38 | 3 | 27 | 68 |
+| 7 | 21.00 | 24 | 2 | 34 | 60 |
+| 10 | 9.00 | 24 | 1 | 23 | 48 |
+| 1 | 4.00 | 21 | 2 | 12 | 35 |
+| 3 | 21.00 | 25 | 2 | 6 | 33 |
+
+### PatientLanguage values seen in the DWH (validation round 1; value = row count)
+
+English 185042, NULL 35775, ENGLISH 6367, Spanish 3499, Somali 475, Nepali 467, Arabic 434, Haitian 326,
+French 254, Russian 123, Portuguese 89, Vietnamese 86, Amharic 86, Korean 60, Twi 59, Gujarati 56, Fulah 53,
+Tigrinya 48, Bengali 47, Urdu 46, Hindi 44, Swahili 41, Ukrainian 36, Panjabi 31, Japanese 31, Lao 30,
+Central Khmer 28, Pushto 26, SPANISH 26, OTHER 22, Wolof 19, Oromo 17, Akan 17, CHINESE - MANDAR 16, Turkish 15,
+Tagalog 13, Thai 13, Telugu 12, Macedonian 12, UNDEFINED 12, ARABIC 11, SOMALI 11, Albanian 10, Polish 10,
+SIGN LANGUAGE 8, NEPALI 7, CHINESE - CANTON 7, Kinyarwanda 6, Igbo 6, German 5, Malayalam 5, RUSSIAN 5, Romanian 5,
+Marathi 5, Croatian 4, FRENCH 4, Kurdish 4, Hebrew 4, Tamil 4, Lingala 4, Dutch 3, Italian 3, Hungarian 3,
+Indonesian 2, SWAHILI 2, ITALIAN 2, Sinhala 2, PORTUGUESE 2, Armenian 2, Georgian 2, TURKISH 2, Bosnian 1,
+Yoruba 1, CAMBODIAN 1, TELUGU 1, Serbian 1, Ewe 1, BULGARIAN 1, VIETNAMESE 1, JAPANESE 1, AMHARIC 1, HINDI 1,
+Czech 1, WOLOF 1, CREOLE - FRENCH 1, KOREAN 1, URDU 1, CHINESE - TAIWAN 1, Afrikaans 1, AKAN 1, OROMO 1,
+TIGRINYA 1, TAGALOG 1, Irish 1, NA 1, GUJARATI 1.
+
+Rule (spec §5.9): case-insensitive. A value equal (case-insensitively) to an O3 LanguageSpokenAtHome standard value
+maps to it; `CHINESE - MANDAR` → Mandarin, `CHINESE - CANTON` → Cantonese, `SIGN LANGUAGE` → Sign Language (when
+those O3 values exist; otherwise Other); every other value on this list → Other; UNDEFINED, NA, NULL → NULL. A
+value not on this list → NULL, reported as `<other>`. This list is also the map's allowed input list for reporting.
+
+### Target-name keywords (#157, heuristic, unvalidated)
+
+Tokens of `DimPlan.VolumeId` split on non-alphanumerics (and `_`), matched case-insensitively:
+- brain: `brain`, `met` when preceded by `gtv` (the token pair or `GTV_met`), `cav`.
+- spine: `C1`–`C7`, `T1`–`T12`, `L1`–`L5`, `S1`, `spine`.
+- Brain wins over spine when both match. No match → unknown.
+
+### Machines (R14; machine ids are equipment names, not PHI)
+
+TrueBeams `TB_SD_2022`, `TB_SD_2023`, `TB_SD_2060`, `TB_SD_2061`, `TB_SD_5315`, `TB_SD_7694`, `TB_HD_1164`,
+`TB_HD_2027`, `TB_HD_2040`, `TB_HD_5820`, `TB_HD_6082`, `TB_HD_6283`, `TrueB1`, `TrueB2`, `STX1`; Siemens Primus
+`SBRT`, `MXE`, `Mobetron`; Halcyon/Ethos `HA_ET_2062`; `Gamma Knife`; protons `PB360_TR1`, `PB360_TR2`; HDR
+afterloaders `H64A067` (GammaMedPlus iX), `H651517` (Bravos); `Y-90`; placeholder `NA`. These are already in
+`src/Resources/delivery_device_map.json` (committed before Phase 2).
+
+## Codebase facts for implementers (from plan review)
+
+- O3 attribute `StringCode`s are prefixed with the key element (`Patient_DateOfBirth`,
+  `RTTreatedPlanDetailsXRT_Energy`); `ValueName`s are long ("Date of Birth", "Age At Date of Death", "Course Involves
+  ReIrradiation"). Rule 6 keys and maps must use the real names from `O3_20261106_Fixed.json`, not the short spec names.
+- DDL goldens (`tests/fixtures/ddl/`) are built from the 2025 schema and are never edited (see their README).
+  `tests/test_ddl_golden.py` asserts `actual == golden + allowed delta`; new owned tables extend that allowed delta.
+- `tests/test_psql_history.py` (lines ~106 and ~265) expects every table except `o3schemaversion` to have history;
+  a non-versioned owned table must be added to that exclusion.
+- `_check_psql_ddl_names` in `src/api/workflow.py` lists the owned tables for PSQL name-length checks.
+- `tests/test_o3_2026_ddl.py` AC5a pins the 2025→2026 changed-column count and nullability; rule 6 changes it.
+- Migration tests pinned by rule 6: `tests/test_migration_script.py` (~491, no `ALTER COLUMN [InvolvesReIrradiation]`),
+  `tests/test_migration_mssql.py` (~481 backfill list, test_ac7). The regenerated draft drops the
+  `RTTreatedPlan.ReasonForAdaptationOrRevision` backfill; the real decisions file must drop it too.
+- `test_line_endings::test_pinned_working_tree_bytes_equal_head_blobs` compares the working tree with HEAD for the
+  Fixed JSON/MD: the full suite is green only after task-01 commits them.
+- `MSSQLConnection` reads only `.env` files, and `scripts/mssql_integration.sh` fails if a `.env` exists under
+  `/work`. Integration tests patch `create_connection` per `ServerToConnect` (as `tests/test_o3_writer_mssql.py`
+  does) and call the CLI's `main` in-process.
+- `test_installed_entry_point::test_wheel_ships_only_the_runtime_modules` asserts the exact top-level module set.
+- JSON under `src/Resources/` is `-text` in `.gitattributes`: write new map files with LF and a trailing newline.
+- Windows: point `UV_PROJECT_ENVIRONMENT` at a local-disk venv (numpy DLL load fails on the U: share).
