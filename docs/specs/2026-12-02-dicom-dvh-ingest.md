@@ -111,7 +111,7 @@ New package `src/dicom_ingest/` plus a `py-o3 ingest-dicom` subcommand.
      sampled bilinearly on a 0.5 mm in-plane grid limited to the structure's bounding box. Every CLOSED_PLANAR contour
      on the plane is filled with the even-odd scanline rule, which handles holes and islands.
    - **Slab volume.** Each plane is a slab centered on it. Its thickness is half the distance to the next plane above
-     plus half the distance to the next plane below. The two end planes use the full gap to their single neighbor. Each half-gap is capped at half the structure's median plane spacing, so a z-gap between separate pieces adds no phantom volume. Planes are grouped by z rounded to 0.01 mm. A
+     plus half the distance to the next plane below. The two end planes use the full gap to their single neighbor. Each half-gap is capped at half the structure's median plane spacing, so a z-gap between separate pieces adds no phantom volume. Planes are grouped by a z tolerance (contours sorted by z start a new plane when the gap to the previous one exceeds 0.05 mm, `PLANE_TOL_MM`; #10, was z rounded to 0.01 mm). A
      single-plane structure uses the dose frame spacing. There are no extra end caps; the Eclipse comparison will
      show whether one is needed.
    - **Grid coverage.** In-grid means within the span of dose voxel centers on every axis, inclusive, with no extrapolation. Samples outside the dose grid are left out of the DVH. Volume and every metric are relative to

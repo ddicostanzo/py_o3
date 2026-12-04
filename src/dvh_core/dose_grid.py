@@ -93,6 +93,13 @@ class _Reject(Exception):
     """Internal: carries one fixed reason string."""
 
 
+def _z_tol(z_tol_mm: float) -> float:
+    """Validate a single-frame z tolerance (mm): finite and non-negative."""
+    if not (math.isfinite(z_tol_mm) and z_tol_mm >= 0):
+        raise ValueError("z_tol_mm must be finite and non-negative")
+    return float(z_tol_mm)
+
+
 @dataclass
 class DoseGrid:
     """Dose in cGy on ascending patient-space axes (mm).
@@ -107,27 +114,38 @@ class DoseGrid:
     z: np.ndarray
     pixel_spacing: tuple[float, float]
 
-    def _locate(self, axis: np.ndarray, p: np.ndarray):
-        """Return (lower index, fraction, in-range mask) of coordinates ``p`` on ``axis``."""
-        ok = (p >= axis[0] - _EPS) & (p <= axis[-1] + _EPS)
+    def _locate(self, axis: np.ndarray, p: np.ndarray, tol: float = _EPS):
+        """Return (lower index, fraction, in-range mask) of coordinates ``p`` on ``axis``.
+
+        ``tol`` widens the range only for a single-element axis (a single-frame grid); otherwise ``_EPS`` applies.
+        """
+        tol = tol if len(axis) == 1 else _EPS
+        ok = (p >= axis[0] - tol) & (p <= axis[-1] + tol)
         if len(axis) == 1:
             return np.zeros(p.shape, dtype=int), np.zeros(p.shape), ok
         i = np.clip(np.searchsorted(axis, p, side="right") - 1, 0, len(axis) - 2)
         t = np.clip((p - axis[i]) / (axis[i + 1] - axis[i]), 0.0, 1.0)
         return i, t, ok
 
-    def contains(self, points) -> np.ndarray:
-        """Boolean mask: points (N, 3) of patient (x, y, z) mm within the span of voxel centers, inclusive."""
+    def contains(self, points, *, z_tol_mm: float = _EPS) -> np.ndarray:
+        """Boolean mask: points (N, 3) of patient (x, y, z) mm within the span of voxel centers, inclusive.
+
+        ``z_tol_mm`` (keyword only) is how far a point's z may lie from the frame of a single-frame grid (default
+        ``GRID_EPS_MM``); multi-frame grids always use ``GRID_EPS_MM`` at their z ends.
+        """
         pts = np.asarray(points, dtype=float).reshape(-1, 3)
         return (self._locate(self.x, pts[:, 0])[2] & self._locate(self.y, pts[:, 1])[2]
-                & self._locate(self.z, pts[:, 2])[2])
+                & self._locate(self.z, pts[:, 2], _z_tol(z_tol_mm))[2])
 
-    def sample(self, points) -> np.ndarray:
-        """Trilinear dose (cGy) at points (N, 3) of patient (x, y, z) mm; NaN outside the grid (no extrapolation)."""
+    def sample(self, points, *, z_tol_mm: float = _EPS) -> np.ndarray:
+        """Trilinear dose (cGy) at points (N, 3) of patient (x, y, z) mm; NaN outside the grid (no extrapolation).
+
+        ``z_tol_mm`` is as in ``contains``: a point within it of a single frame takes that frame's dose.
+        """
         pts = np.asarray(points, dtype=float).reshape(-1, 3)
         ix, tx, okx = self._locate(self.x, pts[:, 0])
         iy, ty, oky = self._locate(self.y, pts[:, 1])
-        iz, tz, okz = self._locate(self.z, pts[:, 2])
+        iz, tz, okz = self._locate(self.z, pts[:, 2], _z_tol(z_tol_mm))
         d = self.dose_cgy
         jx, jy, jz = np.minimum(ix + 1, len(self.x) - 1), np.minimum(iy + 1, len(self.y) - 1), np.minimum(iz + 1, len(self.z) - 1)
         out = np.zeros(len(pts))

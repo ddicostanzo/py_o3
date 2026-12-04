@@ -177,12 +177,12 @@ class _CountingGrid:
         self.z = grid.z
         self.points = 0
 
-    def contains(self, pts):
+    def contains(self, pts, **kw):
         self.points += len(pts)
-        return self._grid.contains(pts)
+        return self._grid.contains(pts, **kw)
 
-    def sample(self, pts):
-        return self._grid.sample(pts)
+    def sample(self, pts, **kw):
+        return self._grid.sample(pts, **kw)
 
 
 class TestSampleSpacing:

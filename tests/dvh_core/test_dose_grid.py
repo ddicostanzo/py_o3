@@ -221,6 +221,27 @@ class TestSampling:
         assert res.grid.sample(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]))[0] == pytest.approx(0.0)
         assert np.isnan(res.grid.sample(np.array([[0.0, 0.0, 1.0]]))[0])
 
+    def test_single_frame_z_tolerance(self, tmp_path):
+        grid = read_dose_grid(_build(tmp_path, dose_gy=_cube(1, 3, 3), frame_offsets=[0])).grid
+        pts = np.array([[0.0, 0.0, 0.004], [0.0, 0.0, -0.004], [0.0, 0.0, 0.2]])
+        assert grid.contains(pts).tolist() == [False, False, False]  # default: GRID_EPS_MM
+        assert grid.contains(pts, z_tol_mm=0.05).tolist() == [True, True, False]
+        got = grid.sample(pts, z_tol_mm=0.05)
+        assert got[:2] == pytest.approx(grid.sample(np.zeros((2, 3))))
+        assert np.isnan(got[2])
+
+    def test_z_tolerance_does_not_widen_a_multi_frame_grid(self, grid):
+        pts = np.array([[5.0, 1.0, -0.004], [5.0, 1.0, 7.504]])
+        assert grid.contains(pts, z_tol_mm=0.05).tolist() == [False, False]
+        assert np.isnan(grid.sample(pts, z_tol_mm=0.05)).all()
+
+    @pytest.mark.parametrize("tol", [-0.01, float("nan"), float("inf")])
+    def test_z_tolerance_must_be_finite_and_non_negative(self, grid, tol):
+        with pytest.raises(ValueError):
+            grid.contains(np.zeros((1, 3)), z_tol_mm=tol)
+        with pytest.raises(ValueError):
+            grid.sample(np.zeros((1, 3)), z_tol_mm=tol)
+
 
 class TestFlipEquivalence:
     @staticmethod

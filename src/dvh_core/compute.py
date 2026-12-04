@@ -13,7 +13,6 @@ an ROI name, label or DICOM value.
 from __future__ import annotations
 
 import math
-from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -21,7 +20,7 @@ from enum import Enum
 import numpy as np
 
 from dvh_core.accumulator import DoseAccumulator
-from dvh_core.constants import DEFAULT_BIN_WIDTH_CGY, DEFAULT_SAMPLE_MM, MAX_DOSE_CGY, PLANE_DECIMALS
+from dvh_core.constants import DEFAULT_BIN_WIDTH_CGY, DEFAULT_SAMPLE_MM, MAX_DOSE_CGY, PLANE_TOL_MM
 from dvh_core.dose_grid import DoseGrid
 from dvh_core.metrics import MetricParseError, evaluate_metrics
 
@@ -181,12 +180,29 @@ def _slab_thickness(zs: np.ndarray, frame_spacing: float | None) -> np.ndarray |
     return t
 
 
+def _group_planes(contours: list[np.ndarray], tol_mm: float) -> list[list[np.ndarray]]:
+    """Group contours into planes, in ascending z.
+
+    Contours are sorted by mean z; a new plane starts when the gap to the previous contour's z exceeds ``tol_mm``.
+    Within a plane the contours keep their input order.
+    """
+    zs = [float(c[:, 2].mean()) for c in contours]
+    order = sorted(range(len(contours)), key=zs.__getitem__)
+    groups: list[list[int]] = [[order[0]]]
+    for prev, i in zip(order, order[1:], strict=False):
+        if zs[i] - zs[prev] > tol_mm:
+            groups.append([])
+        groups[-1].append(i)
+    return [[contours[i] for i in sorted(g)] for g in groups]
+
+
 def compute_dvh(
     contours: Sequence[np.ndarray],
     grid: DoseGrid,
     objectives: Iterable[str] = (),
     *,
     sample_mm: float = DEFAULT_SAMPLE_MM,
+    plane_tol_mm: float = PLANE_TOL_MM,
     bin_width_cgy: float = DEFAULT_BIN_WIDTH_CGY,
     max_dose_cgy: float = MAX_DOSE_CGY,
 ) -> DVHResult | DVHSkip:
@@ -203,6 +219,10 @@ def compute_dvh(
         Metric strings; every one must parse (``MetricParseError`` otherwise, raised only when a DVH is computed).
     sample_mm : float, optional
         In-plane sample spacing in mm (keyword only; positive and finite).
+    plane_tol_mm : float, optional
+        Plane grouping tolerance in mm (keyword only; finite and non-negative; default ``PLANE_TOL_MM``, 0.05 mm).
+        Contours sorted by z start a new plane when the gap to the previous contour's z exceeds it. The same
+        tolerance decides whether a plane lies on the frame of a single-frame dose grid.
     bin_width_cgy : float, optional
         Histogram bin width in cGy (``DoseAccumulator``).
     max_dose_cgy : float, optional
@@ -222,16 +242,15 @@ def compute_dvh(
     """
     if not (math.isfinite(sample_mm) and sample_mm > 0):
         raise ValueError("sample_mm must be positive and finite")
+    if not (math.isfinite(plane_tol_mm) and plane_tol_mm >= 0):
+        raise ValueError("plane_tol_mm must be finite and non-negative")
     contours = getattr(contours, "contours", contours)  # a ContourSet (contours.py imports this module)
     contours = [np.asarray(c, dtype=float) for c in contours if len(c) >= 3]
     if not contours:
         return DVHSkip(SkipReason.NO_CONTOURS)
 
-    planes: dict[int, list[np.ndarray]] = defaultdict(list)
-    for c in contours:
-        planes[round(float(c[:, 2].mean()) * 10 ** PLANE_DECIMALS)].append(c)
-    keys = sorted(planes)
-    zs = np.array([np.mean([c[:, 2].mean() for c in planes[k]]) for k in keys])
+    planes = _group_planes(contours, plane_tol_mm)
+    zs = np.array([np.mean([c[:, 2].mean() for c in plane]) for plane in planes])
     frame_spacing = float(np.median(np.diff(grid.z))) if len(grid.z) > 1 else None
     thickness = _slab_thickness(zs, frame_spacing)
     if thickness is None:
@@ -245,19 +264,19 @@ def compute_dvh(
     acc = DoseAccumulator(bin_width_cgy=bin_width_cgy, max_dose_cgy=max_dose_cgy)
     total_cc = in_cc = 0.0
     excluded = 0
-    for key, z, t in zip(keys, zs, thickness, strict=True):
-        rows, cols = np.nonzero(_fill_mask([c[:, :2] for c in planes[key]], x0, y0, nx, ny, sample_mm))
+    for plane, z, t in zip(planes, zs, thickness, strict=True):
+        rows, cols = np.nonzero(_fill_mask([c[:, :2] for c in plane], x0, y0, nx, ny, sample_mm))
         if rows.size == 0:
             continue
         w = sample_mm * sample_mm * float(t) / 1000.0  # cc per sample
         pts = np.column_stack([x0 + (cols + 0.5) * sample_mm, y0 + (rows + 0.5) * sample_mm, np.full(rows.size, z)])
-        inside = grid.contains(pts)
+        inside = grid.contains(pts, z_tol_mm=plane_tol_mm)
         n_in = int(inside.sum())
         excluded += rows.size - n_in
         total_cc += rows.size * w
         in_cc += n_in * w
         if n_in:
-            acc.add(grid.sample(pts[inside]), np.full(n_in, w))
+            acc.add(grid.sample(pts[inside], z_tol_mm=plane_tol_mm), np.full(n_in, w))
     if total_cc == 0:  # contours enclose no lattice sample (slivers, tiny structures)
         return DVHSkip(SkipReason.NO_SAMPLES)
     if acc.empty:
