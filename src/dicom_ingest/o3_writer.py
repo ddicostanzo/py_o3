@@ -16,6 +16,8 @@ from dicom_ingest.coded_values import (
     COMPARISON_EQUAL,
     DOSE_UNITS,
     HISTORY_USER,
+    delivery_device_for,
+    normalize_delivery_device_map,
     position_to_o3,
     structure_type_to_o3,
 )
@@ -69,6 +71,39 @@ _REQUIRED_SLOT_FIELDS = (
 )
 
 
+REASON_SLOT_INCOMPLETE = "slot result incomplete"
+REASON_EVERY_SLOT_FAILED = "every DVH slot failed"
+_SLOT_FAILURE_PREFIX = "DVH computation failed ("
+
+
+def slot_failure_reason(exc: BaseException) -> str:
+    """Skip reason of a slot whose contour read or DVH raised: the exception class name only (the message can
+    quote PHI)."""
+    return f"{_SLOT_FAILURE_PREFIX}{run_log.exception_reason(exc)})"
+
+
+def pre_db_refusal(facts: PlanFacts, slots: list[SlotResult]) -> str | None:
+    """The fixed reason ``write_plan`` refuses a plan for before it connects, or None.
+
+    The dry run calls this too, so both modes refuse the same plans for the same reason.
+
+    Args:
+        facts: Discovery facts for the plan.
+        slots: DVH slots for the plan.
+
+    Returns:
+        ``REASON_EVERY_SLOT_FAILED`` when the plan has slots and every one raised (``slot_failure_reason``),
+        ``REASON_SLOT_INCOMPLETE`` when a slot to write lacks a NOT NULL field, else None.
+    """
+    if facts.dvh_status != "ok":
+        return None
+    if slots and all(s.skip_reason is not None and s.skip_reason.startswith(_SLOT_FAILURE_PREFIX) for s in slots):
+        return REASON_EVERY_SLOT_FAILED
+    if any(getattr(s, f) is None for s in slots if s.skip_reason is None for f in _REQUIRED_SLOT_FIELDS):
+        return REASON_SLOT_INCOMPLETE
+    return None
+
+
 class _Refused(Exception):
     """Internal: the plan is refused for a fixed, PHI-free reason."""
 
@@ -84,14 +119,16 @@ class O3Writer:
     template_name : str
         DVH template name stored in ``DVHIngestSource.Template``.
     machine_map : dict[str, str] | None
-        Validated TreatmentMachineName -> O3 Delivery Device map (``load_delivery_device_map``).
+        Validated TreatmentMachineName -> O3 Delivery Device map (``load_delivery_device_map``). Names match
+        case-insensitively, ignoring surrounding whitespace; keys that collide that way raise
+        ``DeliveryDeviceMapError``.
     """
 
     def __init__(self, connection_factory: Callable[[], Any], template_name: str,
                  machine_map: dict[str, str] | None = None):
         self._connection_factory = connection_factory
         self._template_name = template_name
-        self._machine_map = machine_map or {}
+        self._machine_map = normalize_delivery_device_map(machine_map or {})
 
     def write_plan(self, facts: PlanFacts, slots: list[SlotResult]) -> PlanOutcome:
         """Write one plan and log its outcome (``plan #n: <status> (<reason>)``). Never raises.
@@ -102,15 +139,16 @@ class O3Writer:
                 RTPlanningStructure names use every slot given, written or not.
 
         Returns:
-            WRITTEN, PARTIAL (something was skipped with a reason) or REFUSED (nothing written).
+            WRITTEN, PARTIAL (something was skipped with a reason) or REFUSED (nothing written; this includes
+            ``pre_db_refusal``, checked before connecting).
         """
         n = facts.plan_ordinal
         conn = None
         try:
+            refusal = pre_db_refusal(facts, slots)
+            if refusal is not None:
+                raise _Refused(refusal)
             write_slots = [s for s in slots if s.skip_reason is None] if facts.dvh_status == "ok" else []
-            for s in write_slots:
-                if any(getattr(s, f) is None for f in _REQUIRED_SLOT_FIELDS):
-                    raise _Refused("slot result incomplete")
             conn = self._connection_factory()
             cur = conn.cursor()
             reasons = self._write(cur, facts, slots, write_slots)
@@ -203,7 +241,7 @@ class O3Writer:
                         *params, HISTORY_USER, plan_id)
 
     def _update_ebrt(self, cur: Any, facts: PlanFacts, plan_id: Any) -> None:
-        device = self._machine_map.get(facts.machine_name) if facts.machine_name else None
+        device = delivery_device_for(self._machine_map, facts.machine_name)
         if device is None:
             self._warn(facts, "machine not in delivery device map, EBRT row skipped")
             return

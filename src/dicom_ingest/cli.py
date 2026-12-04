@@ -16,10 +16,12 @@ from pathlib import Path
 
 from pydicom import dcmread
 
+import dicom_ingest
+import dvh_core
 from dicom_ingest import coded_values, dvh, run_log, templates
 from dicom_ingest.discover import discover
 from dicom_ingest.models import PlanOutcome, PlanStatus
-from dicom_ingest.o3_writer import O3Writer
+from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
 from dvh_core.dose_grid import read_dose_grid
@@ -66,19 +68,42 @@ def _validate_template(name: str) -> templates.Template:
     return template
 
 
-def slot_failure_reason(exc: BaseException) -> str:
-    """Skip reason of a slot whose DVH raised: the exception class name only (the message can quote PHI)."""
-    return f"DVH computation failed ({run_log.exception_reason(exc)})"
+# Exception classes that, raised from a frame of our own packages, mean a bug of ours rather than bad data.
+# IndexError and KeyError are left out: numpy/dict lookups raise them from C code, so the innermost Python frame
+# is our calling line even when the data's values caused them (an out-of-range histogram index, say).
+_PROGRAMMING_ERRORS = (AttributeError, NameError, TypeError, AssertionError)
+_OWN_PACKAGES = tuple(Path(m.__file__).resolve().parent for m in (dicom_ingest, dvh_core))
+
+
+def _is_own_bug(exc: BaseException) -> bool:
+    """Whether ``exc`` is a programming-error class whose innermost frame is in ``dicom_ingest`` or ``dvh_core``.
+
+    A pydicom missing tag also raises ``AttributeError``, but from a pydicom frame: that is the data's fault and
+    stays a per-slot skip. The same class raised in our own code is a bug, which must not pass as a skipped slot.
+    """
+    if not isinstance(exc, _PROGRAMMING_ERRORS) or exc.__traceback__ is None:
+        return False
+    tb = exc.__traceback__
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    path = Path(tb.tb_frame.f_code.co_filename).resolve()
+    return any(path.is_relative_to(own) for own in _OWN_PACKAGES)
 
 
 def _compute_one(rtstruct, slot, grid, ref: str) -> dict:
-    """One slot's DVH fields, or ``{"skip_reason": ...}`` when it raises (``MetricParseError`` still propagates)."""
+    """One slot's DVH fields, or ``{"skip_reason": ...}`` when the data makes it raise.
+
+    ``MetricParseError`` (a template error) and a bug in our own code (``_is_own_bug``) propagate: the CLI then
+    refuses the plan by exception class name.
+    """
     try:
         contours = dvh.read_roi_contours(rtstruct, slot.roi_number, ref)
         return dvh.compute_slot(contours, grid, slot.objectives, ref)
     except MetricParseError:  # a template error, not data: refuse the plan as before
         raise
     except Exception as exc:  # noqa: BLE001 - class name only; the message can quote PHI
+        if _is_own_bug(exc):
+            raise
         reason = slot_failure_reason(exc)
         logger.warning("%s: %s", ref, reason)
         return {"skip_reason": reason}
@@ -87,8 +112,9 @@ def _compute_one(rtstruct, slot, grid, ref: str) -> dict:
 def _compute(dp, template: templates.Template) -> list:
     """Dose grid and DVH for one discovered plan. Mutates ``dp.facts``; returns the slots.
 
-    A slot whose contour read or DVH raises is skipped with ``slot_failure_reason`` so the other slots still
-    compute (#10); the writer then reports it like any other skipped slot.
+    A slot whose contour read or DVH raises on its data is skipped with ``slot_failure_reason`` so the other
+    slots still compute (#10); the writer then reports it like any other skipped slot, and refuses the plan when
+    every slot failed that way (``pre_db_refusal``).
     """
     facts = dp.facts
     slots = assign_slots(template, facts, dp.dose_reference_rois, dp.nonempty_roi_numbers)
@@ -114,6 +140,9 @@ def _compute(dp, template: templates.Template) -> list:
 
 def _dry_outcome(facts, slots) -> PlanOutcome:
     """The outcome ``O3Writer.write_plan`` would report if the DB matched the plan (same reasons, same order)."""
+    refusal = pre_db_refusal(facts, slots)
+    if refusal is not None:
+        return PlanOutcome(PlanStatus.REFUSED, [refusal])
     reasons = list(facts.skip_reasons)
     if facts.structure_set is None:
         reasons.append("no structure set read")
@@ -191,7 +220,8 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
             if writer is None:
                 outcome = _dry_outcome(facts, slots)
                 label = f"dry-run {outcome.status.value}"
-                run_log.log_plan(logger, facts.plan_ordinal, label, "; ".join(outcome.reasons) or "ok")
+                run_log.log_plan(logger, facts.plan_ordinal, label, "; ".join(outcome.reasons) or "ok",
+                                 level=logging.ERROR if outcome.status is PlanStatus.REFUSED else logging.INFO)
             else:
                 outcome = writer.write_plan(facts, slots)  # logs its own final plan line
                 label = outcome.status.value

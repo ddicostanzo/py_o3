@@ -37,16 +37,17 @@ pytestmark = pytest.mark.skipif(not HOST, reason="needs PY_O3_IT_MSSQL_HOST (scr
 SCHEMA = "src/Resources/O3_20261106_Fixed.json"
 TEMPLATE = "Pelvis - Prostate"
 ROI_UNMATCHED = "SYNTHETIC_UNMATCHED"
+ROI_BLADDER = "Bldr"  # a Bladder-group alias, so Name (group) differs from LocInstName (ROI) without a duplicate (#22)
 WRITER_TABLES = ("Patient", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT", "RTPlanningStructureSet",
                  "RTPlanningStructure", "DVHCurve", "DVHMetric", "DVHIngestSource")
 
 
 def _good_plan(root, number):
-    """Rx PTV (ROI 1, a dose reference) plus a matched ROI, a Rectum duplicate pair and an unmatched ROI."""
+    """Rx PTV (ROI 1, a dose reference) plus a matched alias ROI, a Rectum duplicate pair and an unmatched ROI."""
     z = plane_centers(5, 25, 4)
     organ = box_contours((0, 0, 15), (10, 10, 10), z_planes=z)
     rois = [RoiSpec(1, ROI_PTV, box_contours((0, 0, 15), (20, 20, 20), z_planes=z), interpreted_type="PTV"),
-            RoiSpec(2, "Bladder", organ), RoiSpec(3, "Rectum", organ), RoiSpec(4, "Rectum1", organ),
+            RoiSpec(2, ROI_BLADDER, organ), RoiSpec(3, "Rectum", organ), RoiSpec(4, "Rectum1", organ),
             RoiSpec(5, ROI_UNMATCHED, organ)]
     return build_plan_set(root, layout="dataprep", plan_number=number, rois=rois, dose=_dose(),
                           plan_kwargs={"dose_references": [DoseRef(roi_number=1)]})
@@ -213,11 +214,12 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
             # OUTPUT INSERTED ids: one structure set, its structures point at it
             (set_id,) = [r[0] for r in _rows(db, "SELECT RTPlanningStructureSetId FROM RTPlanningStructureSet "
                                                  "WHERE RTTreatedPlanId = ?", pid)]
-            # Name = template group (Rectum twice) or the ROI name (unmatched, Rx PTV); LocInstName = ROI name
+            # Name = template group (Bladder for its alias, Rectum twice) or the ROI name (unmatched, Rx PTV);
+            # LocInstName = ROI name
             structures = _rows(db, "SELECT Name, LocInstName FROM RTPlanningStructure "
                                    "WHERE RTPlanningStructureSetId = ?", set_id)
             assert sorted(tuple(r) for r in structures) == sorted([
-                ("Bladder", "Bladder"), ("Rectum", "Rectum"), ("Rectum", "Rectum1"),
+                ("Bladder", ROI_BLADDER), ("Rectum", "Rectum"), ("Rectum", "Rectum1"),
                 (ROI_UNMATCHED, ROI_UNMATCHED), (ROI_PTV, ROI_PTV)])
             curves = _rows(db, "SELECT DVHCurveId, StructureName, Volume, MinDose, MaxDose, MeanDose, STDevDose, "
                                "MedianDose, CumulativeDVH FROM DVHCurve WHERE RTTreatedPlanId = ?", pid)

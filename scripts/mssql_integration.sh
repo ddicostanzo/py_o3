@@ -216,13 +216,20 @@ for v in "${VARIANTS[@]}"; do
   done
 done
 
-# 3. pyodbc writer test. Read-only repo mount; the copy leaves out .env, .venv and .git so the host venv and secrets
-# stay untouched. Any skipped test fails the run (a missing driver would otherwise skip silently).
+# 3. pyodbc writer test. The client gets a tarball of git's file list only (tracked, plus untracked files that are not
+# ignored, so a local run still tests the working tree), never the repo itself: ignored local files (.env*, DICOM
+# folders, Sql_Commands/, tool caches) stay on the host (#16). The image has no git, so the list is built here; the
+# [ -e ] filter drops tracked files deleted locally. Any skipped test fails the run (a missing driver would otherwise
+# skip silently).
+(cd "$REPO" && git ls-files -z --cached --others --exclude-standard \
+  | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done \
+  | tar --null -T - -cf "$WORK/src.tar") || fail "could not build the source tarball"
 echo "== writer test (2026 _Fixed, Pelvis - Prostate) and migration tests (AC6-AC11, AC13)"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
-  -v "$REPO":/src:ro -v "$UV":/usr/local/bin/uv:ro \
+  -v "$WORK/src.tar":/src.tar:ro -v "$UV":/usr/local/bin/uv:ro \
   -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
-  "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /src --exclude=./.env --exclude=./.venv --exclude=./.git -cf - . | tar -C /work -xf - \
+  "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /work -xf /src.tar \
+    && { [ -z "$(find /work \( -name .env -o -name ".env.*" \) ! -name .env.example)" ] || { echo "FAIL: ignored env file copied" >&2; exit 1; }; } \
     && cd /work && uv run --locked -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
 

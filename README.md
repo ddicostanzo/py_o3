@@ -78,8 +78,15 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 - `--template` is a file stem from `src/Resources/dvh_templates/` (case-insensitive); it is stored as
   `DVHIngestSource.Template`. An unknown stem, an objective the metric parser rejects, or a bad
   `src/Resources/delivery_device_map.json` aborts (exit 2) before any DICOM is read. The delivery map is read from
-  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`.
-- `--dry-run` computes everything and never constructs a DB connection.
+  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`. Machine
+  names (and DICOM patient position codes) match case-insensitively, ignoring surrounding whitespace, so a map
+  whose keys differ only that way (`"TrueBeam1"` and `"TRUEBEAM1"`) also aborts.
+- `--dry-run` computes everything and never constructs a DB connection. It refuses the same plans as the
+  writer's pre-connection checks, for the same reason.
+- A structure slot whose contours or DVH fail on the data is skipped (`DVH computation failed (<class>)`) and the
+  other slots still compute; when every slot of a plan fails that way, the plan is refused
+  (`every DVH slot failed`). The same error classes raised by py_o3's own code are treated as bugs and refuse the
+  plan by class name.
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 
@@ -100,7 +107,7 @@ and an existing file is left unchanged.
 
 ```
 {"schema_version": 1, "template": "<file stem>", "dry_run": bool,
- "plans": [{"plan_ordinal": int, "outcome": "written|partial|refused|dry-run written|dry-run partial",
+ "plans": [{"plan_ordinal": int, "outcome": "written|partial|refused|dry-run written|dry-run partial|dry-run refused",
             "reasons": [str], "dvh_status": "ok|skipped|pending",
             "slots": [{"slot_name": str, "roi_name": str, "roi_number": int, "group_name": str,
                        "objectives": [str], "min_dose": float, "max_dose": float, "mean_dose": float,
@@ -126,6 +133,8 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
 1. Run `--dry-run --json-out` on a few real plans per site.
 2. Compare the JSON against Eclipse DVH exports locally:
    `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
+   Besides the template objectives (re-computed from the Eclipse curve), it checks the export's own `Mean`, `Median`
+   and `Max Dose` lines against the JSON. The export may be UTF-8 or UTF-16 with a byte-order mark.
 3. Run without `--dry-run` once the comparison agrees.
 
 ## ETL (experimental)

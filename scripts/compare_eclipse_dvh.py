@@ -12,6 +12,13 @@ Tolerances: cGy-valued metrics (D..., DMean, DMedian) use --tolerance-cgy as an 
 --tolerance-pct as percentage points; V...[cc] uses --tolerance-pct as a percent of the covered volume.
 Each matched structure's total volume (json total_volume_cc vs the export's Volume line) is compared too, with
 --tolerance-pct as a percent of the Eclipse volume; this is where a slab or end-cap convention difference shows.
+The export's own `Mean Dose`, `Median Dose` and `Max Dose` lines (cGy or Gy) are compared with the json's
+mean_dose, median_dose and max_dose with --tolerance-cgy, once per structure. These come from Eclipse, not from
+the ingest's metric code, so they catch a mean, median or max definition difference that the re-computed
+objectives cannot.
+
+The export is read as UTF-8, or as UTF-16 when it starts with a byte-order mark. UTF-16 without a byte-order mark
+is refused with a message saying so.
 
 Exit 0: every compared metric passed. 1: a metric failed or nothing could be compared. 2: bad input.
 Reads two files, writes nothing, and never prints the export's file header (patient identifiers) or any line quoted
@@ -19,8 +26,10 @@ from an input; messages are fixed text plus structure names.
 """
 
 import argparse
+import codecs
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +41,61 @@ from dvh_core.metrics import MetricParseError, parse_metric  # noqa: E402
 
 class BadInput(Exception):
     """Fixed-text message for exit code 2 (never quotes input)."""
+
+
+# Export summary lines checked against the json's slot fields, in print order.
+_STAT_LINE = re.compile(r"(Mean|Median|Max) Dose \[(cGy|Gy)\]\s*:\s*(\S+)")
+_STAT_FIELDS = {"Mean": "mean_dose", "Median": "median_dose", "Max": "max_dose"}
+
+
+def _read_export(path: str) -> str:
+    """The export's text: UTF-16 with a byte-order mark, else UTF-8 (undecodable bytes replaced)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        raise BadInput("cannot read the Eclipse export file") from None
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):  # before UTF-16: FF FE 00 00 starts with FF FE
+        raise BadInput("the Eclipse export is UTF-32; save it as UTF-8 or as UTF-16 with a byte-order mark")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            raise BadInput("the Eclipse export starts with a UTF-16 byte-order mark but is not valid UTF-16") from None
+    if _looks_like_utf16(data):
+        raise BadInput("the Eclipse export looks like UTF-16 without a byte-order mark; "
+                       "save it as UTF-8 or as UTF-16 with a byte-order mark")
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def _looks_like_utf16(data: bytes) -> bool:
+    """True when NUL bytes fill the odd or the even positions of the first bytes, as in BOM-less UTF-16 text."""
+    head = data[:512]
+    halves = (head[0::2], head[1::2])
+    return len(head) >= 8 and any(h.count(0) >= 0.9 * len(h) for h in halves)
+
+
+def _export_stats(text: str) -> dict[str, dict[str, float | None]]:
+    """The Mean/Median/Max Dose lines of each ``Structure:`` block, in cGy, by structure name (first line wins).
+
+    A line whose value is not a finite number maps to None (reported as not compared).
+    """
+    stats: dict[str, dict[str, float | None]] = {}
+    current: dict[str, float | None] | None = None
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("Structure:"):
+            current = stats.setdefault(s.split(":", 1)[1].strip(), {})
+            continue
+        m = _STAT_LINE.match(s)
+        if current is None or m is None or m.group(1) in current:
+            continue
+        try:
+            value = float(m.group(3)) * (100.0 if m.group(2) == "Gy" else 1.0)
+        except ValueError:
+            value = None
+        current[m.group(1)] = value if value is not None and math.isfinite(value) else None
+    return stats
 
 
 def _export_message(e: ExportError) -> str:
@@ -76,11 +140,9 @@ def _load_json(path: str, ordinal: int) -> dict:
 
 
 def run(args) -> int:
+    text = _read_export(args.export)
     try:
-        with open(args.export, encoding="utf-8", errors="replace") as f:
-            structures = parse_eclipse_export(f.read())
-    except OSError:
-        raise BadInput("cannot read the Eclipse export file") from None
+        structures = parse_eclipse_export(text)
     except ExportError as e:
         raise BadInput(_export_message(e)) from None
     by_name: dict[str, EclipseStructure] = {}
@@ -89,10 +151,12 @@ def run(args) -> int:
             raise BadInput(f"structure {s.name!r} appears more than once in the export")
         by_name[s.name] = s
     plan = _load_json(args.json_out, args.plan)
+    export_stats = _export_stats(text)
 
     accs: dict[str, DoseAccumulator] = {}
     used: set[str] = set()
     volume_checked: set[str] = set()
+    stats_checked: set[tuple[str, str]] = set()
     unmatched_json: list[str] = []
     rows = failed = skipped = 0
     print(f"plan {args.plan}: tolerance {args.tolerance_pct} (percent / percentage points), {args.tolerance_cgy} cGy")
@@ -122,6 +186,23 @@ def run(args) -> int:
             failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {roi}  structure volume  json={_fmt(float(total))}  "
                   f"eclipse={_fmt(ecl)}  diff={float(total) - ecl:+.2f} cc  (tol {tol:.2f} cc)")
+        found = export_stats.get(roi, {})
+        for stat, field in _STAT_FIELDS.items():
+            expected = slot.get(field)
+            if expected is None or (roi, stat) in stats_checked:
+                continue  # compared once per structure, from the first slot that carries the json value
+            stats_checked.add((roi, stat))
+            value = found.get(stat)
+            if value is None:
+                why = "is not a number" if stat in found else "is missing (or not in cGy or Gy)"
+                print(f"not compared  {roi}: the export's {stat} Dose line {why}")
+                continue
+            diff = float(expected) - value
+            ok = abs(diff) <= args.tolerance_cgy + 1e-9
+            rows += 1
+            failed += not ok
+            print(f"{'PASS' if ok else 'FAIL'}  {roi}  export {stat} Dose  json={_fmt(float(expected))}  "
+                  f"eclipse={_fmt(value)}  diff={diff:+.2f} cGy  (tol {args.tolerance_cgy:.2f} cGy)")
         for objective in slot.get("objectives") or []:
             try:
                 metric = parse_metric(objective)

@@ -192,9 +192,10 @@ def _script_run(cmp, export: Path, json_path: Path, plan: int = 1) -> dict:
     return {"exit": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
 
 
-def _eclipse_slot(roi, metrics, slot_name=None, total=None, skip_reason=None):
+def _eclipse_slot(roi, metrics, slot_name=None, total=None, skip_reason=None, **stats):
     return {"slot_name": slot_name or roi, "roi_name": roi, "roi_number": 1, "group_name": "G",
-            "objectives": list(metrics), "metrics": dict(metrics), "total_volume_cc": total, "skip_reason": skip_reason}
+            "objectives": list(metrics), "metrics": dict(metrics), "total_volume_cc": total, "skip_reason": skip_reason,
+            **stats}
 
 
 def build_eclipse_parser(tmp: Path) -> dict:
@@ -207,8 +208,9 @@ def build_eclipse_parser(tmp: Path) -> dict:
     oar = {"D95%[cGy]": 1062.5, "D50cc[cGy]": None, "V2000cGy[%]": 130 / 3, "DMean[cGy]": 1990.0}
     plans = [
         {"plan_ordinal": 1, "outcome": "dry-run written", "reasons": [], "dvh_status": "ok",
-         "slots": [_eclipse_slot("SYNTHETIC_PTV", ptv, "SYNTHETIC_PTV (Rx)", 100.2),
-                   _eclipse_slot("SYNTHETIC_OAR", oar, "SYNTHETIC_GROUP", 41.0),
+         "slots": [_eclipse_slot("SYNTHETIC_PTV", ptv, "SYNTHETIC_PTV (Rx)", 100.2, mean_dose=5000.0,
+                                 median_dose=5000.0, max_dose=5100.4),
+                   _eclipse_slot("SYNTHETIC_OAR", oar, "SYNTHETIC_GROUP", 41.0, mean_dose=1990.0),
                    _eclipse_slot("SYNTHETIC_OAR", {"D5%[cGy]": 3500.0}, "SYNTHETIC_GROUP #2"),
                    _eclipse_slot("SYNTHETIC_MISSING", {"DMean[cGy]": 1.0}),
                    _eclipse_slot("SYNTHETIC_EXTRA", {"DMean[cGy]": 1.0}, skip_reason="structure has no usable closed planar contours")]},
@@ -232,6 +234,15 @@ def build_eclipse_parser(tmp: Path) -> dict:
         bad_json = f("bad.json")
         bad_json.write_text(text, encoding="utf-8")
         runs[f"bad_json_{label}"] = _script_run(cmp, ECLIPSE_FIXTURE, bad_json)
+    text = ECLIPSE_FIXTURE.read_text(encoding="utf-8")
+    for label, data in {"utf16_bom": text.encode("utf-16"), "utf16_le_no_bom": text.encode("utf-16-le")}.items():
+        export = f("export.txt")
+        export.write_bytes(data)
+        runs[f"export_{label}"] = _script_run(cmp, export, good_json, 1)
+    export = f("export.txt")
+    export.write_text(_HEAD + _BLOCK + "Ratio of Total Structure Volume [%]    Relative dose [%]    Dose [cGy]\n"
+                      "100 0 0\n0 2 100\n", encoding="utf-8")
+    runs["export_columns_reordered"] = _script_run(cmp, export, good_json, 5)
     runs["missing_export_file"] = _script_run(cmp, f("missing_export.txt"), good_json)
     runs["missing_json_file"] = _script_run(cmp, ECLIPSE_FIXTURE, f("missing.json"))
     return {"parsed": parsed, "script": runs}
