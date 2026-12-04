@@ -76,3 +76,10 @@ afterloaders `H64A067` (GammaMedPlus iX), `H651517` (Bravos); `Y-90`; placeholde
 - `test_installed_entry_point::test_wheel_ships_only_the_runtime_modules` asserts the exact top-level module set.
 - JSON under `src/Resources/` is `-text` in `.gitattributes`: write new map files with LF and a trailing newline.
 - Windows: point `UV_PROJECT_ENVIRONMENT` at a local-disk venv (numpy DLL load fails on the U: share).
+
+## Decisions log (orchestrator)
+- task-01: the criterion "no other migration test changes" missed two tests that pin facts rule 6 changes
+  directly: `test_migration_decisions.py` (backfill count 10 -> 9) and `test_migration_diff.py`
+  (`InvolvesReirradiation` joins the changed rename candidates). Updated to the new exact values; no test loosened.
+  Plan oversight, logged here rather than editing the criterion.
+- Task worktrees live under `../worktrees-aria-load/` (`../worktrees/` belongs to another project).
