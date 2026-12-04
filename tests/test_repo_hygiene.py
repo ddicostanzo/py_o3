@@ -1,7 +1,7 @@
-"""Repo hygiene (#15): no tracked file may be one that .gitignore ignores.
+"""Repo hygiene (#15): no tracked file may be one that .gitignore ignores, and new files under scripts/ are not ignored.
 
-Catches committed generated output (``Sql_Commands/``) and gitignore patterns that swallow real source folders: the
-venv block's ``[Ss]cripts`` used to ignore every new file under ``scripts/``.
+``git ls-files -ci`` catches committed generated output (``Sql_Commands/``), but not tracked files under an ignored
+parent folder, so the ``scripts/`` case (the venv block's ``[Ss]cripts`` used to swallow it) has its own probe.
 """
 import shutil
 import subprocess
