@@ -2,8 +2,9 @@
 
 POSIX uses mode 0600. Windows has no permission bits: access is decided by the file's DACL, which a new file
 inherits from its folder and an existing file keeps, so the file gets a protected DACL with one full-control
-entry for the running user (stdlib ``ctypes``, no pywin32). The result is read back and checked before any
-byte is written; if it does not hold (FAT/exFAT, a share without ACL support, no permission to change the
+entry for the running user, and that user is made the file's owner (an owner can always read the DACL and
+rewrite it, and an elevated token may otherwise leave a new file owned by Administrators). Both use stdlib
+``ctypes``, no pywin32. The result (owner and DACL) is read back and checked before any byte is written; if it does not hold (FAT/exFAT, a share without ACL support, no permission to change the
 ACL) the open is refused and the content of an existing file is left as it was (its permissions may already
 have been tightened).
 """
@@ -79,6 +80,7 @@ def _restrict(path: str, fd: int) -> None:
     """Make the open file owner-only (raises ``OSError`` when the platform refuses)."""
     if os.name == "nt":
         _win_set_owner_only_dacl(path)
+        _win_set_owner_to_token_user(path)  # after the DACL: its full-control ACE grants WRITE_OWNER
     else:
         os.fchmod(fd, 0o600)  # os.open's mode applies only on create; an existing file keeps its old mode
 
@@ -96,6 +98,7 @@ def _verify(path: str, fd: int) -> None:
 # --- Windows (ctypes) --------------------------------------------------------------------------------------------
 
 _SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x1
 _DACL_SECURITY_INFORMATION = 0x4
 _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 _SE_DACL_PROTECTED = 0x1000
@@ -205,8 +208,19 @@ def _win_set_owner_only_dacl(path: str) -> None:
         kernel.LocalFree(psd)
 
 
+def _win_set_owner_to_token_user(path: str) -> None:
+    """Make the token user the file's owner. Needs WRITE_OWNER, which the full-control ACE just set grants; the
+    user SID is always a valid owner, elevated or not."""
+    ctypes, _w, advapi, _kernel = _win()
+    with _win_token_user_sid() as sid:
+        rc = advapi.SetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION, sid, None, None, None)
+    if rc:
+        raise ctypes.WinError(rc)
+
+
 def _win_is_owner_only(fd: int) -> bool:
-    """Read the DACL of the file behind ``fd`` and check it is protected with one allow ACE for the token user.
+    """Check the file behind ``fd`` is owned by the token user and its DACL is protected with one allow ACE for
+    that user.
 
     The open handle (not the path) is queried, so the check covers the file that will be written. Windows
     rewrites the flags (``D:PAI``), so the ACEs are parsed rather than the SDDL string compared.
@@ -215,9 +229,9 @@ def _win_is_owner_only(fd: int) -> bool:
 
     ctypes, w, advapi, kernel = _win()
     handle = msvcrt.get_osfhandle(fd)
-    psd, dacl = ctypes.c_void_p(), ctypes.c_void_p()
-    rc = advapi.GetSecurityInfo(handle, _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None,
-                                ctypes.byref(dacl), None, ctypes.byref(psd))
+    psd, owner, dacl = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    rc = advapi.GetSecurityInfo(handle, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+                                ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(psd))
     if rc:
         raise ctypes.WinError(rc)
     try:
@@ -236,6 +250,8 @@ def _win_is_owner_only(fd: int) -> bool:
             return False
         ace_sid = ctypes.c_void_p(ace.value + 8)
         with _win_token_user_sid() as sid:
+            if not owner.value or not advapi.IsValidSid(owner) or not advapi.EqualSid(owner, sid):
+                return False  # another owner keeps implicit READ_CONTROL and WRITE_DAC whatever the DACL says
             return bool(advapi.IsValidSid(ace_sid)) and bool(advapi.EqualSid(ace_sid, sid))
     finally:
         kernel.LocalFree(psd)

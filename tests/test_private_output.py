@@ -1,11 +1,12 @@
 """Tests for dicom_ingest.private_output (owner-only PHI output files)."""
+import contextlib
 import os
 
 import pytest
 
 from dicom_ingest import private_output
 from dicom_ingest.private_output import PrivateOutputError, open_private
-from tests.owner_only import assert_not_owner_only, assert_owner_only
+from tests.owner_only import assert_not_owner_only, assert_owned_by_current_user, assert_owner_only
 
 
 def _loosen(path):
@@ -119,3 +120,56 @@ class TestRefusal:
     def test_missing_directory_is_an_ordinary_os_error(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             open_private(tmp_path / "missing" / "r.csv")
+
+
+_USERS_SID = "S-1-5-32-545"  # BUILTIN\Users: a SID that is in every token but never the file's owner here
+
+
+@contextlib.contextmanager
+def _sid_from_string(sid_string):
+    ctypes, w, _advapi, kernel = private_output._win()
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.ConvertStringSidToSidW.restype = w.BOOL
+    psid = ctypes.c_void_p()
+    ok = advapi.ConvertStringSidToSidW(sid_string, ctypes.byref(psid))
+    assert ok
+    try:
+        yield psid.value
+    finally:
+        kernel.LocalFree(psid)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file owner check")
+class TestWindowsOwner:
+    def test_new_file_is_owned_by_the_running_user(self, tmp_path):
+        p = tmp_path / "SYNTHETIC_new.csv"
+        with open_private(p) as fh:
+            fh.write("x")
+        assert_owned_by_current_user(p)  # also on an elevated runner, where the default owner is Administrators
+
+    def test_existing_file_is_owned_by_the_running_user(self, tmp_path):
+        p = tmp_path / "SYNTHETIC_old.csv"
+        p.write_text("old")
+        with open_private(p) as fh:
+            fh.write("new")
+        assert_owned_by_current_user(p)
+        assert_owner_only(p)
+
+    def test_refuses_when_the_owner_cannot_be_set(self, tmp_path, monkeypatch):
+        p = tmp_path / "SYNTHETIC_report.txt"
+        p.write_text("SYNTHETIC")
+        monkeypatch.setattr(private_output, "_win_token_user_sid", lambda: _sid_from_string(_USERS_SID))
+        with pytest.raises(PrivateOutputError):
+            open_private(p).close()
+        assert p.read_text() == "SYNTHETIC"
+
+    def test_verify_refuses_a_file_owned_by_someone_else(self, tmp_path, monkeypatch):
+        # the DACL holds one protected ACE for the (faked) token user, so only the owner check can refuse it
+        p = tmp_path / "SYNTHETIC_report.txt"
+        p.write_text("SYNTHETIC")
+        monkeypatch.setattr(private_output, "_win_token_user_sid", lambda: _sid_from_string(_USERS_SID))
+        monkeypatch.setattr(private_output, "_win_set_owner_to_token_user", lambda _path: None)
+        with pytest.raises(PrivateOutputError):
+            open_private(p).close()
+        assert p.read_text() == "SYNTHETIC"

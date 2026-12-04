@@ -83,7 +83,9 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 `--report` and `--json-out` are the only outputs that hold PHI (RTPLAN directories, ROI names). Write them
 where PHI is allowed; they are made readable by the owner only, whether new or overwritten: mode 0600 on
 POSIX, and on Windows a protected ACL with a single full-control entry for the running user (no inherited
-entries). The restriction is read back before anything is written. Both files are opened before the
+entries), with the running user made the file's owner (an elevated session would otherwise leave a new file
+owned by Administrators, who keep implicit rights to read and change the ACL). The owner and the ACL are read
+back before anything is written. Both files are opened before the
 database connection, so if either cannot be made owner-only (for example on FAT/exFAT, a NAS share
 without ACL support, or a CIFS mount that ignores chmod) the run stops with exit 2 before any DB write,
 and an existing file is left unchanged.
