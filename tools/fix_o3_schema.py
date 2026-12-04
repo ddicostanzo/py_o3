@@ -106,7 +106,9 @@ def _fillable(attr: dict, matched: set) -> bool:
 
 
 def edit_relationships(data: list[dict], stats: Counter, log: list[str]) -> None:
-    """Rule 1: apply the relationship edits in place; fail if an expected target is missing.
+    """Rule 1: apply the relationship edits in place; fail if an expected target is missing or duplicated.
+
+    Each target is expected exactly once. A second match raises rather than being left unedited.
 
     Parameters
     ----------
@@ -116,26 +118,34 @@ def edit_relationships(data: list[dict], stats: Counter, log: list[str]) -> None
         Receives ``r1_rename`` and ``r1_remove`` counts.
     log : list[str]
         Receives one manifest line per edit.
+
+    Raises
+    ------
+    ValueError
+        If an edit target is not found, or is found more than once.
     """
-    pending_rename = set(RELATIONSHIP_RENAMES)
-    pending_remove = set(RELATIONSHIP_REMOVALS)
+    removals = set(RELATIONSHIP_REMOVALS)
+    handled: set[tuple[str, str]] = set()
     for ke in data:
         for rel in list(ke["list_relationships"]):
             key = (rel["SubjectElement"], rel["PredicateElement"])
             if rel["RelationshipCategory"] != "ChildElement-Of":
                 continue
-            if key in pending_rename:
+            if key not in RELATIONSHIP_RENAMES and key not in removals:
+                continue
+            if key in handled:
+                raise ValueError(f"duplicate relationship edit target: {key} (again in `{ke['KeyElementName']}`)")
+            handled.add(key)
+            if key in RELATIONSHIP_RENAMES:
                 new = RELATIONSHIP_RENAMES[key]
                 rel["PredicateElement"] = new
-                pending_rename.discard(key)
                 stats["r1_rename"] += 1
                 log.append(f"- renamed predicate `{key[1]}` to `{new}` for subject `{key[0]}` in `{ke['KeyElementName']}`")
-            elif key in pending_remove:
+            else:
                 ke["list_relationships"].remove(rel)
-                pending_remove.discard(key)
                 stats["r1_remove"] += 1
                 log.append(f"- removed relationship `{key[0]}` -> `{key[1]}` from `{ke['KeyElementName']}`")
-    missing = sorted(pending_rename | pending_remove)
+    missing = sorted((set(RELATIONSHIP_RENAMES) | removals) - handled)
     if missing:
         raise ValueError(f"expected relationship edit targets not found: {missing}")
 
@@ -273,7 +283,7 @@ def build_manifest(inputs: list[tuple[str, str, str]], report: dict, expected: b
 
 
 def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: Path) -> None:
-    """Read the inputs, write the fixed schema and its manifest, and verify the output.
+    """Read the inputs, verify the encoded output parses back, then write the fixed schema and its manifest.
 
     Parameters
     ----------
@@ -300,10 +310,11 @@ def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: 
 
     fixed, report = fix_schema(raw, prior_raw, prior_fixed)
     out_text = encode(fixed)
+    # Verify before writing, so a failed check never leaves a bad output file behind.
+    if json.loads(out_text) != fixed:
+        raise AssertionError("output does not parse back to the edited data")
     # newline="" keeps CRLF as is.
     out_path.write_text(out_text, encoding="utf-8", newline="")
-    if json.loads(out_path.read_bytes().decode("utf-8")) != fixed:
-        raise AssertionError("output does not parse back to the edited data")
 
     sha = _sha256(raw_bytes)
     inputs = [
