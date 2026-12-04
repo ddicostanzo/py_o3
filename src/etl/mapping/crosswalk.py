@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from etl.manifest import SemanticManifest
-from etl.registry import ModelRegistry
-from etl.mapping.match_engine import MatchEngine
-from etl.mapping.mapping_store import CrosswalkEntry, MappingStore
 from api.data_model import O3DataModel
+from etl.manifest import SemanticManifest
+from etl.mapping.mapping_store import CrosswalkEntry, MappingStore
+from etl.mapping.match_engine import MatchEngine
+from etl.registry import ModelRegistry
 
 
 class Crosswalk:
@@ -128,10 +128,7 @@ class Crosswalk:
 
         for entry in suggestions:
             key = entry.key
-            if key in curated_by_key:
-                merged[key] = curated_by_key[key]
-            else:
-                merged[key] = entry
+            merged[key] = curated_by_key.get(key, entry)
 
         # Include curated entries not in suggestions (manual additions)
         for key, entry in curated_by_key.items():

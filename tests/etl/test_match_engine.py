@@ -1,5 +1,4 @@
 # tests/etl/test_match_engine.py
-import pytest
 from etl.mapping.match_engine import MatchCandidate, MatchEngine
 
 

@@ -1,20 +1,17 @@
 # tests/etl/test_registry.py
-import json
 import os
+
 import pytest
+
 from etl.registry import (
     DateBasis,
-    EntryPoint,
     FieldPolicy,
-    JoinPolicy,
     JoinSpec,
-    ModelConfig,
     ModelRegistry,
     QuerySafety,
     TimePolicy,
     load_model_registry,
 )
-
 
 REGISTRY_PATH = os.path.join(
     os.path.dirname(__file__), "..", "..", "src", "Resources", "model_registry.json"
