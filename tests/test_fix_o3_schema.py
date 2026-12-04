@@ -244,7 +244,7 @@ def test_expected_input_header_has_no_flag():
 
 def test_run_rejects_raw_the_encoder_cannot_reproduce(tmp_path):
     _write_inputs(tmp_path)
-    text = (tmp_path / "raw.json").read_text(encoding="utf-8", newline="").replace("\r\n", "\n")
+    text = (tmp_path / "raw.json").read_bytes().decode("utf-8").replace("\r\n", "\n")
     (tmp_path / "raw.json").write_text(text, encoding="utf-8", newline="")
     with pytest.raises(AssertionError, match="byte for byte"):
         fx.run(tmp_path / "raw.json", tmp_path / "prior_raw.json", tmp_path / "prior_fixed.json", tmp_path / "o.json")
