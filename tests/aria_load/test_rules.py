@@ -409,7 +409,8 @@ def test_ebrt_modality_ignores_non_treatment_records(maps):
     ([("X", 6000), ("E", 9000)], None, "6X, 9E"),
     ([("E", 12000), ("E", 6000), ("X", 6000)], None, "6X, 6E, 12E"),          # photons before electrons
     ([("E", 9000)], "9X-FFF", "9E"),                                           # FFF is for photons only
-    ([("P", 70000)], None, "70-70 MeV"),
+    ([("P", 70000)], None, "70 MeV"),
+    ([("P", 70000), ("P", 70040)], None, "70 MeV"),                             # both ends round to 70.0
     ([("P", 70040), ("P", 226950), ("P", 100000)], None, "70-227 MeV"),
     ([("P", 70050), ("P", 226949)], None, "70.1-226.9 MeV"),                   # 0.1 MeV, half up
     ([("P", 100000), ("P", 150000)], None, "100-150 MeV"),

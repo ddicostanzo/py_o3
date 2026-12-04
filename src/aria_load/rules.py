@@ -422,8 +422,8 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
     are ``<n>kV``, from 1000 keV ``<n/1000>X`` with ``FFF`` appended when ``EnergyMode`` names FFF for that
     energy (matched by whole token; an FFF part naming no energy applies to every photon energy); electrons are
-    ``<n/1000>E``; protons are ``<min>-<max> MeV`` with each end rounded half up to 0.1 (always two ends, so a
-    single proton energy gives ``70-70 MeV``). Trailing zeros are dropped; values are joined with ``", "`` in
+    ``<n/1000>E``; protons are ``<min>-<max> MeV`` with each end rounded half up to 0.1 (one value, ``70 MeV``,
+    when both ends round to the same number). Trailing zeros are dropped; values are joined with ``", "`` in
     ascending order, photons then electrons then protons. A machine energy override (Gamma Knife) wins.
 
     Parameters
@@ -464,7 +464,8 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     parts.extend(f"{_plain(kev / 1000)}E" for kev in sorted(electrons))
     if protons:
         ends = [(v / 1000).quantize(_DECI, rounding=ROUND_HALF_UP) for v in (min(protons), max(protons))]
-        parts.append(f"{_plain(ends[0])}-{_plain(ends[1])} MeV")
+        lo, hi = _plain(ends[0]), _plain(ends[1])
+        parts.append(f"{lo} MeV" if lo == hi else f"{lo}-{hi} MeV")
     seen = list(dict.fromkeys(parts))
     return ", ".join(seen) if seen else None
 
