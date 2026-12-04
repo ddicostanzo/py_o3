@@ -40,6 +40,7 @@ src/
     validate_sql_server_type.py # Validation function: check_sql_server_type() (the single server-type check)
   sql/
     column_spec.py             # ColumnSpec (name, sql_type, nullable, default) and render_column(spec, dialect)
+    owned_tables.py            # py_o3-owned non-O3 tables: DVHIngestSource, O3SchemaVersion builders
     connection/
       mssql.py                 # MSSQLConnection — pyodbc connection via .env config
     data_model_to_sql/

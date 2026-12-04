@@ -3,7 +3,7 @@ import pytest
 from helpers.enums import SupportedSQLServers
 from sql.dialect import SQLDialect
 from sql.dialects import get_dialect
-from sql.dialects.mssql_dialect import MSSQLDialect
+from sql.dialects.mssql_dialect import MSSQL_SCHEMA, MSSQLDialect
 from sql.dialects.psql_dialect import PSQLDialect
 
 
@@ -258,3 +258,15 @@ class TestProtocolCompliance:
         assert isinstance(psql, SQLDialect)
 
 
+
+
+def test_history_table_uses_the_named_schema():
+    assert MSSQL_SCHEMA == "dbo"
+    assert MSSQLDialect().table_suffix("T") == (
+        f"WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {MSSQL_SCHEMA}.THistory));" + chr(10))
+
+
+def test_migration_tables_use_the_named_schema():
+    from migrations.mssql_script import _t
+
+    assert _t("Patient") == f"[{MSSQL_SCHEMA}].[Patient]"
