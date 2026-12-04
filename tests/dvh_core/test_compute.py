@@ -370,6 +370,73 @@ class TestSlabs:
         assert res.in_grid_volume_cc == pytest.approx((400 * 3 + 500 * 3 + 400 * 3) / 1000, rel=0.005)
 
 
+class TestPlaneTolerance:
+    """#10: planes are grouped by a z tolerance, not by fixed 0.01 mm bins."""
+
+    GRID = (_axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
+
+    @staticmethod
+    def _stack(z_mid, z_other):
+        big = polygon_contour(rect_xy((0, 0), (20, 20)), z_mid).points
+        small = polygon_contour(rect_xy((14, 0), (5, 20)), z_other).points
+        top = polygon_contour(rect_xy((0, 0), (20, 20)), 13.0).points
+        bottom = polygon_contour(rect_xy((0, 0), (20, 20)), 7.0).points
+        return [bottom, big, small, top]
+
+    def test_planes_straddling_a_0p01_mm_bin_are_one_plane(self, tmp_path):
+        grid = _uniform(tmp_path, *self.GRID)
+        res = _run(self._stack(10.004, 10.006), grid)  # round(z*100) put these in two bins with sliver slabs
+        assert res.in_grid_volume_cc == pytest.approx((400 * 3 + 500 * 3 + 400 * 3) / 1000, rel=0.005)
+
+    def test_tolerance_keyword_groups_planes_0p04_mm_apart(self, tmp_path):
+        grid = _uniform(tmp_path, *self.GRID)
+        one = compute_dvh(self._stack(10.0, 10.04), grid, plane_tol_mm=0.05)
+        two = compute_dvh(self._stack(10.0, 10.04), grid, plane_tol_mm=0.01)
+        assert one.in_grid_volume_cc == pytest.approx((400 * 3 + 500 * 3 + 400 * 3) / 1000, rel=0.005)
+        assert two.in_grid_volume_cc != pytest.approx(one.in_grid_volume_cc, rel=0.005)
+
+    def test_planes_3_mm_apart_never_group(self, tmp_path):
+        grid = _uniform(tmp_path, *self.GRID)
+        sq = rect_xy((0, 0), (20, 20))
+        res = compute_dvh([np.column_stack([sq, np.full(4, z)]) for z in (7.0, 10.0, 13.0)], grid)
+        assert res.in_grid_volume_cc == pytest.approx(400 * 9 / 1000, rel=0.005)
+
+    def test_default_is_the_constant(self):
+        from dvh_core.constants import PLANE_TOL_MM
+
+        assert PLANE_TOL_MM == 0.05
+        sig = dvh_compute.compute_dvh.__kwdefaults__
+        assert sig["plane_tol_mm"] == PLANE_TOL_MM
+
+    @pytest.mark.parametrize("tol", [-0.01, float("nan"), float("inf")])
+    def test_tolerance_must_be_finite_and_non_negative(self, grid, cube, tol):
+        with pytest.raises(ValueError):
+            compute_dvh(cube, grid, plane_tol_mm=tol)
+
+    def test_single_frame_grid_samples_a_plane_within_the_tolerance(self, tmp_path):
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), [0.0])
+        sq = rect_xy((0, 0), (20, 20))
+        res = compute_dvh([np.column_stack([sq, np.full(4, z)]) for z in (0.004, 3.0)], grid)
+        assert isinstance(res, DVHResult)
+        assert res.in_grid_volume_cc == pytest.approx(400 * 3 / 1000, rel=0.005)
+        assert res.mean_dose_cgy == pytest.approx(5000.0)
+
+    def test_merged_plane_at_the_last_frame_stays_in_the_grid(self, tmp_path):
+        # review #96: 10.0 and 10.006 merge to z = 10.003, just beyond the last frame (10.0); it must not drop out
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-2, 10, 3))
+        sq = rect_xy((0, 0), (20, 20))
+        planes = [np.column_stack([sq, np.full(4, z)]) for z in (4.0, 7.0)]
+        res = compute_dvh([*planes, np.column_stack([sq, np.full(4, 10.0)]),
+                           np.column_stack([rect_xy((0, 0), (4, 4)), np.full(4, 10.006)])], grid)
+        assert res.in_grid_fraction == 1.0 and not res.warnings
+
+    def test_single_frame_grid_rejects_a_plane_outside_the_tolerance(self, tmp_path):
+        grid = _uniform(tmp_path, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), [0.0])
+        sq = rect_xy((0, 0), (20, 20))
+        res = compute_dvh([np.column_stack([sq, np.full(4, z)]) for z in (0.2, 3.0)], grid)
+        assert res == DVHSkip(SkipReason.OUT_OF_GRID)
+
+
 class TestHolesAndCoverage:
     GRID = (_axis(-20, 20, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
 

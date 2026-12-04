@@ -140,3 +140,43 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
   test_compute::TestHolesAndCoverage (one named `test_full_coverage_returns_no_warning`), 1 in test_contours, 4 in
   test_golden_core, 11 isolation ids.
 - Full suite: 1693 passed, 32 skipped, 0 failed. `git diff origin/master -- tests/fixtures/dvh_golden` is empty.
+
+## task-08
+
+- `round(z*100)` binning replaced by `_group_planes` in `dvh_core/compute.py`: contours sorted by mean z (stable),
+  a new plane starts when the gap to the previous contour's z exceeds `plane_tol_mm` (keyword of `compute_dvh`,
+  default `PLANE_TOL_MM = 0.05` in `constants.py`; `PLANE_DECIMALS` removed). Within a plane the contours keep input
+  order, so the per-plane mean z and fill are bit-identical to the old bins whenever the old bins were right.
+- Single-frame grids: `DoseGrid.contains/sample` take a keyword `z_tol_mm` (default `GRID_EPS_MM`; widened to all z ends in review-loop-pass-1) that widens only
+  a single-element z axis; `compute_dvh` passes `plane_tol_mm`. Multi-frame z ends keep `GRID_EPS_MM` (tested).
+  Gotcha: `compute_dvh` now calls `grid.contains/sample(pts, z_tol_mm=...)`, so a duck-typed grid must accept the
+  keyword; the one test double (`tests/test_dicom_dvh.py::_CountingGrid`) now forwards `**kw`.
+- Goldens: all pre-existing entries byte-identical (checked before adding cases: 368 core/golden tests green with
+  only the src change). `DVH_GOLDEN_REGEN=1` then added exactly two `compute_slot.json` entries at the end:
+  `planes_straddling_0p01_mm_bin` (10.004/10.006 mm, slot #26) and `single_frame_plane_within_tolerance` (frame at
+  z=0, planes 0.004 and 3.0 mm, 50% in-grid, slot #27). The file diff is 44 inserted lines, 0 deleted.
+
+## task-09
+
+- `dicom_ingest/cli._compute_one` wraps `read_roi_contours` + `compute_slot` per slot. Any exception except
+  `MetricParseError` becomes `skip_reason = "DVH computation failed (<ClassName>)"` and a WARNING
+  `plan #N slot #i (ROI n): ...`; the writer then reports it like any skipped slot (PARTIAL, "1 slot(s) skipped").
+  `MetricParseError` still refuses the plan.
+- `TestPhi::test_full_suite_paths_are_phi_free` injected its ValueError through `read_roi_contours`; that is now
+  slot-level, so its assertion changed from `refused (ValueError)` to `DVH computation failed (ValueError)` (exit
+  code unchanged: plan 3 is still refused). Plan-level exception PHI-freedom stays covered by the DB-error test.
+
+## review-loop-pass-1
+
+- One review round on PR #96 (opus): nothing blocking as filed, but finding 2 changes dose coverage, so it was fixed
+  as BLOCKING. Class: "the z tolerance is not applied at the grid's z ends". Merging can move a plane to its mean z
+  just beyond the last frame of a multi-frame grid (10.0 + 10.006 -> 10.003), which would have dropped the whole
+  plane. Every instance: `DoseGrid._locate` now applies `z_tol_mm` at the z ends of any grid, clamped to the end
+  frame (no extrapolation), and `_z_tol` never goes below `GRID_EPS_MM`. That also covers finding 3:
+  `plane_tol_mm=0` was stricter than the old 1e-6 on single-frame grids. The tests
+  `test_merged_plane_at_the_last_frame_stays_in_the_grid`, `test_z_tolerance_clamps_to_the_end_frames_of_a_multi_frame_grid`
+  and `test_zero_z_tolerance_is_never_tighter_than_grid_eps` were RED before the fix. The goldens are still
+  byte-identical.
+- CLI goldens (`cli_dry_run.json`) untouched by task-09 (no failing slot in the corpus); test_dvh_golden green.
+- Deferred and filed: #97 (no upper bound on chaining), #98 (CLI follow-ups: double warning, programming errors
+  shown as skips, a read_roi_contours test, a TestPhi monkeypatch).

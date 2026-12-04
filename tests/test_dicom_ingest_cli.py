@@ -407,6 +407,63 @@ class TestArguments:
         assert "invalid arguments" in out and "SYNTHETIC" not in out and str(tmp_path) not in out
 
 
+class TestSlotIsolation:
+    """#10: one slot whose DVH raises is skipped by class name; the other slots still compute and write."""
+
+    @staticmethod
+    def _fail_roi(monkeypatch, roi_number, exc):
+        orig = ingest_cli.dvh.compute_slot
+        calls = []
+
+        def compute_slot(contours, grid, objectives, ref=""):
+            calls.append(ref)
+            if f"(ROI {roi_number})" in ref:
+                raise exc
+            return orig(contours, grid, objectives, ref)
+
+        monkeypatch.setattr(ingest_cli.dvh, "compute_slot", compute_slot)
+        return calls
+
+    def test_failing_slot_is_skipped_and_others_compute(self, tmp_path, no_db, monkeypatch, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        calls = self._fail_roi(monkeypatch, 2, RuntimeError(f"{MRN} {NAME} {ROI_PTV} Bladder"))
+        js = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run", "--json-out", js) == 0
+        assert len(calls) == 2
+        (plan,) = json.loads(js.read_text())["plans"]
+        assert plan["outcome"] == "dry-run partial" and plan["dvh_status"] == "ok"
+        assert plan["reasons"] == ["1 slot(s) skipped"]
+        by_roi = {s["roi_number"]: s for s in plan["slots"]}
+        assert by_roi[2]["skip_reason"] == "DVH computation failed (RuntimeError)"
+        assert by_roi[2]["mean_dose"] is None and by_roi[2]["curve"] is None
+        assert by_roi[1]["skip_reason"] is None and by_roi[1]["mean_dose"] == pytest.approx(5000.0, rel=1e-3)
+        assert any(r.getMessage().endswith("(ROI 2): DVH computation failed (RuntimeError)") for r in caplog.records)
+        _assert_no_phi(caplog, capsys, tmp_path, extra=["Bladder"])
+
+    def test_writer_writes_the_other_slots(self, tmp_path, fake_db, monkeypatch, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        self._fail_roi(monkeypatch, 2, RuntimeError(f"{MRN} {NAME} {ROI_PTV}"))
+        js = tmp_path / "o.json"
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--json-out", js) == 0
+        (plan,) = json.loads(js.read_text())["plans"]
+        assert plan["outcome"] == "partial" and plan["reasons"] == ["1 slot(s) skipped"]
+        assert fake_db.conns[0].committed == 1
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("skipped, nothing written (DVH computation failed (RuntimeError))" in m for m in msgs)
+        _assert_no_phi(caplog, capsys, tmp_path)
+
+    def test_metric_parse_error_still_refuses_the_plan(self, tmp_path, no_db, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        from dvh_core.metrics import MetricParseError
+
+        self._fail_roi(monkeypatch, 2, MetricParseError("bad objective"))
+        assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run") == 1
+        assert any("refused (MetricParseError)" in r.getMessage() for r in caplog.records)
+
+
 class TestPhi:
     def test_full_suite_paths_are_phi_free(self, tmp_path, fake_db, caplog, capsys):
         caplog.set_level(logging.DEBUG)
@@ -433,7 +490,7 @@ class TestPhi:
             ingest_cli.dvh.read_roi_contours = orig
         assert code == 1
         msgs = [r.getMessage() for r in caplog.records]
-        assert any("refused (ValueError)" in m for m in msgs)
+        assert any("DVH computation failed (ValueError)" in m for m in msgs)  # slot-level since #10
         _assert_no_phi(caplog, capsys, tmp_path)
 
     def test_main_never_prints_a_traceback(self, tmp_path, no_db, monkeypatch, capsys):

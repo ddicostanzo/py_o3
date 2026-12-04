@@ -230,6 +230,16 @@ def compute_cases(tmp: Path, template_objectives: list[str]) -> Iterator[tuple]:
                                ("missing_roi", 99, "slot #22")]:
         yield "roi", f"read_roi_contours_{label}", ds, number, ref, g, ["DMean[cGy]", "D95%[cGy]"]
 
+    # #10 edge cases (added after the baseline; every case above is unchanged)
+    g = _uniform(f, *std)
+    straddle = [bottom, polygon_contour(rect_xy((0, 0), (20, 20)), 10.004).points,
+                polygon_contour(rect_xy((14, 0), (5, 20)), 10.006).points, top]
+    yield "slot", "planes_straddling_0p01_mm_bin", straddle, g, ["DMean[cGy]"], "slot #26"
+    g = _uniform(f, _axis(-20, 20, 2.5), _axis(-20, 20, 2.5), [0.0])
+    sq20 = rect_xy((0, 0), (20, 20))
+    near = [np.column_stack([sq20, np.full(4, z)]) for z in (0.004, 3.0)]
+    yield "slot", "single_frame_plane_within_tolerance", near, g, ["DMean[cGy]"], "slot #27"
+
 
 # ---------------------------------------------------------------------------------------------
 # read_dose_grid
