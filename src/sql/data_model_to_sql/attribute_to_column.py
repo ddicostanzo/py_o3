@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
+from sql.column_spec import ColumnSpec, render_column
 from sql.dialects import get_dialect
 
 if TYPE_CHECKING:
@@ -18,10 +19,10 @@ _NOT_NULL_DEFAULT_EQUALS = {'No, Default to EqualTo'}
 # Note: "alloing" is a known typo in the upstream O3 schema; both the typo and
 # the corrected spelling are included to handle either version.
 _PHI_DEPENDENT = {
-    # value -> (phi_allowed_result, phi_not_allowed_result)
-    'No for systems alloing PHI. Yes for systems not allowing PHI': ('NOT NULL', 'NULL'),
-    'No for systems allowing PHI. Yes for systems not allowing PHI': ('NOT NULL', 'NULL'),
-    'Yes for systems allowing PHI. No for systems not allowing PHI': ('NULL', 'NOT NULL'),
+    # value -> (nullable when PHI allowed, nullable when PHI not allowed)
+    'No for systems alloing PHI. Yes for systems not allowing PHI': (False, True),
+    'No for systems allowing PHI. Yes for systems not allowing PHI': (False, True),
+    'Yes for systems allowing PHI. No for systems not allowing PHI': (True, False),
 }
 
 
@@ -74,7 +75,8 @@ class AttributeToSQLColumn:
         self.sql_server = sql_server_type
         self.dialect = get_dialect(sql_server_type)
         self.column_data_type = None
-        self.column_nullable = None
+        self._nullable: bool | None = None
+        self._default: str | None = None
         # Priority-ordered list of data type resolution methods. Each method checks
         # a specific condition and sets self.column_data_type if matched. The first
         # method to set a non-None value wins (see __set_data_types).
@@ -99,23 +101,42 @@ class AttributeToSQLColumn:
         return column_name_for(self.attribute.string_code, len(self.attribute.standard_values_list) > 0)
 
     @property
-    def column_creation_text(self) -> str:
+    def column_spec(self) -> ColumnSpec:
         """
-        The SQL command to create the column.
+        The column as structured data: unquoted name, the dialect's type text, nullability and DEFAULT.
+
+        Returns
+        -------
+        ColumnSpec
+            The spec the DDL text is rendered from and the migration snapshot reads.
         """
-        return f'{self.dialect.quote_identifier(self.column_name)} {self.__sql_field_type} {self.column_nullable}'
+        return ColumnSpec(self.column_name, self.dialect.type_map[self.column_data_type], self._nullable,
+                          self._default)
 
     @property
-    def __sql_field_type(self) -> str:
+    def column_nullable(self) -> str:
         """
-        The SQL column data type of this attribute
+        The nullability clause as SQL text, derived from ``column_spec``.
+
+        Returns
+        -------
+        str
+            ``NULL``, ``NOT NULL``, or ``NOT NULL DEFAULT '='`` (the clause plus any DEFAULT).
         """
-        data_types = self.dialect.type_map
-        return data_types[self.column_data_type]
+        clause = 'NULL' if self._nullable else 'NOT NULL'
+        return clause if self._default is None else f'{clause} DEFAULT {self._default}'
+
+    @property
+    def column_creation_text(self) -> str:
+        """
+        The SQL command to create the column, rendered from ``column_spec``.
+        """
+        return render_column(self.column_spec, self.dialect)
 
     def __set_nullable(self) -> None:
         """
-        Sets the column's nullable flag based on different logic associated with PHI and the attribute setting.
+        Sets the column's nullability (and DEFAULT) based on different logic associated with PHI and the attribute
+        setting.
 
         Uses module-level mappings ``_ALWAYS_NULLABLE``, ``_ALWAYS_NOT_NULL``,
         ``_NOT_NULL_DEFAULT_EQUALS`` and ``_PHI_DEPENDENT`` for the main lookup,
@@ -131,22 +152,22 @@ class AttributeToSQLColumn:
         allow_val = self.attribute.allow_null_values
 
         if allow_val in _ALWAYS_NULLABLE:
-            self.column_nullable = 'NULL'
+            self._nullable = True
         elif allow_val in _ALWAYS_NOT_NULL:
-            self.column_nullable = 'NOT NULL'
+            self._nullable = False
         elif allow_val in _NOT_NULL_DEFAULT_EQUALS:
-            self.column_nullable = "NOT NULL DEFAULT '='"
+            self._nullable, self._default = False, "'='"
         elif allow_val in _PHI_DEPENDENT:
             phi_result, non_phi_result = _PHI_DEPENDENT[allow_val]
-            self.column_nullable = phi_result if self.allow_phi else non_phi_result
+            self._nullable = phi_result if self.allow_phi else non_phi_result
 
         # Patient_MRN / Patient_AnonPatID overrides: nullable flips based on PHI
         if self.attribute.string_code == 'Patient_MRN':
-            self.column_nullable = 'NOT NULL' if self.allow_phi else 'NULL'
+            self._nullable, self._default = not self.allow_phi, None
         if self.attribute.string_code == 'Patient_AnonPatID':
-            self.column_nullable = 'NULL' if self.allow_phi else 'NOT NULL'
+            self._nullable, self._default = self.allow_phi, None
 
-        if self.column_nullable is None:
+        if self._nullable is None:
             raise ValueError(
                 f"Unrecognised AllowNullValues wording {allow_val!r} for attribute "
                 f"'{self.attribute.string_code}'; add it to the nullability sets in attribute_to_column.py"

@@ -9,6 +9,7 @@ import pytest
 from api.data_model import O3DataModel
 from base.o3_attribute import O3Attribute
 from helpers.enums import SupportedSQLServers
+from sql.column_spec import ColumnSpec, render_column
 from sql.data_model_to_sql.attribute_to_column import (
     AttributeToSQLColumn,
 )
@@ -365,6 +366,30 @@ class TestBuildableSchemasNullability:
         mrn = next(a for ke in buildable_model.key_elements.values() for a in ke.list_attributes
                    if a.string_code == "Patient_MRN")
         assert AttributeToSQLColumn(mrn, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
+
+
+class TestColumnSpec:
+    """Nullability and DEFAULT are structured fields; the DDL text is rendered from them (#47)."""
+
+    def test_default_rides_in_default_not_nullable(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Eq", allow_null="No, Default to EqualTo")
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec == ColumnSpec("Eq", "varchar(max)", nullable=False, default="'='")
+
+    @pytest.mark.parametrize("phi, nullable", [(True, False), (False, True)])
+    def test_mrn_nullability_is_a_bool(self, phi, nullable):
+        attr = _make_attribute(string_code="Patient_MRN", allow_null="Yes")
+        assert AttributeToSQLColumn(attr, phi, SupportedSQLServers.PSQL).column_spec.nullable is nullable
+
+    @pytest.mark.parametrize("server", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    @pytest.mark.parametrize("phi_allowed", [False, True])
+    def test_creation_text_is_rendered_from_spec(self, buildable_model, server, phi_allowed):
+        for ke in buildable_model.key_elements.values():
+            for attr in ke.list_attributes:
+                col = AttributeToSQLColumn(attr, phi_allowed, server)
+                assert col.column_creation_text == render_column(col.column_spec, col.dialect)
+                assert col.column_spec.name == col.column_name
+                assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
 
 
 # ---------------------------------------------------------------------------
