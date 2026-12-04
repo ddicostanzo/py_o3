@@ -2,7 +2,7 @@
 import json
 import os
 import tempfile
-import pytest
+
 from etl.mapping.mapping_store import CrosswalkEntry, MappingStore
 
 

@@ -1,0 +1,109 @@
+{
+  "metadata": {
+    "issue": [
+      53,
+      104
+    ],
+    "spec": "docs/triage/53-lint-and-ci.md, the #53 triage comment (workflow draft, TDD plan) and #104 (DVH golden tolerance)",
+    "branch": "fix/53-lint-and-ci",
+    "target": "master",
+    "baseline": "master c306501: ruff 25 errors; py3.13 suite green; py3.10 3 failures (2 DVH golden, 1 read_text(newline=))"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "DVH golden comparison: floats within 64 ULP by default, DVH_GOLDEN_EXACT=1 for byte-exact (#104)",
+      "depends_on": [],
+      "files": [
+        "tests/dvh_core/golden_core.py",
+        "tests/dvh_core/test_golden_core.py",
+        "tests/test_dvh_golden.py",
+        "tests/dvh_golden.py",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "tests/dvh_core/golden_core.py": "modify",
+        "tests/dvh_core/test_golden_core.py": "modify",
+        "tests/test_dvh_golden.py": "modify",
+        "tests/dvh_golden.py": "modify",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "RED: py3.10 (numpy 2.2.6) golden tests fail on eclipse_parser; CI showed numpy 2.5.5 on GitHub runners fails byte-exact too (CPU-dependent SIMD). GREEN: golden_equal (rt_dvh) tolerant by default; unit tests show >64 ULP fails in both modes and 1 ULP fails in exact mode.",
+      "criteria": [
+        "By default (every numpy and machine) floats (canonical float.hex, same np.<type> prefix and sign) match within 64 ULP; everything else exact",
+        "DVH_GOLDEN_EXACT=1 makes every golden comparison byte-exact text",
+        "A perturbation beyond 64 ULP fails in both modes; golden JSON files are not edited",
+        "Golden tests pass on py3.10 and py3.13 on ubuntu and windows CI; rule documented next to the regen instructions"
+      ],
+      "revision": "Changed from 'byte-exact when numpy == GOLDEN_NUMPY' after CI run 47379341754 (parent-relayed decision)."
+    },
+    {
+      "id": "task-02",
+      "title": "py3.10-safe raw read in test_fix_o3_schema",
+      "depends_on": [],
+      "files": [
+        "tests/test_fix_o3_schema.py"
+      ],
+      "file_ops": {
+        "tests/test_fix_o3_schema.py": "modify"
+      },
+      "test_approach": "RED: TypeError on py3.10. GREEN: read_bytes().decode('utf-8').replace('\r\n', '\n').",
+      "criteria": [
+        "tests/test_fix_o3_schema.py passes on py3.10 and py3.13"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "ruff clean: autofix, SIM401, known-first-party",
+      "depends_on": [],
+      "files": [
+        "pyproject.toml",
+        "src/etl/mapping/crosswalk.py"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "src/etl/mapping/crosswalk.py": "modify"
+      },
+      "test_approach": "RED: ruff check . exits 1 (25). GREEN: exits 0; full suite still passes.",
+      "criteria": [
+        "uv run ruff check . exits 0",
+        "known-first-party = api, base, cli, dicom_ingest, dvh_core, etl, etl_main, helpers, migrations, sql",
+        "No ruff format; no .pre-commit-config.yaml"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "GitHub Actions CI workflow and CLAUDE.md",
+      "depends_on": [
+        "task-01",
+        "task-02",
+        "task-03"
+      ],
+      "files": [
+        ".github/workflows/ci.yml",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        ".github/workflows/ci.yml": "create",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "The PR's own CI run: lint + 4 test cells green; integration job run once via the integration label.",
+      "criteria": [
+        "lint job + test matrix {ubuntu-24.04, windows-latest} x {3.10, 3.13}, fail-fast false, timeout-minutes on every job",
+        "uv sync --locked --extra dev; unixodbc installed on ubuntu",
+        "integration job on push to master, workflow_dispatch, and PRs labeled integration",
+        "CLAUDE.md no longer claims a pre-commit hook runs ruff; Commands lists CI"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02",
+      "task-03"
+    ],
+    [
+      "task-04"
+    ]
+  ]
+}

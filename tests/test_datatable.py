@@ -15,8 +15,8 @@ if 'pyodbc' not in sys.modules:
     _mock_pyodbc.Error = type('Error', (Exception,), {})
     sys.modules['pyodbc'] = _mock_pyodbc
 
-from sql.aria_integration.queried_datatable import Datatable
 import sql.aria_integration.queried_datatable as datatable_module
+from sql.aria_integration.queried_datatable import Datatable
 
 
 class TestDatatableInit:

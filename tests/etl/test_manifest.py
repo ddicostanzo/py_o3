@@ -1,17 +1,17 @@
 # tests/etl/test_manifest.py
 import json
 import os
+
 import pytest
+
 from etl.manifest import (
     Column,
     ConceptualModel,
     DWHTable,
     ForeignKey,
     ModelSelect,
-    SemanticManifest,
     load_semantic_manifest,
 )
-
 
 SCHEMA_PATH = os.path.join(
     os.path.dirname(__file__),

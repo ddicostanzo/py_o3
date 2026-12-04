@@ -72,4 +72,4 @@ ignore = [
 "tests/test_mssql_connection.py" = ["E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["api", "base", "dvh_core", "helpers", "sql"]
+known-first-party = ["api", "base", "cli", "dicom_ingest", "dvh_core", "etl", "etl_main", "helpers", "migrations", "sql"]

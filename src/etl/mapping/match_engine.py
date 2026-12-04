@@ -6,7 +6,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-
 # Prefixes stripped before name comparison
 _STRIP_PREFIXES = re.compile(
     r"^(Dim|Fact|DimLookupID_|DimDateID_|DimUserID_|DimDoctorID_|ID_?|Lookup)", re.IGNORECASE

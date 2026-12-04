@@ -6,9 +6,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Literal
 
-from etl.mapping.mapping_store import CrosswalkEntry
-from etl.manifest import SemanticManifest
 from api.data_model import O3DataModel
+from etl.manifest import SemanticManifest
+from etl.mapping.mapping_store import CrosswalkEntry
 
 NodeType = Literal["source", "transform", "target"]
 

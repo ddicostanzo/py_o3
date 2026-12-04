@@ -9,12 +9,16 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 - **Dependencies**: `pyodbc` (DB connectivity), `python-dotenv` (env config from `.env` files)
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
   libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
-- Lint: `ruff` (configured in `pyproject.toml`; the pre-commit hook runs it on changed files)
+- Lint: `ruff check .` (configured in `pyproject.toml`; enforced by CI, not by a commit hook; `ruff format` is not adopted)
+- CI: `.github/workflows/ci.yml` runs `lint` and a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.10 + 3.13)
+  on every PR and push to master; the `integration` job (`scripts/mssql_integration.sh`) runs on push to master,
+  workflow_dispatch and PRs labeled `integration`
 
 ## Commands
 ```bash
 uv run --extra dev pytest                  # Run all tests (container integration tests skip)
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
+uv run --extra dev ruff check .           # Lint (CI gate)
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
 uv run python src/cli.py -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL; `py-o3` is broken until #7)
 uv run python src/cli.py migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
@@ -94,7 +98,9 @@ tests/
   dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
                                #   golden_core.py checks the core API against tests/fixtures/dvh_golden
   dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
-  dvh_golden.py                # Golden DVH corpus builders (float.hex, exact); DVH_GOLDEN_REGEN=1 rewrites the JSON
+  dvh_golden.py                # Golden DVH corpus builders (float.hex); DVH_GOLDEN_REGEN=1 rewrites the JSON.
+                               #   Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest exact
+                               #   (golden_equal in dvh_core/golden_core.py); DVH_GOLDEN_EXACT=1 for byte-exact.
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
 Sql_Commands/                  # Generated SQL output (gitignored)

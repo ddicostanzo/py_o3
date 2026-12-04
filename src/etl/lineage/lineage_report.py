@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from etl.lineage.lineage_builder import LineageGraph, LineageNode
+
+from etl.lineage.lineage_builder import LineageGraph
 
 
 class LineageReport:

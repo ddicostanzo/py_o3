@@ -1,7 +1,7 @@
 # tests/etl/test_lineage_builder.py
 from unittest.mock import MagicMock
-import pytest
-from etl.lineage.lineage_builder import LineageBuilder, LineageGraph, LineageNode
+
+from etl.lineage.lineage_builder import LineageBuilder, LineageGraph
 from etl.mapping.mapping_store import CrosswalkEntry
 
 

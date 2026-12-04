@@ -2,8 +2,8 @@
 import json
 import os
 import tempfile
-import pytest
-from etl.lineage.lineage_builder import LineageGraph, LineageNode, LineageEdge
+
+from etl.lineage.lineage_builder import LineageEdge, LineageGraph, LineageNode
 from etl.lineage.lineage_report import LineageReport
 
 
