@@ -143,7 +143,8 @@ def _migrate(args: argparse.Namespace) -> int:
                                              schemas_dir=schemas_dir)))
         except DecisionsError as exc:
             problems += [f"{path.name}: {p}" for p in exc.problems]
-        except MigrationScriptError as exc:
+        # ValueError/KeyError: e.g. building a pinned schema's columns; _draft catches the same (#59)
+        except (MigrationScriptError, ValueError, KeyError) as exc:
             problems.append(f"{path.name}: {exc}")
     if problems:
         return _refuse(problems)

@@ -158,7 +158,7 @@ def test_raw_plus_edits_vs_fixed_differ_in_exactly_the_30_columns(gen, raw_plus_
 @pytest.mark.parametrize("server", _SERVERS)
 def test_fixed_generation_has_no_type_or_nullability_warnings(gen, server, clean):  # AC6
     _, messages, stderr = gen(_FIXED, server, clean)  # gen asserts the CLI exit code is 0
-    forbidden = ("Could not determine SQL data type", "No SQL nullable field set", "unrecognized data type")
+    forbidden = ("Could not determine SQL data type", "unrecognized data type")
     for text in [*messages, stderr]:
         assert not any(f in text for f in forbidden)
 

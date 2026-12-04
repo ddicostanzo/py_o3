@@ -9,7 +9,7 @@ import pytest
 
 import cli
 from api.workflow import canonical_build_flags
-from migrations.decisions import write_decisions
+from migrations.decisions import sha256_of, write_decisions
 from migrations.mssql_script import adopt_build_flags_script
 
 ROOT = Path(__file__).resolve().parent
@@ -203,3 +203,50 @@ class TestAdopt:
         out = tmp_path / "adopt.sql"
         assert cli.main(["migrate", "--adopt-build-flags", "--from", "A.json", "-o", str(out)]) == 1
         assert not out.exists()
+
+
+# ---------------------------------------------------------------- unrecognised AllowNullValues wording (#59, #60)
+
+_WORDING = "Unrecognised AllowNullValues wording 'Sometimes, maybe'"
+
+
+def _reworded_schema(dest: Path) -> Path:
+    """Copy SYNTHETIC_O3_B.json into ``dest`` with the first attribute's AllowNullValues set to an unknown wording."""
+    dest.mkdir(parents=True, exist_ok=True)
+    schema = dest / "SYNTHETIC_O3_B.json"
+    data = json.loads((SYNTH / "SYNTHETIC_O3_B.json").read_text(encoding="utf-8"))
+    data[0]["list_attributes"][0]["AllowNullValues"] = "Sometimes, maybe"
+    schema.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return schema
+
+
+class TestUnrecognisedWordingExitsCleanly:
+    def test_ddl_unknown_allow_null_wording_exits_1(self, tmp_path, capsys):
+        schema = _reworded_schema(tmp_path / "s")
+        assert cli.main(["-i", str(schema), "-o", str(tmp_path / "o.sql")]) == 1
+        assert f"{_WORDING} for attribute 'Patient_SYNTHETIC_Label'" in capsys.readouterr().err
+        assert not (tmp_path / "o.sql").exists()
+
+    def test_migration_draft_unknown_allow_null_wording_exits_1(self, tmp_path, capsys):
+        schema = _reworded_schema(tmp_path / "s")
+        out = tmp_path / "d.json"
+        assert cli.main(["migration-draft", "--from", str(SYNTH / "SYNTHETIC_O3_A.json"), "--to", str(schema),
+                         "-o", str(out)]) == 1
+        assert _WORDING in capsys.readouterr().err
+        assert not out.exists()
+
+    def test_migrate_unknown_wording_in_pinned_schema_exits_1(self, tmp_path, capsys):
+        d = tmp_path / "m"
+        shutil.copytree(SYNTH, d)
+        schema = _reworded_schema(d)
+        step = d / f"{SYNTH_STEM}.json"
+        dec = json.loads(step.read_text(encoding="utf-8"))
+        dec["to"]["sha256"] = sha256_of(schema)  # the decisions file pins the reworded schema
+        step.write_text(json.dumps(dec, indent=2), encoding="utf-8")
+        out = tmp_path / "out"
+        assert _synth(out, migrations=d) == 1
+        err = capsys.readouterr().err
+        assert "migration refused" in err and f"{SYNTH_STEM}.json" in err
+        assert _WORDING in err
+        assert "Traceback" not in err
+        assert _sql(out) == []
