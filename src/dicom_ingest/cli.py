@@ -66,8 +66,30 @@ def _validate_template(name: str) -> templates.Template:
     return template
 
 
+def slot_failure_reason(exc: BaseException) -> str:
+    """Skip reason of a slot whose DVH raised: the exception class name only (the message can quote PHI)."""
+    return f"DVH computation failed ({run_log.exception_reason(exc)})"
+
+
+def _compute_one(rtstruct, slot, grid, ref: str) -> dict:
+    """One slot's DVH fields, or ``{"skip_reason": ...}`` when it raises (``MetricParseError`` still propagates)."""
+    try:
+        contours = dvh.read_roi_contours(rtstruct, slot.roi_number, ref)
+        return dvh.compute_slot(contours, grid, slot.objectives, ref)
+    except MetricParseError:  # a template error, not data: refuse the plan as before
+        raise
+    except Exception as exc:  # noqa: BLE001 - class name only; the message can quote PHI
+        reason = slot_failure_reason(exc)
+        logger.warning("%s: %s", ref, reason)
+        return {"skip_reason": reason}
+
+
 def _compute(dp, template: templates.Template) -> list:
-    """Dose grid and DVH for one discovered plan. Mutates ``dp.facts``; returns the slots."""
+    """Dose grid and DVH for one discovered plan. Mutates ``dp.facts``; returns the slots.
+
+    A slot whose contour read or DVH raises is skipped with ``slot_failure_reason`` so the other slots still
+    compute (#10); the writer then reports it like any other skipped slot.
+    """
     facts = dp.facts
     slots = assign_slots(template, facts, dp.dose_reference_rois, dp.nonempty_roi_numbers)
     grid = None
@@ -85,8 +107,7 @@ def _compute(dp, template: templates.Template) -> list:
     out = []
     for i, slot in enumerate(slots, start=1):
         ref = f"plan #{facts.plan_ordinal} {run_log.slot_ref(i, slot.roi_number)}"
-        contours = dvh.read_roi_contours(rtstruct, slot.roi_number, ref)
-        out.append(dataclasses.replace(slot, **dvh.compute_slot(contours, grid, slot.objectives, ref)))
+        out.append(dataclasses.replace(slot, **_compute_one(rtstruct, slot, grid, ref)))
     facts.dvh_status = "ok"
     return out
 
