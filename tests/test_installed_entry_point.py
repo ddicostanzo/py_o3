@@ -22,15 +22,16 @@ pytestmark = pytest.mark.skipif(os.environ.get("PY_O3_PACKAGING_TEST") != "1",
 
 def _uv() -> str:
     uv = shutil.which("uv")
-    if uv is None:
-        pytest.skip("uv not on PATH")
+    if uv is None:  # opted in with PY_O3_PACKAGING_TEST=1, so a skip would let the package job pass untested
+        pytest.fail("PY_O3_PACKAGING_TEST=1 but uv is not on PATH")
     return uv
 
 
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory) -> Path:
     dist = tmp_path_factory.mktemp("dist")
-    subprocess.run([_uv(), "build", "--wheel", "-o", str(dist), str(REPO)], check=True, capture_output=True)
+    r = subprocess.run([_uv(), "build", "--wheel", "-o", str(dist), str(REPO)], capture_output=True, text=True)
+    assert r.returncode == 0, f"uv build failed:\n{r.stderr}"
     return next(dist.glob("py_o3-*.whl"))
 
 

@@ -1,5 +1,6 @@
 """MSSQL database connection management using pyodbc and .env configuration."""
 import warnings
+from pathlib import Path
 
 import pyodbc
 from dotenv import dotenv_values, find_dotenv
@@ -79,9 +80,11 @@ class MSSQLConnection:
             returns the MSSQLConnection object that is instantiated by the
             server and .env file.
         """
-        # The operator's working directory first: a bare dotenv_values() walks up from this module's file, which
-        # for an installed py-o3 is site-packages. Fall back to that walk so a source checkout behaves as before.
-        env = dotenv_values(find_dotenv(usecwd=True) or find_dotenv())
+        # A .env in the working directory itself (not a parent: a stray .env higher up must never pick the server),
+        # else the module-relative walk a bare dotenv_values() does, so a source checkout behaves as before. That walk
+        # alone would search site-packages for an installed py-o3.
+        cwd_env = Path.cwd() / '.env'
+        env = dotenv_values(cwd_env if cwd_env.is_file() else find_dotenv())
         if sql_server == ServerToConnect.O3:
             # Strip the "O3_" prefix from .env keys (e.g., "O3_SERVER" -> "SERVER")
             # so the config dict uses generic key names for the constructor
