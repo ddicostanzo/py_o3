@@ -75,25 +75,34 @@ def schema_version_create(sql_server_type: SupportedSQLServers) -> str:
     dialect = get_dialect(sql_server_type)
     columns = [
         dialect.identity_column("O3SchemaVersion"),
-        f"SchemaFile {dialect.string_type_short(256)} NOT NULL",
+        f"SchemaFile {_schema_file_type(sql_server_type)} NOT NULL",
         "SchemaSha256 char(64) NOT NULL",
+        # varchar on MSSQL: flag names are ASCII, and `migrate --adopt-build-flags` adds the column as varchar(256)
         f"BuildFlags {dialect.string_type_short(256)} NOT NULL",
         dialect.utc_now_column("AppliedAt"),
     ]
     return f"CREATE TABLE O3SchemaVersion ({', '.join(columns)});\n"
 
 
-def _string_literal(value: str) -> str:
-    """A SQL string literal with single quotes doubled."""
+def _schema_file_type(sql_server_type: SupportedSQLServers) -> str:
+    """SchemaFile holds a file name, which may be non-ASCII: nvarchar on MSSQL (#21), text on PSQL."""
+    if sql_server_type is SupportedSQLServers.MSSQL:
+        return "nvarchar(256)"
+    return get_dialect(sql_server_type).string_type_short(256)
+
+
+def _string_literal(value: str, unicode: bool = False) -> str:
+    """A SQL string literal with single quotes doubled; ``unicode`` adds the MSSQL ``N`` prefix."""
     escaped = value.replace("'", "''")
-    return f"'{escaped}'"
+    return f"{'N' if unicode else ''}'{escaped}'"
 
 
 def schema_version_insert(schema_file: str, sql_server_type: SupportedSQLServers, build_flags: str) -> str:
     """
     Creates the INSERT that records the schema file a database was built from in O3SchemaVersion
 
-    A DDL file cannot carry parameters, so the values go in as SQL string literals with single quotes doubled.
+    A DDL file cannot carry parameters, so the values go in as SQL string literals with single quotes doubled. On
+    MSSQL the SchemaFile literal is ``N'...'`` to match its nvarchar column.
 
     Parameters
     ----------
@@ -112,8 +121,9 @@ def schema_version_insert(schema_file: str, sql_server_type: SupportedSQLServers
     """
     with open(schema_file, "rb") as file:
         sha256 = hashlib.sha256(file.read()).hexdigest()
+    mssql = sql_server_type is SupportedSQLServers.MSSQL
     return (f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
-            f"VALUES ({_string_literal(os.path.basename(schema_file))}, '{sha256}', "
+            f"VALUES ({_string_literal(os.path.basename(schema_file), unicode=mssql)}, '{sha256}', "
             f"{_string_literal(build_flags)});\n")
 
 

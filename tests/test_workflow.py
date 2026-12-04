@@ -277,7 +277,7 @@ class TestValidateNamesInRelationships:
 
 _MSSQL_CREATE = (
     "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
-    "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
+    "SchemaFile nvarchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
     "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
 )
 _PSQL_CREATE = (
@@ -288,11 +288,11 @@ _PSQL_CREATE = (
 
 
 class TestO3SchemaVersionTable:
-    @pytest.mark.parametrize("server, create", [
-        (SupportedSQLServers.MSSQL, _MSSQL_CREATE),
-        (SupportedSQLServers.PSQL, _PSQL_CREATE),
+    @pytest.mark.parametrize("server, create, n", [
+        (SupportedSQLServers.MSSQL, _MSSQL_CREATE, "N"),  # SchemaFile is nvarchar on MSSQL (#21)
+        (SupportedSQLServers.PSQL, _PSQL_CREATE, ""),
     ])
-    def test_exact_ddl_text(self, tmp_path, server, create):
+    def test_exact_ddl_text(self, tmp_path, server, create, n):
         schema = tmp_path / "FAKE_o3.json"
         schema.write_bytes(b"synthetic bytes\r\n")
         sha = hashlib.sha256(b"synthetic bytes\r\n").hexdigest()
@@ -302,7 +302,7 @@ class TestO3SchemaVersionTable:
         assert result == [
             create,
             "INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
-            f"VALUES ('FAKE_o3.json', '{sha}', 'clean,include_lookup');\n",
+            f"VALUES ({n}'FAKE_o3.json', '{sha}', 'clean,include_lookup');\n",
         ]
 
     def test_plain_table_without_versioning_or_fk(self, tmp_path):
@@ -319,7 +319,15 @@ class TestO3SchemaVersionTable:
 
         insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
 
-        assert "VALUES ('FAKE_o3''x.json', " in insert
+        assert "VALUES (N'FAKE_o3''x.json', " in insert
+
+    def test_mssql_schema_file_literal_is_unicode(self, tmp_path):
+        schema = tmp_path / "FAKE_o3_é.json"
+        schema.write_bytes(b"{}")
+
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
+
+        assert "VALUES (N'FAKE_o3_é.json', '" in insert
 
     def test_basename_only_and_lowercase_hash(self, tmp_path):
         schema = tmp_path / "FAKE_dir" / "FAKE_o3.json"
