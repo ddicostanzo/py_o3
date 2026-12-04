@@ -1,0 +1,669 @@
+"""Tests for the pure derivation rules (spec 2026-12-04-aria-load.md, 3, 4, 5.1-5.7). Synthetic data only."""
+from __future__ import annotations
+
+import dataclasses
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from aria_load import rules
+from aria_load.maps import MachineMap, MachineOverride, load_maps
+from aria_load.models import (
+    BillingDay,
+    BrachyRecord,
+    CourseRecord,
+    PatientBundle,
+    PatientRecord,
+    PlanRecord,
+    TreatmentRecord,
+)
+
+D = Decimal
+T0 = datetime(2026, 3, 2, 8, 0)
+D1 = T0.date()
+
+
+@pytest.fixture(scope="module")
+def maps():
+    return load_maps()
+
+
+def rec(plan=1, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000, fx=1, key=11,
+        machine="TB_SD_2022", hosp="OSUCCC - James"):
+    return TreatmentRecord(
+        ctr_plan_setup_ser=plan, record_time=t, record_status=status, treatment_delivery_type=dtype,
+        radiation_type=rtype, nominal_energy=None if energy is None else D(energy), fraction_number=fx,
+        dim_actual_machine_id=key, actual_machine_id=machine, machine_hospital_name=hosp)
+
+
+def plan(**kw):
+    base = dict(ctr_plan_setup_ser=1, ctr_course_ser=1, plan_setup_id="SYNTHETIC_PLAN", plan_uid="FAKE_UID",
+                treatment_type="Linac", no_fractions=5, primary_ref_point_planned=D("30"))
+    base.update(kw)
+    return PlanRecord(**base)
+
+
+def course(**kw):
+    base = dict(ctr_course_ser=1, course_id="SYNTHETIC_COURSE")
+    base.update(kw)
+    return CourseRecord(**base)
+
+
+def patient(**kw):
+    base = dict(dim_patient_id=1, ctr_patient_ser=1, patient_id="SYNTHETIC_MRN")
+    base.update(kw)
+    return PatientRecord(**base)
+
+
+# ---------------------------------------------------------------- models
+
+def test_models_are_frozen_and_hold_the_criterion_fields():
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        patient().gender = "x"  # type: ignore[misc]
+    names = {m: {f.name for f in dataclasses.fields(m)} for m in
+             (PatientRecord, CourseRecord, PlanRecord, TreatmentRecord, BrachyRecord, BillingDay)}
+    assert {"dim_patient_id", "ctr_patient_ser", "patient_id", "date_of_birth", "death_date", "death_status",
+            "death_cause", "gender", "race", "language", "clinical_trial", "hstry_datetime",
+            "postal_code"} <= names[PatientRecord]
+    assert {"ctr_course_ser", "course_id", "intent_label", "dx_site_label", "primary_icd_code",
+            "primary_icd_scheme", "hstry_datetime"} <= names[CourseRecord]
+    assert {"ctr_plan_setup_ser", "plan_setup_id", "plan_uid", "plan_intent", "treatment_type",
+            "treatment_technique", "rt_treatment_technique", "energy_mode", "volume_id",
+            "primary_ref_point_planned", "no_fractions", "no_fractions_treated", "treatment_orientation",
+            "planned_machine_id", "hstry_datetime"} <= names[PlanRecord]
+    assert {"record_time", "record_status", "treatment_delivery_type", "radiation_type", "nominal_energy",
+            "fraction_number", "actual_machine_id", "machine_hospital_name"} <= names[TreatmentRecord]
+    assert {"source_isotope_name", "delivered_number_of_pulses"} <= names[BrachyRecord]
+    assert {"service_date", "stereotactic_codes", "has_any_charge"} <= names[BillingDay]
+
+
+def test_bundle_groups_by_serial():
+    p1, p2 = plan(), plan(ctr_plan_setup_ser=2, ctr_course_ser=2)
+    c1, c2 = course(), course(ctr_course_ser=2)
+    bundle = PatientBundle(patient(), (c1, c2), (p1, p2), (rec(plan=1), rec(plan=2), rec(plan=2)),
+                           (BrachyRecord(2, "Ir-192", 1),))
+    assert bundle.plans_of(c2) == (p2,)
+    assert len(bundle.records_of(p2)) == 2
+    assert bundle.brachy_of(p2) == (BrachyRecord(2, "Ir-192", 1),)
+    assert bundle.brachy_of(p1) == ()
+
+
+# ---------------------------------------------------------------- ages
+
+@pytest.mark.parametrize("dob, on, expected", [
+    (None, date(2026, 1, 1), None),
+    (date(2000, 1, 1), date(2000, 1, 1), D("0.0000")),
+    (date(2000, 1, 1), date(2000, 1, 2), D("0.0027")),
+    (date(2000, 1, 1), date(2000, 1, 6), D("0.0137")),
+    (date(2000, 1, 1), date(2000, 12, 31), D("0.9993")),
+    (date(2000, 1, 1), date(2004, 1, 1), D("4.0000")),          # 1461 days = 4 * 365.25
+    (date(1960, 5, 17), date(2026, 3, 2), D("65.7906")),
+    (datetime(1960, 5, 17, 13, 0), datetime(2026, 3, 2, 3, 0), D("65.7906")),   # times are ignored
+])
+def test_age_years(dob, on, expected):
+    got = rules.age_years(on, dob)
+    assert got == expected
+    if expected is not None:
+        assert isinstance(got, Decimal) and got.as_tuple().exponent == -4
+
+
+def test_age_at_death_and_date_of_death():
+    p = patient(date_of_birth=date(2000, 1, 1), death_date=datetime(2004, 1, 1, 14, 30))
+    assert rules.date_of_death(p) == date(2004, 1, 1)
+    assert rules.age_at_death(p) == D("4.0000")
+    assert rules.age_at_death(patient(death_date=date(2004, 1, 1))) is None
+    assert rules.age_at_death(patient(date_of_birth=date(2000, 1, 1))) is None
+    assert rules.date_of_death(patient()) is None
+
+
+# ---------------------------------------------------------------- delivered / treatment records
+
+@pytest.mark.parametrize("kwargs, delivered, treatment", [
+    ({}, True, True),
+    ({"status": "Pt. Treated"}, True, True),
+    ({"dtype": "CONTINUATION"}, True, True),
+    ({"dtype": "PORT_FILM"}, True, False),
+    ({"dtype": None}, True, False),
+    ({"status": "Active"}, False, False),
+    ({"status": None}, False, False),
+    ({"t": None}, False, False),
+    ({"status": "treated", "dtype": "treatment"}, True, True),    # case-insensitive
+])
+def test_delivered_and_treatment_records(kwargs, delivered, treatment):
+    r = rec(**kwargs)
+    assert rules.is_delivered(r) is delivered
+    assert (r in rules.delivered_records([r])) is delivered
+    assert (r in rules.treatment_records([r])) is treatment
+
+
+def test_first_delivered_ignores_undelivered_and_orders_by_time():
+    a = rec(t=T0 + timedelta(days=2))
+    b = rec(t=T0 + timedelta(days=1))
+    c = rec(t=T0 - timedelta(days=5), status="Active")
+    d = rec(t=None)
+    assert rules.first_delivered([a, c, d, b]) is b
+    assert rules.first_delivered([c, d]) is None
+
+
+# ---------------------------------------------------------------- sessions
+
+def times(*offsets_min):
+    return [rec(t=T0 + timedelta(minutes=m)) for m in offsets_min]
+
+
+@pytest.mark.parametrize("offsets, expected", [
+    ([], 0),
+    ([0], 1),
+    ([0, 0], 1),                      # same instant
+    ([0, 120], 1),                    # exactly 2 h does not split
+    ([0, 121], 2),
+    ([0, 600], 2),                    # BID: morning and afternoon
+    ([600, 0, 1440, 1440 + 60], 3),   # unordered input; the last pair is 1 h apart
+    ([0, 100, 200, 300], 1),          # chained gaps under 2 h stay one session
+    ([0, 120, 241], 2),
+])
+def test_count_sessions(offsets, expected):
+    assert rules.count_sessions(times(*offsets)) == expected
+
+
+def test_count_sessions_uses_delivered_records_only():
+    rs = [rec(t=T0), rec(t=T0 + timedelta(minutes=110), status="Active"), rec(t=None),
+          rec(t=T0 + timedelta(minutes=230), dtype="PORT_FILM")]
+    # the Active row would bridge the gap; port film is delivered, so it counts
+    assert rules.count_sessions(rs) == 2
+
+
+# ---------------------------------------------------------------- treating machine
+
+def test_placeholder_machine():
+    for v in (None, "", "  ", "NA", "na"):
+        assert rules.is_placeholder_machine(v)
+    assert not rules.is_placeholder_machine("TB_SD_2022")
+
+
+def test_treating_machine_is_most_frequent_ignoring_placeholder():
+    rs = [rec(key=1, machine="NA", hosp=None)] * 5 + [rec(key=2, machine="TB_A", hosp="H1")] * 2 \
+        + [rec(key=3, machine="TB_B", hosp="H2")]
+    m = rules.treating_machine(rs)
+    assert (m.dim_machine_id, m.machine_id, m.hospital_name) == (2, "TB_A", "H1")
+
+
+def test_treating_machine_counts_treatment_records_only():
+    rs = [rec(key=2, machine="TB_A", dtype="PORT_FILM")] * 3 + [rec(key=3, machine="TB_B")]
+    assert rules.treating_machine(rs).machine_id == "TB_B"
+    assert rules.treating_machine([rec(machine="NA", key=1)]) is None
+    assert rules.treating_machine([rec(status="Active")]) is None
+    assert rules.treating_machine([]) is None
+
+
+def test_treating_machine_tie_goes_to_the_earliest_record():
+    rs = [rec(key=3, machine="TB_B", t=T0 + timedelta(hours=3)), rec(key=2, machine="TB_A", t=T0),
+          rec(key=2, machine="TB_A", t=T0 + timedelta(days=1)), rec(key=3, machine="TB_B", t=T0 + timedelta(days=2))]
+    assert rules.treating_machine(rs).machine_id == "TB_A"
+
+
+# ---------------------------------------------------------------- facility
+
+def test_facility_from_earliest_real_delivered_machine(maps):
+    rs = [rec(t=T0, machine="NA", key=1, hosp=None),
+          rec(t=T0 + timedelta(days=2), machine="TB_B", key=3, hosp="The James Outpatient Care"),
+          rec(t=T0 + timedelta(days=1), machine="TB_A", key=2, hosp="OSUCCC - James"),
+          rec(t=T0 - timedelta(days=9), machine="TB_A", key=2, hosp="JamesCare Comprehensive Breast Center",
+              status="Active")]
+    res = rules.course_facility(rs, [], maps)
+    assert res.source == "delivered" and res.hospital_name == "OSUCCC - James"
+    assert res.facility.postal_code == "43210" and "460 W 10th" in res.facility.address
+
+
+def test_facility_delivered_includes_non_treatment_records(maps):
+    rs = [rec(t=T0, dtype="PORT_FILM", hosp="JamesCare Comprehensive Breast Center"), rec(t=T0 + timedelta(days=1))]
+    assert rules.course_facility(rs, [], maps).hospital_name == "JamesCare Comprehensive Breast Center"
+
+
+def test_facility_falls_back_to_a_plan_machine(maps):
+    rs = [rec(machine="NA", key=1, hosp=None)]
+    plans = [plan(ctr_plan_setup_ser=1, planned_machine_id="NA", planned_machine_hospital_name=None),
+             plan(ctr_plan_setup_ser=2, planned_machine_id="TB_A",
+                  planned_machine_hospital_name="The James Outpatient Care")]
+    res = rules.course_facility(rs, plans, maps)
+    assert res.source == "plan" and res.hospital_name == "The James Outpatient Care"
+    assert res.facility.postal_code == "43210"
+
+
+def test_facility_none_when_nothing_resolves(maps):
+    res = rules.course_facility([], [plan(planned_machine_id="NA")], maps)
+    assert (res.hospital_name, res.facility, res.source) == (None, None, "none")
+    assert rules.course_facility([], [], maps).source == "none"
+
+
+def test_facility_unmapped_hospital_keeps_name_without_address(maps):
+    res = rules.course_facility([rec(hosp="FAKE_HOSPITAL")], [], maps)
+    assert res.hospital_name == "FAKE_HOSPITAL" and res.facility is None and res.source == "delivered"
+
+
+def test_facility_machine_without_hospital_falls_through_to_plan(maps):
+    rs = [rec(hosp=None)]
+    res = rules.course_facility(rs, [plan(planned_machine_id="TB_A", planned_machine_hospital_name="OSUCCC - James")],
+                                maps)
+    assert res.source == "plan" and res.hospital_name == "OSUCCC - James"
+
+
+# ---------------------------------------------------------------- course objective
+
+def sched_plan(fx, gy, **kw):
+    return plan(no_fractions=fx, primary_ref_point_planned=None if gy is None else D(gy), **kw)
+
+
+@pytest.mark.parametrize("label, expected", [
+    ("Curative", "Definitive"), ("zRadical", "Definitive"), ("curative", "Definitive"),
+    ("Palliative", "Palliative"), ("zEmergency", "Palliative"),
+])
+def test_objective_intent_wins_over_schedule(maps, label, expected):
+    res = rules.course_objective(label, [sched_plan(10, "30")], maps)
+    assert (res.value, res.source) == (expected, "intent")
+
+
+@pytest.mark.parametrize("label", [None, "", "NA", "xUnknown", "Other", "zProtocol", "zConsult Only", "zBenign",
+                                   "FAKE_LABEL"])
+def test_objective_nothing_from_intent_tries_schedule(maps, label):
+    res = rules.course_objective(label, [sched_plan(10, "30")], maps)
+    assert (res.value, res.source) == ("Palliative", "schedule")
+
+
+@pytest.mark.parametrize("fx, gy", [(5, "20"), (10, "30"), (1, "8"), (4, "14.8"), (4, "16"), (7, "21"),
+                                    (3, "21"), (9, "27"), (10, "9"), (1, "4")])
+def test_every_palliative_schedule_matches(maps, fx, gy):
+    assert rules.course_objective(None, [sched_plan(fx, gy)], maps).source == "schedule"
+
+
+@pytest.mark.parametrize("fx, gy, ok", [
+    (10, "30.00", True),
+    (10, "30.004", True),       # rounds to 30.00
+    (10, "29.996", True),
+    (10, "30.005", False),      # rounds half up to 30.01
+    (10, "29.99", False),
+    (10, "30.01", False),
+    (11, "30", False),
+    (10, None, False),
+    (None, "30", False),
+])
+def test_schedule_match_is_exact_to_one_hundredth_gy(maps, fx, gy, ok):
+    res = rules.course_objective(None, [sched_plan(fx, gy)], maps)
+    assert (res.source == "schedule") is ok
+    if not ok:
+        assert res.value is None and res.source == "none"
+
+
+def test_schedule_accepts_float_dose(maps):
+    assert rules.course_objective(None, [sched_plan(4, 14.8)], maps).source == "schedule"
+
+
+def test_schedule_needs_every_ebrt_plan_to_match(maps):
+    two = [sched_plan(10, "30"), sched_plan(5, "20", ctr_plan_setup_ser=2)]
+    assert rules.course_objective(None, two, maps).source == "schedule"
+    mixed = [sched_plan(10, "30"), sched_plan(5, "25", ctr_plan_setup_ser=2)]
+    assert rules.course_objective(None, mixed, maps).source == "none"
+
+
+def test_schedule_never_applies_with_srs_technique_or_no_ebrt_plan(maps):
+    srs = [sched_plan(5, "20", rt_treatment_technique="SRS VMAT")]
+    assert rules.course_objective(None, srs, maps).source == "none"
+    one_srs = [sched_plan(10, "30"), sched_plan(10, "30", ctr_plan_setup_ser=2, rt_treatment_technique="srs static")]
+    assert rules.course_objective(None, one_srs, maps).source == "none"
+    assert rules.course_objective(None, [], maps) == rules.ObjectiveResult(None, "none")
+    not_srs = [sched_plan(10, "30", rt_treatment_technique="ARC VMAT")]
+    assert rules.course_objective(None, not_srs, maps).source == "schedule"
+
+
+# ---------------------------------------------------------------- plan class, modality
+
+def test_classify_plan(maps):
+    assert rules.classify_plan(plan(), [rec()], maps) == "ebrt"
+    assert rules.classify_plan(plan(treatment_type="Brachy"), [rec()], maps) == "brachy"
+    assert rules.classify_plan(plan(treatment_type="brachy"), [], maps) == "brachy"
+    assert rules.classify_plan(plan(), [rec(machine="Y-90", key=9)], maps) == "radpharm"
+    assert rules.classify_plan(plan(treatment_type="Proton"), [rec(rtype="P")], maps) == "ebrt"
+    # the machine override is tested before the Brachy treatment type
+    assert rules.classify_plan(plan(treatment_type="Brachy"), [rec(machine="Y-90", key=9)], maps) == "radpharm"
+
+
+def test_modality_machine_override_first(maps):
+    assert rules.plan_modality(plan(), [rec(machine="Y-90", key=9)], [], maps) == "RADPHARM"
+    # the override wins over the brachy rule too
+    p = plan(treatment_type="Brachy")
+    assert rules.plan_modality(p, [rec(machine="Y-90", key=9)], [BrachyRecord(1, "Ir-192", 1)], maps) == "RADPHARM"
+
+
+@pytest.mark.parametrize("isotope, pulses, technique, expected", [
+    ("Ir-192", 1, "INTERSTITIAL", "HDR"),
+    ("Ir-192", 0, "INTERSTITIAL", "HDR"),
+    ("Ir-192", None, "INTERSTITIAL", "HDR"),
+    ("Ir-192", 2, "INTERSTITIAL", "PDR"),
+    ("IR192", 50, None, "PDR"),
+    ("Co-60", 1, "INTRACAVITARY", "HDR"),
+    ("co 60", 3, "INTRACAVITARY", "PDR"),
+    ("I-125", 1, "PERMANENT", "LDR-PERM"),
+    ("I-125", 1, "permanent", "LDR-PERM"),
+    ("I-125", 1, "INTERSTITIAL", "LDR-TEMP"),
+    ("Pd-103", 1, "PERMANENT", "LDR-PERM"),
+    ("Pd-103", 1, None, "LDR-TEMP"),
+    ("Cs-131", 1, "PERMANENT", "LDR-PERM"),
+    ("Cs-131", 5, "CONTACT", "LDR-TEMP"),     # pulses do not matter for LDR isotopes
+    ("Sr-90", 1, "CONTACT", None),
+    (None, 1, "PERMANENT", None),
+])
+def test_brachy_modality_isotope_rule(maps, isotope, pulses, technique, expected):
+    p = plan(treatment_type="Brachy", treatment_technique=technique)
+    assert rules.plan_modality(p, [rec(machine="H64A067", key=7)], [BrachyRecord(1, isotope, pulses)], maps) \
+        == expected
+
+
+def test_brachy_modality_uses_most_frequent_isotope_and_any_multi_pulse_record(maps):
+    p = plan(treatment_type="Brachy")
+    rows = [BrachyRecord(1, "Ir-192", 1), BrachyRecord(1, "Ir-192", 4), BrachyRecord(1, "I-125", 1),
+            BrachyRecord(1, "ir-192", 1)]
+    assert rules.plan_modality(p, [rec()], rows, maps) == "PDR"
+    assert rules.brachy_energy(rows) == "Ir-192"
+    assert rules.brachy_energy([]) is None
+    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)]) is None
+
+
+@pytest.mark.parametrize("types, expected", [
+    (["X"], "Photon"), (["E"], "Electron"), (["P"], "Proton"), (["x"], "Photon"),
+    (["X", "X", "X"], "Photon"),
+    (["X", "E"], None), (["X", "P"], None), (["E", "P"], None),
+    (["X", "Z"], None), (["Z"], None), ([None], None), ([], None),
+])
+def test_ebrt_modality_from_radiation_types(maps, types, expected):
+    rs = [rec(rtype=t, t=T0 + timedelta(days=i)) for i, t in enumerate(types)]
+    assert rules.plan_modality(plan(), rs, [], maps) == expected
+
+
+def test_ebrt_modality_ignores_non_treatment_records(maps):
+    rs = [rec(rtype="X"), rec(rtype="E", dtype="PORT_FILM"), rec(rtype="P", status="Active")]
+    assert rules.plan_modality(plan(), rs, [], maps) == "Photon"
+
+
+# ---------------------------------------------------------------- energy
+
+@pytest.mark.parametrize("rows, mode, expected", [
+    ([("X", 6000)], None, "6X"),
+    ([("X", 2500)], None, "2.5X"),
+    ([("X", 10000)], None, "10X"),
+    ([("X", 6000), ("X", 10000), ("X", 15000)], None, "6X, 10X, 15X"),
+    ([("X", 15000), ("X", 6000), ("X", 6000)], None, "6X, 15X"),               # ascending, distinct
+    ([("X", 100)], None, "100kV"),
+    ([("X", 999)], None, "999kV"),
+    ([("X", 1000)], None, "1X"),
+    ([("X", 150), ("X", 6000)], None, "150kV, 6X"),
+    ([("X", 6000)], "6X-FFF", "6XFFF"),
+    ([("X", 10000)], "10X-FFF", "10XFFF"),
+    ([("X", 2500)], "2.5X FFF", "2.5XFFF"),
+    ([("X", 6000)], "6X", "6X"),
+    ([("X", 6000)], "16X-FFF", "6X"),                                         # whole tokens only
+    ([("X", 6000)], "6X-FFFx", "6X"),
+    ([("X", 6000), ("X", 10000)], "6X, 10X-FFF", "6X, 10XFFF"),
+    ([("X", 6000), ("X", 10000)], "6X-FFF, 10X", "6XFFF, 10X"),
+    ([("X", 6000), ("X", 10000)], "FFF", "6XFFF, 10XFFF"),                    # unqualified FFF names every energy
+    ([("X", 6000), ("E", 9000)], None, "6X, 9E"),
+    ([("E", 12000), ("E", 6000), ("X", 6000)], None, "6X, 6E, 12E"),          # photons before electrons
+    ([("E", 9000)], "9X-FFF", "9E"),                                           # FFF is for photons only
+    ([("P", 70000)], None, "70-70 MeV"),
+    ([("P", 70040), ("P", 226950), ("P", 100000)], None, "70-227 MeV"),
+    ([("P", 70050), ("P", 226949)], None, "70.1-226.9 MeV"),                   # 0.1 MeV, half up
+    ([("P", 100000), ("P", 150000)], None, "100-150 MeV"),
+    ([("X", None), ("Z", 6000)], None, None),
+    ([], None, None),
+])
+def test_xrt_energy(maps, rows, mode, expected):
+    rs = [rec(rtype=r, energy=e, t=T0 + timedelta(days=i)) for i, (r, e) in enumerate(rows)]
+    assert rules.xrt_energy(plan(energy_mode=mode), rs, maps) == expected
+
+
+def test_energy_uses_treatment_records_only(maps):
+    rs = [rec(energy=6000), rec(energy=18000, dtype="PORT_FILM"), rec(energy=10000, status="Active")]
+    assert rules.xrt_energy(plan(), rs, maps) == "6X"
+
+
+def test_energy_machine_override_wins(maps):
+    rs = [rec(machine="Gamma Knife", key=5, rtype="X", energy=1250)]
+    assert rules.xrt_energy(plan(), rs, maps) == "Co-60"
+    assert rules.xrt_energy(plan(), [rec(machine="Gamma Knife", key=5, energy=None)], maps) == "Co-60"
+    assert rules.xrt_energy(plan(), [rec(machine="Mobetron", key=6, rtype="E", energy=9000)], maps) == "9E"
+
+
+# ---------------------------------------------------------------- techniques
+
+@pytest.mark.parametrize("technique, expected", [
+    ("ARC VMAT", "VMAT"), ("SRS VMAT", "VMAT"), ("STATIC IMRT", "IMRT"), ("static", "3D"),
+    ("MODULAT_SCANNING", None), ("Mixed", None), ("FAKE_TECH", None), (None, None),
+])
+def test_xrt_technique_map(maps, technique, expected):
+    assert rules.xrt_technique(plan(rt_treatment_technique=technique), [rec()], maps) == expected
+
+
+def test_xrt_technique_machine_override_wins(maps):
+    p = plan(rt_treatment_technique="STATIC")
+    assert rules.xrt_technique(p, [rec(machine="Mobetron", key=6)], maps) == "IORT"
+    assert rules.xrt_technique(p, [rec(machine="Gamma Knife", key=5)], maps) == "3D"   # no technique override
+
+
+@pytest.mark.parametrize("technique, expected", [
+    ("INTRACAVITARY", "CAV"), ("INTERSTITIAL", "INSTIT"), ("PERMANENT", "INSTIT"), ("INTRALUMENARY", "LUM"),
+    ("CONTACT", "SURF"), ("INTRAVASCULAR", "VASC"), ("FAKE", None), (None, None),
+])
+def test_brachy_technique_map(maps, technique, expected):
+    assert rules.brachy_technique(plan(treatment_technique=technique), maps) == expected
+
+
+# ---------------------------------------------------------------- site resolution
+
+@pytest.mark.parametrize("dx, icd, vol, expected", [
+    ("Brain", None, None, ("brain", "dx_site")),
+    ("Nervous System (Misc)", "C50.9", None, ("brain", "dx_site")),
+    ("Bone - Spine", None, None, ("bone", "dx_site")),
+    ("Bone", "C71.1", "brain", ("bone", "dx_site")),
+    ("Lung", "C71.1", "brain", ("other", "dx_site")),             # a named site resolves; later sources unused
+    ("NA", "C71.1", None, ("brain", "icd")),                      # NA is unknown: the next source
+    ("Other Sites", "C79.51", None, ("bone", "icd")),
+    (None, "198.3", None, ("brain", "icd")),
+    (None, "C50.9", "brain", ("other", "icd")),                   # any other code is a resolved "other"
+    (None, "C41.2", None, ("bone", "icd")),
+    (None, "", "GTV_met", ("brain", "target")),
+    (None, None, "PTV_L3", ("bone", "target")),                   # spine keyword is bone
+    (None, None, "spine", ("bone", "target")),
+    (None, None, "brain_spine", ("brain", "target")),             # brain wins
+    ("NA", None, "PTV_Lung", ("unknown", None)),
+    (None, None, None, ("unknown", None)),
+])
+def test_resolve_site(maps, dx, icd, vol, expected):
+    got = rules.resolve_site(course(dx_site_label=dx, primary_icd_code=icd), plan(volume_id=vol), maps)
+    assert (got.site_class, got.source) == expected
+
+
+# ---------------------------------------------------------------- dose delivery category
+
+def bill(*codes, any_charge=True, day=D1):
+    return BillingDay(day, frozenset(codes), any_charge)
+
+
+def cat(maps, p=None, c=None, records=None, billing=(), res=False):
+    p = p or plan()
+    c = c or course(dx_site_label="Lung")
+    records = [rec(t=T0)] if records is None else records
+    out = rules.dose_delivery_category(p, c, records, billing, maps)
+    return out if res else out.category
+
+
+@pytest.mark.parametrize("fx, gy", [(None, "30"), (10, None), (0, "30"), (10, "0"), (10, "-5")])
+def test_category_missing_or_zero_inputs(maps, fx, gy):
+    p = plan(no_fractions=fx, primary_ref_point_planned=None if gy is None else D(gy))
+    assert cat(maps, p) is None
+
+
+@pytest.mark.parametrize("fx, gy, expected", [
+    (30, "44.7", None),                       # 1.49 -> NULL
+    (100, "149", None),                       # exactly 1.49
+    (100, "149.4", None),                     # 1.494 -> 1.49
+    (100, "149.5", "Conventional"),           # 1.495 -> 1.50 (half up)
+    (30, "45", "Conventional"),               # 1.50
+    (10, "20", "Conventional"),               # 2.00
+    (100, "220", "Conventional"),             # 2.20
+    (1000, "2204", "Conventional"),           # 2.204 -> 2.20
+    (1000, "2205", "Moderately Hypofractionated"),   # 2.205 -> 2.21 (half up)
+    (100, "221", "Moderately Hypofractionated"),     # 2.21
+    (20, "60", "Moderately Hypofractionated"),       # 3.00
+    (100, "499", "Moderately Hypofractionated"),     # 4.99
+    (1000, "4995", "Ultrahypofractionated"),         # 4.995 -> 5.00
+    (20, "100", "Ultrahypofractionated"),            # 5.00
+    (10, "70", "Ultrahypofractionated"),             # 7.00
+])
+def test_category_fractionation_boundaries(maps, fx, gy, expected):
+    assert cat(maps, plan(no_fractions=fx, primary_ref_point_planned=D(gy))) == expected
+
+
+def test_six_fractions_are_never_stereotactic(maps):
+    p = plan(no_fractions=6, primary_ref_point_planned=D("42"))     # d 7.00
+    out = cat(maps, p, c=course(dx_site_label="Brain"), billing=[bill("77373")], res=True)
+    assert (out.category, out.path) == ("Ultrahypofractionated", "fractionation")
+
+
+def test_category_brachy_and_radpharm_are_none(maps):
+    brachy = plan(treatment_type="Brachy", no_fractions=1, primary_ref_point_planned=D("20"))
+    assert cat(maps, brachy) is None
+    assert cat(maps, plan(no_fractions=1), records=[rec(machine="Y-90", key=9)]) is None
+    assert cat(maps, brachy, res=True).path == "excluded"
+    # excluded wins over the machine override
+    assert cat(maps, brachy, records=[rec(machine="Mobetron", key=6)]) is None
+
+
+def test_category_machine_override(maps):
+    assert cat(maps, plan(no_fractions=30), records=[rec(machine="Mobetron", key=6)]) == "IORT"
+    out = cat(maps, plan(no_fractions=30), records=[rec(machine="Gamma Knife", key=5)], res=True)
+    assert (out.category, out.path) == ("SRS", "machine_override")
+
+
+@pytest.mark.parametrize("fx, stereo", [(1, True), (2, True), (5, True), (6, False), (None, False)])
+def test_stereotactic_fraction_window(maps, fx, stereo):
+    p = plan(no_fractions=fx, primary_ref_point_planned=D("30"))
+    out = cat(maps, p, c=course(dx_site_label="Brain"), billing=[bill("77373")], res=True)
+    assert (out.path == "stereotactic") is stereo
+
+
+@pytest.mark.parametrize("codes, dx, fx, expected", [
+    (("77373",), "Brain", 3, "SRS"),             # brain site -> SRS (covers fractionated SRT)
+    (("77371",), "Lung", 3, "SRS"),              # 77371 charge -> SRS whatever the site
+    (("77372",), "Lung", 3, "SRS"),
+    (("G0173",), "Lung", 3, "SRS"),
+    (("77373",), "Lung", 3, "SBRT"),             # other known site
+    (("G0251",), "Lung", 3, "SBRT"),
+    (("77373",), "Bone - Spine", 1, "SRS"),      # 1 fraction, bone
+    (("77373",), "Bone", 1, "SRS"),
+    (("77373",), "Bone", 3, "SBRT"),             # bone with 2-5 fractions
+    (("77373",), "Brain", 1, "SRS"),
+    (("77373",), "NA", 3, None),                 # unknown site -> NULL
+    (("77371",), "NA", 3, "SRS"),                # the charge decides before the site is looked at
+])
+def test_stereotactic_classification(maps, codes, dx, fx, expected):
+    p = plan(no_fractions=fx, primary_ref_point_planned=D("24"))
+    assert cat(maps, p, c=course(dx_site_label=dx), billing=[bill(*codes)]) == expected
+
+
+def test_stereotactic_unknown_site_is_flagged_not_fractionation(maps):
+    p = plan(no_fractions=3, primary_ref_point_planned=D("24"))     # d 8 would be Ultrahypofractionated
+    out = cat(maps, p, c=course(dx_site_label="NA"), billing=[bill("77373")], res=True)
+    assert out == rules.DoseCategoryResult(None, "site_unknown", True)
+
+
+def test_stereotactic_site_sources_in_order(maps):
+    p = plan(no_fractions=1, primary_ref_point_planned=D("24"), volume_id="PTV_L3")
+    b = [bill("77373")]
+    assert cat(maps, p, c=course(dx_site_label="NA", primary_icd_code="C79.51"), billing=b) == "SRS"      # icd bone
+    assert cat(maps, p, c=course(dx_site_label="NA", primary_icd_code="C34.1"), billing=b) == "SBRT"     # icd other
+    assert cat(maps, p, c=course(dx_site_label="NA"), billing=b) == "SRS"                                # spine kw
+    assert cat(maps, plan(no_fractions=1, primary_ref_point_planned=D("24"), volume_id="GTV_met"),
+               c=course(dx_site_label="NA"), billing=b) == "SRS"                                         # brain kw
+    assert cat(maps, plan(no_fractions=3, primary_ref_point_planned=D("24"), volume_id="PTV_L3"),
+               c=course(dx_site_label="NA"), billing=b) == "SBRT"                                        # bone, 3 fx
+
+
+def test_billing_must_fall_on_a_delivered_day(maps):
+    p = plan(no_fractions=3, primary_ref_point_planned=D("24"), rt_treatment_technique="SRS VMAT")
+    c = course(dx_site_label="Lung")
+    other_day = bill("77373", day=D1 + timedelta(days=1))
+    # a charge on another day does not count; no billing at all falls on the delivered day, so the
+    # no-billing fallback applies (SRS technique) and the plan is still stereotactic
+    assert cat(maps, p, c, billing=[other_day]) == "SBRT"
+    # a non-stereotactic charge on a delivered day blocks the fallback -> fractionation (d = 8)
+    assert cat(maps, p, c, billing=[bill("77300")]) == "Ultrahypofractionated"
+    # a charge on the second of two delivered days
+    recs = [rec(t=T0), rec(t=T0 + timedelta(days=1), fx=2)]
+    assert cat(maps, plan(no_fractions=3, primary_ref_point_planned=D("24")), c, records=recs,
+               billing=[bill("77373", day=D1 + timedelta(days=1))]) == "SBRT"
+
+
+def test_billing_ignores_undelivered_record_days(maps):
+    p = plan(no_fractions=3, primary_ref_point_planned=D("24"))
+    recs = [rec(t=T0), rec(t=T0 + timedelta(days=3), status="Active")]
+    out = cat(maps, p, c=course(dx_site_label="Lung"), records=recs,
+              billing=[bill("77373", day=D1 + timedelta(days=3))])
+    assert out == "Ultrahypofractionated"
+
+
+@pytest.mark.parametrize("technique, billing, expected", [
+    ("SRS VMAT", [], "SBRT"),                                         # no billing rows at all, SRS technique
+    ("srs static", [bill(any_charge=False)], "SBRT"),
+    ("SRS VMAT", [bill("77300")], "Ultrahypofractionated"),           # other billing that day
+    ("ARC VMAT", [], "Ultrahypofractionated"),                        # no SRS technique, not gamma knife
+    (None, [], "Ultrahypofractionated"),
+    ("ARC VMAT", [bill("77300")], "Ultrahypofractionated"),
+])
+def test_no_billing_fallback(maps, technique, billing, expected):
+    p = plan(no_fractions=3, primary_ref_point_planned=D("24"), rt_treatment_technique=technique)
+    assert cat(maps, p, c=course(dx_site_label="Lung"), billing=billing) == expected
+
+
+def test_no_billing_fallback_gamma_knife_without_machine_override(maps):
+    no_override = dataclasses.replace(maps, machines=MachineMap({"Y-90": MachineOverride(modality="RADPHARM")}))
+    gk = [rec(machine="Gamma Knife", key=5)]
+    p = plan(no_fractions=1, primary_ref_point_planned=D("24"))
+    out = cat(no_override, p, c=course(dx_site_label="Lung"), records=gk, res=True)
+    assert (out.category, out.path) == ("SRS", "stereotactic")      # gamma knife -> SRS
+    p6 = plan(no_fractions=6, primary_ref_point_planned=D("24"))    # d 4.00
+    assert cat(no_override, p6, records=gk) == "Moderately Hypofractionated"
+
+
+def test_category_result_paths(maps):
+    assert cat(maps, plan(no_fractions=30, primary_ref_point_planned=D("60")), res=True) \
+        == rules.DoseCategoryResult("Conventional", "fractionation", False)
+    assert cat(maps, plan(no_fractions=30, primary_ref_point_planned=D("10")), res=True) \
+        == rules.DoseCategoryResult(None, "unclassified", False)
+
+
+# ---------------------------------------------------------------- fractions delivered, vital status, trial
+
+def test_n_fractions_delivered():
+    rs = [rec(fx=1), rec(fx=1, t=T0 + timedelta(minutes=5)), rec(fx=2, t=T0 + timedelta(days=1)),
+          rec(fx=None, t=T0 + timedelta(days=2)), rec(fx=9, dtype="PORT_FILM"), rec(fx=8, status="Active")]
+    assert rules.n_fractions_delivered(plan(no_fractions_treated=7), rs) == 7
+    assert rules.n_fractions_delivered(plan(no_fractions_treated=0), rs) == 0
+    assert rules.n_fractions_delivered(plan(no_fractions_treated=None), rs) == 2
+    assert rules.n_fractions_delivered(plan(no_fractions_treated=None), []) == 0
+
+
+@pytest.mark.parametrize("status, death, expected", [
+    ("Dead", None, "Dead"), ("dead", None, "Dead"), ("Alive", None, "Alive"), ("ALIVE", None, "Alive"),
+    ("Alive", datetime(2025, 1, 1), "Dead"),
+    (None, date(2025, 1, 1), "Dead"),
+    ("Unknown", date(2025, 1, 1), "Dead"),
+    (None, None, None), ("", None, None), ("Unknown", None, None), ("NA", None, None),
+])
+def test_vital_status(status, death, expected):
+    assert rules.vital_status(patient(death_status=status, death_date=death)) == expected
+
+
+@pytest.mark.parametrize("value, expected", [("Yes", 1), ("yes", 1), (" YES ", 1), ("No", None), (None, None),
+                                             ("", None), ("Unknown", None)])
+def test_clinical_trial(value, expected):
+    assert rules.has_been_on_clinical_trial(patient(clinical_trial=value)) == expected

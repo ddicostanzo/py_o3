@@ -161,3 +161,63 @@ Files: `src/aria_load/__init__.py`, `src/aria_load/maps.py`, `src/Resources/aria
   `C1`-`C7` also match stage suffixes such as `PTV_T1`, `GTVmet` without separator misses brain (#157).
 - Container tests (PSQL/MSSQL DDL loads with AriaSourceKey, test_migration_mssql backfill list) were not run
   locally; run the `integration` label on the PR.
+
+## task-04
+
+Files: `src/aria_load/models.py`, `src/aria_load/rules.py`, `tests/aria_load/test_rules.py`.
+
+### models.py (frozen dataclasses, snake_case DWH names, no behavior)
+`PatientRecord`, `CourseRecord`, `PlanRecord`, `TreatmentRecord` (one raw `FactTreatmentHistory` row),
+`BrachyRecord`, `BillingDay(service_date, stereotactic_codes: frozenset, has_any_charge)` and
+`PatientBundle(patient, courses, plans, treatment_records, brachy_records, billing_days)` with `plans_of(course)`,
+`records_of(plan)`, `brachy_of(plan)`. Required fields are the keys (`dim_patient_id`, `ctr_patient_ser`,
+`patient_id`, `ctr_course_ser`, `course_id`, `ctr_plan_setup_ser`, `ctr_course_ser`, `plan_setup_id`,
+`ctr_plan_setup_ser` on records); everything else defaults to None. Beyond the criterion list: `PlanRecord` also
+carries `planned_machine_hospital_name` (the §5.3 plan fallback needs the hospital), `TreatmentRecord` carries both
+`dim_actual_machine_id` (grouping key) and `actual_machine_id` (the `MachineId` name that the maps key on).
+There is no separate diagnosis record: the primary ICD code and scheme live on `CourseRecord`.
+
+### rules.py (pure, no I/O, no logging)
+- Rounding: ROUND_HALF_UP everywhere (ages 4 places, dose per fraction 0.01, schedule dose 0.01, proton ends 0.1).
+  Doses may be Decimal, int or float (float via repr).
+- Record filters: `is_delivered`, `delivered_records`, `treatment_records` (case-insensitive status / type),
+  `first_delivered`. Rules that take `records` take every history row of the plan or course and filter themselves.
+- `age_years(on, dob)`, `date_of_death(patient)`, `age_at_death(patient)`.
+- `count_sessions(records)`: delivered records (port film and setup included, per §5.3 "delivered records"), gap > 2 h.
+- `treating_machine(records) -> TreatingMachine(dim_machine_id, machine_id, hospital_name) | None`: treatment
+  records only; placeholder = blank or `NA` (`is_placeholder_machine`); counts by `DimActualMachineID`; tie goes to the
+  machine whose first record is earliest.
+- `course_facility(records, plans, maps) -> FacilityResult(hospital_name, facility, source)`: source `delivered`
+  (earliest delivered record with a real machine, any delivery type), `plan` (first plan by serial with a real planned
+  machine and a hospital), `none`. `facility` is None for a hospital not on `facilities.json` (name kept).
+- `classify_plan(plan, records, maps) -> "ebrt" | "brachy" | "radpharm"`; `course_objective(intent, ebrt_plans, maps)
+  -> ObjectiveResult(value, source: intent | schedule | none)`.
+- `plan_modality(plan, records, brachy_records, maps)`, `brachy_energy(brachy_records)`, `xrt_energy(plan, records,
+  maps)`, `xrt_technique(plan, records, maps)`, `brachy_technique(plan, maps)`.
+- `resolve_site(course, plan, maps) -> SiteResult(site_class, source)`; `dose_delivery_category(plan, course, records,
+  billing_days, maps) -> DoseCategoryResult(category, path, site_unknown)`, path in excluded, machine_override,
+  stereotactic, site_unknown, fractionation, unclassified. Callers count `site_unknown` for the report.
+- `n_fractions_delivered(plan, records)`, `vital_status(patient)`, `has_been_on_clinical_trial(patient) -> 1 | None`.
+
+### Decisions on spec ambiguities
+- RADPHARM is tested before Brachy in `classify_plan` (override first, as in the §5.5 modality order), so a Brachy-typed
+  plan on Y-90 is RADPHARM: no category, no details row.
+- Energy: `FFF` is appended directly (`6XFFF`). `EnergyMode` is split on `, ; / |` into parts; a part names an energy
+  with a whole token `6`, `6X`, `6MV` or `6MeV`; an FFF part naming no energy applies to every photon energy; `16X-FFF`
+  does not give `6X` FFF. A proton plan prints both ends even when equal (`70-70 MeV`), literally per "min-max MeV".
+  Electrons with FFF in EnergyMode get no FFF. Energies <= 0 or NULL are ignored; unknown radiation types are ignored.
+- Stereotactic "no billing that day" means no `BillingDay` on the plan's delivered days with `has_any_charge` or a
+  stereotactic code. A charge on a non-delivered day is ignored. Gamma Knife is recognised by `MachineId`
+  (`Gamma Knife`, case-insensitive); with the shipped `machines.json` the category override (rule 1) fires first, so
+  the gamma-knife branches of rule 2 only act if that override is removed.
+- Stereotactic with unknown site returns category None with `site_unknown`; it does not fall through to fractionation.
+- The fraction window and the dose per fraction both use the planned `NoFractions`, not `NoFractionsTreated`.
+- Facility: if the earliest real-machine record's machine has no hospital name, the plan fallback is used (a later
+  record is not tried).
+- `icd_site` ignores `primary_icd_scheme` (prefix match only, as task-03 documented).
+
+### Gotchas
+- `treating_machine` and every machine-dependent rule need the plan's own records only; pass a course's records to
+  `course_facility` and `count_sessions` but a plan's records to the rest.
+- Only treatment records feed machine, modality, energy, technique and fraction count; delivered records (port film
+  included) feed sessions, first-delivered date, facility and the billing days.
