@@ -167,6 +167,14 @@ lineage report, and export extract SQL. Treat it as experimental.
 
 SQL generation supports both MSSQL and PostgreSQL via the `SQLDialect` protocol (`src/sql/dialect.py`) with concrete implementations in `src/sql/dialects/`. MSSQL uses temporal tables with `SYSTEM_VERSIONING`; PostgreSQL gets the same history from triggers (#44).
 
+On SQL Server, py_o3 targets the `dbo` schema (`MSSQL_SCHEMA` in `src/sql/dialects/mssql_dialect.py`): `CREATE TABLE`
+statements are unqualified, while history tables and migration scripts name `dbo` explicitly, so run the DDL under a
+login whose default schema is `dbo`.
+
+The tables py_o3 owns that are not part of O3, `DVHIngestSource` and `O3SchemaVersion`, are built in
+`src/sql/owned_tables.py` from the same dialect primitives. `api.workflow.ddl_commands(...)` returns the full DDL the
+CLI writes (`"".join(...)` is the output file); `create_tables` still returns only the key element tables.
+
 #### PostgreSQL history
 
 Every table that MSSQL makes system-versioned (all but `O3SchemaVersion`) gets, in the PostgreSQL DDL:
@@ -209,6 +217,15 @@ SELECT PatientId, HistoryDateTime /* , ...columns */ FROM PatientHistory WHERE H
 PostgreSQL databases built before this change have neither the history tables nor the triggers, and no adopt script
 ships: rebuild them from the current DDL. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
 will have to change `<T>` and `<T>History` together.
+
+`O3SchemaVersion.AppliedAt` is `timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` in PostgreSQL (#49), like every other
+PostgreSQL time column; MSSQL keeps `datetime2 ... DEFAULT SYSUTCDATETIME()`. Databases built earlier have a
+`timestamp` column holding naive UTC; nothing in py_o3 reads `AppliedAt`, so it keeps working. To convert it
+(optional; `AT TIME ZONE 'UTC'` is required, or PostgreSQL reads the stored values in the session TimeZone):
+
+```sql
+ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING AppliedAt AT TIME ZONE 'UTC', ALTER COLUMN AppliedAt SET DEFAULT CURRENT_TIMESTAMP;
+```
 
 ## Environment setup
 

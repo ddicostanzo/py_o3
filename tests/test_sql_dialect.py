@@ -3,7 +3,7 @@ import pytest
 from helpers.enums import SupportedSQLServers
 from sql.dialect import SQLDialect
 from sql.dialects import get_dialect
-from sql.dialects.mssql_dialect import MSSQLDialect
+from sql.dialects.mssql_dialect import MSSQL_SCHEMA, MSSQLDialect
 from sql.dialects.psql_dialect import PSQLDialect
 
 
@@ -88,6 +88,9 @@ class TestMSSQLDialect:
 
     def test_boolean_default_true(self):
         assert self.dialect.boolean_default_true == "DEFAULT 1"
+
+    def test_utc_now_column(self):
+        assert self.dialect.utc_now_column("AppliedAt") == "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME()"
 
 
 class TestPSQLDialect:
@@ -209,6 +212,11 @@ class TestPSQLDialect:
     def test_boolean_default_true(self):
         assert self.dialect.boolean_default_true == "DEFAULT TRUE"
 
+    def test_utc_now_column_is_timestamptz_with_session_independent_default(self):
+        col = self.dialect.utc_now_column("AppliedAt")
+        assert col == "AppliedAt timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        assert "at time zone" not in col.lower()  # naive-UTC default on timestamptz shifts by the session offset
+
 
 class TestGetDialectFactory:
     """Tests for the get_dialect factory function."""
@@ -250,3 +258,15 @@ class TestProtocolCompliance:
         assert isinstance(psql, SQLDialect)
 
 
+class TestMSSQLSchema:
+    """py_o3 targets one SQL Server schema, named once (#49)."""
+
+    def test_history_table_uses_the_named_schema(self):
+        assert MSSQL_SCHEMA == "dbo"
+        assert MSSQLDialect().table_suffix("T") == (
+            f"WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {MSSQL_SCHEMA}.THistory));\n")
+
+    def test_migration_tables_use_the_named_schema(self):
+        from migrations.mssql_script import _t
+
+        assert _t("Patient") == f"[{MSSQL_SCHEMA}].[Patient]"

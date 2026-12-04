@@ -187,7 +187,9 @@ class TestSchemaVersionLast:
         create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server], "include_lookup")
 
         assert content.endswith(create + insert)
-        assert insert.startswith("INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) VALUES ('O3_20250128_Fixed.json'")
+        n = "N" if server == "mssql" else ""  # SchemaFile is nvarchar on MSSQL (#21)
+        assert insert.startswith(
+            f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) VALUES ({n}'O3_20250128_Fixed.json'")
         assert insert.endswith(", 'include_lookup');\n")
         assert content.count("CREATE TABLE O3SchemaVersion") == 1  # emitted once, never as a CustomTable
         # after every other statement, including the DVHIngestSource FK

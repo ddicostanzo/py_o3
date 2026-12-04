@@ -96,6 +96,22 @@ class SQLDialect(Protocol):
         """
         ...
 
+    def utc_now_column(self, name: str) -> str:
+        """
+        Generate a NOT NULL column that defaults to the current UTC instant when a row is inserted.
+
+        Parameters
+        ----------
+        name : str
+            the column name
+
+        Returns
+        -------
+        str
+            the column definition, e.g. ``AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME()`` for MSSQL
+        """
+        ...
+
     def history_preamble(self) -> str:
         """
         Generate the shared objects the history mechanism needs, emitted once before the first table.

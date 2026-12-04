@@ -1,6 +1,10 @@
 """MSSQL dialect implementation for SQL type mappings and syntax."""
 from __future__ import annotations
 
+# py_o3 targets the dbo schema on SQL Server. CREATE TABLE statements are unqualified (they land in the login's default
+# schema, which must be dbo), but HISTORY_TABLE must be schema-qualified, and the migration scripts qualify every name.
+MSSQL_SCHEMA = "dbo"
+
 # T-SQL reserved keywords, SQL Server 2022: the first list on Microsoft's "Reserved Keywords (Transact-SQL)" page.
 # The ODBC and future-keyword lists are deliberately excluded. "WITHIN GROUP" is two words and cannot be an
 # identifier, so it is omitted.
@@ -70,11 +74,14 @@ class MSSQLDialect:
     def history_user_column(self) -> str:
         return 'HistoryUser varchar(max) NOT NULL'
 
+    def utc_now_column(self, name: str) -> str:
+        return f'{name} datetime2 NOT NULL DEFAULT SYSUTCDATETIME()'
+
     def history_preamble(self) -> str:
         return ''  # SYSTEM_VERSIONING needs no shared objects
 
     def table_suffix(self, table_name: str) -> str:
-        return f'WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.{table_name}History));\n'
+        return f'WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {MSSQL_SCHEMA}.{table_name}History));\n'
 
     def string_type_short(self, max_length: int = 256) -> str:
         return f"varchar({max_length})"

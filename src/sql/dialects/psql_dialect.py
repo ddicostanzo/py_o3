@@ -104,6 +104,11 @@ class PSQLDialect:
     def history_user_column(self) -> str:
         return 'HistoryUser text NOT NULL'
 
+    def utc_now_column(self, name: str) -> str:
+        # timestamptz stores the instant; a naive-UTC default such as (now() at time zone 'utc') on a timestamptz
+        # column would be re-read in the session TimeZone and be off by the session offset
+        return f'{name} timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP'
+
     def history_preamble(self) -> str:
         return _HISTORY_PREAMBLE
 

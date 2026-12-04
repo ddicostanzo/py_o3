@@ -25,7 +25,9 @@ from helpers.string_helpers import (
 )
 from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint, sha256_of
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
-from sql.data_model_to_sql.table_generator import DVHIngestSource, KeyElementTableCreator, PatientIdentifierHash
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
+from sql.dialects.mssql_dialect import MSSQL_SCHEMA
+from sql.owned_tables import DVHIngestSource
 
 _MSSQL = SupportedSQLServers.MSSQL
 PREFIX = "IF @@TRANCOUNT = 0 SET NOEXEC ON;"
@@ -51,8 +53,8 @@ def _q(name: str) -> str:
 
 
 def _t(table: str) -> str:
-    """``[dbo].[table]``."""
-    return f"[dbo].{_q(table)}"
+    """``[dbo].[table]`` (the schema is MSSQL_SCHEMA)."""
+    return f"{_q(MSSQL_SCHEMA)}.{_q(table)}"
 
 
 def _lit(value: str) -> str:
@@ -493,7 +495,7 @@ class _Builder:
                          + ",\n".join(values[i:i + _ROWS_PER_INSERT]) + ";")
         differs = " OR ".join(f"t.{c} {_BIN2} <> s.{c} {_BIN2}" for c in ("KeyElement", "Attribute", "StandardValueItemName"))
         lines += [
-            "MERGE [dbo].[StandardValuesLookup] AS t",
+            f"MERGE {_t('StandardValuesLookup')} AS t",
             "USING @src AS s ON t.NumericCode = s.NumericCode",
             f"WHEN MATCHED AND (t.ActiveFlag = 0 OR {differs}) THEN",
             f"    UPDATE SET KeyElement = s.KeyElement, Attribute = s.Attribute, "
@@ -513,6 +515,7 @@ class _Builder:
         rows = [_guard_row(t, None) for t in sorted(self.guard_tables | ({"StandardValuesLookup"}
                                                                           if "include_lookup" in self.flag_set else set()))]
         rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
+        # the guard's N'dbo' / dbo.O3SchemaVersion literals are MSSQL_SCHEMA spelled out in T-SQL
         lines = [
             "SET XACT_ABORT ON;",
             "DECLARE @msg nvarchar(2048), @sha varchar(64), @flags varchar(256), @bad nvarchar(max);",
@@ -586,7 +589,7 @@ class _Builder:
             out.append(self.lookup_merge())
         d = self.v.decisions
         out.append([
-            f"INSERT INTO [dbo].[O3SchemaVersion] (SchemaFile, SchemaSha256, BuildFlags) VALUES "
+            f"INSERT INTO {_t('O3SchemaVersion')} (SchemaFile, SchemaSha256, BuildFlags) VALUES "
             f"({_lit(d['to']['file'])}, {_lit(d['to']['sha256'])}, {_lit(self.flags)});",
             "COMMIT TRANSACTION;",
         ])
@@ -675,6 +678,7 @@ def adopt_build_flags_script(build_flags: str) -> str:
         f"-- build flags recorded on every existing row: {build_flags or '(none)'}",
         "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
     ]
+    # the guard's N'dbo' / dbo.O3SchemaVersion literals are MSSQL_SCHEMA spelled out in T-SQL
     guard = [
         "SET XACT_ABORT ON;",
         "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'O3SchemaVersion' AND schema_id = SCHEMA_ID(N'dbo'))",
@@ -684,9 +688,9 @@ def adopt_build_flags_script(build_flags: str) -> str:
         f"    THROW {_GUARD_ERROR}, N'guard: O3SchemaVersion already has a BuildFlags column; nothing to adopt', 1;",
         "BEGIN TRANSACTION;",
     ]
-    add = (f"ALTER TABLE [dbo].[O3SchemaVersion] ADD [BuildFlags] varchar(256) NOT NULL CONSTRAINT "
+    add = (f"ALTER TABLE {_t('O3SchemaVersion')} ADD [BuildFlags] varchar(256) NOT NULL CONSTRAINT "
            f"DF_O3SchemaVersion_BuildFlags_tmp DEFAULT {_lit(build_flags)} WITH VALUES;")
-    drop = "ALTER TABLE [dbo].[O3SchemaVersion] DROP CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp;"
+    drop = f"ALTER TABLE {_t('O3SchemaVersion')} DROP CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp;"
     parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, add, "GO", PREFIX, drop,
              "COMMIT TRANSACTION;", "GO"]
     return "\n".join(parts) + "\n"

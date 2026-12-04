@@ -1,20 +1,19 @@
 """Workflow functions for O3 model creation, SQL generation, and file output."""
 from __future__ import annotations
 
-import hashlib
 import logging
-import os
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
 from sql.data_model_to_sql.table_generator import (
-    DVHIngestSource,
     KeyElementTableCreator,
     LookupTableCreator,
+    PatientIdentifierHash,
     StandardListTableCreator,
 )
 from sql.dialects import get_dialect
+from sql.owned_tables import DVHIngestSource, schema_version_create, schema_version_insert
 
 
 def create_key_element_tables(model: O3DataModel,
@@ -154,20 +153,6 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
     return [_table.sql_table(), _table.foreign_key]
 
 
-_SCHEMA_VERSION_CREATE = {
-    SupportedSQLServers.MSSQL: (
-        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY, "
-        "SchemaFile varchar(256) NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags varchar(256) NOT NULL, "
-        "AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());\n"
-    ),
-    SupportedSQLServers.PSQL: (
-        "CREATE TABLE O3SchemaVersion (O3SchemaVersionId SERIAL PRIMARY KEY, "
-        "SchemaFile text NOT NULL, SchemaSha256 char(64) NOT NULL, BuildFlags text NOT NULL, "
-        "AppliedAt timestamp NOT NULL DEFAULT (now() at time zone 'utc'));\n"
-    ),
-}
-
-
 def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, include_patient_hash: bool = False,
                           phi_allowed: bool = False) -> str:
     """
@@ -219,13 +204,60 @@ def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServe
             The CREATE TABLE statement followed by the INSERT statement (SchemaFile is the file's basename,
             SchemaSha256 the lowercase hex SHA-256 of the file's bytes, BuildFlags the given flag string)
     """
-    with open(schema_file, "rb") as file:
-        sha256 = hashlib.sha256(file.read()).hexdigest()
-    basename = os.path.basename(schema_file).replace("'", "''")
-    flags = build_flags.replace("'", "''")
-    insert = (f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
-              f"VALUES ('{basename}', '{sha256}', '{flags}');\n")
-    return [_SCHEMA_VERSION_CREATE[sql_server_type], insert]
+    return [schema_version_create(sql_server_type),
+            schema_version_insert(schema_file, sql_server_type, build_flags)]
+
+
+def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file: str, *, clean: bool = False,
+                 phi_allowed: bool = False, include_lookup: bool = False,
+                 include_patient_hash: bool = False) -> list[str]:
+    """
+    The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the optional lookup
+    and PatientIdentifierHash tables, the O3 foreign keys, the DVHIngestSource table and its foreign key (after the
+    DVHCurve foreign keys), then the O3SchemaVersion table and the INSERT that records the build
+
+    Parameters
+    ----------
+    model: O3DataModel
+        The O3 data model, parsed with the same ``clean`` value as passed here
+    sql_type: SupportedSQLServers
+        The sql server type to create the commands for
+    schema_file: str
+        Path to the O3 JSON schema file the model was parsed from; recorded in O3SchemaVersion
+    clean: bool
+        The model was parsed with clean=True (recorded in BuildFlags only)
+    phi_allowed: bool
+        Whether PHI can be stored in the DB or not
+    include_lookup: bool
+        Include the StandardValuesLookup table and its INSERT commands
+    include_patient_hash: bool
+        Include the PatientIdentifierHash table and its foreign key
+
+    Returns
+    -------
+        list[str]
+            The statements; ``"".join(...)`` is the CLI's output file
+    """
+    commands = history_preamble(sql_type) + list(create_tables(model, sql_type, phi_allowed).values())
+
+    if include_lookup:
+        lookup = create_standard_value_lookup_table(model, sql_type)
+        commands.append(lookup.sql_table())
+        commands.extend(lookup.insert_commands())
+
+    if include_patient_hash:
+        patient_hash = PatientIdentifierHash(sql_type, "PatientIdentifierHash")
+        commands.append(patient_hash.sql_table())
+        commands.append(patient_hash.foreign_key)
+
+    commands.extend(foreign_key_constraints(model, sql_type))
+    commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 (DVHCurve) FKs
+    # the DVHIngestSource FK has no trailing newline, so separate the version table from it
+    commands.append("\n")
+    build_flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
+                                        include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
+    commands.extend(o3_schema_version_table(schema_file, sql_type, build_flags))  # last statements of the DDL
+    return commands
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:
