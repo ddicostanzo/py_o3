@@ -633,8 +633,18 @@ class TestDdlMapping:
         committed = (SYN_DIR / validated.new.schema_file).read_bytes()
         converted = committed.replace(b"\n", b"\r\n") if b"\r\n" not in committed else committed.replace(b"\r\n", b"\n")
         (tmp_path / validated.new.schema_file).write_bytes(converted)
-        with pytest.raises(MigrationScriptError, match="SHA-256.*line endings differ"):
+        with pytest.raises(MigrationScriptError, match=r"SHA-256.*only in line endings \(CRLF/LF\)"):
             migration_script(validated, ",".join(validated.new.build_flags), schemas_dir=tmp_path)
+
+    def test_mismatched_to_schema_file_is_read_once(self, tmp_path, monkeypatch):
+        validated, _ = _generated("syn")
+        (tmp_path / validated.new.schema_file).write_text("[]", encoding="utf-8")
+        reads = []
+        real = Path.read_bytes
+        monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self.name) or real(self))
+        with pytest.raises(MigrationScriptError, match="SHA-256"):
+            migration_script(validated, ",".join(validated.new.build_flags), schemas_dir=tmp_path)
+        assert reads.count(validated.new.schema_file) == 1
 
     def test_flags_must_be_canonical_and_equal_the_validated_flags(self):
         validated, _ = _generated("syn")

@@ -228,6 +228,24 @@ class TestWriteSqlToText:
         write_sql_to_text(str(out), ["CREATE TABLE t2;\n"], write_mode="a")
         assert out.read_bytes() == b"CREATE TABLE t1;\nCREATE TABLE t2;\n"
 
+    def test_append_refuses_a_file_that_is_not_utf8(self, tmp_path):
+        out = tmp_path / "legacy.sql"
+        out.write_bytes("-- café\n".encode("cp1252"))
+        with pytest.raises(ValueError, match="not valid UTF-8"):
+            write_sql_to_text(str(out), ["-- next\n"], write_mode="a")
+        assert out.read_bytes() == "-- café\n".encode("cp1252")  # untouched
+
+    def test_append_to_utf8_file_still_works(self, tmp_path):
+        out = tmp_path / "ok.sql"
+        out.write_bytes("-- café\n".encode())
+        write_sql_to_text(str(out), ["-- next\n"], write_mode="a")
+        assert out.read_bytes() == "-- café\n-- next\n".encode()
+
+    def test_append_creates_a_missing_file(self, tmp_path):
+        out = tmp_path / "new.sql"
+        write_sql_to_text(str(out), ["-- first\n"], write_mode="a")
+        assert out.read_bytes() == b"-- first\n"
+
 
 class TestWriteSqlToTextValidation:
     def test_rejects_read_mode(self):

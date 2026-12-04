@@ -30,8 +30,15 @@ def test_sha_pinned_files_are_marked_binary_for_eol():
     assert lines == [f"{p}: text: unset" for p in PINNED]
 
 
-def test_pinned_working_tree_bytes_equal_committed_blobs():
-    staged = {line.split("\t")[1]: line.split()[1] for line in _git("ls-files", "-s", "--", *PINNED).splitlines()}
+def _head_blobs(paths: list[str]) -> dict[str, str]:
+    """Blob IDs of ``paths`` in the HEAD commit, not the index: ``git add --renormalize`` rewrites the index (#64)."""
+    out = _git("ls-tree", "HEAD", "--", *paths).splitlines()   # "<mode> blob <sha>\t<path>"
+    return {line.split("\t")[1]: line.split()[2] for line in out}
+
+
+def test_pinned_working_tree_bytes_equal_head_blobs():
+    committed = _head_blobs(PINNED)
+    assert set(committed) == set(PINNED)
     actual = dict(zip(PINNED, _git("hash-object", "--no-filters", "--", *PINNED).split(), strict=True))
-    mismatched = [p for p in PINNED if staged[p] != actual[p]]
-    assert not mismatched, f"line endings differ from the commit; re-checkout these files (see README): {mismatched}"
+    mismatched = [p for p in PINNED if committed[p] != actual[p]]
+    assert not mismatched, f"line endings differ from HEAD; re-checkout these files (see README): {mismatched}"

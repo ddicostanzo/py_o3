@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
@@ -464,6 +465,9 @@ def write_sql_to_text(file_location: str, commands: list[str], write_mode: str =
     write_mode: str
         The open function mode to use. Must be 'w' or 'a' (default: 'a')
 
+    Output is UTF-8 with LF line endings on every OS. Appending to an existing file that is not valid UTF-8 (for
+    example one an older Windows build wrote as cp1252) is refused, so one file never mixes two encodings.
+
     Returns
     -------
     None
@@ -471,10 +475,19 @@ def write_sql_to_text(file_location: str, commands: list[str], write_mode: str =
     Raises
     ------
     ValueError
-        If write_mode is not 'w' or 'a'
+        If write_mode is not 'w' or 'a', or write_mode is 'a' and the existing file is not valid UTF-8
     """
     if write_mode not in ('w', 'a'):
         raise ValueError(f"write_mode must be 'w' or 'a', got {write_mode!r}")
+
+    if write_mode == 'a' and os.path.isfile(file_location):
+        with open(file_location, 'rb') as existing:
+            try:
+                existing.read().decode('utf-8')
+            except UnicodeDecodeError:
+                # name only the file, never its contents (#62)
+                raise ValueError(f"{os.path.basename(file_location)} is not valid UTF-8 (written by an older "
+                                 f"build?); write a new file with write_mode='w'") from None
 
     # LF on every OS: generated DDL is byte-compared with the goldens (#41)
     with open(file_location, write_mode, encoding='utf-8', newline='\n') as file:

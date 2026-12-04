@@ -107,7 +107,7 @@ def sha256_of(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def line_ending_hint(path: str | Path, recorded_sha256: object) -> str:
+def line_ending_hint(path: str | Path | bytes, recorded_sha256: object) -> str:
     """
     Explain a SHA-256 mismatch that is caused only by converted line endings.
 
@@ -116,8 +116,9 @@ def line_ending_hint(path: str | Path, recorded_sha256: object) -> str:
 
     Parameters
     ----------
-    path : str | Path
-        The schema file whose SHA-256 did not match.
+    path : str | Path | bytes
+        The schema file whose SHA-256 did not match, or its bytes when the caller has already read them (so the file
+        is read once).
     recorded_sha256 : object
         The SHA-256 the decisions file records.
 
@@ -126,12 +127,14 @@ def line_ending_hint(path: str | Path, recorded_sha256: object) -> str:
     str
         A sentence starting with "; " to append to the mismatch message, or "" when the content itself differs.
     """
-    data = Path(path).read_bytes()
+    data = path if isinstance(path, bytes) else Path(path).read_bytes()
     lf = data.replace(b"\r\n", b"\n")
     for variant in (lf, lf.replace(b"\n", b"\r\n")):
         if variant != data and hashlib.sha256(variant).hexdigest() == recorded_sha256:
-            return ("; the file's line endings differ from the committed file (check .gitattributes / "
-                    "core.autocrlf and re-checkout it, see the README)")
+            # the schemas directory need not be a git checkout, so do not assume git converted them (#63)
+            return ("; the file differs from the recorded SHA-256 only in line endings (CRLF/LF), for example an "
+                    "editor or a git checkout with core.autocrlf converted them; restore the original bytes (for a "
+                    "git checkout see .gitattributes and the README)")
     return ""
 
 
@@ -670,10 +673,10 @@ def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_al
         path = Path(schemas_dir) / name
         if not path.is_file():
             problems.append(f"'{side}' schema file {name} not found in the schemas directory")
-        elif sha256_of(path) != info.get("sha256"):
+        elif (digest := hashlib.sha256(data := path.read_bytes()).hexdigest()) != info.get("sha256"):
             problems.append(f"SHA-256 mismatch for '{side}' schema file {name}: the decisions file records "
-                            f"{str(info.get('sha256'))[:12]}..., the file is {sha256_of(path)[:12]}..."
-                            f"{line_ending_hint(path, info.get('sha256'))}")
+                            f"{str(info.get('sha256'))[:12]}..., the file is {digest[:12]}..."
+                            f"{line_ending_hint(data, info.get('sha256'))}")
         else:
             paths[side] = path
     if problems:
