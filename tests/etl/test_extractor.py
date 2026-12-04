@@ -233,3 +233,32 @@ class TestIdentifierQuoting:
         entry = _make_entry(model_alias=name, model_expr="base.[Other]")
         with pytest.raises(ValueError, match="control character"):
             Extractor([entry], _make_manifest(), _make_registry()).generate_query("billing")
+
+
+class TestQuotedTables:
+    def test_base_and_join_tables_are_bracket_quoted(self):
+        # #94: quoted only when emitted; the date-filter policy still compares the raw registry name
+        q = Extractor([_make_entry()], _make_manifest(), _make_registry()).generate_query("billing")
+        assert "FROM [DWH].[FactActivityBilling] AS base" in q.sql
+        assert "LEFT JOIN [DWH].[DimPatient] AS [DimPatient]" in q.sql
+        assert "WHERE base.[DimDateID_FromDateOfService]" in q.sql
+        assert q.base_table == "DWH.FactActivityBilling"
+
+    def test_control_character_in_base_table_is_refused(self):
+        registry = _make_registry()
+        registry.entry_points["billing"].base_table = "DWH.Fact\nActivityBilling"
+        with pytest.raises(ValueError, match="control character"):
+            Extractor([_make_entry(dwh_table="DWH.Fact\nActivityBilling")], _make_manifest(), registry
+                      ).generate_query("billing")
+
+
+class TestEntryPointNames:
+    def test_lists_the_registry_entry_points_in_order(self):
+        assert Extractor([], _make_manifest(), _make_registry()).entry_point_names == ("billing",)
+
+    def test_reads_is_the_extractor_filter(self):
+        ep = _make_registry().entry_points["billing"]
+        assert Extractor.reads(ep, "dwActivityBillingModel", "DWH.Other")
+        assert Extractor.reads(ep, None, "DWH.FactActivityBilling")
+        assert not Extractor.reads(ep, "otherModel", "DWH.Other")
+        assert not Extractor.reads(ep, None, "")
