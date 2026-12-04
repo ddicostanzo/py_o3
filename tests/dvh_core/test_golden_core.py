@@ -10,8 +10,8 @@ everything else is exact. ``DVH_GOLDEN_EXACT=1`` makes every comparison byte-exa
 """
 from __future__ import annotations
 
+import importlib
 import json
-import os
 
 import numpy as np
 import pytest
@@ -149,12 +149,19 @@ def test_golden_equal_tolerant_mode_allows_64_ulps_and_no_more(x):
 
 def test_golden_equal_tolerant_mode_keeps_everything_else_exact():
     want = _doc(1.5)
-    for key, bad in [("n", 4), ("n", 3.0), ("n", True), ("skip", "structure has no sample"), ("extra", 1)]:
+    for key, bad in [("n", 4), ("n", 3.0), ("n", True), ("skip", "structure has no sample"), ("extra", 1),
+                     ("tagged", f"np.float64:{(-1.5).hex()}")]:
         got = {**want, key: bad}
         assert not golden_equal(got, want, exact=False), (key, bad)
     assert not golden_equal({**want, "tagged": f"np.float32:{1.5.hex()}"}, want, exact=False)
     assert not golden_equal(dict(reversed(list(want.items()))), want, exact=False)
     assert not golden_equal({**want, "plain": [1.5.hex(), 1.5.hex()]}, want, exact=False)
+    # float.fromhex also reads these, but they are not float.hex() output, so they stay verbatim strings
+    for a, b in [("ROI: Face", "ROI: face"), ("x: a", "x: 0xA"), ("1", "0x1.0000000000000p+0")]:
+        assert not golden_equal({"s": a}, {"s": b}, exact=False), (a, b)
+    assert not golden_equal([0.0.hex()], [(-0.0).hex()], exact=False)
+    assert not golden_equal(["nan"], [1.5.hex()], exact=False)
+    assert max_ulps(["nan"], [1.5.hex()]) == float("inf")
 
 
 def test_golden_corpus_rejects_a_perturbed_value_in_both_modes():
@@ -170,6 +177,17 @@ def test_golden_corpus_rejects_a_perturbed_value_in_both_modes():
     assert max_ulps(got, want) == GOLDEN_ULPS + 1
 
 
-def test_default_mode_is_tolerant_unless_dvh_golden_exact_is_set():
-    """CI runs without DVH_GOLDEN_EXACT, so the default comparison is the ULP one."""
-    assert GOLDEN_EXACT is (os.environ.get(EXACT_ENV) == "1")
+@pytest.mark.parametrize(("value", "exact"), [(None, False), ("0", False), ("1", True)])
+def test_dvh_golden_exact_env_selects_the_mode(monkeypatch, value, exact):
+    """Without DVH_GOLDEN_EXACT=1 (CI) the comparison is the ULP one; =1 makes it byte-exact."""
+    import tests.dvh_core.golden_core as golden_core
+
+    if value is None:
+        monkeypatch.delenv(EXACT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(EXACT_ENV, value)
+    try:
+        assert importlib.reload(golden_core).GOLDEN_EXACT is exact
+    finally:
+        monkeypatch.undo()
+        importlib.reload(golden_core)

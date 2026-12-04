@@ -8,6 +8,7 @@ inputs means the two cannot drift apart. Floats are encoded with ``float.hex()``
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -92,12 +93,17 @@ def dumps(data) -> str:
 
 
 def _hex(value: str) -> tuple[str, float] | None:
-    """Split an encoded float (``"0x1.8p+1"`` or ``"np.float64:0x1.8p+1"``) into (prefix, value)."""
+    """Split an encoded float (``"0x1.8p+1"`` or ``"np.float64:0x1.8p+1"``) into (prefix, value).
+
+    Only the canonical ``float.hex()`` text counts as a float, so verbatim strings such as ``"ROI: Face"`` (which
+    ``float.fromhex`` would also accept) stay exact.
+    """
     prefix, _, body = value.rpartition(":")
     try:
-        return prefix, float.fromhex(body)
+        number = float.fromhex(body)
     except ValueError:
         return None
+    return (prefix, number) if number.hex() == body else None
 
 
 def _close(got, want) -> bool:
@@ -110,6 +116,8 @@ def _close(got, want) -> bool:
     if isinstance(got, str) and got != want:
         a, b = _hex(got), _hex(want)
         if a is None or b is None or a[0] != b[0]:
+            return False
+        if not (math.isfinite(a[1]) and math.isfinite(b[1])) or math.copysign(1.0, a[1]) != math.copysign(1.0, b[1]):
             return False
         return abs(a[1] - b[1]) <= GOLDEN_ULPS * float(np.spacing(max(abs(a[1]), abs(b[1]))))
     return got == want
@@ -135,7 +143,10 @@ def max_ulps(got, want) -> float:
         elif isinstance(a, str) and isinstance(b, str) and a != b:
             x, y = _hex(a), _hex(b)
             if x is not None and y is not None and x[0] == y[0]:
-                worst = max(worst, abs(x[1] - y[1]) / float(np.spacing(max(abs(x[1]), abs(y[1])))))
+                if not (math.isfinite(x[1]) and math.isfinite(y[1])):
+                    worst = math.inf
+                else:
+                    worst = max(worst, abs(x[1] - y[1]) / float(np.spacing(max(abs(x[1]), abs(y[1])))))
 
     walk(got, want)
     return worst
