@@ -66,3 +66,13 @@ GROUP BY CASE WHEN l.ctrPrescriptionSer IS NULL THEN 'null'
               WHEN rx.ctrPrescriptionSer IS NULL THEN 'no DimPrescription row'
               WHEN rx.PrescriptionName = 'NA' THEN 'placeholder (NA)'
               ELSE 'real' END;
+
+-- R30. TreatmentOrientation spellings on treated plans (PatientPosition maps DICOM codes such as HFS, FFP, HFDL).
+WITH treated AS (
+    SELECT DISTINCT th.DimPlanID FROM DWH.FactTreatmentHistory th
+    WHERE th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')
+)
+SELECT ISNULL(p.TreatmentOrientation, '<null>') AS orientation, COUNT(*) AS n_plans
+FROM treated t JOIN DWH.DimPlan p ON p.DimPlanID = t.DimPlanID
+GROUP BY p.TreatmentOrientation
+ORDER BY n_plans DESC;

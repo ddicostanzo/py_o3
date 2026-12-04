@@ -81,9 +81,21 @@ def test_column_specs_are_the_ones_the_ddl_renders(model, schema):
         text = ddl[model.key_elements_by_string_code[table].key_element_name]
         specs = schema.specs(table)
         assert specs
+        lines = {line.strip().rstrip(",") for line in text.splitlines()}
         for spec in specs:
-            assert render_column(spec, dialect) in text
+            rendered = render_column(spec, dialect)
+            # exact line, not a substring ("Name varchar(max) NULL" is inside a longer column's line)
+            assert rendered in lines, (table, spec.name)
         assert f"{schema.identity_column(table)} INT IDENTITY" in text
+
+
+def test_clean_and_unclean_models_give_the_same_row_schema(model):
+    """The loader targets DDL built with --clean; the written tables' columns must not depend on cleaning."""
+    clean = RowSchema(O3DataModel(str(FIXED_SCHEMA), clean=True))
+    plain = RowSchema(model)
+    for table in rows.WRITTEN_TABLES:
+        assert [(s.name, s.sql_type, s.nullable) for s in clean.specs(table)] == [
+            (s.name, s.sql_type, s.nullable) for s in plain.specs(table)], table
 
 
 def test_every_not_null_column_has_a_non_null_source(schema):

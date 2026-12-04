@@ -406,3 +406,18 @@ exactly that `(table, column)` gap. The two RTPhase relaxations are irrelevant t
 - Dataclass `O3Row` holds dicts, so it is equal-comparable but not hashable; use `row.ref` (hashable) as a key.
 - `RowSchema` defaults to the MSSQL dialect and `phi_allowed=True` (MRN, PatIDS NOT NULL). PostgreSQL identifiers could
   be shortened by the PSQL dialect; the loader only writes MSSQL.
+
+## review-4 (task-06)
+- No BLOCKING. Fixed: W1 a test asserts clean and unclean models give identical specs for the written tables
+  (the loader targets `--clean` DDL); N1 DDL comparison is by exact column line, not substring.
+- Rules for task-07 (writer): N6 a shared column is never written with None (an unmapped orientation or machine
+  must not overwrite ingest-dicom's value); `HistoryUser` is resolved from the table's ColumnSpecs, not typed.
+- Rule for task-08: build `O3DataModel(..., clean=True)` (the CLI DDL is built `--clean`).
+- Deferred (`hardening`): N2 `required_columns` excludes every parent FK and NOT NULL-with-DEFAULT columns;
+  N4 unmapped technique/intent are counted even when an override or the schedule fallback filled the column;
+  N3 AST scan sees exact literals only.
+- Data check: N5 `TreatmentOrientation` spellings (R30 in validation_queries_r7.sql); if they are not DICOM codes,
+  every PatientPositionId is NULL.
+- For the user (spec-level): N7 proton plans get `RTTreatedPlanDetailsXRT` per spec §5.6 although O3 has
+  `RTTreatedPlanDetailsHadrons`; PatientInformation.AgeAtRecord is left NULL per §5.2. N8 no name fallbacks are
+  invented (spec §2); blank MRN / plan name refuses the patient.
