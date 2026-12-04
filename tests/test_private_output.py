@@ -132,7 +132,8 @@ def _sid_from_string(sid_string):
     advapi.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
     advapi.ConvertStringSidToSidW.restype = w.BOOL
     psid = ctypes.c_void_p()
-    assert advapi.ConvertStringSidToSidW(sid_string, ctypes.byref(psid))
+    ok = advapi.ConvertStringSidToSidW(sid_string, ctypes.byref(psid))
+    assert ok
     try:
         yield psid.value
     finally:

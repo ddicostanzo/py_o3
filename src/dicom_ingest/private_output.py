@@ -209,7 +209,8 @@ def _win_set_owner_only_dacl(path: str) -> None:
 
 
 def _win_set_owner_to_token_user(path: str) -> None:
-    """Make the token user the file's owner (a user may always name its own SID as owner, elevated or not)."""
+    """Make the token user the file's owner. Needs WRITE_OWNER, which the full-control ACE just set grants; the
+    user SID is always a valid owner, elevated or not."""
     ctypes, _w, advapi, _kernel = _win()
     with _win_token_user_sid() as sid:
         rc = advapi.SetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION, sid, None, None, None)
