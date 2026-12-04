@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydicom import dcmread
+from pydicom.multival import MultiValue
 
 from dicom_ingest.models import PlanFacts, PlanStatus, RoiFacts, StructureSetFacts
 from dicom_ingest.run_log import log_plan
@@ -26,6 +27,8 @@ REASON_NO_STRUCT_REFERENCE = "RTPLAN references no RTSTRUCT"
 REASON_STRUCT_AMBIGUOUS = "RTPLAN references more than one RTSTRUCT"
 REASON_STRUCT_NOT_FOUND = "referenced RTSTRUCT not found"
 REASON_STRUCT_NO_ROI_SEQUENCES = "RTSTRUCT lacks StructureSetROISequence or RTROIObservationsSequence"
+REASON_STRUCT_MALFORMED_ROI = "RTSTRUCT has a StructureSetROISequence item without ROINumber"
+REASON_DOSE_BAD_PIXEL_SPACING = "RTDOSE PixelSpacing is not a pair of values"
 REASON_NO_DOSE = "no RTDOSE found for the plan"
 REASON_NO_ELIGIBLE_DOSE = "no eligible RTDOSE (needs summation PLAN and type PHYSICAL or EFFECTIVE)"
 REASON_MULTIPLE_DOSES = "more than one eligible RTDOSE for the plan"
@@ -100,6 +103,7 @@ class _Header:
     label: str = ""
     structure_set: StructureSetFacts | None = None
     nonempty_roi_numbers: frozenset[int] = frozenset()
+    malformed: str = ""  # fixed reason when a part of the file is malformed but the file itself was read
 
 
 def _text(ds, keyword: str) -> str:
@@ -114,6 +118,10 @@ def _referenced_uids(ds, keyword: str) -> tuple[str, ...]:
         if uid:
             seen[uid] = None
     return tuple(seen)
+
+
+def _has_value(item, keyword: str) -> bool:
+    return item.get(keyword) not in (None, "")
 
 
 def _structure_set(ds, uid: str) -> StructureSetFacts | None:
@@ -149,7 +157,10 @@ def _header(path: Path, ds) -> _Header:
             if u) | frozenset(
             u for u in (_text(i, "ReferencedFrameOfReferenceUID") for i in ds.get("StructureSetROISequence") or [])
             if u)
-        head.structure_set = _structure_set(ds, uid)
+        if all(_has_value(item, "ROINumber") for item in ds.get("StructureSetROISequence") or []):
+            head.structure_set = _structure_set(ds, uid)
+        else:  # a malformed item, not an unreadable file: the plan reports why its structures are skipped
+            head.malformed = REASON_STRUCT_MALFORMED_ROI
         head.nonempty_roi_numbers = frozenset(
             int(item.ReferencedROINumber) for item in ds.get("ROIContourSequence") or []
             if item.get("ReferencedROINumber") is not None and len(item.get("ContourSequence") or []) > 0)
@@ -159,8 +170,12 @@ def _header(path: Path, ds) -> _Header:
         head.eligible = (_text(ds, "DoseSummationType").upper() == "PLAN"
                          and _text(ds, "DoseType").upper() in _ELIGIBLE_DOSE_TYPES)
         spacing = ds.get("PixelSpacing")
-        if spacing is not None and len(spacing) == 2:
-            head.pixel_spacing = (float(spacing[0]), float(spacing[1]))
+        if spacing is not None:
+            values = list(spacing) if isinstance(spacing, MultiValue) else [spacing]  # one value reads as a float
+            if len(values) == 2:
+                head.pixel_spacing = (float(values[0]), float(values[1]))
+            else:
+                head.malformed = REASON_DOSE_BAD_PIXEL_SPACING
     return head
 
 
@@ -255,6 +270,8 @@ def _plan(ordinal: int, plan: _Header, struct: _Header | None, paired: list[_Hea
         skips.append(REASON_STRUCT_AMBIGUOUS)
     elif struct is None:
         skips.append(REASON_STRUCT_NOT_FOUND)
+    elif struct.malformed:
+        skips.append(struct.malformed)
     elif struct.structure_set is None:
         skips.append(REASON_STRUCT_NO_ROI_SEQUENCES)
     else:
@@ -267,6 +284,8 @@ def _plan(ordinal: int, plan: _Header, struct: _Header | None, paired: list[_Hea
         skips.append(REASON_NO_ELIGIBLE_DOSE)
     elif dose is None:
         skips.append(REASON_MULTIPLE_DOSES)
+    elif dose.malformed:  # still paired: the dose-grid reader decides whether its DVH can be computed
+        skips.append(dose.malformed)
 
     facts = PlanFacts(
         plan_ordinal=ordinal,
