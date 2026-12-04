@@ -18,12 +18,13 @@ import migrations.mssql_script as mssql_script
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
-from migrations.decisions import ValidatedDecisions, check_decisions, load_decisions
+from migrations.decisions import ValidatedDecisions, check_decisions, load_decisions, sha256_of
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, compare_columns, parse_sql_type
 from migrations.mssql_script import (
     PREFIX,
     MigrationScriptError,
     adopt_build_flags_script,
+    lookup_refresh_script,
     migration_script,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
@@ -892,6 +893,48 @@ class TestAdoptBuildFlags:
         for bad in ("phi_allowed,clean", "bogus", "phi_allowed,phi_allowed"):
             with pytest.raises(ValueError, match="not canonical"):
                 adopt_build_flags_script(bad)
+
+
+class TestRefreshLookup:
+    """``lookup_refresh_script``: the step MERGE on a same-version database, guarded on its schema SHA (#56)."""
+    FLAGS = dict(include_lookup=True, phi_allowed=True, include_patient_hash=True)
+    PATH = REAL_DIR / "O3_20261106_Fixed.json"
+
+    def test_guards_on_the_schema_sha_and_merges_every_row(self):
+        script = lookup_refresh_script(self.PATH, canonical_build_flags(**self.FLAGS))
+        assert f"IF @sha IS NULL OR @sha <> '{sha256_of(self.PATH)}'" in script
+        assert len(_merge_rows(script)) == 1350
+        assert "MERGE [dbo].[StandardValuesLookup]" in script
+        assert "[O3SchemaVersion] (SchemaFile" not in script  # the schema version is unchanged: no version row
+        assert script.isascii() and script.count("COMMIT TRANSACTION;") == 1
+
+    def test_shape_guard_then_one_merge_batch(self):
+        flags = canonical_build_flags(**self.FLAGS)
+        script = lookup_refresh_script(self.PATH, flags)
+        b = _batches(script)
+        assert len(b) == 3 and b[0].splitlines()[0] == ":on error exit"
+        guard = b[1]
+        assert guard.startswith("SET XACT_ABORT ON;") and guard.rstrip().endswith("BEGIN TRANSACTION;")
+        assert "guard: the newest O3SchemaVersion row is not the schema this script refreshes (SHA-256 differs)" in guard
+        assert f"IF @flags <> '{flags}'" in guard
+        assert "('StandardValuesLookup', NULL, NULL, NULL, NULL, NULL, NULL)" in guard  # table + its History
+        assert b[2].startswith(PREFIX + "\n") and _body(b[2]).endswith("COMMIT TRANSACTION;")
+
+    def test_merge_is_the_migration_steps_merge_unchanged(self):
+        flags = canonical_build_flags(**self.FLAGS)
+        validated = load_decisions(REAL_FILE, REAL_DIR, **self.FLAGS)
+        step = _batches(migration_script(validated, flags, schemas_dir=REAL_DIR))
+        merge = step[_first(step, "MERGE [dbo].[StandardValuesLookup]")]
+        refresh = _body(_batches(lookup_refresh_script(self.PATH, flags))[2])
+        assert refresh == _body(merge) + "\nCOMMIT TRANSACTION;"
+
+    def test_refused_without_include_lookup(self):
+        with pytest.raises(ValueError, match="include_lookup"):
+            lookup_refresh_script(self.PATH, canonical_build_flags(phi_allowed=True))
+
+    def test_non_canonical_flags_are_refused(self):
+        with pytest.raises(ValueError, match="not canonical"):
+            lookup_refresh_script(self.PATH, "phi_allowed,include_lookup")
 
 
 class TestTextConversionPredicates:

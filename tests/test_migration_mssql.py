@@ -824,3 +824,42 @@ def test_ac13_adopt_build_flags(work, real):
         flags = [r[0] for r in conn.cursor().execute("SELECT BuildFlags FROM O3SchemaVersion")]
     assert flags == [REAL_CANON] * 2
     _run_unchanged(database, adopt, work, GUARD_ADOPTED, "sqlcmd-b")
+
+
+# --- #56: refreshing StandardValuesLookup on a same-version database ------------------------------------------------
+
+GUARD_REFRESH = "guard: the newest O3SchemaVersion row is not the schema this script refreshes"
+
+
+def test_refresh_lookup_restores_missing_rows_and_is_idempotent(work):
+    flags = ["--include-lookup", *REAL_FLAGS]
+    db = _build(work, "refresh", f"src/Resources/{REAL_TO}", flags)
+    sql = ("SELECT NumericCode, KeyElement, Attribute, StandardValueItemName FROM StandardValuesLookup "
+           "WHERE ActiveFlag = 1")
+    with closing(_connect(db)) as conn:
+        cur = conn.cursor()
+        full = {tuple(r) for r in cur.execute(sql).fetchall()}
+        assert len(full) == 1350
+        versions = cur.execute("SELECT COUNT(*) FROM O3SchemaVersion").fetchone()[0]
+        cur.execute("DELETE FROM StandardValuesLookup WHERE NumericCode IN "  # a pre-#40 build lacks 229 rows
+                    "(SELECT TOP (229) NumericCode FROM StandardValuesLookup ORDER BY NumericCode DESC)")
+        assert len({tuple(r) for r in cur.execute(sql).fetchall()}) == 1350 - 229
+    history = _lookup_history(db)
+    script = work / "refresh.sql"
+    _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), *flags)
+    for _ in range(2):  # the second run has nothing to do
+        code, out = _sqlcmd(db, script)
+        assert code == 0, out[-1500:]
+        with closing(_connect(db)) as conn:
+            cur = conn.cursor()
+            assert {tuple(r) for r in cur.execute(sql).fetchall()} == full
+            assert cur.execute("SELECT COUNT(*) FROM O3SchemaVersion").fetchone()[0] == versions  # no version row
+        assert _lookup_history(db) == history  # inserts add no history; untouched rows get none
+
+
+def test_refresh_lookup_guard_refuses_another_schema(work):
+    db = _build(work, "refreshg", f"{SYN_DIR}/{SYN_FROM}", SYN_FLAGS)
+    script = work / "refresh_g.sql"
+    _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), "--include-lookup", *REAL_FLAGS)
+    for mode in MODES:  # without -b and :on error exit, the NOEXEC prefix keeps the MERGE from running
+        _run_unchanged(db, script, work, GUARD_REFRESH, mode)

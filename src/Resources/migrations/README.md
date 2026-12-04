@@ -28,6 +28,23 @@ migration ships yet: the 2026-11-06 schema is the baseline.
 A database built before `O3SchemaVersion.BuildFlags` existed needs one extra script first:
 `py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`, with the flags the database was built with.
 
+## Refreshing StandardValuesLookup without a schema change
+
+A database built with `--include-lookup` before #40 lacks rows in `StandardValuesLookup` (229 for the 2026-11-06
+schema). A migration step's MERGE fixes that, but a database already on the newest schema has no step to run. For
+that case:
+
+`py-o3 migrate --refresh-lookup --from <basename of the schema the database was built from> -o refresh.sql
+--include-lookup [--phi-allowed] [--include-patient-hash] [--clean] [--schemas-dir S]`
+
+`--from` must name a file in the schemas directory, `-o` is a file, and the build flags must be the ones the
+database was built with. The script runs the same MERGE a migration step does: it inserts missing codes,
+re-activates and relabels changed ones, and deactivates codes that are not in the schema. Its guard stops it unless
+the newest `O3SchemaVersion` row records this schema file's SHA-256 and build flags and `StandardValuesLookup` is
+system-versioned with its `StandardValuesLookupHistory`. It writes no `O3SchemaVersion` row, because the schema
+version does not change, and running it again changes nothing. Back up first and run it with `sqlcmd -b`, as above.
+MSSQL only. A schema with a duplicate NumericCode (O3_20250128_Fixed, #20) is refused.
+
 ## Decisions file shape
 
 ```json
