@@ -64,7 +64,7 @@ def compute_slot(contours: list[np.ndarray], grid: DoseGrid, objectives: list[st
         grid: accepted dose grid (task-05).
         objectives: metric strings of the slot (every one must parse; ``MetricParseError`` otherwise).
         ref: label for log lines (``run_log.slot_ref``); never pass an ROI name.
-        sample_mm: in-plane sample spacing in mm (keyword only, default 0.5; positive and finite).
+        sample_mm: in-plane sample spacing in mm (keyword only, default 0.5; finite and at least 0.05).
 
     Returns:
         ``{"skip_reason": str}`` or the ``SlotResult`` fields ``min_dose, max_dose, mean_dose,

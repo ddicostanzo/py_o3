@@ -20,7 +20,7 @@ import math
 
 import numpy as np
 
-from dvh_core.constants import DEFAULT_BIN_WIDTH_CGY, MAX_DOSE_CGY
+from dvh_core.constants import _MAX_HIST_BINS, DEFAULT_BIN_WIDTH_CGY, MAX_DOSE_CGY
 
 _BIN_EPS = 1e-6  # in bin units: keeps doses that sit on a bin edge (3.0, 0.3, ...) out of the bin below
 _VOLUME_RTOL = 1e-9  # Dxcc with x within this of the total volume is the whole structure
@@ -41,12 +41,14 @@ class DoseAccumulator:
         Histogram bin width in cGy (default 0.1). ``1 / bin_width_cgy`` must be an integer (within 1e-9), so bin
         edges are exact multiples of the width; 1.0, 0.5, 0.2, 0.1 and 0.01 are valid, 0.3 is not.
     max_dose_cgy : float, optional
-        Largest dose ``add`` accepts (default ``MAX_DOSE_CGY``); bounds the histogram size.
+        Largest dose ``add`` accepts (default ``MAX_DOSE_CGY``); bounds the histogram size. ``max_dose_cgy`` times
+        the bins per cGy may not exceed 10,000,000 bins.
 
     Raises
     ------
     ValueError
-        When ``bin_width_cgy`` is not a positive reciprocal integer or ``max_dose_cgy`` is not positive and finite.
+        When ``bin_width_cgy`` is not a positive reciprocal integer, ``max_dose_cgy`` is not positive and finite, or
+        the histogram would need more than 10,000,000 bins.
     """
 
     def __init__(self, bin_width_cgy: float = DEFAULT_BIN_WIDTH_CGY, max_dose_cgy: float = MAX_DOSE_CGY) -> None:
@@ -58,7 +60,9 @@ class DoseAccumulator:
         cap = float(max_dose_cgy)
         if not (math.isfinite(cap) and cap > 0):
             raise ValueError("max_dose_cgy must be positive and finite")
-        self.bin_width_cgy = width
+        if per_cgy * cap > _MAX_HIST_BINS:
+            raise ValueError(f"bin_width_cgy and max_dose_cgy need more than {_MAX_HIST_BINS} histogram bins")
+        self.bin_width_cgy = 1.0 / per_cgy  # exact reciprocal, so bin edges and the stored width agree
         self.max_dose_cgy = cap
         self._bins_per_cgy = int(per_cgy)  # integral, so the default arithmetic is d * 10 and / 10
         self._hist = np.zeros(1024)  # volume (cc) per bin; capacity only grows with the max dose
