@@ -15,6 +15,16 @@ def assert_owner_only(path: Path) -> None:
     assert aces[0].lower().endswith("\\" + f"{os.environ['USERNAME'].lower()}:(f)"), aces  # no (I): not inherited
 
 
+def assert_owned_by_current_user(path: Path) -> None:
+    """Windows only: the file's owner (Get-Acl) is the account running the tests (whoami)."""
+    owner = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "(Get-Acl -LiteralPath $env:PY_O3_ACL_PATH).Owner"],
+                           env={**os.environ, "PY_O3_ACL_PATH": str(path)},
+                           capture_output=True, text=True, check=True).stdout.strip()
+    me = subprocess.run(["whoami"], capture_output=True, text=True, check=True).stdout.strip()
+    assert owner and owner.lower() == me.lower(), (owner, me)
+
+
 def assert_not_owner_only(path: Path) -> None:
     """The opposite of ``assert_owner_only``, to show a test's starting file is really open to others."""
     try:
