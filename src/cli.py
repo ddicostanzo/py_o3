@@ -6,19 +6,8 @@ import json
 import os
 import sys
 
-from api.workflow import (
-    canonical_build_flags,
-    create_model,
-    create_standard_value_lookup_table,
-    create_tables,
-    dvh_ingest_source_table,
-    foreign_key_constraints,
-    history_preamble,
-    o3_schema_version_table,
-    write_sql_to_text,
-)
+from api.workflow import create_model, ddl_commands, write_sql_to_text
 from helpers.enums import SupportedSQLServers
-from sql.data_model_to_sql.table_generator import PatientIdentifierHash
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -99,30 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        tables = create_tables(model, sql_type, args.phi_allowed)
-
-        # PSQL history trigger functions (#44) come before the first table; MSSQL has none
-        all_commands: list[str] = history_preamble(sql_type) + list(tables.values())
-
-        if args.include_lookup:
-            lookup = create_standard_value_lookup_table(model, sql_type)
-            all_commands.append(lookup.sql_table())
-            all_commands.extend(lookup.insert_commands())
-
-        if args.include_patient_hash:
-            patient_hash = PatientIdentifierHash(sql_type, "PatientIdentifierHash")
-            all_commands.append(patient_hash.sql_table())
-            all_commands.append(patient_hash.foreign_key)
-
-        fk_commands = foreign_key_constraints(model, sql_type)
-        all_commands.extend(fk_commands)
-        all_commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 FKs
-        # the DVHIngestSource FK has no trailing newline, so separate the version table from it
-        all_commands.append("\n")
-        build_flags = canonical_build_flags(
-            clean=args.clean, include_lookup=args.include_lookup,
-            include_patient_hash=args.include_patient_hash, phi_allowed=args.phi_allowed)
-        all_commands.extend(o3_schema_version_table(args.input, sql_type, build_flags))  # last statements of the DDL
+        all_commands = ddl_commands(model, sql_type, args.input, clean=args.clean, phi_allowed=args.phi_allowed,
+                                    include_lookup=args.include_lookup,
+                                    include_patient_hash=args.include_patient_hash)
 
         output_dir = os.path.dirname(args.output)
         if output_dir:

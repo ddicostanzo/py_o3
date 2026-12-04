@@ -1,7 +1,11 @@
 """Tests for the py_o3-owned tables (not part of O3): DVHIngestSource and O3SchemaVersion (#49)."""
+import pathlib
+import warnings
+
 import pytest
 
-from api.workflow import dvh_ingest_source_table, o3_schema_version_table
+from api.workflow import create_model, ddl_commands, dvh_ingest_source_table, o3_schema_version_table
+from cli import main as cli_main
 from helpers.enums import SupportedSQLServers
 from sql.dialects import get_dialect
 from sql.owned_tables import DVHIngestSource, schema_version_create, schema_version_insert
@@ -41,3 +45,21 @@ def test_workflow_no_longer_holds_hand_written_create():
     import api.workflow as wf
 
     assert not hasattr(wf, "_SCHEMA_VERSION_CREATE")
+
+
+_SCHEMA = str(pathlib.Path(__file__).parent.parent / "src" / "Resources" / "O3_20261106_Fixed.json")
+_ALL_FLAGS = {"clean": True, "phi_allowed": True, "include_lookup": True, "include_patient_hash": True}
+
+
+@pytest.mark.parametrize("server", list(SupportedSQLServers))
+@pytest.mark.parametrize("flags", [{}, _ALL_FLAGS], ids=["no-flags", "all-flags"])
+def test_ddl_commands_equals_cli_output(tmp_path, server, flags):
+    out = tmp_path / "out.sql"
+    argv = ["-i", _SCHEMA, "-o", str(out), "-s", server.name.lower()]
+    argv += [f"--{k.replace('_', '-')}" for k in flags]
+    with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
+        warnings.simplefilter("ignore")
+        assert cli_main(argv) == 0
+        model = create_model(_SCHEMA, clean=flags.get("clean", False))
+    commands = ddl_commands(model, server, _SCHEMA, **flags)
+    assert "".join(commands) == out.read_text(encoding="utf-8")
