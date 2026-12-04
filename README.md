@@ -215,7 +215,8 @@ SELECT PatientId, HistoryDateTime /* , ...columns */ FROM PatientHistory WHERE H
 ```
 
 PostgreSQL databases built before this change have neither the history tables nor the triggers, and no adopt script
-ships: rebuild them from the current DDL.
+ships: rebuild them from the current DDL. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
+will have to change `<T>` and `<T>History` together.
 
 `O3SchemaVersion.AppliedAt` is `timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` in PostgreSQL (#49), like every other
 PostgreSQL time column; MSSQL keeps `datetime2 ... DEFAULT SYSUTCDATETIME()`. Databases built earlier have a
@@ -224,8 +225,7 @@ PostgreSQL time column; MSSQL keeps `datetime2 ... DEFAULT SYSUTCDATETIME()`. Da
 
 ```sql
 ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING AppliedAt AT TIME ZONE 'UTC', ALTER COLUMN AppliedAt SET DEFAULT CURRENT_TIMESTAMP;
-``` Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
-will have to change `<T>` and `<T>History` together.
+```
 
 ## Environment setup
 

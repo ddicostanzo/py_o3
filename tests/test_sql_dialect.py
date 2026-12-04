@@ -258,15 +258,15 @@ class TestProtocolCompliance:
         assert isinstance(psql, SQLDialect)
 
 
+class TestMSSQLSchema:
+    """py_o3 targets one SQL Server schema, named once (#49)."""
 
+    def test_history_table_uses_the_named_schema(self):
+        assert MSSQL_SCHEMA == "dbo"
+        assert MSSQLDialect().table_suffix("T") == (
+            f"WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {MSSQL_SCHEMA}.THistory));\n")
 
-def test_history_table_uses_the_named_schema():
-    assert MSSQL_SCHEMA == "dbo"
-    assert MSSQLDialect().table_suffix("T") == (
-        f"WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = {MSSQL_SCHEMA}.THistory));" + chr(10))
+    def test_migration_tables_use_the_named_schema(self):
+        from migrations.mssql_script import _t
 
-
-def test_migration_tables_use_the_named_schema():
-    from migrations.mssql_script import _t
-
-    assert _t("Patient") == f"[{MSSQL_SCHEMA}].[Patient]"
+        assert _t("Patient") == f"[{MSSQL_SCHEMA}].[Patient]"
