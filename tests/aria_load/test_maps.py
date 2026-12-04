@@ -310,7 +310,10 @@ class TestFacilities:
 
 class TestSiteMaps:
     @pytest.mark.parametrize(("value", "expected"), [
-        ("Brain and Nervous System (Misc)", "brain"),
+        ("Brain", "brain"),
+        ("Nervous System (Misc)", "brain"),
+        ("Other Sites", "unknown"),
+        ("Brain and Nervous System (Misc)", "other"),  # not a DWH label (R16)
         ("Bone", "bone"), ("Bone - Spine", "bone"), ("Bone - Pelvis", "bone"),
         ("NA", "unknown"),
         ("Lung", "other"), ("SYNTHETIC_SITE", "other"),

@@ -112,11 +112,12 @@ load() { # <schema file> <server> <sql file>
   fi
   check "version" "$schema $want_hash" "$row"
   check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
-  if [ "$server" = psql ]; then  # trigger-based history (#44): every table but O3SchemaVersion
-    # counted in the database, not the file: every base table but O3SchemaVersion has exactly one history table
+  if [ "$server" = psql ]; then  # trigger-based history (#44): every table but the plain owned ones
+    # counted in the database, not the file: every base table but O3SchemaVersion and AriaSourceKey (plain, not
+    # versioned) has exactly one history table
     local history tracked
     history=$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND column_name='validto'")
-    check "history tbls" "$(( tables - 1 - history ))" "$history"
+    check "history tbls" "$(( tables - 2 - history ))" "$history"
     check "history file" "$(occurrences 'History (LIKE ' "$file")" "$history"
     tracked=$(q "SELECT COUNT(DISTINCT c.relname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal")

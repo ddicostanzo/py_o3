@@ -1,11 +1,13 @@
 {
   "description": "DimDxSite.SiteDescENU -> site class (spec 5.7, source 1): brain, bone, other or unknown (not resolved; the next source is tried). Not O3 coded values. A named site not listed is the default class; blank gives no class. Matching is case-insensitive.",
   "entries": {
-    "Brain and Nervous System (Misc)": "brain",
+    "Brain": "brain",
+    "Nervous System (Misc)": "brain",
     "Bone": "bone",
     "Bone - Spine": "bone",
     "Bone - Pelvis": "bone",
-    "NA": "unknown"
+    "NA": "unknown",
+    "Other Sites": "unknown"
   },
   "default": "other"
 }
