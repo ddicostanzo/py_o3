@@ -151,3 +151,13 @@ Files: `src/aria_load/__init__.py`, `src/aria_load/maps.py`, `src/Resources/aria
   Explicitly-NULL mappings are therefore counted too (they are NULL outcomes the §5.4 / run report wants to show).
 - Packaging: `src/aria_load` is not yet in `only-include` in `pyproject.toml` (the spec's packaging item belongs to the
   CLI task); the installed wheel does not ship it until then. `src/Resources` already ships `aria_maps/`.
+
+## review-1 (wave 1: task-01..03)
+- Fixed in f2abcfe: B1 PSQL integration history count (AriaSourceKey is plain); W1 dx_site labels are `Brain` and
+  `Nervous System (Misc)` (R16), `Other Sites` -> unknown; W2 rule-6 manifest reasons.
+- Deferred (file as `hardening` at PR time): W3 maps.py public API docstrings lack NumPy `Parameters`/`Returns`
+  with types; N1 `AriaMaps.ethnicity` accepts every race label as an allowed input though only Hispanic maps, so
+  callers must NOT pass ethnicity to `UnmappedCounter.record` (record race only); N3 target keywords `T1`-`T12` /
+  `C1`-`C7` also match stage suffixes such as `PTV_T1`, `GTVmet` without separator misses brain (#157).
+- Container tests (PSQL/MSSQL DDL loads with AriaSourceKey, test_migration_mssql backfill list) were not run
+  locally; run the `integration` label on the PR.
