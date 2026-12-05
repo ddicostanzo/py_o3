@@ -78,3 +78,15 @@ test_patient_demographics); the second-run tests there are the real check that t
 - tests/test_aria_load_mssql.py: Plan A expects `X06`, Plan B `P070-100`; test_patient_demographics asserts a non-NULL
   AgeAtRecord (about 64.1615, float tolerance because the column scale is not asserted) for SYNTHETIC_MRN_A. Second-run
   identical-count tests untouched. Locally 14 skipped, no import errors; the integration job is the real check.
+
+## review-integration
+PASS (group 3 wave review + cross-task seams). Doc NOTEs folded into R2 below.
+
+## review-loop-pass-1
+/code-review high + spec axis: no code bug against the spec. BLOCKING fixed: R1 user-profile path in findings.md
+(946a8c7, plus a repo hygiene test), R2 docs disagreeing with the code (eea3121). Deferred: #173 (Co-60 units ->
+X01, needs a decision), #174 (E00/P000), #175 (test coverage), negative AgeAtRecord commented on #167.
+plan.json task-04 criteria show a mis-encoded section sign; criteria are locked, left as is.
+
+## review-loop-pass-1-verify
+R1 PASS, R2 PASS.
