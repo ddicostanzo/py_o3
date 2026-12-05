@@ -67,3 +67,14 @@ are task-04's scope.
 PASS. NOTEs: O3 defines AgeAtRecord "to 7 decimal places" but the loader keeps 4 (same as RTCourse; out of scope).
 task-04 must add a non-NULL PatientInformation.AgeAtRecord check to tests/test_aria_load_mssql.py (e.g. in
 test_patient_demographics); the second-run tests there are the real check that the Decimal compares unchanged.
+
+## task-04
+- Spec 2026-12-04-aria-load.md amended in place: §5.1 (PatIDS insert-only, refusal, MRN key), §5.2 (AgeAtRecord row),
+  §5.6 Energy bullets (new format, kV departure from O3, proton P format, half-up, FFF on unrounded energy, numeric
+  order), §7.3 (PatIDS check step after resolve), §7.5 (new refusal row), §9 (energy and PatIDS test lines).
+- README: the --patids bullet and the refusal row from task-02 were already complete and were not duplicated. Added:
+  an Energy/AgeAtRecord paragraph (README had no Energy description before) and a sentence in the --dry-run bullet
+  that it cannot predict O3-side refusals such as `PatIDS differs from this run`.
+- tests/test_aria_load_mssql.py: Plan A expects `X06`, Plan B `P070-100`; test_patient_demographics asserts a non-NULL
+  AgeAtRecord (about 64.1615, float tolerance because the column scale is not asserted) for SYNTHETIC_MRN_A. Second-run
+  identical-count tests untouched. Locally 14 skipped, no import errors; the integration job is the real check.

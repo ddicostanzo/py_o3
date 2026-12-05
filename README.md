@@ -152,6 +152,12 @@ Data flow:
 5. A py_o3-owned table, `AriaSourceKey`, remembers which O3 row came from which Aria serial, so a re-run updates the
    same rows. Only columns whose value changed are updated, so an unchanged row gets no history row.
 
+`RTTreatedPlanDetailsXRT.Energy` is written in the O3 format: photons from 1 MV as `X` plus the whole MV, 2 digits
+(`X06`, `X10FFF` when `EnergyMode` names FFF for that energy; 6.5 MV rounds half up to `X07`), electrons as `E06`,
+protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
+`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, ` in numeric order. A machine override
+wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth.
+
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
 
@@ -185,7 +191,8 @@ There is no migration or adopt script for either.
 ### Options
 
 - `--dry-run`: reads the DWH, maps, applies the required-column check and prints the report. It opens no O3
-  connection and writes nothing. Every row counts as would-insert.
+  connection and writes nothing. Every row counts as would-insert. Because it never reads O3, it cannot predict an
+  O3-side refusal such as `PatIDS differs from this run`.
 - `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
   echoed. An unreadable or empty file exits 2 without printing its contents.
 - `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
