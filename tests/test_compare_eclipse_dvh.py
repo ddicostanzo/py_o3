@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests.dvh_core.test_eclipse_parser import OAR, PTV  # expected values of the fixture
+from tests.eclipse_expected import OAR, PTV  # expected values of the fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "compare_eclipse_dvh.py"

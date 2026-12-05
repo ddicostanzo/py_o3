@@ -6,8 +6,9 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 ## Tech Stack
 - **Python 3.10+** with **hatchling** build system
 - **uv** for package management (`uv.lock` tracked)
-- **Dependencies**: `numpy` and `pydicom` (DICOM ingest, `dvh_core`), `pyodbc` (DB connectivity), `python-dotenv`
-  (env config from `.env` files), `regex` (identifier sanitization)
+- **Dependencies**: `numpy` and `pydicom` (DICOM ingest; also rt_dvh's own dependencies), `rt_dvh` (DVH computation,
+  pinned git tag, see "rt_dvh (DVH library)" below), `pyodbc` (DB connectivity), `python-dotenv` (env config from
+  `.env` files), `regex` (identifier sanitization)
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
   libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
 - Lint: `ruff check .` (configured in `pyproject.toml`; enforced by CI, not by a commit hook; `ruff format` is not adopted)
@@ -117,15 +118,10 @@ src/
                                #   records), rules.py (pure mapping rules), maps.py (aria_maps loader, shared device map),
                                #   rows.py (O3Row builders, required-column check), o3_writer.py (compare-then-write
                                #   per patient, AriaSourceKey sidecar, shared columns, refusals), runner.py, report.py
-  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
+  dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over rt_dvh: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
                                #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
-  dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs): vendored source of truth for the
-                               #   private rt_dvh library (latest tag v0.1.3 = py_o3 edd5fe3); every change here is
-                               #   mirrored there with a new tag (see docs/plans/dvh-library/findings.md).
-                               #   constants, dose_grid, contours, compute, accumulator, metrics, eclipse;
-                               #   tests/test_dvh_core_isolation.py enforces the import boundary
 tests/                         # One line per group; not every file is listed
   conftest.py                  # Adds src/ to sys.path
   etl/                         # ETL tests (offline-only guard, PHI guard, registry, runner, ...)
@@ -141,12 +137,14 @@ tests/                         # One line per group; not every file is listed
                                #   (scripts/mssql_integration.sh); skipped by default
   test_gen_dwh_fixture_ddl.py  # tests/fixtures/aria_dwh/dwh_schema.sql matches the schema CSVs and DWH_COLUMNS
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
-  dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
-                               #   golden_core.py checks the core API against tests/fixtures/dvh_golden
-  dvh_core_fixtures.py         # Synthetic RTSTRUCT/RTDOSE phantom builders (dicom_ingest_fixtures re-exports them)
-  dvh_golden.py                # Golden DVH corpus builders (float.hex); DVH_GOLDEN_REGEN=1 rewrites the JSON.
-                               #   Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest exact
-                               #   (golden_equal in dvh_core/golden_core.py); DVH_GOLDEN_EXACT=1 for byte-exact.
+  test_rt_dvh_boundary.py      # Public-API boundary: py_o3 imports rt_dvh only through names in rt_dvh.__all__
+                               #   (or rt_dvh.testing.phantoms)
+  test_rt_dvh_pin_docs.py      # Every rt_dvh tag named in README.md and CLAUDE.md equals the pin in pyproject.toml
+  dvh_golden.py                # Golden DVH corpus builders (float.hex), adapter level; DVH_GOLDEN_REGEN=1 rewrites the
+                               #   JSON. Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest
+                               #   exact (golden_equal in dvh_golden_inputs.py); DVH_GOLDEN_EXACT=1 for byte-exact.
+  dvh_golden_inputs.py         # Golden corpus inputs and encoders (need only rt_dvh), plus golden_equal
+  eclipse_expected.py          # Expected OAR/PTV metric values of the synthetic Eclipse export fixture
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json (rule 6: nullable columns
                                #   the Aria DWH cannot fill)
@@ -233,6 +231,30 @@ When enabled, `O3Attribute` performs three cleaning steps:
 - Values are read with `interpolate=False` (#84). A required key with no value raises `ValueError` naming the key,
   never its value (#83). Values are ODBC-escaped when the connection string is built (#51)
 - `Datatable` base class provides generator-based and batch query execution via pyodbc
+
+### rt_dvh (DVH library)
+DVH computation lives in the public library [rt_dvh](https://github.com/ddicostanzo/rt_dvh) (`ddicostanzo/rt_dvh`).
+**rt_dvh is the upstream source of truth**; py_o3 holds no copy of that code. `pyproject.toml` pins it as a direct
+reference, `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z` (with `allow-direct-references = true`), and
+`uv.lock` records the commit that tag points at. A direct reference rather than a version range plus `[tool.uv.sources]`,
+because uv sources are not in the built wheel and a non-uv install would resolve `rt_dvh` from PyPI.
+
+rt_dvh tag: v0.1.4
+
+- `src/dicom_ingest/dvh.py` is the adapter (skip strings, log lines, slot dicts). py_o3 imports rt_dvh only through its
+  public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms` for test phantoms); `tests/test_rt_dvh_boundary.py`
+  enforces that.
+- `tests/test_rt_dvh_pin_docs.py` fails when a tag named in README.md or CLAUDE.md differs from the pin. Name the tag
+  only as `rt_dvh@vX.Y.Z` or the `rt_dvh tag: vX.Y.Z` marker line above.
+- The golden corpus is split: rt_dvh keeps a core-only corpus (its API output); `tests/fixtures/dvh_golden/` here is the
+  adapter-level corpus (curves, skip text, log lines, CLI dry run).
+- **Changing DVH behaviour**: (1) change rt_dvh first and release it (its CHANGELOG, `Numeric changes` section, new tag);
+  (2) bump the tag in `pyproject.toml` and in the places named in the pin guard (README.md, the marker line above);
+  (3) `uv lock`, and check the diff touches only the rt_dvh entries; (4) run the golden tests,
+  `uv run --extra dev pytest tests/test_dvh_golden.py`, then again with `DVH_GOLDEN_EXACT=1`. Golden files here change
+  only when the rt_dvh release notes say numbers change, and then through `DVH_GOLDEN_REGEN=1`, never by hand.
+- Never move or re-point an rt_dvh tag: the wheel resolves `@vX.Y.Z` at install time.
+- Installing py_o3 needs git and network access to GitHub.
 
 ## Code Style
 - **snake_case** for functions, methods, variables, file names

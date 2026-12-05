@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rt_dvh
 from pydicom import dcmread
 
 import cli as top_cli
@@ -29,6 +30,8 @@ from tests.owner_only import assert_owner_only
 MRN = "SYNTHETIC_PATIENT_A"
 NAME = "SYNTHETIC^PATIENT^A"
 ROI_PTV = "SYNTHETIC_PTV_ROI"
+# A source file inside the installed rt_dvh package, taken from a public object (not a private submodule attribute).
+RT_DVH_FRAME_FILE = rt_dvh.compute_dvh.__code__.co_filename
 
 
 @pytest.fixture(autouse=True)
@@ -532,7 +535,7 @@ class TestSlotIsolation:
         assert "0 written, 0 partial, 1 refused" in capsys.readouterr().out
 
     def test_a_bug_in_our_code_refuses_the_plan_instead_of_skipping_slots(self, tmp_path, no_db, monkeypatch, caplog):
-        """#98: a TypeError raised in a dicom_ingest/dvh_core frame is our bug: it propagates out of the slot guard
+        """#98: a TypeError raised in a dicom_ingest/rt_dvh frame is our bug: it propagates out of the slot guard
         and refuses the plan by class name, instead of passing as a skipped slot."""
         caplog.set_level(logging.DEBUG)
         _good_plan(tmp_path / "in")
@@ -560,14 +563,27 @@ class TestSlotIsolation:
     def test_lookup_errors_from_our_frames_stay_data_errors(self, source):
         """Review of #98: an IndexError/KeyError raised by C code has our line as its innermost frame even when the
         data caused it (e.g. an out-of-range histogram index), so it must stay a slot skip, not refuse the plan."""
-        for module in (ingest_cli.dvh, ingest_cli.dvh_core.compute):
-            assert not ingest_cli._is_own_bug(self._raised_in(module.__file__, source))
+        for module_file in (ingest_cli.dvh.__file__, RT_DVH_FRAME_FILE):
+            assert not ingest_cli._is_own_bug(self._raised_in(module_file, source))
 
     @pytest.mark.parametrize("source", ["f = None; f()", "undefined_name", "None.attr", "assert False"])
     def test_programming_errors_from_our_frames_are_bugs(self, source):
         exc = self._raised_in(ingest_cli.dvh.__file__, source)
         assert ingest_cli._is_own_bug(exc)
         assert not ingest_cli._is_own_bug(self._raised_in(__file__, source))  # same error outside our packages
+
+    @pytest.mark.parametrize("source", ["f = None; f()", "undefined_name", "None.attr", "assert False"])
+    def test_a_programming_error_framed_in_rt_dvh_is_an_own_bug(self, source):
+        """#98 with rt_dvh as a dependency: a TypeError (or sibling) whose innermost frame is in rt_dvh's package
+        directory is still our bug and refuses the plan; the same error from outside our packages is not."""
+        exc = self._raised_in(RT_DVH_FRAME_FILE, source)
+        assert ingest_cli._is_own_bug(exc)
+        assert not ingest_cli._is_own_bug(self._raised_in(__file__, source))
+
+    def test_a_type_error_framed_in_rt_dvh_is_an_own_bug(self):
+        exc = self._raised_in(RT_DVH_FRAME_FILE, "f = None; f()")
+        assert isinstance(exc, TypeError)
+        assert ingest_cli._is_own_bug(exc)
 
     def test_a_pydicom_missing_tag_stays_a_slot_skip(self, tmp_path, no_db, monkeypatch):
         """The same class raised from a pydicom frame (a tag missing from the data) is a data error: slot skip."""
@@ -592,7 +608,7 @@ class TestSlotIsolation:
     def test_metric_parse_error_still_refuses_the_plan(self, tmp_path, no_db, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG)
         _good_plan(tmp_path / "in")
-        from dvh_core.metrics import MetricParseError
+        from rt_dvh import MetricParseError
 
         self._fail_roi(monkeypatch, 2, MetricParseError("bad objective"))
         assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--dry-run") == 1

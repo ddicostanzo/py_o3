@@ -1,7 +1,7 @@
 """Synthetic RTPLAN / RTSTRUCT / RTDOSE builders for the dicom_ingest tests.
 
 Import as ``from tests.dicom_ingest_fixtures import ...``. The RTSTRUCT / RTDOSE phantom builders live in
-``tests/dvh_core_fixtures.py`` (core-only, #55) and are re-exported here; this module adds RTPLAN, plan sets and
+``rt_dvh.testing.phantoms`` and are re-exported here; this module adds RTPLAN, plan sets and
 folder layouts. Every file is written with ``save_as`` (preamble + file meta) so tests read back exactly what real
 input would contain. Only SYNTHETIC_ identifiers and generated UIDs are used; no dates are written.
 
@@ -17,8 +17,7 @@ from pathlib import Path
 from pydicom.dataset import Dataset
 from pydicom.uid import generate_uid
 from pydicom.valuerep import format_number_as_ds
-
-from tests.dvh_core_fixtures import (  # noqa: F401 - re-exported for the dicom_ingest tests
+from rt_dvh.testing.phantoms import (  # noqa: F401 - re-exported for the dicom_ingest tests
     PATIENT_ID,
     PATIENT_NAME,
     RTDOSE_CLASS,

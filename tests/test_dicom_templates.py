@@ -9,6 +9,7 @@ import logging
 import re
 
 import pytest
+from rt_dvh import parse_metric
 
 from dicom_ingest import templates as T
 from dicom_ingest.templates import (
@@ -22,7 +23,6 @@ from dicom_ingest.templates import (
     resolve_groups,
     shipped_template_names,
 )
-from dvh_core.metrics import parse_metric
 
 TARGET_METRICS = (
     "D0.03cc[cGy]", "DMean[cGy]", "D100%[cGy]", "DMedian[cGy]", "D99%[cGy]",

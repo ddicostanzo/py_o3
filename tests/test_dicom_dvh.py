@@ -1,18 +1,19 @@
 """DVH adapter (dicom_ingest.dvh): slot dict, O3 curve, fixed skip strings and labelled log lines.
 
 The DVH computation itself (rasterizer, slabs, gradients, flips, coverage) is tested through the core API in
-tests/dvh_core/test_compute.py and tests/dvh_core/test_contours.py (#55 task-07).
+rt_dvh's own tests/test_compute.py and tests/test_contours.py (#55 task-07).
 """
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import numpy as np
 import pytest
 from pydicom import dcmread
+from rt_dvh import read_dose_grid
 
 from dicom_ingest import dvh
-from dvh_core.dose_grid import read_dose_grid
 from tests.dicom_ingest_fixtures import (
     RoiSpec,
     box_contours,
@@ -210,10 +211,18 @@ class TestSampleSpacing:
 
 def test_coverage_warning_is_logged_before_a_metric_parse_error(tmp_path, caplog):
     # the pre-#55 compute_slot logged the coverage warning, then raised on the bad objective (PR #78 review)
-    from dvh_core.metrics import MetricParseError
+    from rt_dvh import MetricParseError
 
     grid = _uniform(tmp_path, _axis(-25, 0, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
     with caplog.at_level(logging.WARNING, logger="dicom_ingest.dvh"), pytest.raises(MetricParseError):
         _run(_polys(box_contours((0, 0, 15), (30, 30, 30))), grid, ["DMean[cGy]", "DMax[cGy]"], ref="slot #3")
     assert [r.getMessage() for r in caplog.records] == [
         "slot #3: dose grid covers 50.0% of the structure volume; DVH is for the in-grid part"]
+
+
+def test_no_compatibility_shims_left_in_dicom_ingest():
+    """#55: the DVH core lives in rt_dvh; no dicom_ingest shim module for it may come back
+    (moved from the deleted tests/test_dvh_core_isolation.py)."""
+    src = Path(__file__).resolve().parents[1] / "src"
+    for stem in ("dose_grid", "metrics", "dvh_compute", "dvh_constants"):
+        assert not (src / "dicom_ingest" / f"{stem}.py").exists(), stem

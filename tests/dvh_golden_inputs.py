@@ -1,7 +1,7 @@
-"""Core half of the golden DVH corpus (#55): inputs and encoders that need only ``dvh_core`` and the core fixtures.
+"""Core half of the golden DVH corpus (#55): inputs and encoders that need only ``rt_dvh`` and its phantom builders.
 
 ``tests/dvh_golden.py`` (adapter and CLI) builds the committed golden JSON from these same inputs, and
-``tests/dvh_core/test_golden_core.py`` checks the ``dvh_core`` API against that JSON. Keeping one source for the
+``tests/test_dvh_golden.py`` checks the ``rt_dvh`` API (through the adapter) against that JSON. Keeping one source for the
 inputs means the two cannot drift apart. Floats are encoded with ``float.hex()``; numpy scalars carry an
 ``np.<type>:`` prefix. All data is synthetic (SYNTHETIC_ identifiers); no paths or UIDs are stored.
 """
@@ -16,12 +16,8 @@ from pathlib import Path
 import numpy as np
 from pydicom import dcmread
 from pydicom.uid import ExplicitVRBigEndian, JPEG2000Lossless
-
-from dvh_core.accumulator import DoseAccumulator
-from dvh_core.dose_grid import read_dose_grid
-from dvh_core.eclipse import accumulator_from_curve, parse_eclipse_export
-from dvh_core.metrics import evaluate_metrics
-from tests.dvh_core_fixtures import (
+from rt_dvh import DoseAccumulator, accumulator_from_curve, evaluate_metrics, parse_eclipse_export, read_dose_grid
+from rt_dvh.testing.phantoms import (
     ContourSpec,
     RoiSpec,
     box_contours,
@@ -35,7 +31,7 @@ from tests.dvh_core_fixtures import (
     sphere_contours,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_DIR = ROOT / "tests" / "fixtures" / "dvh_golden"
 ECLIPSE_FIXTURE = ROOT / "tests" / "fixtures" / "SYNTHETIC_eclipse_dvh_export.txt"
 REGEN_ENV = "DVH_GOLDEN_REGEN"

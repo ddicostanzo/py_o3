@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "repo": "rt_dvh",
+      "title": "rt_dvh: export DEFAULT_SAMPLE_MM and ban importlib/warnings in the isolation test",
+      "depends_on": [],
+      "files": [
+        "../rt_dvh-rt-dvh-upstream/src/rt_dvh/__init__.py",
+        "../rt_dvh-rt-dvh-upstream/tests/test_isolation.py"
+      ],
+      "file_ops": {
+        "../rt_dvh-rt-dvh-upstream/src/rt_dvh/__init__.py": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/test_isolation.py": "modify"
+      },
+      "test_approach": "RED: add DEFAULT_SAMPLE_MM to PUBLIC_API and importlib/warnings to BANNED_STDLIB, run the isolation tests (API pin fails). GREEN: export the constant from rt_dvh/__init__.py.",
+      "criteria": [
+        "rt_dvh.DEFAULT_SAMPLE_MM == 0.5 and is listed in rt_dvh.__all__",
+        "tests/test_isolation.py PUBLIC_API equals set(rt_dvh.__all__) including DEFAULT_SAMPLE_MM, and the test passes",
+        "BANNED_STDLIB contains importlib and warnings, and the per-module banned-import tests pass",
+        "No file under src/rt_dvh other than __init__.py changes"
+      ]
+    },
+    {
+      "id": "task-02",
+      "repo": "rt_dvh",
+      "title": "rt_dvh: core-only golden corpus with a DVH_GOLDEN_REGEN path and a v0.1.3 split-check test",
+      "depends_on": [],
+      "files": [
+        "../rt_dvh-rt-dvh-upstream/tests/golden_core.py",
+        "../rt_dvh-rt-dvh-upstream/tests/test_golden_core.py",
+        "../rt_dvh-rt-dvh-upstream/tests/test_golden_split.py",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/accumulator.json",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/compute_slot.json",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/dose_grid.json",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/eclipse_parser.json",
+        "../rt_dvh-rt-dvh-upstream/.github/workflows/ci.yml"
+      ],
+      "file_ops": {
+        "../rt_dvh-rt-dvh-upstream/tests/golden_core.py": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/test_golden_core.py": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/test_golden_split.py": "create",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/accumulator.json": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/compute_slot.json": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/dose_grid.json": "modify",
+        "../rt_dvh-rt-dvh-upstream/tests/fixtures/dvh_golden/eclipse_parser.json": "modify",
+        "../rt_dvh-rt-dvh-upstream/.github/workflows/ci.yml": "modify"
+      },
+      "test_approach": "RED: write test_golden_split.py (maps each v0.1.3 file read via `git show v0.1.3:<path>` to the core-only schema in spec decision 1 and compares to the committed file, code fields removed, dumps() text byte-exact) and the core-only test_golden_core.py against the new schema; both fail on the old files. GREEN: add builders + a writer (newline='\\n') + DVH_GOLDEN_REGEN path to golden_core.py / test_golden_core.py, regenerate ONLY via DVH_GOLDEN_REGEN=1 on Python 3.13 with the locked numpy 2.5.x (UV_PROJECT_ENVIRONMENT on local disk), then run with and without DVH_GOLDEN_EXACT=1. Never hand-edit JSON.",
+      "criteria": [
+        "On Python 3.13 with the locked numpy, DVH_GOLDEN_REGEN=1 uv run pytest tests/test_golden_core.py rewrites the 4 core golden files in the spec decision-1 schema with LF line endings; a second run without the variable passes with and without DVH_GOLDEN_EXACT=1",
+        "A test asserts the golden writer is not called for any core file when DVH_GOLDEN_REGEN is unset",
+        "No golden file contains the keys curve, script or ref, or any adapter skip text from the old GOLDEN_SKIP table",
+        "The template objective list is a constant in tests/golden_core.py; no golden builder reads its inputs from a golden JSON file",
+        "compute_slot skips are stored as {\"skip\": \"<SkipReason.name>\"} and warnings as lists of {code: WarningCode.name, message}",
+        "test_golden_split.py passes locally with the v0.1.3 tag: dose_grid.json is byte-identical to v0.1.3, and for every other file the mapped v0.1.3 content equals the new file with code fields removed, compared as dumps() text",
+        "test_golden_split.py skips when the v0.1.3 tag is unavailable and CI is unset, and fails when CI is set and the tag is unavailable (both cases covered by a test)",
+        "test_golden_split.py's docstring says to delete it in the next release whose CHANGELOG lists a golden change",
+        ".github/workflows/ci.yml sets fetch-depth: 0 on actions/checkout in both the test and lowest jobs",
+        "uv run ruff check src tests and uv run pytest -q pass",
+        "If test_golden_split.py fails after regeneration, stop and report the differing keys; do not loosen the comparison, change the mapping to absorb a value difference, or regenerate again",
+        "eclipse_parser.json keeps the top-level {\"parsed\": {...}} wrapper (only script removed)",
+        "The new files keep v0.1.3 key order: dropped keys are removed, renamed keys (log->warnings, skip_reason->skip) stay in their original position, and each warnings item is ordered {code, message}",
+        "GOLDEN_SKIP moves to test_golden_split.py; test_golden_core.py contains no adapter strings",
+        "The split check's tag name is a parameter of its loader; the skip/fail tests use a nonexistent tag and monkeypatch CI; a missing git executable also skips locally (fails when CI is set)"
+      ]
+    },
+    {
+      "id": "task-03",
+      "repo": "rt_dvh",
+      "title": "rt_dvh: v0.1.4 release docs (README with #3 folded in, CLAUDE.md upstream workflow, CHANGELOG, version)",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "../rt_dvh-rt-dvh-upstream/README.md",
+        "../rt_dvh-rt-dvh-upstream/CLAUDE.md",
+        "../rt_dvh-rt-dvh-upstream/CHANGELOG.md",
+        "../rt_dvh-rt-dvh-upstream/src/rt_dvh/__init__.py"
+      ],
+      "file_ops": {
+        "../rt_dvh-rt-dvh-upstream/README.md": "modify",
+        "../rt_dvh-rt-dvh-upstream/CLAUDE.md": "modify",
+        "../rt_dvh-rt-dvh-upstream/CHANGELOG.md": "modify",
+        "../rt_dvh-rt-dvh-upstream/src/rt_dvh/__init__.py": "modify"
+      },
+      "test_approach": "tests/test_packaging.py compares the built wheel version to __version__; run the full suite and ruff after the bump.",
+      "criteria": [
+        "__version__ == \"0.1.4\" and tests/test_packaging.py passes",
+        "README contains no private-repo install note, its install line pins @v0.1.4, and its provenance text names rt_dvh as the source of truth consumed by py_o3 via a pinned git tag",
+        "CLAUDE.md names rt_dvh as the source of truth, describes the local DVH_GOLDEN_REGEN path (no longer 'no local regeneration path'), states that tags are never moved, says to delete test_golden_split.py at the next golden change, and its commit-subject/tag-message format no longer requires a py_o3 PR",
+        "CHANGELOG 0.1.4 has a Numeric changes section reading 'golden corpus restructured to core-only fields; values unchanged'; separate entries list the DEFAULT_SAMPLE_MM export, the importlib/warnings bans, and that test_golden_split.py is deleted in the next release whose CHANGELOG lists a golden change",
+        "uv run ruff check src tests and uv run pytest -q pass"
+      ]
+    },
+    {
+      "id": "task-04",
+      "repo": "rt_dvh",
+      "title": "rt_dvh: PR, one review round, merge, push annotated tag v0.1.4, close PR #3",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [],
+      "file_ops": {},
+      "test_approach": "Operational gate: CI green on the PR head, one /code-review round per Step 2.9, squash merge, then tag the merge commit and verify with git ls-remote.",
+      "criteria": [
+        "rt_dvh PR CI passes on ubuntu/windows x py3.10/3.13 and the lowest job, with test_golden_split.py running (not skipped) in CI",
+        "PR is squash-merged to main after a CLEAN review round",
+        "Annotated tag v0.1.4 points at the merge commit and git ls-remote --tags origin v0.1.4 shows it",
+        "rt_dvh PR #3 is closed with a comment pointing at the v0.1.4 PR, and its branch docs/readme-public is deleted",
+        "The rt_dvh main checkout is back on main, synced with origin",
+        "If the review round is not CLEAN, do not merge or tag; halt and report, and tasks 05-07 do not start",
+        "The tag message is 'rt_dvh 0.1.4: rt_dvh becomes upstream; core-only golden corpus; export DEFAULT_SAMPLE_MM'",
+        "Check out main in the main checkout U:/CodeRepository/Dominic/rt_dvh before deleting docs/readme-public locally and on origin; leave its untracked docs/ directory untouched"
+      ]
+    },
+    {
+      "id": "task-05",
+      "repo": "py_o3",
+      "title": "py_o3: depend on rt_dvh v0.1.4 and delete the vendored dvh_core",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "src/dicom_ingest/cli.py",
+        "src/dicom_ingest/dvh.py",
+        "src/dicom_ingest/o3_curve.py",
+        "scripts/compare_eclipse_dvh.py",
+        "tests/dicom_ingest_fixtures.py",
+        "tests/dvh_golden.py",
+        "tests/dvh_golden_inputs.py",
+        "tests/eclipse_expected.py",
+        "tests/test_compare_eclipse_dvh.py",
+        "tests/test_dicom_dvh.py",
+        "tests/test_dicom_ingest_cli.py",
+        "tests/test_dicom_o3_curve.py",
+        "tests/test_dicom_templates.py",
+        "tests/test_dvh_golden.py",
+        "tests/test_installed_entry_point.py",
+        "src/dvh_core",
+        "tests/dvh_core",
+        "tests/dvh_core_fixtures.py",
+        "tests/test_dvh_core_isolation.py"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "uv.lock": "modify",
+        "src/dicom_ingest/cli.py": "modify",
+        "src/dicom_ingest/dvh.py": "modify",
+        "src/dicom_ingest/o3_curve.py": "modify",
+        "scripts/compare_eclipse_dvh.py": "modify",
+        "tests/dicom_ingest_fixtures.py": "modify",
+        "tests/dvh_golden.py": "modify",
+        "tests/dvh_golden_inputs.py": "create",
+        "tests/eclipse_expected.py": "create",
+        "tests/test_compare_eclipse_dvh.py": "modify",
+        "tests/test_dicom_dvh.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify",
+        "tests/test_dicom_o3_curve.py": "modify",
+        "tests/test_dicom_templates.py": "modify",
+        "tests/test_dvh_golden.py": "modify",
+        "tests/test_installed_entry_point.py": "modify",
+        "src/dvh_core": "delete",
+        "tests/dvh_core": "delete",
+        "tests/dvh_core_fixtures.py": "delete",
+        "tests/test_dvh_core_isolation.py": "delete"
+      },
+      "test_approach": "RED: point imports at rt_dvh and add the own-bug test for a TypeError framed in rt_dvh before the dependency exists (import errors). GREEN: add the direct reference + allow-direct-references, re-lock with a uv that keeps the lock revision, move golden_core.py -> tests/dvh_golden_inputs.py and OAR/PTV -> tests/eclipse_expected.py via git mv where possible, delete the vendored copies, ruff --fix import order. Verify full suite, DVH_GOLDEN_EXACT=1 golden run, and PY_O3_PACKAGING_TEST=1 packaging test, all with UV_PROJECT_ENVIRONMENT on local disk.",
+      "criteria": [
+        "pyproject [project].dependencies contains rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.1.4 and [tool.hatch.metadata] allow-direct-references = true; src/dvh_core is gone from the wheel only-include list and dvh_core from ruff known-first-party",
+        "uv sync --locked succeeds; uv.lock keeps revision = 2; git diff uv.lock adds only the rt_dvh [[package]] block and rt_dvh entries in py_o3's dependencies/requires-dist, and no other package's version, source or hash changes",
+        "src/dvh_core, tests/dvh_core, tests/dvh_core_fixtures.py and tests/test_dvh_core_isolation.py no longer exist",
+        "git grep -nE \"import dvh_core|from dvh_core|tests\\.dvh_core|\\\"dvh_core\\\"|\\.dvh_core\" -- src scripts tests pyproject.toml returns nothing",
+        "Every rt_dvh import in src, scripts and tests is `from rt_dvh import <name in rt_dvh.__all__>`, `import rt_dvh`, or from rt_dvh.testing.phantoms",
+        "src/dicom_ingest/cli.py _OWN_PACKAGES contains rt_dvh's package directory; a test shows a TypeError whose innermost frame is in rt_dvh is an own bug, and the #98 lookup-error tests pass against rt_dvh's compute module file obtained from a public object",
+        "All 5 golden tests pass with and without DVH_GOLDEN_EXACT=1 and no file under tests/fixtures/dvh_golden/ changes",
+        "PY_O3_PACKAGING_TEST=1 tests/test_installed_entry_point.py passes: expected top-level set has no dvh_core and `import rt_dvh` in the installed venv reports 0.1.4",
+        "uv run --extra dev pytest -q --tb=short and uv run ruff check pass",
+        "No file under ../py_o3-aria-load-165 is touched",
+        "tests/dvh_golden_inputs.py resolves ROOT to the repo root and imports only public rt_dvh names"
+      ]
+    },
+    {
+      "id": "task-06",
+      "repo": "py_o3",
+      "title": "py_o3: rt_dvh public-API boundary test",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "tests/test_rt_dvh_boundary.py"
+      ],
+      "file_ops": {
+        "tests/test_rt_dvh_boundary.py": "create"
+      },
+      "test_approach": "AST scan of src, scripts and tests; prove it goes red on synthetic snippets (submodule import, private name) before relying on it green.",
+      "criteria": [
+        "The test passes on the repo: every `from rt_dvh import X` names X in rt_dvh.__all__, `import rt_dvh` is allowed, and any name imported from rt_dvh.testing.phantoms is allowed, including private ones (tests/dicom_ingest_fixtures.py imports _new_dataset and _save); all other rt_dvh submodule imports are rejected",
+        "The test fails on a synthetic snippet importing from rt_dvh.constants and on one doing `from rt_dvh import _private`",
+        "The test asserts src/rt_dvh does not exist"
+      ]
+    },
+    {
+      "id": "task-07",
+      "repo": "py_o3",
+      "title": "py_o3: docs make rt_dvh upstream, plus a pin-vs-docs guard test",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "CLAUDE.md",
+        "README.md",
+        "docs/plans/dvh-library/findings.md",
+        "tests/test_rt_dvh_pin_docs.py"
+      ],
+      "file_ops": {
+        "CLAUDE.md": "modify",
+        "README.md": "modify",
+        "docs/plans/dvh-library/findings.md": "modify",
+        "tests/test_rt_dvh_pin_docs.py": "create"
+      },
+      "test_approach": "RED: write the guard (reads the tag from the rt_dvh direct reference in pyproject; every `rt_dvh@vX.Y.Z` and `rt_dvh tag: vX.Y.Z` in README.md and CLAUDE.md must equal it; at least one present) and see it fail on the current docs. GREEN: rewrite the docs. Also prove it fails when README names a different tag (tmp copy).",
+      "criteria": [
+        "CLAUDE.md and README.md describe rt_dvh as the upstream source of truth consumed via a pinned git tag, with the workflow: change rt_dvh, tag, bump the py_o3 pin, uv lock; no text says dvh_core is vendored, mirrored or that rt_dvh is private",
+        "docs/plans/dvh-library/findings.md records task-11 done and that the direct reference superseded the planned [tool.uv.sources] design",
+        "tests/test_rt_dvh_pin_docs.py passes, and fails when README names a different rt_dvh tag than pyproject or names none",
+        "tests/test_docs_commands.py and tests/test_line_endings.py pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-05"
+    ],
+    [
+      "task-06",
+      "task-07"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-05",
+    "spec": "docs/specs/2026-12-05-rt-dvh-dependency.md",
+    "profile": "project-profile.yml",
+    "cross_repo": "Tasks with repo=rt_dvh work in the sibling worktree ../rt_dvh-rt-dvh-upstream (branch feat/rt-dvh-upstream, from rt_dvh main 1988fe9) and ship as a separate rt_dvh PR; this is the explicit justification for paths outside the py_o3 root. Their verify commands are rt_dvh's: uv run ruff check src tests && uv run pytest -q.",
+    "delivery": "rt_dvh PR (tasks 01-03) -> review -> merge -> tag v0.1.4 (task-04) -> py_o3 PR (tasks 05-07) -> review -> merge. User authorized auto-merge of both PRs and pushing the v0.1.4 tag if review is clean.",
+    "vault_guardrails": [
+      "[[git-direct-ref-dependency-needs-hatch-optin-and-git-in-the-image]] -> task-05 criteria: allow-direct-references + re-lock; CI runners are GitHub-hosted with git",
+      "[[uv-old-binary-downgrades-lockfile-revision]] -> task-05 criterion: uv.lock keeps revision = 2, small diff",
+      "[[windows-venv-on-unc-share-fails-dll-load]] -> all verify runs set UV_PROJECT_ENVIRONMENT to a local-disk path"
+    ],
+    "guardrails": [
+      "Never hand-edit golden JSON; LF-only files (write bytes or newline='\\n')",
+      "Do not touch ../py_o3-aria-load-165",
+      "Synthetic test data only; no PHI or institutional paths (both repos public)"
+    ]
+  }
+}

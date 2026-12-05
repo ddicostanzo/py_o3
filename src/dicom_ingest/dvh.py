@@ -7,8 +7,8 @@ Entry points for the CLI:
   (``dataclasses.replace(slot, **result)``), or ``{"skip_reason": <fixed string>}``.
 
 The computation itself (0.5 mm in-plane lattice, trilinear dose, slab volumes, streaming histogram) is in
-``dvh_core`` (``compute_dvh``, ``read_contours``), which never logs. This module is the only DVH module that logs: it formats the returned
-warnings with the caller's ``ref`` label on logger ``dicom_ingest.dvh``.
+``rt_dvh`` (``compute_dvh``, ``read_contours``), which never logs. This module is the only DVH module that logs: it formats the
+returned warnings with the caller's ``ref`` label on logger ``dicom_ingest.dvh``.
 """
 from __future__ import annotations
 
@@ -16,13 +16,18 @@ import logging
 from collections.abc import Iterable
 
 import numpy as np
+from rt_dvh import (
+    DEFAULT_SAMPLE_MM,
+    DoseGrid,
+    DVHSkip,
+    DVHWarning,
+    MetricParseError,
+    SkipReason,
+    compute_dvh,
+    read_contours,
+)
 
 from dicom_ingest.o3_curve import cumulative_dvh_string
-from dvh_core.compute import DVHSkip, DVHWarning, SkipReason, compute_dvh
-from dvh_core.constants import DEFAULT_SAMPLE_MM
-from dvh_core.contours import read_contours
-from dvh_core.dose_grid import DoseGrid
-from dvh_core.metrics import MetricParseError
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +50,7 @@ def _log_warnings(warnings: Iterable[DVHWarning], label: str) -> None:
 
 
 def read_roi_contours(rtstruct, roi_number: int, ref: str = "") -> list[np.ndarray]:
-    """Usable contours of one ROI as ``(N, 3)`` float arrays in mm (see ``dvh_core.read_contours``).
+    """Usable contours of one ROI as ``(N, 3)`` float arrays in mm (see ``rt_dvh.read_contours``).
 
     A dropped CLOSED_PLANAR contour silently shrinks the volume, so the count is logged as a warning labelled
     ``ref`` (or ``ROI <number>``), never with the ROI name.

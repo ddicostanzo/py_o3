@@ -14,18 +14,17 @@ import logging
 import sys
 from pathlib import Path
 
+import rt_dvh
 from pydicom import dcmread
+from rt_dvh import MetricParseError, parse_metric, read_dose_grid
 
 import dicom_ingest
-import dvh_core
 from dicom_ingest import coded_values, dvh, run_log, templates
 from dicom_ingest.discover import discover
 from dicom_ingest.models import PlanOutcome, PlanStatus
 from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
-from dvh_core.dose_grid import read_dose_grid
-from dvh_core.metrics import MetricParseError, parse_metric
 from helpers.enums import ServerToConnect
 
 logger = logging.getLogger(__name__)
@@ -72,11 +71,11 @@ def _validate_template(name: str) -> templates.Template:
 # IndexError and KeyError are left out: numpy/dict lookups raise them from C code, so the innermost Python frame
 # is our calling line even when the data's values caused them (an out-of-range histogram index, say).
 _PROGRAMMING_ERRORS = (AttributeError, NameError, TypeError, AssertionError)
-_OWN_PACKAGES = tuple(Path(m.__file__).resolve().parent for m in (dicom_ingest, dvh_core))
+_OWN_PACKAGES = tuple(Path(m.__file__).resolve().parent for m in (dicom_ingest, rt_dvh))
 
 
 def _is_own_bug(exc: BaseException) -> bool:
-    """Whether ``exc`` is a programming-error class whose innermost frame is in ``dicom_ingest`` or ``dvh_core``.
+    """Whether ``exc`` is a programming-error class whose innermost frame is in ``dicom_ingest`` or ``rt_dvh``.
 
     A pydicom missing tag also raises ``AttributeError``, but from a pydicom frame: that is the data's fault and
     stays a per-slot skip. The same class raised in our own code is a bug, which must not pass as a skipped slot.

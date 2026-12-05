@@ -30,6 +30,7 @@ dependencies = [
     "pyodbc>=4.0",
     "python-dotenv>=1.0",
     "regex>=2026.9.29",
+    "rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.1.4",
 ]
 
 [project.urls]
@@ -40,6 +41,9 @@ dev = ["pytest>=7.0", "ruff>=0.8", "pglast>=7.0"]  # pglast: libpg_query, the re
 
 [project.scripts]
 py-o3 = "cli:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 # Each module installs under its own top-level name (api, cli, sql, ...), which is how the code imports its siblings
@@ -53,7 +57,6 @@ only-include = [
     "src/base",
     "src/cli.py",
     "src/dicom_ingest",
-    "src/dvh_core",
     "src/etl",
     "src/helpers",
     "src/migrations",
@@ -90,4 +93,4 @@ ignore = [
 "tests/test_mssql_connection.py" = ["E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["api", "base", "cli", "dicom_ingest", "dvh_core", "etl", "etl_main", "helpers", "migrations", "sql"]
+known-first-party = ["api", "base", "cli", "dicom_ingest", "etl", "etl_main", "helpers", "migrations", "sql"]
