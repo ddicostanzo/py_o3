@@ -365,7 +365,7 @@ class TestExitCodes:
 
 class TestOrphansInTheCli:
     def test_counted_after_a_full_run_only(self, monkeypatch, capsys, tmp_path):
-        stale = [("RTCourse", "9001")]
+        stale = [("RTCourse", "9001", "DimCourse", "1")]  # (O3Table, PatientSourceKey, SourceTable, SourceKey)
         World(monkeypatch, [bundle(1)], o3=o3_answers(orphan_rows=stale))
         report = tmp_path / "full.json"
         run(["--yes", "--report", str(report)], capsys)

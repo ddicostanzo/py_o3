@@ -254,8 +254,8 @@ back and counted under its reason; the rest of the run continues. An entity skip
 `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
 text, or null). A dry run counts every row as `inserted`.
 
-An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, and its patient
-was not refused. Orphans are counted per table after a completed full write run only (not after an abort, in a dry run
+An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
+was not refused, and it is not the row of an entity this run skipped (a details type conflict). Orphans are counted per table after a completed full write run only (not after an abort, in a dry run
 or in a partial run). They are never deleted.
 
 ### Mapping notes

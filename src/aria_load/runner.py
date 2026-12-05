@@ -104,12 +104,13 @@ class RunResult:
 
 
 def count_orphans(connection: Any, run_start: datetime, refused_patients: set[str],
-                  skipped_entities: set[tuple[str, str]]) -> dict[str, int]:
+                  skipped_entities: set[tuple[str, str, str]]) -> dict[str, int]:
     """Count the sidecar rows not seen in this run, per O3 table (spec 7.6). Reads only; never deletes.
 
     A sidecar row is an orphan when its ``LastSeenAt`` is before ``run_start``, its ``PatientSourceKey`` was not
-    refused in this run, and its ``(O3Table, PatientSourceKey)`` is not an entity the run skipped (a skipped details
-    row keeps its old ``LastSeenAt``).
+    refused in this run, and its ``(O3Table, SourceTable, SourceKey)`` is not a row the run skipped (a skipped details
+    row keeps its old ``LastSeenAt``). Only the skipped row is excluded: other stale rows of the same table and patient
+    still count.
 
     Parameters
     ----------
@@ -119,8 +120,8 @@ def count_orphans(connection: Any, run_start: datetime, refused_patients: set[st
         The naive UTC run start read at preflight.
     refused_patients : set[str]
         ``PatientSourceKey`` of every patient refused in this run.
-    skipped_entities : set[tuple[str, str]]
-        ``(O3 table, PatientSourceKey)`` of every entity skipped in this run.
+    skipped_entities : set[tuple[str, str, str]]
+        ``(O3Table, SourceTable, SourceKey)`` of every row skipped in this run.
 
     Returns
     -------
@@ -130,13 +131,14 @@ def count_orphans(connection: Any, run_start: datetime, refused_patients: set[st
     counts = dict.fromkeys(WRITTEN_TABLES, 0)
     cursor = connection.cursor()
     try:
-        cursor.execute(f"SELECT O3Table, PatientSourceKey FROM {SIDECAR_TABLE} WHERE LastSeenAt < ?", run_start)
+        cursor.execute(f"SELECT O3Table, PatientSourceKey, SourceTable, SourceKey FROM {SIDECAR_TABLE} "
+                       "WHERE LastSeenAt < ?", run_start)
         while True:
             batch = cursor.fetchmany(_FETCH)
             if not batch:
                 break
-            for table, patient_key in batch:
-                if patient_key in refused_patients or (table, patient_key) in skipped_entities:
+            for table, patient_key, source_table, source_key in batch:
+                if patient_key in refused_patients or (table, source_table, source_key) in skipped_entities:
                     continue
                 counts[table] = counts.get(table, 0) + 1
     finally:
@@ -225,7 +227,7 @@ def run_load(
                         cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
     refused: list[RefusedPatient] = []
     refused_patients: set[str] = set()
-    skipped_entities: set[tuple[str, str]] = set()
+    skipped_entities: set[tuple[str, str, str]] = set()
 
     def refuse(bundle: PatientBundle, reason: str) -> None:
         report.patients_refused += 1
@@ -247,8 +249,7 @@ def run_load(
                 if result.committed:
                     report.patients_committed += 1
                     _add_facts(report, rows)
-                    patient_key = str(bundle.patient.ctr_patient_ser)
-                    skipped_entities.update((table, patient_key) for table, _ in result.skips)
+                    skipped_entities.update(result.skipped_keys)
                 else:
                     refuse(bundle, result.reason or "refused")
             if emit is not None and progress_every > 0 and report.patients_read % progress_every == 0:

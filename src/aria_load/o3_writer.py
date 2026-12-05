@@ -139,12 +139,16 @@ class PatientResult:
         The table of the row that caused the refusal.
     skips : tuple[tuple[str, str], ...]
         ``(table, reason)`` of every entity-level skip of a committed patient.
+    skipped_keys : tuple[tuple[str, str, str], ...]
+        ``(O3Table, SourceTable, SourceKey)`` of every skipped row, in the same order as ``skips``: the orphan count
+        excludes exactly these sidecar rows (a skipped row keeps its old ``LastSeenAt``).
     """
 
     committed: bool
     reason: str | None
     refused_table: str | None
     skips: tuple[tuple[str, str], ...]
+    skipped_keys: tuple[tuple[str, str, str], ...] = ()
 
 
 class _Refusal(Exception):
@@ -163,6 +167,7 @@ class _State:
         self.ids: dict[RowRef, int] = {}
         self.skipped: dict[RowRef, str] = {}
         self.skips: list[tuple[str, str]] = []
+        self.skipped_keys: list[tuple[str, str, str]] = []
         self.counts: dict[str, TableCounts] = {}
         self.patient_id: int | None = None
 
@@ -326,7 +331,7 @@ class O3Writer:
             raise
         for table, counts in state.counts.items():
             self.counts[table].add(counts)
-        return PatientResult(True, None, None, tuple(state.skips))
+        return PatientResult(True, None, None, tuple(state.skips), tuple(state.skipped_keys))
 
     # ------------------------------------------------------------------ one row
 
@@ -350,6 +355,7 @@ class O3Writer:
                 reason = state.skipped[row.parent]
                 state.skipped[row.ref] = reason
                 state.skips.append((row.table, reason))
+                state.skipped_keys.append((row.table, row.source_table, row.source_key))
                 counts.skipped += 1
                 return
             if row.parent not in state.ids:
@@ -372,6 +378,7 @@ class O3Writer:
             if o3_id is None and self._details_conflict(cursor, row, parent_id):
                 state.skipped[row.ref] = SKIP_DETAILS_CONFLICT
                 state.skips.append((row.table, SKIP_DETAILS_CONFLICT))
+                state.skipped_keys.append((row.table, row.source_table, row.source_key))
                 counts.skipped += 1
                 return
             if adopted:

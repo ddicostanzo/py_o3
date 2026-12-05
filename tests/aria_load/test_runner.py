@@ -229,6 +229,12 @@ class TestDryRun:
         assert result.report.orphans is None
 
 
+def _stale(table: str, patient_key: str, source_key: str = "1") -> tuple[str, str, str, str]:
+    """A stale sidecar row as the orphan query returns it: (O3Table, PatientSourceKey, SourceTable, SourceKey)."""
+    source_table = {"RTCourse": "DimCourse", "Patient": "DimPatient"}.get(table, "DimPlan")
+    return table, patient_key, source_table, source_key
+
+
 class TestOrphans:
     def orphans(self, maps, schema, bundles, rows_, *, full_run=True, writer=None):
         conn = FakeConnection(o3_answers(orphan_rows=rows_))
@@ -236,7 +242,7 @@ class TestOrphans:
         return result, conn
 
     def test_counted_per_table_after_a_full_run(self, maps, schema):
-        stale = [("RTCourse", "9001"), ("RTCourse", "9002"), ("RTTreatedPlan", "9002")]
+        stale = [_stale("RTCourse", "9001"), _stale("RTCourse", "9002"), _stale("RTTreatedPlan", "9002")]
         result, conn = self.orphans(maps, schema, [bundle(1)], stale)
         assert result.report.orphans["RTCourse"] == 2 and result.report.orphans["RTTreatedPlan"] == 1
         assert result.report.orphans["Patient"] == 0
@@ -244,34 +250,46 @@ class TestOrphans:
         assert params == (RUN_START,) and "<" in sql
 
     def test_never_deletes(self, maps, schema):
-        _, conn = self.orphans(maps, schema, [bundle(1)], [("RTCourse", "9001")])
+        _, conn = self.orphans(maps, schema, [bundle(1)], [_stale("RTCourse", "9001")])
         for sql, _ in conn.statements:
             assert sql.lstrip().upper().startswith("SELECT"), "orphans are counted, never deleted"
             assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
 
     def test_refused_patients_are_excluded(self, maps, schema):
-        stale = [("RTCourse", "1002"), ("RTTreatedPlan", "1002"), ("RTCourse", "9001")]
+        stale = [_stale("RTCourse", "1002"), _stale("RTTreatedPlan", "1002"), _stale("RTCourse", "9001")]
         writer = FakeWriter(results={"SYNTHETIC_MRN_2": PatientResult(False, "plan belongs to another patient",
                                                                       PLAN, ())})
         result, _ = self.orphans(maps, schema, [bundle(1), bundle(2)], stale, writer=writer)
         assert result.report.orphans["RTCourse"] == 1 and result.report.orphans["RTTreatedPlan"] == 0
 
     def test_skipped_entities_are_excluded_not_their_patient(self, maps, schema):
-        stale = [("RTTreatedPlanDetailsXRT", "1001"), ("RTCourse", "1001")]
+        stale = [_stale("RTTreatedPlanDetailsXRT", "1001", "7001"), _stale("RTCourse", "1001")]
         writer = FakeWriter(results={"SYNTHETIC_MRN_1": PatientResult(
-            True, None, None, (("RTTreatedPlanDetailsXRT", "details type conflict"),))})
+            True, None, None, (("RTTreatedPlanDetailsXRT", "details type conflict"),),
+            (("RTTreatedPlanDetailsXRT", "DimPlan", "7001"),))})
         result, _ = self.orphans(maps, schema, [bundle(1)], stale, writer=writer)
         assert result.report.orphans["RTTreatedPlanDetailsXRT"] == 0 and result.report.orphans["RTCourse"] == 1
 
+    def test_only_the_skipped_row_is_excluded_not_its_table_for_the_patient(self, maps, schema):
+        # Plan 7001's details row was skipped; plan 7002 left the DWH, so its old details row is still an orphan.
+        stale = [_stale("RTTreatedPlanDetailsXRT", "1001", "7001"), _stale("RTTreatedPlanDetailsXRT", "1001", "7002")]
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": PatientResult(
+            True, None, None, (("RTTreatedPlanDetailsXRT", "details type conflict"),),
+            (("RTTreatedPlanDetailsXRT", "DimPlan", "7001"),))})
+        result, _ = self.orphans(maps, schema, [bundle(1)], stale, writer=writer)
+        assert result.report.orphans["RTTreatedPlanDetailsXRT"] == 1
+
     @pytest.mark.parametrize("kw", [dict(full_run=False)])
     def test_not_counted_after_a_partial_run(self, maps, schema, kw):
-        result, conn = self.orphans(maps, schema, [bundle(1)], [("RTCourse", "9001")], **kw)
+        result, conn = self.orphans(maps, schema, [bundle(1)], [_stale("RTCourse", "9001")], **kw)
         assert result.report.orphans is None
         assert not [s for s, _ in conn.statements if "LastSeenAt" in s]
 
     def test_count_orphans_directly(self):
-        conn = FakeConnection(o3_answers(orphan_rows=[("RTCourse", "5"), ("RTCourse", "6")]))
-        counts = count_orphans(conn, RUN_START, refused_patients={"6"}, skipped_entities=set())
+        conn = FakeConnection(o3_answers(orphan_rows=[_stale("RTCourse", "5", "51"), _stale("RTCourse", "6", "61"),
+                                                      _stale("RTCourse", "5", "52")]))
+        counts = count_orphans(conn, RUN_START, refused_patients={"6"},
+                               skipped_entities={("RTCourse", "DimCourse", "52")})
         assert counts["RTCourse"] == 1 and set(rows_mod.WRITTEN_TABLES) <= set(counts)
 
     def test_failure_of_the_orphan_query_is_fatal_and_class_name_only(self, maps, schema):

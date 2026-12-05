@@ -683,7 +683,8 @@ class TestDetailsTypeConflict:
     def test_xrt_row_is_skipped_when_the_plan_has_a_brachy_row(self, writer, conn, db, schema):
         db.when(f"FROM {BRACHY_DETAILS} WHERE", [(1,)])
         result = writer.write_patient(_full_bundle(schema))
-        assert result == PatientResult(True, None, None, ((XRT_DETAILS, "details type conflict"),))
+        assert result == PatientResult(True, None, None, ((XRT_DETAILS, "details type conflict"),),
+                                       ((XRT_DETAILS, "DimPlan", "7001"),))
         assert not _inserts(db, XRT_DETAILS)
         assert len(_inserts(db, TARGET_DOSE)) == 1  # the rest is written
         assert conn.commits == 1 and conn.rollbacks == 0
@@ -694,6 +695,7 @@ class TestDetailsTypeConflict:
         db.when(f"FROM {XRT_DETAILS} WHERE", [(1,)])
         result = writer.write_patient([_patient(schema), _course(schema), _plan(schema), _brachy(schema)])
         assert result.committed and result.skips == ((BRACHY_DETAILS, "details type conflict"),)
+        assert result.skipped_keys == ((BRACHY_DETAILS, "DimPlan", "7001"),)
         assert not _inserts(db, BRACHY_DETAILS)
 
     def test_conflict_query_filters_on_the_plan_id(self, writer, db, schema):
