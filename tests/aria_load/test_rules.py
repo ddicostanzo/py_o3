@@ -388,32 +388,51 @@ def test_ebrt_modality_ignores_non_treatment_records(maps):
 # ---------------------------------------------------------------- energy
 
 @pytest.mark.parametrize("rows, mode, expected", [
-    ([("X", 6000)], None, "6X"),
-    ([("X", 2500)], None, "2.5X"),
-    ([("X", 10000)], None, "10X"),
-    ([("X", 6000), ("X", 10000), ("X", 15000)], None, "6X, 10X, 15X"),
-    ([("X", 15000), ("X", 6000), ("X", 6000)], None, "6X, 15X"),               # ascending, distinct
+    ([("X", 6000)], None, "X06"),
+    ([("X", 2500)], None, "X03"),                                              # 2.5 MV rounds half up
+    ([("X", 6000), ("X", 10000), ("X", 15000)], None, "X06, X10, X15"),
+    ([("X", 15000), ("X", 6000), ("X", 6000)], None, "X06, X15"),              # ascending, distinct
     ([("X", 100)], None, "100kV"),
+    ([("X", 120)], None, "120kV"),
     ([("X", 999)], None, "999kV"),
-    ([("X", 1000)], None, "1X"),
-    ([("X", 150), ("X", 6000)], None, "150kV, 6X"),
-    ([("X", 6000)], "6X-FFF", "6XFFF"),
-    ([("X", 10000)], "10X-FFF", "10XFFF"),
-    ([("X", 2500)], "2.5X FFF", "2.5XFFF"),
-    ([("X", 6000)], "6X", "6X"),
-    ([("X", 6000)], "16X-FFF", "6X"),                                         # whole tokens only
-    ([("X", 6000)], "6X-FFFx", "6X"),
-    ([("X", 6000), ("X", 10000)], "6X, 10X-FFF", "6X, 10XFFF"),
-    ([("X", 6000), ("X", 10000)], "6X-FFF, 10X", "6XFFF, 10X"),
-    ([("X", 6000), ("X", 10000)], "FFF", "6XFFF, 10XFFF"),                    # unqualified FFF names every energy
-    ([("X", 6000), ("E", 9000)], None, "6X, 9E"),
-    ([("E", 12000), ("E", 6000), ("X", 6000)], None, "6X, 6E, 12E"),          # photons before electrons
-    ([("E", 9000)], "9X-FFF", "9E"),                                           # FFF is for photons only
-    ([("P", 70000)], None, "70 MeV"),
-    ([("P", 70000), ("P", 70040)], None, "70 MeV"),                             # both ends round to 70.0
-    ([("P", 70040), ("P", 226950), ("P", 100000)], None, "70-227 MeV"),
-    ([("P", 70050), ("P", 226949)], None, "70.1-226.9 MeV"),                   # 0.1 MeV, half up
-    ([("P", 100000), ("P", 150000)], None, "100-150 MeV"),
+    ([("X", 1000)], None, "X01"),
+    ([("X", 150), ("X", 6000)], None, "150kV, X06"),
+    ([("X", 80), ("X", 120), ("X", 6000)], None, "80kV, 120kV, X06"),         # kV ascending, numeric
+    ([("X", 6500)], None, "X07"),                                              # half up
+    ([("X", 6400)], None, "X06"),
+    ([("X", 6500)], "6X-FFF", "X07"),                                          # FFF matched on the unrounded energy
+    ([("X", 6500)], "6.5X-FFF", "X07FFF"),
+    ([("X", 6000)], "6X-FFF", "X06FFF"),
+    ([("X", 10000)], "10X-FFF", "X10FFF"),
+    ([("X", 15000)], None, "X15"),
+    ([("X", 2500)], "2.5X FFF", "X03FFF"),
+    ([("X", 6000)], "6X", "X06"),
+    ([("X", 6000)], "16X-FFF", "X06"),                                         # whole tokens only
+    ([("X", 6000)], "6X-FFFx", "X06"),
+    ([("X", 6000), ("X", 10000)], "6X, 10X-FFF", "X06, X10FFF"),
+    ([("X", 6000), ("X", 10000)], "6X-FFF, 10X", "X06FFF, X10"),
+    ([("X", 6000), ("X", 10000)], "FFF", "X06FFF, X10FFF"),                    # unqualified FFF names every energy
+    ([("X", 5800), ("X", 6000)], "5.8X-FFF, 6X", "X06, X06FFF"),               # plain before FFF at the same energy
+    ([("X", 6000), ("X", 5800)], "5.8X-FFF, 6X", "X06, X06FFF"),
+    ([("X", 5800), ("X", 6000)], None, "X06"),                                 # same text after rounding, once
+    ([("X", 15000), ("X", 100000)], None, "X15, X100"),                        # numeric order, 100+ keeps its digits
+    ([("X", 100000), ("X", 15000)], None, "X15, X100"),
+    ([("X", 6000), ("E", 9000)], None, "X06, E09"),
+    ([("X", 6000), ("X", 10000), ("E", 6000)], "10X-FFF", "X06, X10FFF, E06"),
+    ([("E", 12000), ("E", 6000), ("X", 6000)], None, "X06, E06, E12"),         # photons before electrons
+    ([("E", 6000)], None, "E06"),
+    ([("E", 12000)], None, "E12"),
+    ([("E", 6500)], None, "E07"),
+    ([("E", 20000), ("E", 6000)], None, "E06, E20"),
+    ([("E", 9000)], "9X-FFF", "E09"),                                          # FFF is for photons only
+    ([("P", 70000), ("P", 226000)], None, "P070-226"),
+    ([("P", 70000)], None, "P070"),
+    ([("P", 150000)], None, "P150"),
+    ([("P", 70000), ("P", 70040)], None, "P070"),                              # both ends round to 70
+    ([("P", 70500)], None, "P071"),
+    ([("P", 70040), ("P", 226950), ("P", 100000)], None, "P070-227"),
+    ([("P", 100000), ("P", 150000)], None, "P100-150"),
+    ([("X", 6000), ("E", 9000), ("P", 70000), ("P", 226000)], None, "X06, E09, P070-226"),
     ([("X", None), ("Z", 6000)], None, None),
     ([], None, None),
 ])
@@ -424,14 +443,14 @@ def test_xrt_energy(maps, rows, mode, expected):
 
 def test_energy_uses_treatment_records_only(maps):
     rs = [rec(energy=6000), rec(energy=18000, dtype="PORT_FILM"), rec(energy=10000, status="Active")]
-    assert rules.xrt_energy(plan(), rs, maps) == "6X"
+    assert rules.xrt_energy(plan(), rs, maps) == "X06"
 
 
 def test_energy_machine_override_wins(maps):
     rs = [rec(machine="Gamma Knife", key=5, rtype="X", energy=1250)]
     assert rules.xrt_energy(plan(), rs, maps) == "Co-60"
     assert rules.xrt_energy(plan(), [rec(machine="Gamma Knife", key=5, energy=None)], maps) == "Co-60"
-    assert rules.xrt_energy(plan(), [rec(machine="Mobetron", key=6, rtype="E", energy=9000)], maps) == "9E"
+    assert rules.xrt_energy(plan(), [rec(machine="Mobetron", key=6, rtype="E", energy=9000)], maps) == "E09"
 
 
 # ---------------------------------------------------------------- techniques

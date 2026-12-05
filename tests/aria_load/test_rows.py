@@ -424,7 +424,7 @@ class TestDetailsRows:
         b = ebrt_bundle()
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.table == "RTTreatedPlanDetailsXRT"
-        assert row.owned == {"TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "6X"}
+        assert row.owned == {"TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "X06"}
         assert row.shared == {"DeliveryDeviceId": "Linac"}
         assert row.natural_key == {}
         assert row.natural_scope == "parent"
@@ -436,7 +436,7 @@ class TestDetailsRows:
                           (rec(machine="PB360_TR1", rtype="P", energy=150000),))
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.shared == {"DeliveryDeviceId": None}
-        assert row.owned["Energy"] == "150 MeV"
+        assert row.owned["Energy"] == "P150"
         assert ("delivery_device", "<other>", 1) in row.unmapped
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="Mobetron"),))
         assert rows.build_plan_details_row(b, b.plans[0], maps, schema).owned["TechniqueId"] == "IORT"
