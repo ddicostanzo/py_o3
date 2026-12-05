@@ -183,11 +183,42 @@ class TestParameters:
     def test_sample_mm_at_the_lower_bound_is_accepted(self, grid, cube):
         assert isinstance(compute_dvh(cube, grid, sample_mm=0.05), DVHResult)
 
-    @pytest.mark.parametrize("contours", [SimpleNamespace(contours="not a list"), 5, "abc"])
+    @pytest.mark.parametrize("contours", [SimpleNamespace(contours="not a list"), 5, "abc", {"PTV": np.zeros((3, 3))}])
     def test_contours_that_are_not_a_contour_set_or_sequence_raise_a_type_error(self, grid, contours):
-        # #89: no duck-typed ``.contours`` attribute; the error names the parameter
+        # #89: no duck-typed ``.contours`` attribute; the error names the parameter. #129: a mapping would
+        # otherwise iterate its keys
         with pytest.raises(TypeError, match="contours"):
             compute_dvh(contours, grid)
+
+    @pytest.mark.parametrize("kw", [{"bin_width_cgy": 0.3}, {"bin_width_cgy": 1e-6}, {"max_dose_cgy": -1.0},
+                                    {"max_dose_cgy": float("nan")}])
+    def test_histogram_parameters_are_checked_before_any_skip(self, grid, kw):
+        # #129: they used to be checked only after the NO_CONTOURS / NO_SLAB_THICKNESS early returns
+        with pytest.raises(ValueError):
+            compute_dvh([], grid, **kw)
+
+    def test_corrupt_coordinate_cannot_allocate_an_unbounded_raster(self, grid, cube):
+        # #128: one point at x = 1e7 mm would need 2e7 x 60 samples at the default 0.5 mm
+        bad = cube[0].copy()
+        bad[1, 0] = 1e7
+        with pytest.raises(ValueError, match="span more than"):
+            compute_dvh([bad, *cube[1:]], grid)
+
+    @pytest.mark.parametrize("sample_mm", [0.05, 0.5])
+    def test_extent_limit_is_in_mm_and_inclusive(self, grid, sample_mm):
+        # the bound does not depend on sample_mm, so a large real structure sampled finely is never refused;
+        # a 1000 mm wide, 0.2 mm tall slab is exactly at the limit and computes (or skips), never raises
+        at = [c.points for c in box_contours((0, 0, 15), (1000.0, 0.2, 30), 3.0)]
+        assert isinstance(compute_dvh(at, grid, sample_mm=sample_mm), (DVHResult, DVHSkip))
+        over = [c.points for c in box_contours((0, 0, 15), (1000.002, 0.2, 30), 3.0)]
+        with pytest.raises(ValueError, match="span more than 1000 mm"):
+            compute_dvh(over, grid, sample_mm=sample_mm)
+
+    def test_non_finite_coordinates_raise_a_value_error(self, grid, cube):
+        bad = cube[0].copy()
+        bad[1, 0] = np.inf
+        with pytest.raises(ValueError, match="finite"):
+            compute_dvh([bad, *cube[1:]], grid)
 
 
 class TestPurity:
