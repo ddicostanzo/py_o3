@@ -494,3 +494,72 @@ records SQL + params; no database). `rows.py` is unchanged.
 - Deferred (`hardening`): N4 shared value equal on adoption is not recorded in SharedValues; N5 a plan whose class
   flips EBRT↔brachy is a details conflict every run, two Aria plans with one PlanUID refuse the patient every run;
   no stateful second-run idempotence test in unit tests (task-09 integration covers it).
+
+## task-08
+
+Files: `src/aria_load/preflight.py`, `runner.py`, `report.py`, `cli.py`; `src/cli.py` (`load-aria` dispatch);
+`pyproject.toml` (`src/aria_load` in `only-include`); `tests/aria_load/test_preflight.py`, `test_runner.py`,
+`test_cli.py`, `aria_fakes.py` (shared mocked connections, reader and writer); `tests/test_cli.py`;
+`tests/test_installed_entry_point.py` (`load-aria --help`, `aria_load` in the top-level set).
+
+### CLI surface for task-09 / task-10
+- `py-o3 load-aria [--mrn-file PATH] [--limit N] [--since YYYY-MM-DD] [--dry-run] [--report PATH]
+  [--private-report PATH] [--patids TEXT] [--yes]`. `--limit` is an int >= 1, `--since` must match `YYYY-MM-DD`
+  exactly; any argparse error prints `Error: invalid arguments (see --help)` (exit 2) without echoing the argument.
+- Exit codes: 0 completed (refusals counted), 1 aborted mid-run or unexpected error, 2 usage / preflight / cohort
+  selection failure / confirmation not given. Nothing is written on 2.
+- Entry points: `aria_load.cli.main(argv)` (argv after `load-aria`); `aria_load.preflight.run_preflight(dry_run=...)`;
+  `aria_load.runner.run_load(reader, writer, maps, schema, cohort, dry_run=, full_run=, run_start=, ...)`;
+  `aria_load.report.LoadReport` (`to_dict`, `summary_lines`), `write_report`, `write_private_report`.
+- Integration tests patch `MSSQLConnection.create_connection` per `ServerToConnect` (it is resolved at call time in
+  `preflight`) and call `aria_load.cli.main` in-process, as `test_o3_writer_mssql.py` does. The preflight needs the
+  O3 database built from the packaged Fixed schema with `--phi-allowed` and the DDL's `O3SchemaVersion` row
+  (`BuildFlags` containing `phi_allowed`), plus `AriaSourceKey`.
+- Flow: option checks (`--mrn-file`, `--report` folder) -> `--private-report` claimed via `open_private(truncate=False)`
+  -> preflight -> `DwhReader.select_cohort` -> header -> confirmation -> run -> summary -> `--report` / private report.
+  The reports are written even when the run aborted (counts so far).
+- `--report` JSON: `schema_version`, `mode` (`write` | `dry-run`), `full_run`, `cohort_size`, `unknown_mrns`,
+  `patients {read, committed, refused}`, `tables {<Table>: {inserted, adopted, updated, unchanged, skipped,
+  refused}}`, `refusals {<fixed reason>: n}`, `unmapped [{map, label, count}]`, `objectives {intent, schedule, none}`,
+  `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans {<Table>: n} | null`,
+  `aborted` (fixed text or null). A dry run counts every row as `inserted` (would-insert).
+- `--private-report` is CSV (`mrn,reason`, LF), one line per refused patient.
+
+### Decisions on spec ambiguities
+- **Dry run and the clock:** with no O3 connection `run_start` is the local UTC clock (naive); it is unused (no
+  writes, no orphan count). Header target line reads `none (dry run: no O3 connection)`; the O3 `.env` keys are not read.
+- **Confirmation:** asked only when writing (a dry run writes nothing). A decline, end of input, no TTY without
+  `--yes` all exit 2 and write nothing; the header is printed first so the target is visible.
+- **Cohort selection failure** (`DwhReadError` before the run) exits 2 (the run never started); `DwhReadError` while
+  reading bundles exits 1 (spec: mid-run).
+- **Unexpected exception while building rows or writing one patient** (not `O3ConnectionLost`): the patient is
+  refused as `internal error: <ExceptionClassName>` and the run continues (exit 0, visible in `refusals`); only the
+  class name is kept (review-5). `KeyboardInterrupt` aborts the run (`interrupted`, exit 1). An unexpected error
+  outside the loop prints `Error: load-aria failed (<ClassName>)` and exits 1.
+- **Facts only for committed patients:** `facts`, `unmapped` of a refused patient are dropped. `plan_class` and
+  `dose_category_path` are counted from the `RTTreatedPlan` row only (the details and target dose rows repeat them).
+- **Orphans (7.6 + review-5):** after a completed full run on a write run, `SELECT O3Table, PatientSourceKey FROM
+  AriaSourceKey WHERE LastSeenAt < ?` (run start) is counted in Python, excluding the `PatientSourceKey` of every
+  refused patient and every `(O3Table, PatientSourceKey)` of a skipped details entity (their `LastSeenAt` is not
+  refreshed). Not counted after an abort, in a dry run or in a partial run; a failure of the query is fatal
+  (`orphan count failed (<ClassName>)`, exit 1). The read transaction is rolled back afterwards. Nothing is deleted.
+- **Preflight messages** are fixed text. The one that is not literally constant is the map failure, which appends the
+  `MapError` message (it names the file only, per `maps.py`); connection failures append the exception class name.
+  `PreflightError` is raised outside any `except` block so no driver error is chained.
+- **Version check:** newest row = `ORDER BY O3SchemaVersionId DESC`, SHA compared case-insensitively against
+  `hashlib.sha256(Path(SCHEMA_FILE).read_bytes())`; `phi_allowed` must be a whole comma-separated token (not a
+  substring). `AriaSourceKey` existence is `OBJECT_ID(N'AriaSourceKey', N'U')` (default schema, like the writer).
+- `RowSchema` is built from `O3DataModel(<Fixed json>, clean=True)` (review-4); the clean-mode `UserWarning`s are
+  silenced there so stderr stays free of schema chatter.
+- `--mrn-file` is read as UTF-8 (BOM allowed); non-blank stripped lines are passed to the reader in file order (the
+  reader de-duplicates). Unreadable, undecodable, a directory or no non-blank line exits 2 with
+  `Error: --mrn-file cannot be read or has no MRNs`.
+- `--report` needs an existing folder (checked before connecting, exit 2). A write failure at the end exits 1.
+
+### Gotchas
+- The runner never imports `pyodbc` types itself, but `aria_load.o3_writer`, `preflight` and `cli` import `pyodbc`
+  at module level; `py-o3 load-aria --help` therefore needs the `pyodbc` package (a hard dependency) but no ODBC driver.
+- The Aura connection is a plain pyodbc connection (autocommit off, read-only use); it stays open for the whole run.
+- In a dry run `DryRunWriter` stands in for `O3Writer`; both expose `write_patient` and `counts`.
+- Test helper `tests/aria_load/aria_fakes.py` is shared by the three new test files; `test_cli.py` imports the
+  `bundle` factory from `test_runner.py`, which imports the row factories from `test_rows.py`.

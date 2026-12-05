@@ -1,0 +1,276 @@
+"""Run orchestration of ``py-o3 load-aria``: read the cohort's bundles, build rows, write, count (spec
+2026-12-04-aria-load.md 4, 7.3, 7.5, 7.6, 8).
+
+``run_load`` takes a reader (``DwhReader``) and a writer (``O3Writer`` or ``DryRunWriter``), runs every patient
+through ``build_bundle_rows`` and ``write_patient``, and returns a ``RunResult``: the ``LoadReport`` plus the refused
+patients (MRN and reason) for the private report. A refusal is counted, not a failure. A lost O3 connection, a
+failed DWH read or an interrupt stops the run (``report.aborted``) after the counts so far.
+
+PHI: nothing here logs or prints a value. Only the exception *class name* of an unexpected error is kept (a
+``ValueError`` message can carry a value, a pyodbc message carries data). Facts and unmapped labels of a patient
+enter the report only when the writer committed it. The orphan count (7.6) reads the ``AriaSourceKey`` table and
+never writes or deletes.
+"""
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from aria_load.dwh_reader import Cohort, DwhReadError
+from aria_load.maps import AriaMaps
+from aria_load.models import PatientBundle
+from aria_load.o3_writer import SIDECAR_TABLE, O3ConnectionLost, PatientResult, TableCounts
+from aria_load.report import LoadReport, RefusedPatient
+from aria_load.rows import (
+    PLAN,
+    WRITTEN_TABLES,
+    O3Row,
+    RowSchema,
+    build_bundle_rows,
+    missing_required_values,
+)
+
+PROGRESS_EVERY = 500
+REFUSAL_INTERNAL = "internal error: {error_class}"
+ABORT_INTERRUPTED = "interrupted"
+ABORT_READ = "DWH read failed ({error_class})"
+ABORT_ORPHANS = "orphan count failed ({error_class})"
+ABORT_O3 = "O3 connection lost ({error_class})"
+_FETCH = 10_000
+
+
+class DryRunWriter:
+    """A writer that never touches a database: every row of a sound patient counts as would-insert.
+
+    It applies the required-value check of spec 7.2 like the real writer: a patient with a NOT NULL column that
+    would be NULL is refused (``required value missing: <Table>.<Column>``) and adds one ``refused`` to that table.
+
+    Parameters
+    ----------
+    schema : RowSchema
+        The column names and nullability of the written tables.
+
+    Attributes
+    ----------
+    counts : dict[str, TableCounts]
+        Per written table, ``inserted`` holds the would-insert count.
+    """
+
+    def __init__(self, schema: RowSchema) -> None:
+        self._schema = schema
+        self.counts: dict[str, TableCounts] = {table: TableCounts() for table in WRITTEN_TABLES}
+
+    def write_patient(self, rows: Iterable[O3Row]) -> PatientResult:
+        """Check one patient's rows and count them as would-insert.
+
+        Parameters
+        ----------
+        rows : Iterable[O3Row]
+            The patient's rows from ``build_bundle_rows``.
+
+        Returns
+        -------
+        PatientResult
+            Committed (everything would be inserted) or refused for a missing required value.
+        """
+        rows = tuple(rows)
+        for row in rows:
+            missing = missing_required_values(row, self._schema)
+            if missing:
+                self.counts[row.table].refused += 1
+                return PatientResult(False, f"required value missing: {row.table}.{missing[0]}", row.table, ())
+        for row in rows:
+            self.counts[row.table].inserted += 1
+        return PatientResult(True, None, None, ())
+
+
+@dataclass
+class RunResult:
+    """The outcome of ``run_load``.
+
+    Attributes
+    ----------
+    report : LoadReport
+        Counts and labels only.
+    refused : list[RefusedPatient]
+        Refused patients with MRN (PHI), for the owner-only private report only.
+    """
+
+    report: LoadReport
+    refused: list[RefusedPatient] = field(default_factory=list)
+
+
+def count_orphans(connection: Any, run_start: datetime, refused_patients: set[str],
+                  skipped_entities: set[tuple[str, str]]) -> dict[str, int]:
+    """Count the sidecar rows not seen in this run, per O3 table (spec 7.6). Reads only; never deletes.
+
+    A sidecar row is an orphan when its ``LastSeenAt`` is before ``run_start``, its ``PatientSourceKey`` was not
+    refused in this run, and its ``(O3Table, PatientSourceKey)`` is not an entity the run skipped (a skipped details
+    row keeps its old ``LastSeenAt``).
+
+    Parameters
+    ----------
+    connection : Any
+        The O3 DB-API connection.
+    run_start : datetime
+        The naive UTC run start read at preflight.
+    refused_patients : set[str]
+        ``PatientSourceKey`` of every patient refused in this run.
+    skipped_entities : set[tuple[str, str]]
+        ``(O3 table, PatientSourceKey)`` of every entity skipped in this run.
+
+    Returns
+    -------
+    dict[str, int]
+        Orphans per table; every written table is present (0 when none).
+    """
+    counts = dict.fromkeys(WRITTEN_TABLES, 0)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(f"SELECT O3Table, PatientSourceKey FROM {SIDECAR_TABLE} WHERE LastSeenAt < ?", run_start)
+        while True:
+            batch = cursor.fetchmany(_FETCH)
+            if not batch:
+                break
+            for table, patient_key in batch:
+                if patient_key in refused_patients or (table, patient_key) in skipped_entities:
+                    continue
+                counts[table] = counts.get(table, 0) + 1
+    finally:
+        with contextlib.suppress(Exception):
+            cursor.close()
+        with contextlib.suppress(Exception):
+            connection.rollback()  # ends the read transaction
+    return counts
+
+
+def _bump(counter: dict[str, int], key: str | None) -> None:
+    if key is not None:
+        counter[key] = counter.get(key, 0) + 1
+
+
+def _add_facts(report: LoadReport, rows: Iterable[O3Row]) -> None:
+    """Add the report facts and unmapped counts of a committed patient's rows."""
+    for row in rows:
+        for name, label, n in row.unmapped:
+            report.unmapped[(name, label)] = report.unmapped.get((name, label), 0) + n
+        facts = row.facts
+        if facts.objective_source is not None:
+            _bump(report.objectives, facts.objective_source)
+        _bump(report.facility_sources, facts.facility_source)
+        if row.table == PLAN:  # the details and target dose rows repeat the plan's class
+            _bump(report.plan_classes, facts.plan_class)
+            _bump(report.dose_category_paths, facts.dose_category_path)
+        if facts.site_unknown:
+            report.stereotactic_unknown_site += 1
+
+
+def run_load(
+    reader: Any,
+    writer: Any,
+    maps: AriaMaps,
+    schema: RowSchema,
+    cohort: Cohort,
+    *,
+    dry_run: bool,
+    full_run: bool,
+    run_start: datetime,
+    patids: str = "Aria",
+    orphan_connection: Any | None = None,
+    emit: Callable[[str], None] | None = None,
+    progress_every: int = PROGRESS_EVERY,
+    build_rows: Callable[..., tuple[O3Row, ...]] = build_bundle_rows,
+) -> RunResult:
+    """Run every cohort patient through the row builders and the writer, and count.
+
+    Parameters
+    ----------
+    reader : DwhReader
+        Provides ``read_bundles(ids)``.
+    writer : O3Writer or DryRunWriter
+        Provides ``write_patient(rows)`` and ``counts``.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column resolver for the row builders.
+    cohort : Cohort
+        The selected patients (and the unknown-MRN count).
+    dry_run : bool
+        Report mode only; the writer decides what is written.
+    full_run : bool
+        True without ``--mrn-file``, ``--limit`` and ``--since``: orphans are counted after a completed run.
+    run_start : datetime
+        The naive UTC run start read at preflight.
+    patids : str, default "Aria"
+        The ``Patient.PatIDS`` value.
+    orphan_connection : Any, optional
+        The O3 connection used for the orphan count; None skips it (always None in a dry run).
+    emit : Callable[[str], None], optional
+        Receives the progress lines (counts only).
+    progress_every : int, default 500
+        Patients between progress lines.
+    build_rows : Callable, optional
+        The row builder; ``build_bundle_rows`` unless a test replaces it.
+
+    Returns
+    -------
+    RunResult
+        The report and the refused patients. ``report.aborted`` is set when the run stopped early (the caller
+        exits 1); the counts so far are still complete.
+    """
+    report = LoadReport(mode="dry-run" if dry_run else "write", full_run=full_run,
+                        cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
+    refused: list[RefusedPatient] = []
+    refused_patients: set[str] = set()
+    skipped_entities: set[tuple[str, str]] = set()
+
+    def refuse(bundle: PatientBundle, reason: str) -> None:
+        report.patients_refused += 1
+        report.refusals[reason] = report.refusals.get(reason, 0) + 1
+        refused.append(RefusedPatient(bundle.patient.patient_id, reason))
+        refused_patients.add(str(bundle.patient.ctr_patient_ser))
+
+    try:
+        for bundle in reader.read_bundles(cohort.dim_patient_ids):
+            report.patients_read += 1
+            try:
+                rows = build_rows(bundle, maps, schema, patids=patids)
+                result = writer.write_patient(rows)
+            except (O3ConnectionLost, KeyboardInterrupt):
+                raise
+            except Exception as exc:  # noqa: BLE001 - class name only: the message can carry a value
+                refuse(bundle, REFUSAL_INTERNAL.format(error_class=type(exc).__name__))
+            else:
+                if result.committed:
+                    report.patients_committed += 1
+                    _add_facts(report, rows)
+                    patient_key = str(bundle.patient.ctr_patient_ser)
+                    skipped_entities.update((table, patient_key) for table, _ in result.skips)
+                else:
+                    refuse(bundle, result.reason or "refused")
+            if emit is not None and progress_every > 0 and report.patients_read % progress_every == 0:
+                emit(f"progress: {report.patients_read}/{report.cohort_size} patients, "
+                     f"{report.patients_committed} committed, {report.patients_refused} refused")
+    except O3ConnectionLost as exc:
+        report.aborted = ABORT_O3.format(error_class=exc.error_class)
+    except KeyboardInterrupt:
+        report.aborted = ABORT_INTERRUPTED
+    except DwhReadError as exc:
+        report.aborted = str(exc)  # the fixed query name and the exception class name only
+    except Exception as exc:  # noqa: BLE001 - class name only
+        report.aborted = ABORT_READ.format(error_class=type(exc).__name__)
+
+    report.tables = {table: writer.counts[table] for table in WRITTEN_TABLES}
+    if report.aborted is None and full_run and orphan_connection is not None:
+        try:
+            report.orphans = count_orphans(orphan_connection, run_start, refused_patients, skipped_entities)
+        except Exception as exc:  # noqa: BLE001 - class name only
+            report.aborted = ABORT_ORPHANS.format(error_class=type(exc).__name__)
+    return RunResult(report, refused)
+
+
+if __name__ == "__main__":
+    pass

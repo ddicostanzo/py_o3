@@ -69,6 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         from migrations.cli import main as migrations_main  # lazy: the DDL path needs no migrations package
 
         return migrations_main(argv)
+    if argv and argv[0] == "load-aria":
+        from aria_load.cli import main as load_aria_main  # lazy: the DDL path needs no loader or pyodbc
+
+        return load_aria_main(argv[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
 
