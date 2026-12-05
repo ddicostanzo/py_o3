@@ -404,10 +404,11 @@ Eclipse cross-check details (#150):
 
 ### DVH core
 
-`src/dvh_core` computes the DVHs: it reads the RTDOSE grid and RTSTRUCT contours, builds the dose histogram and
-evaluates metrics. It depends only on the standard library, numpy and pydicom, never logs, writes files or opens a
-connection, and its messages carry no patient value, UID or ROI name. `tests/test_dvh_core_isolation.py` enforces
-that import boundary; `src/dicom_ingest/dvh.py` is the adapter the ingest uses.
+The [rt_dvh](https://github.com/ddicostanzo/rt_dvh) library (public) computes the DVHs: it reads the RTDOSE grid and
+RTSTRUCT contours, builds the dose histogram and evaluates metrics. It depends only on the standard library, numpy and
+pydicom, never logs, writes files or opens a connection, and its messages carry no patient value, UID or ROI name.
+py_o3 pins it as a direct reference in `pyproject.toml`, `rt_dvh@v0.1.4`. `src/dicom_ingest/dvh.py` is the adapter the
+ingest uses, and `tests/test_rt_dvh_boundary.py` checks that py_o3 imports rt_dvh only through its public API.
 
 Limits (#131):
 
@@ -416,10 +417,11 @@ Limits (#131):
 - `compute_dvh` requires `sample_mm >= 0.05` mm.
 - `DoseAccumulator` refuses a histogram of more than 1e7 bins (bins per cGy times the maximum dose).
 
-`src/dvh_core` is the source of truth for the standalone `rt_dvh` library (`ddicostanzo/rt_dvh`, currently
-private; current tag `v0.1.3`, which mirrors py_o3 edd5fe3). Every change to `src/dvh_core` is mirrored there and
-released with a new tag. py_o3 keeps the vendored copy and does not depend on `rt_dvh` while that repository is
-private (see `docs/plans/dvh-library/findings.md`).
+`rt_dvh` is the source of truth for the DVH code; py_o3 contains no copy of it. To change DVH behaviour: change and
+tag `rt_dvh` first, then bump the tag in `pyproject.toml` (and in this README), run `uv lock`, and run the golden tests
+(`tests/test_dvh_golden.py`, also with `DVH_GOLDEN_EXACT=1`). `tests/test_rt_dvh_pin_docs.py` fails when a tag named
+here differs from the pin. Installing py_o3 needs git and network access to GitHub, because the pin is a git
+reference. See `docs/plans/dvh-library/findings.md` for the history.
 
 ## ETL (experimental)
 

@@ -191,7 +191,24 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
   content, renamed imports `dvh_core` -> `rt_dvh`) and released with a new tag; note the py_o3 commit in the
   `rt_dvh` CHANGELOG.
 - Later tags (rt_dvh's CHANGELOG is the full record): `v0.1.1` mirrors #131 (450f0bb), `v0.1.2` mirrors #150
-  (1df6030) and `v0.1.3` mirrors #170 (edd5fe3). `v0.1.3` is current as of 2026-12-05.
+  (1df6030) and `v0.1.3` mirrors #170 (edd5fe3). `v0.1.3` was current on 2026-12-05 before task-11 (see the entry below; the current tag is the pin in `pyproject.toml`).
 - Golden floats: byte-exact comparison is machine-dependent even with the same numpy (CPU-specific SIMD paths;
   the first `rt_dvh` CI run differed on GitHub runners with numpy 2.5.5). `rt_dvh` compares floats within 64 ULP
   by default and byte-exact only with `DVH_GOLDEN_EXACT=1`; py_o3 adopts the same rule in #104.
+
+## 2026-12-05: task-11 done, py_o3 depends on rt_dvh v0.1.4
+
+- py_o3 now depends on rt_dvh v0.1.4 through a PEP 508 direct reference in `[project].dependencies`,
+  `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.1.4`, with `[tool.hatch.metadata] allow-direct-references = true`.
+  `src/dvh_core`, `tests/dvh_core`, `tests/dvh_core_fixtures.py` and `tests/test_dvh_core_isolation.py` are deleted.
+- This **superseded the planned `[tool.uv.sources]` design** (version range plus a uv source, "Consumption by py_o3" in
+  plan.md). Reason: uv sources are not written into the wheel, so a non-uv install (`pip install`, `uv pip install` of the
+  wheel) would see only `rt_dvh>=0.1,<0.2` and resolve it from PyPI, which fails or installs a squatted package. The direct
+  reference puts the git URL in the wheel metadata. Spec: `docs/specs/2026-12-05-rt-dvh-dependency.md`.
+- rt_dvh is now the **upstream source of truth** (it went public on 2026-12-05). The "private" and "vendored copy,
+  mirrored by hand" arrangement described in the previous section no longer applies. Workflow: change rt_dvh, tag it,
+  bump the pin in `pyproject.toml`, `uv lock`, run the golden tests (also with `DVH_GOLDEN_EXACT=1`). Tags are never moved.
+- Golden corpus split: rt_dvh v0.1.4 holds a core-only corpus (proven value-neutral against v0.1.3 by its split check);
+  py_o3 keeps the adapter-level corpus in `tests/fixtures/dvh_golden/` (5 files, unchanged by this task).
+- Current tag: see `rt_dvh tag:` in CLAUDE.md. `tests/test_rt_dvh_pin_docs.py` keeps README.md and CLAUDE.md in step with
+  the pin.
