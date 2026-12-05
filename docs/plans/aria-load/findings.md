@@ -563,3 +563,13 @@ Files: `src/aria_load/preflight.py`, `runner.py`, `report.py`, `cli.py`; `src/cl
 - In a dry run `DryRunWriter` stands in for `O3Writer`; both expose `write_patient` and `counts`.
 - Test helper `tests/aria_load/aria_fakes.py` is shared by the three new test files; `test_cli.py` imports the
   `bundle` factory from `test_runner.py`, which imports the row factories from `test_rows.py`.
+
+## review-6 (task-08)
+- No BLOCKING. Fixed: W1 confirmation needs stdout as well as stdin to be a terminal (with stdout redirected the user
+  answered without seeing the target header); N4 Ctrl-C at the prompt is a decline (exit 2); N3 Ctrl-C during the
+  orphan count still writes the reports; N6 empty `--report`/`--private-report`, a folder as `--report`, or the same
+  path for both exit 2 before any write; N1 `internal error: <Class>` added to spec 7.5 (README: task-10).
+- Deferred (`hardening`): N1 exit 1 when every read patient was refused with `internal error`, and per-table refused
+  counts miss those patients; N2 abort label `DWH read failed` also used for print/facts errors; N5 skipped-entity
+  orphan exclusion is per (table, patient), slightly undercounting; N7 `clean` not checked in BuildFlags (specs are
+  identical either way, review-4 test).

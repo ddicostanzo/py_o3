@@ -267,6 +267,8 @@ def run_load(
     if report.aborted is None and full_run and orphan_connection is not None:
         try:
             report.orphans = count_orphans(orphan_connection, run_start, refused_patients, skipped_entities)
+        except KeyboardInterrupt:
+            report.aborted = ABORT_INTERRUPTED  # the reports are still written
         except Exception as exc:  # noqa: BLE001 - class name only
             report.aborted = ABORT_ORPHANS.format(error_class=type(exc).__name__)
     return RunResult(report, refused)

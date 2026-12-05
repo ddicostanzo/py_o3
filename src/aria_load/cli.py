@@ -113,13 +113,21 @@ def _header(args: argparse.Namespace, pre, cohort_size: int, full_run: bool) -> 
             f"cohort: {cohort_size} patient{'' if cohort_size == 1 else 's'}"]
 
 
+def _stdout_is_terminal() -> bool:
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
 def _confirmed() -> bool:
-    """Ask on a terminal; False without a terminal, on a decline or at end of input."""
-    if not getattr(sys.stdin, "isatty", lambda: False)():
+    """Ask on a terminal; False without one, on a decline, at end of input or on Ctrl-C.
+
+    Both stdin and stdout must be a terminal: with stdout redirected the user would answer without having seen the
+    header that names the target O3 database.
+    """
+    if not getattr(sys.stdin, "isatty", lambda: False)() or not _stdout_is_terminal():
         return False
     try:
         answer = input("Write to this O3 database? [y/N]: ")
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):
         return False
     return answer.strip().lower() in ("y", "yes")
 
@@ -131,8 +139,15 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         if mrns is None:
             print("Error: --mrn-file cannot be read or has no MRNs", file=sys.stderr)
             return EXIT_USAGE
-    if args.report and not Path(args.report).resolve().parent.is_dir():
-        print("Error: the --report folder does not exist", file=sys.stderr)
+    for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
+        if value is not None and not value.strip():
+            print(f"Error: {flag} needs a file path", file=sys.stderr)
+            return EXIT_USAGE
+    if args.report and (not Path(args.report).resolve().parent.is_dir() or Path(args.report).is_dir()):
+        print("Error: the --report folder does not exist or the path is a folder", file=sys.stderr)
+        return EXIT_USAGE
+    if args.report and args.private_report and Path(args.report).resolve() == Path(args.private_report).resolve():
+        print("Error: --report and --private-report must be different files", file=sys.stderr)
         return EXIT_USAGE
     private_fh = None
     if args.private_report:
@@ -160,7 +175,8 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
     for line in _header(args, pre, len(cohort.dim_patient_ids), full_run):
         print(line)
     if not args.dry_run and not args.yes and not _confirmed():
-        print("Error: not confirmed (no terminal and no --yes, or the answer was no); nothing was written",
+        print("Error: not confirmed (no terminal for the header and prompt and no --yes, or the answer was no); "
+              "nothing was written",
               file=sys.stderr)
         return EXIT_USAGE
 

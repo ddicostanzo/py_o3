@@ -210,6 +210,7 @@ class TestHeaderAndConfirmation:
     def test_tty_confirm_yes_runs(self, monkeypatch, capsys):
         world = World(monkeypatch, [bundle(1)])
         monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: True)
         monkeypatch.setattr("builtins.input", lambda prompt="": "y")
         code, *_ = run([], capsys)
         assert code == 0 and world.written == 1
@@ -218,6 +219,7 @@ class TestHeaderAndConfirmation:
     def test_tty_decline_exits_2_without_writing(self, monkeypatch, capsys, answer):
         world = World(monkeypatch, [bundle(1)])
         monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: True)
         monkeypatch.setattr("builtins.input", lambda prompt="": answer)
         code, *_ = run([], capsys)
         assert code == 2 and world.written == 0
@@ -225,6 +227,7 @@ class TestHeaderAndConfirmation:
     def test_tty_end_of_input_is_a_decline(self, monkeypatch, capsys):
         world = World(monkeypatch, [bundle(1)])
         monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: True)
 
         def eof(prompt=""):
             raise EOFError
@@ -232,9 +235,42 @@ class TestHeaderAndConfirmation:
         code, *_ = run([], capsys)
         assert code == 2 and world.written == 0
 
+    def test_redirected_stdout_is_not_a_terminal_for_confirmation(self, monkeypatch, capsys):
+        # review-6 W1: the user must see the header naming the target before answering
+        world = World(monkeypatch, [bundle(1)])
+        monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: False)
+        code, *_ = run([], capsys)  # the autouse input() guard fails the test if it is called
+        assert code == 2 and world.written == 0
+
+    def test_ctrl_c_at_the_prompt_is_a_decline(self, monkeypatch, capsys):
+        world = World(monkeypatch, [bundle(1)])
+        monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: True)
+
+        def interrupt(prompt=""):
+            raise KeyboardInterrupt
+        monkeypatch.setattr("builtins.input", interrupt)
+        code, *_ = run([], capsys)
+        assert code == 2 and world.written == 0
+
+    @pytest.mark.parametrize("extra", [["--report", ""], ["--private-report", " "]])
+    def test_empty_report_paths_exit_2(self, monkeypatch, capsys, extra):
+        world = World(monkeypatch, [bundle(1)])
+        code, *_ = run(["--yes", *extra], capsys)
+        assert code == 2 and world.written == 0
+
+    def test_report_path_that_is_a_folder_or_the_private_report_exits_2(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        assert run(["--yes", "--report", str(tmp_path)], capsys)[0] == 2
+        same = str(tmp_path / "r.json")
+        assert run(["--yes", "--report", same, "--private-report", same], capsys)[0] == 2
+        assert world.written == 0
+
     def test_yes_never_prompts(self, monkeypatch, capsys):
         World(monkeypatch, [bundle(1)])
         monkeypatch.setattr(sys, "stdin", Tty(""))
+        monkeypatch.setattr("aria_load.cli._stdout_is_terminal", lambda: True)
         code, *_ = run(["--yes"], capsys)  # the autouse input() guard fails the test if it is called
         assert code == 0
 
