@@ -593,3 +593,68 @@ Files: `README.md`, `CLAUDE.md`, `tests/test_docs_commands.py`.
 - CLAUDE.md: `src/aria_load`, `src/Resources/aria_maps`, `AriaSourceKey`, the load-aria command, `tests/aria_load`,
   `docs/resources`. `tools/gen_dwh_fixture_ddl.py` and `tests/fixtures/aria_dwh` (task-09) are not in this branch and
   are left out; add them when task-09 merges.
+
+## task-09
+
+Files: `tools/gen_dwh_fixture_ddl.py`, `tests/fixtures/aria_dwh/dwh_schema.sql` (generated), `tests/fixtures/aria_dwh/seed_synthetic.sql`,
+`tests/test_gen_dwh_fixture_ddl.py`, `tests/aria_load/test_queries_columns.py`, `tests/test_aria_load_mssql.py`,
+`scripts/mssql_integration.sh` (header, the new file in the one pytest invocation, messages; behaviour otherwise intact).
+
+### Generator and fixture
+- `python tools/gen_dwh_fixture_ddl.py [--check] [--csv P] [--out P]`; API `read_columns`, `generate_ddl(columns, wanted)`,
+  `build()`, `sql_type`, `VDT_TYPES`, `FixtureDdlError`. Input: the CSV and `aria_load.queries.DWH_COLUMNS` (imported; no SQL
+  parsed). Output is one batch with no `GO` (`IF SCHEMA_ID(N'DWH') IS NULL EXEC(N'CREATE SCHEMA DWH')`, then a CREATE TABLE per
+  table), so pyodbc and sqlcmd run it the same way. Columns follow `OrdinalPos`; identity columns are `IDENTITY(1,1)`; the PK is
+  emitted only when every key column is wanted; no foreign keys; defaults only as `('x')` / `((0))` literals (anything else, an
+  unbalanced paren or an unsafe identifier raises). An unknown `VDT_*` or an unsupported base type raises `FixtureDdlError`
+  naming the type.
+- `VDT_TYPES` has the 22 aliases the subset uses (strings are `nvarchar`, serials `int`, VDT_FLOAT / VDT_ENERGY `float`, dates
+  `datetime`). A test requires the table to equal exactly the aliases `DWH_COLUMNS` uses, so a stale entry fails too.
+- `NOT NULL` columns without a seed value would break the load, so `test_queries_columns.py` checks the seed against the fixture:
+  columns exist, every NOT NULL column is listed and never NULL, `SET IDENTITY_INSERT` brackets exactly the identity tables,
+  ids are unique, every fixture table has rows, only SYNTHETIC_ / FAKE_ strings plus a listed vocabulary (machine ids, site and
+  intent labels, statuses, procedure codes) appear, MRN / id / UID / cause / postal-code columns are always SYNTHETIC_ or FAKE_.
+
+### Seed scenarios (`seed_synthetic.sql`, header comment lists them)
+A EBRT 30 x 2 Gy VMAT (Active record excluded, a MACHINE_QA plan dated before the real treatment, an untreated plan in a second
+course, a placeholder `NA` primary diagnosis); B proton 70-100 MeV on PB360_TR1; C HDR Ir-192 brachy, deceased; D BID course
+(4 sessions) whose earliest record is on the placeholder machine `NA`; E stereotactic 3 fx, 77373 on a delivered day, site Lung
+-> SBRT, plus a credited 77371 that must be ignored; F stereotactic 3 fx, code only in `ProcedureBillingCode` (blank
+`ProcedureCode`), `DxSite` NA -> ICD C71.9 -> brain -> SRS; G palliative 10 x 30 Gy, intent `NA`, `PlanIntent` NULL -> Palliative
+by schedule. Never loaded: an MO patient with A's `ctrPatientSer`, an RO patient with `IsMOTestPatient = 1`, the placeholder
+patient / course / plan (which has a delivered placeholder record). Placeholder `NA` rows exist in every dimension (id 0).
+
+### Container test (`tests/test_aria_load_mssql.py`)
+- Builds two databases on the instance (DWH = fixture + seed run as single batches; O3 = `ddl_commands(..., clean=True,
+  phi_allowed=True)` executed statement by statement, skipping the bare `"\n"` separator), patches
+  `MSSQLConnection.create_connection` per `ServerToConnect` (O3 and Aura), chdirs to a temp folder with no `.env`, and runs
+  `aria_load.cli.main(["--yes", "--report", ...])` in-process twice. It does not use the `o3_20261106_mssql` database that the
+  script loads with sqlcmd (the test needs a fresh one it can drop). Both databases are dropped at teardown (best effort).
+- Asserts: first-run counts and report (7 patients, per-table inserts 7/7/7/7/6/1/6), the MO / test patients and the QA /
+  untreated plans are absent, categories (SBRT, SRS, Conventional, Moderately Hypofractionated, brachy NULL), Palliative
+  course, BID sessions, facility, modality / energy / details rows, second run all `unchanged` with zero inserted / updated /
+  adopted, sidecar identical (no duplicates on either unique key), history row counts of every temporal table unchanged,
+  ingest-dicom (`O3Writer.write_plan` with `PlanFacts` and no structure set) matches the loaded plan by MRN + plan UID
+  (PARTIAL with only the structure-set and DVH skips), refuses a plan under the wrong patient, an unloaded QA plan and the
+  MO patient, and stdout / report hold no SYNTHETIC_ value. A last test changes one DWH value and checks one UPDATE and
+  exactly one new history row, then a clean rerun, so the "no new history rows" check is not vacuous.
+
+### Verified locally vs only in CI
+- Locally (no Docker): generator and byte-identical fixture check, fixture == `DWH_COLUMNS`, seed-vs-fixture checks, collected
+  and skipped cleanly without the env, `bash -n`, ruff, full suite.
+- Beyond the brief: this machine has SQL Server LocalDB (SQL Server 2025 Express, Windows auth). The 14 container tests were run
+  against it through a throwaway pytest plugin kept outside the repo (patches the test module's `_config` to
+  `(localdb)\MSSQLLocalDB` with `AUTH=INTEGRATED`; `PY_O3_IT_MSSQL_HOST=localdb` unskips): all passed, the fixture DDL and the
+  seed loaded, and the reader's T-SQL (`TOP (?)`, `OUTER APPLY`, `MIN(CASE ...)`, `CAST(... AS date)`) ran for the first time and
+  worked unchanged. Four mutated expectations (category, objective, session count, proton energy) made three tests fail, as they should.
+  The scratch databases were dropped afterwards.
+- Only in CI (integration.yml, label `integration`): the SQL Server 2022 container, the Linux msodbcsql18 client, `sa` SQL auth,
+  the script's skip check and its real pytest invocation.
+
+### Gotchas
+- `ddl_commands` contains a bare `"\n"` command; pyodbc ran it on Windows, the test skips whitespace-only commands to be safe on
+  the Linux driver.
+- `CREATE SCHEMA` must be alone in its batch, hence `IF SCHEMA_ID ... EXEC(N'CREATE SCHEMA ...')`.
+- The `o3` fixture depends on the `runs` fixture, so every check reads state after both load-aria runs whatever the test order;
+  the DWH-changing test is last in the file.
+- phi-guard flags `date of birth ... <date>` on one line: the seed keeps column lists and values on separate lines.
