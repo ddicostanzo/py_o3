@@ -122,7 +122,7 @@ src/
                                #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
   dvh_core/                    # DVH core (stdlib + numpy + pydicom only, never logs): vendored source of truth for the
-                               #   private rt_dvh library (latest tag v0.1.2 = py_o3 1df6030); every change here is
+                               #   private rt_dvh library (latest tag v0.1.3 = py_o3 edd5fe3); every change here is
                                #   mirrored there with a new tag (see docs/plans/dvh-library/findings.md).
                                #   constants, dose_grid, contours, compute, accumulator, metrics, eclipse;
                                #   tests/test_dvh_core_isolation.py enforces the import boundary
