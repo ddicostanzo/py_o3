@@ -53,3 +53,12 @@ Gotchas:
 PASS (no BLOCKING, no WARNING). NOTEs: electrons/protons below 500 keV give E00/P000 (unrealistic, deferred);
 the runner PatIDS test uses FakeWriter (plumbing only; writer tests cover the refusal); container test energies
 are task-04's scope.
+
+## task-03
+- `build_patient_information_row` now sets `PatientInformation_AgeAtRecord` = `rules.age_years(DateOfRecord, DOB)` (Decimal,
+  4 places). It checks `DateOfRecord` for None first (`age_years` does not accept `on=None`); `age_years` itself returns
+  None for a NULL DOB. The column is in the PatientInformation owned tuple, so a re-run fills it.
+- Pins updated: `test_columns_of_spec_5_2` (owned dict) and `test_declared_columns_of_spec_5` in `tests/aria_load/test_rows.py`.
+  `tests/aria_load/test_required_columns.py` pins only NOT NULL columns (AgeAtRecord is nullable), so it needed no change.
+- No other test file pins the PatientInformation owned columns (grep of tests/).
+- Gotcha: the first expected AgeAtRecord literal in test_columns_of_spec_5_2 was off; the test now pins 26.1629 (9556 days / 365.25).
