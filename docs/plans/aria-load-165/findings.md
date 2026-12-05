@@ -48,3 +48,8 @@ Gotchas:
   refuse, so they were switched to `DateOfBirth` (their intent, compare-and-update of a differing column, is unchanged).
 - A refused-patient test must check no later row was resolved: assert no statement carries the later table name in its
   parameters (the sidecar SELECT passes the O3 table name as a parameter).
+
+## review-1
+PASS (no BLOCKING, no WARNING). NOTEs: electrons/protons below 500 keV give E00/P000 (unrealistic, deferred);
+the runner PatIDS test uses FakeWriter (plumbing only; writer tests cover the refusal); container test energies
+are task-04's scope.
