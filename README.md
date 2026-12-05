@@ -152,6 +152,14 @@ Data flow:
 5. A py_o3-owned table, `AriaSourceKey`, remembers which O3 row came from which Aria serial, so a re-run updates the
    same rows. Only columns whose value changed are updated, so an unchanged row gets no history row.
 
+`RTTreatedPlanDetailsXRT.Energy` is written in the O3 format: photons from 1 MV as `X` plus the whole MV, 2 digits
+(`X06`, `X10FFF` when `EnergyMode` names FFF for that energy; 6.5 MV rounds half up to `X07`), electrons as `E06`,
+protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
+`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons (plain before FFF at the same energy), then
+electrons, then protons, each ascending; a text that repeats after rounding is kept once. A machine override
+wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
+missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
+
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
 
@@ -185,7 +193,8 @@ There is no migration or adopt script for either.
 ### Options
 
 - `--dry-run`: reads the DWH, maps, applies the required-column check and prints the report. It opens no O3
-  connection and writes nothing. Every row counts as would-insert.
+  connection and writes nothing. Every row counts as would-insert. Because it never reads O3, it cannot predict an
+  O3-side refusal such as `PatIDS differs from this run`.
 - `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
   echoed. An unreadable or empty file exits 2 without printing its contents.
 - `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
@@ -196,7 +205,9 @@ There is no migration or adopt script for either.
 - `--private-report PATH`: an owner-only CSV (`mrn,reason`), one line per refused patient. See
   [PHI output files](#phi-output-files) for how the file is protected; the run stops with exit 2 before any write if it
   cannot be.
-- `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`.
+- `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`. It is set when a Patient is inserted and never
+  overwritten: a patient already in O3 under another `PatIDS` is refused (see [Refusal reasons](#refusal-reasons)). Load
+  one O3 from one DWH under one `--patids`.
 - `--yes`: skip the confirmation.
 
 `--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
@@ -240,6 +251,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `plan belongs to another patient` | A plan matched by `DicomPlanUID` sits under a course of a different patient. |
 | Patient rolled back | `plan belongs to another course` | A plan matched by `DicomPlanUID` sits under another course of the same patient. The loader does not re-parent a row it did not create. |
 | Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
+| Patient rolled back | `PatIDS differs from this run` | The Patient found by MRN (or through its `AriaSourceKey` row) holds a `PatIDS` that is not exactly this run's `--patids` value (case and trailing spaces count; a blank or NULL stored value also refuses). The loader sets `PatIDS` on insert only and never overwrites it. Re-run with the `--patids` the O3 was first loaded with. A dry run never reads O3, so it cannot predict this refusal. |
 | Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
 | Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |

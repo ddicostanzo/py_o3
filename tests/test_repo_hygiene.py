@@ -24,3 +24,13 @@ class TestGitignore:
         # check-ignore exits 1 when the path is not ignored; the file need not exist
         r = subprocess.run(["git", "check-ignore", "-q", "scripts/new_tool.sh"], cwd=ROOT)
         assert r.returncode == 1
+
+
+class TestPersonalPaths:
+    @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+    def test_no_tracked_file_names_a_windows_user_profile(self):
+        # a placeholder such as C:/Users/<you>/ is fine; a real profile name is a personal detail in history
+        r = subprocess.run(["git", "grep", "-n", "-I", "-i", "-E", r"[a-z]:[/\\]+users[/\\]+[a-z0-9._-]+[/\\]"],
+                           cwd=ROOT, capture_output=True, text=True)
+        assert r.returncode in (0, 1), r.stderr
+        assert r.stdout == ""

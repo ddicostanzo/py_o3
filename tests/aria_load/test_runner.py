@@ -5,18 +5,20 @@ Reader and writer are mocked (``aria_fakes``); rows come from the real builders.
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 from datetime import datetime
 
 import pytest
 
 from api.data_model import O3DataModel
+from aria_load import o3_writer
 from aria_load import rows as rows_mod
 from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, PatientResult
-from aria_load.report import LoadReport, RefusedPatient
+from aria_load.report import LoadReport, RefusedPatient, write_private_report
 from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
@@ -113,6 +115,21 @@ class TestRefusals:
         assert r.refusals == {"plan belongs to another patient": 1}
         assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", "plan belongs to another patient")]
         assert r.tables[PLAN].refused == 1
+
+    def test_patids_refusal_is_counted_and_the_mrn_reaches_only_the_private_report(self, maps, schema):
+        reason = o3_writer.REFUSAL_PATIDS
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": self.refusal(reason, PATIENT)})
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        r = result.report
+        assert (r.patients_committed, r.patients_refused) == (1, 1)
+        assert r.refusals == {reason: 1}
+        assert r.tables[PATIENT].refused == 1
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", reason)]
+        public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
+        assert reason in public and "SYNTHETIC_MRN_2" not in public
+        private = io.StringIO()
+        write_private_report(private, result.refused)
+        assert private.getvalue() == f"mrn,reason\nSYNTHETIC_MRN_2,{reason}\n"
 
     def test_refusals_are_not_failures(self, maps, schema):
         writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.refusal("database error: ProgrammingError")})

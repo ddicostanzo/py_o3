@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "XRT Energy in the O3 format (X06, X10FFF, E06, kV kept, P070-226)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/rules.py",
+        "tests/aria_load/test_rules.py",
+        "tests/aria_load/test_rows.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rules.py": "modify",
+        "tests/aria_load/test_rules.py": "modify",
+        "tests/aria_load/test_rows.py": "modify"
+      },
+      "test_approach": "TDD in tests/aria_load/test_rules.py on synthetic TreatmentRecord/PlanRecord fixtures (existing helpers); update the two row-level Energy expectations in test_rows.py.",
+      "criteria": [
+        "6000 keV photons give X06; 10000 keV with EnergyMode naming FFF for 10 give X10FFF; 15000 keV give X15",
+        "6500 keV photons give X07; 6400 keV give X06; 6500 keV with EnergyMode 6X-FFF give X07 (FFF matched on the unrounded energy)",
+        "6000 keV electrons give E06; 12000 keV give E12",
+        "120 keV photons give 120kV",
+        "Proton records of 70000 and 226000 keV give P070-226; one proton energy of 150000 keV gives P150; ends that round to the same whole MeV give one value; 70500 keV rounds to P071",
+        "Mixed photons and electrons give 'X06, X10FFF, E06'; 5800 keV plus 6000 keV with EnergyMode '5.8X-FFF, 6X' give 'X06, X06FFF'; two raw energies that round to the same text appear once",
+        "80 and 120 keV photons plus 6000 keV give '80kV, 120kV, X06'; 15000 and 100000 keV photons give 'X15, X100'; ordering is numeric on the rounded energy (plain before FFF at the same energy), never on the text",
+        "A Gamma Knife machine override still returns Co-60; no energy still gives None",
+        "The xrt_energy docstring describes the new format",
+        "uv run --extra dev pytest tests/aria_load passes and ruff check . passes"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Refuse a resolved Patient whose PatIDS differs from the run (never overwrite PatIDS)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/o3_writer.py",
+        "tests/aria_load/test_o3_writer.py",
+        "tests/aria_load/test_runner.py",
+        "README.md",
+        "src/aria_load/rows.py"
+      ],
+      "file_ops": {
+        "src/aria_load/o3_writer.py": "modify",
+        "tests/aria_load/test_o3_writer.py": "modify",
+        "tests/aria_load/test_runner.py": "modify",
+        "README.md": "modify",
+        "src/aria_load/rows.py": "modify"
+      },
+      "test_approach": "TDD with the existing mocked cursors (tests/aria_load/aria_fakes.py): drive O3Writer through the sidecar, adopt and stale re-resolve paths with a stored PatIDS that differs, and assert the executed SQL contains no UPDATE/INSERT; a runner test checks the refusal count and private-report line.",
+      "criteria": [
+        "A new fixed reason constant REFUSAL_PATIDS = 'PatIDS differs from this run' exists in o3_writer.py and is a Patient-rolled-back refusal raised with table Patient (counts['Patient'].refused increments)",
+        "A Patient adopted by MRN whose PatIDS differs from the run's value refuses the patient with 'PatIDS differs from this run'; no UPDATE, INSERT or MERGE (including the AriaSourceKey sidecar) is executed, the patient's transaction is rolled back, and no later row of the bundle (PatientInformation, RTCourse) is resolved",
+        "The same refusal for a Patient resolved through AriaSourceKey",
+        "A stored PatIDS that differs only in case or trailing spaces (aria, 'Aria ') also refuses: the comparison is exact in Python between the value read back from O3 and the row's Patient_PatIDS value passed through _stored_text",
+        "Equal PatIDS adopts or resolves as before with no PatIDS UPDATE; a stale sidecar re-resolves by MRN and is checked the same way; a new Patient is inserted with the run's PatIDS",
+        "A test drives the stale-sidecar path (sidecar points at a deleted row, MRN adopts a row with a different PatIDS) and asserts the refusal",
+        "The o3_writer.py module docstring and the rows.py build_patient_row docstring state that PatIDS is set on insert only and a differing stored value refuses the patient",
+        "The check sits in one place covering sidecar, adopt and stale paths (after the Patient's current values are read, before compare-and-update or insert)",
+        "The refusal is counted under refusals and the refused patient's MRN appears only in --private-report (runner test)",
+        "README load-aria refusal table lists 'PatIDS differs from this run' and says to re-run with the --patids the O3 was first loaded with; tests/test_docs_commands.py passes",
+        "uv run --extra dev pytest tests/aria_load tests/test_docs_commands.py passes and ruff check . passes"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Compute PatientInformation.AgeAtRecord",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "src/aria_load/rows.py",
+        "tests/aria_load/test_rows.py",
+        "tests/aria_load/test_required_columns.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rows.py": "modify",
+        "tests/aria_load/test_rows.py": "modify",
+        "tests/aria_load/test_required_columns.py": "modify"
+      },
+      "test_approach": "TDD in tests/aria_load/test_rows.py with synthetic bundles: DOB and HstryDateTime set, DOB NULL, HstryDateTime NULL; update the owned-columns pin.",
+      "criteria": [
+        "build_patient_information_row sets AgeAtRecord = rules.age_years(DateOfRecord, DOB) (Decimal, 4 places)",
+        "AgeAtRecord is NULL when the DOB is NULL and when DateOfRecord is NULL, with no exception (the builder guards before calling age_years)",
+        "PatientInformation_AgeAtRecord is in the PatientInformation loader-owned columns, and the owned-columns pins in the tests are updated",
+        "The builder docstring no longer says all other columns are unset without naming AgeAtRecord",
+        "uv run --extra dev pytest tests/aria_load passes and ruff check . passes"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Amend the load-aria spec and README; container test expectations",
+      "depends_on": [
+        "task-01",
+        "task-02",
+        "task-03"
+      ],
+      "files": [
+        "docs/specs/2026-12-04-aria-load.md",
+        "README.md",
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "README.md": "modify",
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Docs pinned by tests/test_docs_commands.py; the container test is updated and runs in the integration job (skipped locally); run the full suite and lint.",
+      "criteria": [
+        "Spec 2026-12-04-aria-load.md \u00c2\u00a75.1 says PatIDS is never overwritten and states the refusal; \u00c2\u00a75.2 lists AgeAtRecord; \u00c2\u00a75.6 Energy formatting matches docs/specs/2026-12-05-aria-load-165.md (including the kV departure from O3 and the proton P format); \u00c2\u00a77.3 and \u00c2\u00a77.5 list the PatIDS check and refusal; \u00c2\u00a79 energy test line updated",
+        "README load-aria section describes the new Energy format, says one O3 is loaded from one DWH under one --patids, and says --dry-run cannot predict O3-side refusals such as 'PatIDS differs from this run'",
+        "tests/test_aria_load_mssql.py expects the new Energy texts and a non-NULL PatientInformation.AgeAtRecord for a seeded patient with a DOB, and still asserts identical counts on the second run",
+        "No example in docs or tests uses an MRN-, DOB- or UID-shaped real value; synthetic SYNTHETIC_/FAKE_ only",
+        "Files written with LF endings; uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-05",
+    "spec": "docs/specs/2026-12-05-aria-load-165.md",
+    "profile": "project-profile.yml",
+    "issue": 165,
+    "notes": "vault: no relevant notes. task-03 depends on task-01 (shared tests/aria_load/test_rows.py) and task-02 (shared src/aria_load/rows.py); task-04 depends on task-02 (shared README.md). runner.py and report.py need no change: refusal reasons are counted dynamically. Electrons below 500 keV (E00) are out of scope."
+  }
+}

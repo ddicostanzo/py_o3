@@ -393,12 +393,12 @@ class TestResolution:
 
     def test_adopted_row_is_compared_and_updated_when_different(self, writer, db, schema):
         row = _patient(schema)
-        stale_mrn_row = _current(row, **{schema.column(PATIENT, "Patient_PatIDS"): "Other"})
+        stale_mrn_row = _current(row, **{schema.column(PATIENT, "Patient_DateOfBirth"): date(1949, 1, 1)})
         db.when(PATIENT_ADOPT, [(77, None)])
         db.when(f"FROM {PATIENT} WHERE", [tuple(stale_mrn_row.get(n) for n in row.owned)])
         writer.write_patient([row])
         (sql, params), = _updates(db, PATIENT)
-        assert "PatIDS = ?" in sql
+        assert "DateOfBirth = ?" in sql
         assert writer.counts[PATIENT].adopted == 1 and writer.counts[PATIENT].updated == 1
 
     def test_more_than_one_match_refuses_the_patient(self, writer, conn, db, schema):
@@ -509,11 +509,12 @@ class TestCompareAndUpdate:
     def test_only_differing_columns_are_updated_with_history_user(self, writer, db, schema):
         c = schema.column
         row = _patient(schema)
-        _known(db, row, 42, _current(row, **{c(PATIENT, "Patient_PatIDS"): "Old"}))
+        _known(db, row, 42, _current(row, **{c(PATIENT, "Patient_DateOfBirth"): date(1949, 1, 1)}))
         writer.write_patient([row])
         (sql, params), = _updates(db, PATIENT)
-        assert sql == (f"UPDATE {PATIENT} SET PatIDS = ?, HistoryUser = ? WHERE {schema.identity_column(PATIENT)} = ?")
-        assert params == ("Aria", HISTORY_USER, 42)
+        assert sql == (f"UPDATE {PATIENT} SET DateOfBirth = ?, HistoryUser = ? "
+                       f"WHERE {schema.identity_column(PATIENT)} = ?")
+        assert params == (date(1950, 1, 2), HISTORY_USER, 42)
         assert writer.counts[PATIENT] == TableCounts(updated=1)
 
     def test_a_value_that_becomes_none_is_updated_to_null(self, writer, db, schema):
@@ -1018,3 +1019,118 @@ class TestParentMoved:
         writer.write_patient(rows)
         checked = {sql.split(" FROM ")[1].split(" ")[0] for sql, _ in db.sql(self.PARENT_SELECT)}
         assert checked == {r.table for r in rows if r.parent_column is not None}
+
+
+class TestPatIdsRefusal:
+    """PatIDS is set on insert only (spec 2026-12-05-aria-load-165, Patient): a resolved Patient whose stored PatIDS is
+    not exactly this run's value refuses the patient, whichever path resolved it."""
+
+    REASON = "PatIDS differs from this run"
+    CONVERT = "SELECT CONVERT(varchar(max), ?)"
+
+    @staticmethod
+    def _col(schema):
+        return schema.column(PATIENT, "Patient_PatIDS")
+
+    @staticmethod
+    def _adopt(db, row, stored, o3_id=77):
+        """The Patient is found by MRN (no sidecar row) and holds ``stored`` as its current values."""
+        db.when(PATIENT_ADOPT, [(o3_id, None)])
+        current = _current(row, **stored)
+        db.when(f"FROM {PATIENT} WHERE", lambda p: [tuple(current.get(n) for n in row.owned)] if p == (o3_id,) else [])
+
+    def _assert_refused(self, writer, conn, db, result):
+        assert result == PatientResult(False, self.REASON, PATIENT, ())
+        assert conn.rollbacks == 1 and conn.commits == 0
+        assert not db.sql("UPDATE") and not db.sql("INSERT") and not db.sql("MERGE")
+        assert writer.counts[PATIENT] == TableCounts(refused=1)
+        for table in (PATIENT_INFORMATION, COURSE, PLAN):
+            assert writer.counts[table] == TableCounts()
+            assert not [s for s, p in db.statements if table in p]  # no later row of the bundle is resolved
+
+    def test_the_reason_constant_is_the_fixed_text(self):
+        assert o3_writer.REFUSAL_PATIDS == "PatIDS differs from this run"
+
+    def test_adopted_patient_with_another_patids_refuses_and_writes_nothing(self, writer, conn, db, schema):
+        row = _patient(schema)
+        self._adopt(db, row, {self._col(schema): "Other"})
+        result = writer.write_patient([row, _info(schema), _course(schema)])
+        self._assert_refused(writer, conn, db, result)
+
+    def test_patient_resolved_through_the_sidecar_with_another_patids_refuses(self, writer, conn, db, schema):
+        row = _patient(schema)
+        _known(db, row, 42, _current(row, **{self._col(schema): "Other"}))
+        result = writer.write_patient([row, _info(schema), _course(schema)])
+        self._assert_refused(writer, conn, db, result)
+        assert not db.sql("SELECT", ADOPT_MARK)
+
+    def test_stale_sidecar_re_resolved_by_mrn_to_a_row_with_another_patids_refuses(self, writer, conn, db, schema):
+        row = _patient(schema)
+        _known(db, row, 42, None)  # the sidecar points at a deleted row
+        self._adopt(db, row, {self._col(schema): "Other"})
+        result = writer.write_patient([row, _info(schema), _course(schema)])
+        self._assert_refused(writer, conn, db, result)
+        assert db.sql("SELECT", PATIENT_ADOPT)  # it did re-resolve by MRN
+
+    @pytest.mark.parametrize("stored", ["aria", "ARIA", "Aria ", " Aria", "Aria  ", "", None])
+    def test_a_difference_in_case_or_spaces_or_a_blank_also_refuses(self, writer, conn, db, schema, stored):
+        row = _patient(schema)
+        _known(db, row, 42, _current(row, **{self._col(schema): stored}))
+        result = writer.write_patient([row, _info(schema), _course(schema)])
+        self._assert_refused(writer, conn, db, result)
+
+    def test_the_counted_refusal_is_the_patient_table_even_when_a_later_row_follows(self, writer, db, schema):
+        row = _patient(schema)
+        _known(db, row, 42, _current(row, **{self._col(schema): "aria"}))
+        writer.write_patient([row, _info(schema)])
+        assert writer.counts[PATIENT].refused == 1
+        assert writer.counts[PATIENT_INFORMATION].refused == 0
+
+    def test_equal_patids_through_the_sidecar_issues_no_patids_update(self, writer, db, schema):
+        row = _patient(schema)
+        dob = schema.column(PATIENT, "Patient_DateOfBirth")
+        _known(db, row, 42, _current(row, **{dob: date(1949, 1, 1)}))
+        assert writer.write_patient([row]).committed
+        (sql, params), = _updates(db, PATIENT)
+        assert "PatIDS" not in sql and "DateOfBirth = ?" in sql
+
+    def test_equal_patids_adopts_as_before(self, writer, db, schema):
+        row = _patient(schema)
+        self._adopt(db, row, {})
+        assert writer.write_patient([row]).committed
+        assert not _updates(db, PATIENT) and not _inserts(db, PATIENT)
+        assert writer.counts[PATIENT] == TableCounts(adopted=1, unchanged=1)
+
+    def test_equal_patids_on_a_stale_sidecar_re_resolves_by_mrn(self, writer, conn, db, schema):
+        row = _patient(schema)
+        _known(db, row, 42, None)
+        self._adopt(db, row, {})
+        assert writer.write_patient([row]).committed
+        assert conn.commits == 1
+        (_, params), = db.sql("UPDATE AriaSourceKey SET")
+        assert params[0] == 77
+        assert writer.counts[PATIENT] == TableCounts(adopted=1, unchanged=1)
+
+    def test_a_new_patient_is_inserted_with_the_runs_patids(self, writer, db, schema):
+        row = _patient(schema, **{self._col(schema): "FAKE_IDS"})
+        assert writer.write_patient([row]).committed
+        (sql, params), = _inserts(db, PATIENT)
+        assert "FAKE_IDS" in params
+        assert writer.counts[PATIENT] == TableCounts(inserted=1)
+
+    def test_non_ascii_patids_compares_as_the_varchar_column_stores_it(self, writer, conn, db, schema):
+        col = self._col(schema)
+        row = _patient(schema, **{col: "SYNTHETIC_Äria"})
+        db.when(self.CONVERT, [("SYNTHETIC_Aria",)])  # what the server's code page stores
+        _known(db, row, 42, _current(row, **{col: "SYNTHETIC_Aria"}))
+        assert writer.write_patient([row]).committed
+        assert not _updates(db, PATIENT)
+
+    def test_non_ascii_patids_still_refuses_when_the_stored_text_differs(self, writer, conn, db, schema):
+        col = self._col(schema)
+        row = _patient(schema, **{col: "SYNTHETIC_Äria"})
+        db.when(self.CONVERT, [("SYNTHETIC_Aria",)])
+        _known(db, row, 42, _current(row, **{col: "SYNTHETIC_Other"}))
+        result = writer.write_patient([row])
+        assert result == PatientResult(False, self.REASON, PATIENT, ())
+        assert conn.rollbacks == 1 and not db.sql("UPDATE") and not db.sql("INSERT")

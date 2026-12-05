@@ -42,7 +42,6 @@ DAYS_PER_YEAR = Decimal("365.25")
 PlanClass = Literal["ebrt", "brachy", "radpharm"]
 
 _CENTI = Decimal("0.01")
-_DECI = Decimal("0.1")
 _AGE_PLACES = Decimal("0.0001")
 _HDR_ISOTOPES = frozenset({"ir192", "co60"})
 _LDR_ISOTOPES = frozenset({"i125", "pd103", "cs131"})
@@ -416,15 +415,24 @@ def _fff_for(segments: list[tuple[bool, set[Decimal]]], mev: Decimal) -> bool:
     return any(fff and (not named or mev in named) for fff, named in segments)
 
 
+def _whole_mev(kev: Decimal) -> int:
+    """keV to whole MeV, rounded half up."""
+    return int((kev / 1000).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> str | None:
-    """The EBRT Energy text per spec 5.6.
+    """The EBRT Energy text in the O3 format (spec 5.6 as amended by #165).
 
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
-    are ``<n>kV``, from 1000 keV ``<n/1000>X`` with ``FFF`` appended when ``EnergyMode`` names FFF for that
-    energy (matched by whole token; an FFF part naming no energy applies to every photon energy); electrons are
-    ``<n/1000>E``; protons are ``<min>-<max> MeV`` with each end rounded half up to 0.1 (one value, ``70 MeV``,
-    when both ends round to the same number). Trailing zeros are dropped; values are joined with ``", "`` in
-    ascending order, photons then electrons then protons. A machine energy override (Gamma Knife) wins.
+    stay ``<n>kV`` (``120kV``); from 1000 keV they are ``X`` plus the MV energy rounded half up to a whole number
+    and zero-padded to 2 digits (``X06``, ``X15``; 100 or more keeps every digit, ``X100``), with ``FFF``
+    appended when ``EnergyMode`` names FFF for the energy before rounding (matched by whole token; an FFF part
+    naming no energy applies to every photon energy), so 6500 keV with ``6X-FFF`` is ``X07``. Electrons are ``E``
+    plus the whole MeV, 2 digits (``E06``). Protons are ``P`` plus 3-digit whole MeV: ``P<min>-<max>``
+    (``P070-226``), or ``P<n>`` (``P150``) when both ends round to the same number. Values are ordered numerically
+    on the rounded energy (kV, then MV with the plain text before the FFF text at the same energy, then
+    electrons, then protons), joined with ``", "``, and a text that repeats after rounding appears once. A
+    machine energy override (Gamma Knife: ``Co-60``) wins.
 
     Parameters
     ----------
@@ -454,20 +462,23 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
         if bucket is not None and kev is not None and kev > 0:
             bucket.add(kev)
     segments = _fff_segments(plan.energy_mode)
-    parts = []
-    for kev in sorted(photons):
+    # (group, rounded energy, FFF flag, text): sorting on the tuple orders numerically, never on the text
+    keyed: list[tuple[int, Decimal, bool, str]] = []
+    for kev in photons:
         if kev < 1000:
-            parts.append(f"{_plain(kev)}kV")
+            keyed.append((0, kev, False, f"{_plain(kev)}kV"))
         else:
-            mev = kev / 1000
-            parts.append(f"{_plain(mev)}X" + ("FFF" if _fff_for(segments, mev) else ""))
-    parts.extend(f"{_plain(kev / 1000)}E" for kev in sorted(electrons))
+            whole = _whole_mev(kev)
+            fff = _fff_for(segments, kev / 1000)
+            keyed.append((1, Decimal(whole), fff, f"X{whole:02d}" + ("FFF" if fff else "")))
+    for kev in electrons:
+        whole = _whole_mev(kev)
+        keyed.append((2, Decimal(whole), False, f"E{whole:02d}"))
     if protons:
-        ends = [(v / 1000).quantize(_DECI, rounding=ROUND_HALF_UP) for v in (min(protons), max(protons))]
-        lo, hi = _plain(ends[0]), _plain(ends[1])
-        parts.append(f"{lo} MeV" if lo == hi else f"{lo}-{hi} MeV")
-    seen = list(dict.fromkeys(parts))
-    return ", ".join(seen) if seen else None
+        lo, hi = _whole_mev(min(protons)), _whole_mev(max(protons))
+        keyed.append((3, Decimal(lo), False, f"P{lo:03d}" if lo == hi else f"P{lo:03d}-{hi:03d}"))
+    texts = dict.fromkeys(text for *_, text in sorted(keyed))
+    return ", ".join(texts) if texts else None
 
 
 # ------------------------------------------------------------------ techniques (5.6)

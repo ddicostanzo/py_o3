@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from api.data_model import O3DataModel
-from aria_load import rows
+from aria_load import rows, rules
 from aria_load.maps import load_maps
 from aria_load.models import (
     BillingDay,
@@ -205,8 +205,9 @@ class TestPatientInformationRow:
         row = rows.build_patient_information_row(ebrt_bundle(), maps, schema)
         assert row.table == "PatientInformation"
         assert row.owned == {
-            "DateOfRecord": date(2026, 3, 1), "VitalStatusId": "Dead", "HasBeenOnAnyClinicalTrial": 1,
-            "PostalCodeDomicile": "SYNTHETIC_ZIP", "LanguageSpokenAtHomeId": "English"}
+            "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": D("26.1629"), "VitalStatusId": "Dead",
+            "HasBeenOnAnyClinicalTrial": 1, "PostalCodeDomicile": "SYNTHETIC_ZIP",
+            "LanguageSpokenAtHomeId": "English"}
         assert row.shared == {}
         assert row.natural_key == {}
         assert row.natural_scope == "parent"
@@ -226,6 +227,21 @@ class TestPatientInformationRow:
     def test_missing_hstry_date_gives_none(self, maps, schema):
         p = make_patient(hstry_datetime=None)
         assert rows.build_patient_information_row(PatientBundle(p), maps, schema).owned["DateOfRecord"] is None
+
+    def test_age_at_record_is_age_years_at_date_of_record(self, maps, schema):
+        p = make_patient(date_of_birth=date(1990, 6, 15), hstry_datetime=datetime(2026, 3, 1, 23, 59))
+        age = rows.build_patient_information_row(PatientBundle(p), maps, schema).owned["AgeAtRecord"]
+        assert age == rules.age_years(date(2026, 3, 1), date(1990, 6, 15))
+        assert isinstance(age, Decimal) and age.as_tuple().exponent == -4
+
+    def test_age_at_record_none_without_dob(self, maps, schema):
+        p = make_patient(date_of_birth=None)
+        assert rows.build_patient_information_row(PatientBundle(p), maps, schema).owned["AgeAtRecord"] is None
+
+    def test_age_at_record_none_without_date_of_record(self, maps, schema):
+        p = make_patient(hstry_datetime=None)
+        owned = rows.build_patient_information_row(PatientBundle(p), maps, schema).owned
+        assert owned["AgeAtRecord"] is None and owned["DateOfRecord"] is None
 
     def test_language_unmapped_is_counted(self, maps, schema):
         row = rows.build_patient_information_row(PatientBundle(make_patient(language="UNDEFINED")), maps, schema)
@@ -424,7 +440,7 @@ class TestDetailsRows:
         b = ebrt_bundle()
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.table == "RTTreatedPlanDetailsXRT"
-        assert row.owned == {"TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "6X"}
+        assert row.owned == {"TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "X06"}
         assert row.shared == {"DeliveryDeviceId": "Linac"}
         assert row.natural_key == {}
         assert row.natural_scope == "parent"
@@ -436,7 +452,7 @@ class TestDetailsRows:
                           (rec(machine="PB360_TR1", rtype="P", energy=150000),))
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.shared == {"DeliveryDeviceId": None}
-        assert row.owned["Energy"] == "150 MeV"
+        assert row.owned["Energy"] == "P150"
         assert ("delivery_device", "<other>", 1) in row.unmapped
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="Mobetron"),))
         assert rows.build_plan_details_row(b, b.plans[0], maps, schema).owned["TechniqueId"] == "IORT"
@@ -625,8 +641,8 @@ def test_declared_columns_of_spec_5(schema):
     expected = {
         "Patient": ("AgeAtDeath CauseOfDeath DateOfBirth DateOfDeath EthnicityId MRN PatIDS RaceId SexAtBirthId "
                     "YearOfBirth"),
-        "PatientInformation": "DateOfRecord HasBeenOnAnyClinicalTrial LanguageSpokenAtHomeId PostalCodeDomicile "
-                              "VitalStatusId",
+        "PatientInformation": "AgeAtRecord DateOfRecord HasBeenOnAnyClinicalTrial LanguageSpokenAtHomeId "
+                              "PostalCodeDomicile VitalStatusId",
         "RTCourse": ("AgeAtRecord DateOfRecord Facility FacilityAddress FacilityPostalCode InvolvesReIrradiation "
                      "Name NSessionsInCourse ObjectiveId"),
         "RTTreatedPlan": ("AdaptationOrRevisionId DicomPlanUID DoseDeliveryCategoryId IsPlanRepCumulativeCourse "

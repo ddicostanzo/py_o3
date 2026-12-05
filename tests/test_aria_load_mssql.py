@@ -238,8 +238,8 @@ def test_modality_energy_and_details(o3):
         "SELECT p.Name, x.TechniqueId, x.Energy FROM RTTreatedPlanDetailsXRT x "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
     assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in "ABDEFG"}
-    assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "6X")
-    assert xrt["SYNTHETIC_PLAN_B"][1] == "70-100 MeV"
+    assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "X06")
+    assert xrt["SYNTHETIC_PLAN_B"][1] == "P070-100"
     (brachy,) = o3.execute(
         "SELECT p.Name, b.TechniqueId, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = b.RTTreatedPlanId").fetchall()
@@ -253,6 +253,11 @@ def test_patient_demographics(o3):
         "SELECT i.PostalCodeDomicile, i.LanguageSpokenAtHomeId FROM PatientInformation i "
         "JOIN Patient p ON p.PatientId = i.PatientId WHERE p.MRN = 'SYNTHETIC_MRN_D'").fetchall()
     assert tuple(row) == ("FAKE_ZIP1", "Mandarin")
+    # Patient A (seeded with a birth date): 23435 days between birth and the record date / 365.25 = 64.1615 years
+    (age,) = o3.execute(
+        "SELECT i.AgeAtRecord FROM PatientInformation i "
+        "JOIN Patient p ON p.PatientId = i.PatientId WHERE p.MRN = 'SYNTHETIC_MRN_A'").fetchone()
+    assert age is not None and abs(float(age) - 64.1615) < 0.0005
 
 
 def test_output_carries_no_synthetic_value(runs):

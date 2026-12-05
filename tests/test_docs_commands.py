@@ -183,7 +183,7 @@ def test_readme_lists_every_load_aria_reason_and_preflight_message():
     reasons = [placeholders(v) for k, v in vars(writer).items() if k.startswith(("REFUSAL_", "SKIP_"))]
     reasons += [placeholders(runner.REFUSAL_INTERNAL), placeholders(runner.ABORT_O3)]
     messages = [placeholders(v) for k, v in vars(preflight).items() if k.startswith("MSG_") and k != "MSG_CLOCK"]
-    assert len(reasons) == 9 and len(messages) == 8, (reasons, messages)
+    assert len(reasons) == 10 and len(messages) == 8, (reasons, messages)
     section = _readme_load_aria()
     rows = [line for line in section.splitlines() if line.startswith("| ")]
     missing = sorted(text for text in reasons + messages if not any(f"`{text}`" in row for row in rows))

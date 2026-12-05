@@ -96,7 +96,7 @@ TABLE_COLUMNS: dict[str, TableColumns] = {
         "Patient_MRN", "Patient_PatIDS", "Patient_DateOfBirth", "Patient_YearOfBirth", "Patient_DateOfDeath",
         "Patient_AgeAtDeath", "Patient_CauseOfDeath", "Patient_SexAtBirth", "Patient_Race", "Patient_Ethnicity")),
     PATIENT_INFORMATION: TableColumns((
-        "PatientInformation_DateOfRecord", "PatientInformation_VitalStatus",
+        "PatientInformation_DateOfRecord", "PatientInformation_AgeAtRecord", "PatientInformation_VitalStatus",
         "PatientInformation_HasBeenOnAnyClinicalTrial", "PatientInformation_PostalCodeDomicile",
         "PatientInformation_LanguageSpokenAtHome")),
     COURSE: TableColumns((
@@ -460,6 +460,8 @@ def build_patient_row(
     """The ``Patient`` row (spec 5.1).
 
     MRN is ``DimPatient.PatientId`` unchanged (None when blank); ``PatIDS`` is ``patids``, ``Aria`` when blank.
+    ``PatIDS`` is set on insert only: the writer never overwrites it, and an existing Patient whose stored value
+    differs from this one refuses the patient (``o3_writer.REFUSAL_PATIDS``).
     Dates are ``date`` values, ``AgeAtDeath`` needs both dates, ``EthnicityId`` is ``Hispanic or Latino`` when the
     race label is Hispanic (which then leaves ``RaceId`` NULL). Natural key: MRN (scope ``root``).
 
@@ -503,7 +505,9 @@ def build_patient_row(
 def build_patient_information_row(bundle: PatientBundle, maps: AriaMaps, schema: RowSchema) -> O3Row:
     """The ``PatientInformation`` snapshot row (spec 5.2): the patient's only row, a child of ``Patient``.
 
-    ``DateOfRecord`` is the date of ``DimPatient.HstryDateTime``; all other columns are not set.
+    ``DateOfRecord`` is the date of ``DimPatient.HstryDateTime``. ``AgeAtRecord`` is the age at ``DateOfRecord``
+    (``rules.age_years``, 4 places), NULL when the DOB or ``DateOfRecord`` is NULL. The other columns come from the
+    DWH patient (vital status, clinical trial, postal code, language); the rest are not set.
 
     Parameters
     ----------
@@ -522,8 +526,11 @@ def build_patient_information_row(bundle: PatientBundle, maps: AriaMaps, schema:
     p = bundle.patient
     counter = UnmappedCounter()
     counter.record(maps.language, p.language)
+    record_date = _date(p.hstry_datetime)
+    age = None if record_date is None else rules.age_years(record_date, p.date_of_birth)
     values = {
-        "PatientInformation_DateOfRecord": _date(p.hstry_datetime),
+        "PatientInformation_DateOfRecord": record_date,
+        "PatientInformation_AgeAtRecord": age,
         "PatientInformation_VitalStatus": rules.vital_status(p),
         "PatientInformation_HasBeenOnAnyClinicalTrial": rules.has_been_on_clinical_trial(p),
         "PatientInformation_PostalCodeDomicile": _text(p.postal_code),
