@@ -29,6 +29,7 @@ uv run --extra dev pytest tests/<file>.py  # Run specific test file
 uv run --extra dev ruff check .           # Lint (CI gate)
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
 uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL)
+uv run py-o3 load-aria --dry-run --report dry.json  # Aria DWH -> O3 loader; --dry-run reads the DWH only (AURA_* keys); a write run needs the O3_* keys, a --phi-allowed O3 and a terminal or --yes
 uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
@@ -58,7 +59,8 @@ src/
     validate_sql_server_type.py # Validation function: check_sql_server_type() (the single server-type check)
   sql/
     column_spec.py             # ColumnSpec (name, sql_type, nullable, default) and render_column(spec, dialect)
-    owned_tables.py            # py_o3-owned non-O3 tables: DVHIngestSource, O3SchemaVersion builders
+    owned_tables.py            # py_o3-owned non-O3 tables: DVHIngestSource, AriaSourceKey (not system-versioned),
+                               #   O3SchemaVersion builders
     dialect.py                 # SQLDialect protocol: the members a custom dialect must implement (#93)
     dialects/                  # get_dialect() factory; mssql_dialect.py (MSSQL_SCHEMA = dbo, type map, temporal
                                #   history), psql_dialect.py (type map, history triggers, 63-byte identifier
@@ -93,7 +95,10 @@ src/
     model_registry.json        # ETL registry; fieldPolicyDefaults is the PHI deny list
     semantic_manifest_*.json   # ETL semantic manifests (Varian DW schema, models)
     dvh_templates/             # ingest --template stems (*.json), plus SOURCE.md, REFERENCES.md, StructureIdVariants.txt
-    delivery_device_map.json   # ingest machine name -> O3 Delivery Device map
+    delivery_device_map.json   # machine id -> O3 Delivery Device; shared by ingest-dicom and load-aria
+    aria_maps/                 # load-aria coded maps (race, sex, language, course intent, techniques, dx_site,
+                               #   icd_site, machines, facilities, palliative_schedules, ...); each output is checked
+                               #   against the O3 standard-value list
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
@@ -105,6 +110,13 @@ src/
                                #   must resolve inside output_dir, comment values are checked for control characters,
                                #   and one failing entry point no longer stops the others (one RuntimeError at the end).
   etl_main.py                  # ETL demo entry point (experimental; see src/etl/)
+  aria_load/                   # `py-o3 load-aria`: Aria DWH -> O3 loader (spec docs/specs/2026-12-04-aria-load.md);
+                               #   needs a --phi-allowed O3; MRNs only in --private-report. cli.py (options, header,
+                               #   confirmation, exit codes), preflight.py (schema SHA, phi_allowed, AriaSourceKey, maps),
+                               #   queries.py + dwh_reader.py (parameterized DWH reads, cohort), models.py (frozen
+                               #   records), rules.py (pure mapping rules), maps.py (aria_maps loader, shared device map),
+                               #   rows.py (O3Row builders, required-column check), o3_writer.py (compare-then-write
+                               #   per patient, AriaSourceKey sidecar, shared columns, refusals), runner.py, report.py
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over dvh_core: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
                                #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
@@ -118,9 +130,12 @@ tests/                         # One line per group; not every file is listed
   conftest.py                  # Adds src/ to sys.path
   etl/                         # ETL tests (offline-only guard, PHI guard, registry, runner, ...)
   test_dicom_*.py              # DICOM ingest: discovery, slots, DVH adapter, writer (mocked), CLI, run log
+  aria_load/                   # load-aria tests: maps, rules, rows, required columns, reader, writer, preflight,
+                               #   runner, CLI (mocked cursors; aria_fakes.py is shared); SYNTHETIC_/FAKE_ values only
   test_migration_*.py          # Schema diff, decisions, MSSQL script generation, CLI, release pins
   test_ddl_golden.py           # Generated DDL against tests/fixtures/ddl/ goldens
-  test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*
+  test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*;
+                               #   README load-aria options, refusal reasons and preflight messages must match the code
   test_installed_entry_point.py # Wheel install test (runs only with PY_O3_PACKAGING_TEST=1; CI `package` job)
   test_integration.py, test_o3_writer_mssql.py  # Container tests (scripts/mssql_integration.sh); skipped by default
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
@@ -131,11 +146,14 @@ tests/                         # One line per group; not every file is listed
                                #   Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest exact
                                #   (golden_equal in dvh_core/golden_core.py); DVH_GOLDEN_EXACT=1 for byte-exact.
 tools/
-  fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json
+  fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json (rule 6: nullable columns
+                               #   the Aria DWH cannot fill)
 scripts/
   compare_eclipse_dvh.py       # Compares ingest --json-out DVH metrics with an Eclipse DVH text export
   mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer and migration tests
 .env.example                   # Template for the O3_* / AURA_* connection keys (see Database Connectivity)
+docs/resources/                # schema_{tables,columns,fks}.csv: Aria DWH schema export, no patient data
+docs/plans/aria-load/          # load-aria plan, findings and validation_queries*.sql (run r7 before a first real load)
 Sql_Commands/                  # Generated SQL output (gitignored)
 ```
 
@@ -200,7 +218,7 @@ When enabled, `O3Attribute` performs three cleaning steps:
 ### Database Connectivity
 - `MSSQLConnection` reads config from `.env` file with prefixed keys (e.g., `O3_SERVER`, `AURA_DATABASE`)
 - Supports SQL auth (UID/PWD) and Windows Integrated auth
-- `ServerToConnect` enum selects O3 or Aura database
+- `ServerToConnect` enum selects O3 or Aura database; `load-aria` opens both (Aura read-only, O3 for the writes)
 - Keys per prefix: `DRIVER`, `SERVER`, `DATABASE`, `SCHEMA`, `AUTH` (`SQL` or `INTEGRATED`), `USERID`, `PASSWORD`
   (all required), plus optional `ENCRYPT` (default `yes`) and `TRUSTSERVERCERTIFICATE` (default `no`)
 - `.env` lookup: the working directory's own `.env` first (its parents are not searched); when there is none,

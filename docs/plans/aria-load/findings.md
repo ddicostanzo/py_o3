@@ -573,3 +573,23 @@ Files: `src/aria_load/preflight.py`, `runner.py`, `report.py`, `cli.py`; `src/cl
   counts miss those patients; N2 abort label `DWH read failed` also used for print/facts errors; N5 skipped-entity
   orphan exclusion is per (table, patient), slightly undercounting; N7 `clean` not checked in BuildFlags (specs are
   identical either way, review-4 test).
+
+## task-10
+
+Files: `README.md`, `CLAUDE.md`, `tests/test_docs_commands.py`.
+
+- README section "Load Aria data into O3" sits before the ingest-dicom section (load-aria runs first). It follows the
+  ingest-dicom model: purpose and data flow, PHI requirement, preflight table (fixed messages), options, header and
+  confirmation, exit codes, run order and shared columns, refusal table, report contents and orphans, mapping notes
+  (plan target dose, delivery map, lossy cause of death, rule-6 nullable columns, coded maps), and the checks before a
+  first real load (`validation_queries_r7.sql`, dry run, scratch load twice). The DDL, PostgreSQL history, rule-6
+  and environment sections mention `AriaSourceKey` (not system-versioned), the 21 nullable columns and `load-aria`.
+- Refusal table uses the code's strings: `database error: <ClassName>` (the spec table says `database error`) and
+  `O3 connection lost (<ClassName>)` for the run-stopped row.
+- `tests/test_docs_commands.py` gained three tests: `load-aria --help` runs through `src/cli.py` and lists every
+  documented option (README options equal the parser's); `--dry-run` is documented but not run (it needs the DWH);
+  the README tables name every `REFUSAL_*`/`SKIP_*`/`REFUSAL_INTERNAL`/`ABORT_O3` text and every preflight `MSG_*`
+  (so a new reason fails the test until documented).
+- CLAUDE.md: `src/aria_load`, `src/Resources/aria_maps`, `AriaSourceKey`, the load-aria command, `tests/aria_load`,
+  `docs/resources`. `tools/gen_dwh_fixture_ddl.py` and `tests/fixtures/aria_dwh` (task-09) are not in this branch and
+  are left out; add them when task-09 merges.
