@@ -417,7 +417,7 @@ Limits (#131):
 - `DoseAccumulator` refuses a histogram of more than 1e7 bins (bins per cGy times the maximum dose).
 
 `src/dvh_core` is the source of truth for the standalone `rt_dvh` library (`ddicostanzo/rt_dvh`, currently
-private; current tag `v0.1.2`, which mirrors py_o3 1df6030). Every change to `src/dvh_core` is mirrored there and
+private; current tag `v0.1.3`, which mirrors py_o3 edd5fe3). Every change to `src/dvh_core` is mirrored there and
 released with a new tag. py_o3 keeps the vendored copy and does not depend on `rt_dvh` while that repository is
 private (see `docs/plans/dvh-library/findings.md`).
 
