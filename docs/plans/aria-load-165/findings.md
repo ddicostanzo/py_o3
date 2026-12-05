@@ -62,3 +62,8 @@ are task-04's scope.
   `tests/aria_load/test_required_columns.py` pins only NOT NULL columns (AgeAtRecord is nullable), so it needed no change.
 - No other test file pins the PatientInformation owned columns (grep of tests/).
 - Gotcha: the first expected AgeAtRecord literal in test_columns_of_spec_5_2 was off; the test now pins 26.1629 (9556 days / 365.25).
+
+## review-2
+PASS. NOTEs: O3 defines AgeAtRecord "to 7 decimal places" but the loader keeps 4 (same as RTCourse; out of scope).
+task-04 must add a non-NULL PatientInformation.AgeAtRecord check to tests/test_aria_load_mssql.py (e.g. in
+test_patient_demographics); the second-run tests there are the real check that the Decimal compares unchanged.
