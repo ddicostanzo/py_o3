@@ -155,8 +155,10 @@ Data flow:
 `RTTreatedPlanDetailsXRT.Energy` is written in the O3 format: photons from 1 MV as `X` plus the whole MV, 2 digits
 (`X06`, `X10FFF` when `EnergyMode` names FFF for that energy; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
-`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, ` in numeric order. A machine override
-wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth.
+`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons (plain before FFF at the same energy), then
+electrons, then protons, each ascending; a text that repeats after rounding is kept once. A machine override
+wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
+missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
 
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
@@ -249,7 +251,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `plan belongs to another patient` | A plan matched by `DicomPlanUID` sits under a course of a different patient. |
 | Patient rolled back | `plan belongs to another course` | A plan matched by `DicomPlanUID` sits under another course of the same patient. The loader does not re-parent a row it did not create. |
 | Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
-| Patient rolled back | `PatIDS differs from this run` | The Patient found by MRN (or through its `AriaSourceKey` row) holds a `PatIDS` that is not exactly this run's `--patids` value (case and trailing spaces count). The loader sets `PatIDS` on insert only and never overwrites it. Re-run with the `--patids` the O3 was first loaded with. A dry run never reads O3, so it cannot predict this refusal. |
+| Patient rolled back | `PatIDS differs from this run` | The Patient found by MRN (or through its `AriaSourceKey` row) holds a `PatIDS` that is not exactly this run's `--patids` value (case and trailing spaces count; a blank or NULL stored value also refuses). The loader sets `PatIDS` on insert only and never overwrites it. Re-run with the `--patids` the O3 was first loaded with. A dry run never reads O3, so it cannot predict this refusal. |
 | Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
 | Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
