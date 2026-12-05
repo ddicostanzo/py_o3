@@ -5,7 +5,8 @@ on a DB-API connection in one transaction. For each row, in order:
 
 1. **Resolve** the O3 row: the ``AriaSourceKey`` sidecar row first; otherwise adopt by natural key when exactly one
    candidate matches (more than one refuses the patient). A plan adopted by ``DicomPlanUID`` whose course belongs
-   to another patient refuses the patient.
+   to another patient refuses the patient. A resolved ``Patient`` whose stored ``PatIDS`` is not exactly this run's
+   value refuses the patient (``REFUSAL_PATIDS``) before anything is written.
 2. **INSERT ... OUTPUT** the new id when nothing resolved.
 3. **Compare** the current values with the loader-owned columns (``Decimal`` at the column scale, dates as dates,
    strings exactly) and **UPDATE** only the columns that differ, plus ``HistoryUser``. An unchanged row is not
@@ -26,6 +27,10 @@ Decisions the spec leaves open
   and ``RTTreatedPlan`` (the root and patient-checked scopes, whose key must be unique) that is an
   ``ambiguous existing row`` refusal; for the parent scope (a course name used twice) the claimed row is ignored
   and a new row is inserted.
+* ``Patient.PatIDS`` is set on insert only and never overwritten. The check runs once, in ``_write_row``, after the
+  Patient's current values are read and before compare-and-update or insert, so it covers the sidecar, adopt and
+  stale-sidecar paths. The comparison is exact in Python (case and trailing spaces count). A new Patient is inserted
+  with the run's value and not checked.
 * A sidecar row whose O3 row no longer exists is stale: the row is re-resolved (adopt or insert) and the sidecar
   row is re-pointed at the new id.
 * The details type conflict is checked only when no row of the details table exists for the plan yet (the row would
@@ -83,6 +88,7 @@ REFUSAL_OTHER_COURSE = "plan belongs to another course"
 REFUSAL_AMBIGUOUS = "ambiguous existing row: {table}"
 REFUSAL_MOVED = "source row moved to another parent: {table}"
 REFUSAL_REQUIRED = "required value missing: {table}.{column}"
+REFUSAL_PATIDS = "PatIDS differs from this run"
 REFUSAL_DATABASE = "database error: {error_class}"
 
 # pyodbc binds str as nvarchar; the sidecar key columns are varchar(64), so cast the parameter or SQL Server converts
@@ -384,6 +390,9 @@ class O3Writer:
             if adopted:
                 current = self._read_current(cursor, row, o3_id)
 
+        if row.table == PATIENT and current is not None:
+            self._check_patids(cursor, row, current)  # one place for the sidecar, adopt and stale paths
+
         if o3_id is None or current is None:
             o3_id, stored = self._insert(cursor, row, parent_id)
             counts.inserted += 1
@@ -424,6 +433,17 @@ class O3Writer:
         found = cursor.fetchone()
         if found is not None and found[0] != parent_id:
             raise _Refusal(REFUSAL_MOVED.format(table=row.table), row.table)
+
+    def _check_patids(self, cursor: Any, row: O3Row, current: dict[str, Any]) -> None:
+        """Refuse when the resolved ``Patient`` holds a ``PatIDS`` that is not exactly this run's value.
+
+        ``PatIDS`` is a group label set on INSERT only and never overwritten. The comparison is exact in Python (case
+        and trailing spaces count; no SQL collation), with the run's value passed through ``_stored_text`` so a
+        non-ASCII value compares as the ``varchar`` column stores it. It runs before any UPDATE or sidecar write.
+        """
+        column = self._schema.column(PATIENT, "Patient_PatIDS")
+        if current.get(column) != self._stored_text(cursor, row.owned[column]):
+            raise _Refusal(REFUSAL_PATIDS, row.table)
 
     def _adopt(self, cursor: Any, row: O3Row, parent_id: int | None, state: _State) -> int | None:
         """The id of the one existing row ``row`` adopts, or None (insert). Raises ``_Refusal``."""

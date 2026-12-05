@@ -23,3 +23,28 @@ existing _fff_for, so 6500 keV with 6X-FFF is X07 and 6.5X-FFF gives X07FFF. Rou
 Format: f"{n:02d}" (X, E) and f"{n:03d}" (P) keep all digits above the padding width.
 Gotchas: 2500 keV now gives X03 (2.5 rounds half up); 1000 to 1499 keV give X01. Not touched (outside task-01): the
 container test tests/test_aria_load_mssql.py and README, which belong to other tasks (spec criterion 15).
+
+## task-02
+
+Files changed: `src/aria_load/o3_writer.py`, `src/aria_load/rows.py` (docstring), `tests/aria_load/test_o3_writer.py`,
+`tests/aria_load/test_runner.py`, `README.md`, and `tests/test_docs_commands.py` (not in the plan's file list: the
+reason-count pin `len(reasons) == 9` became 10 because `REFUSAL_PATIDS` is a new reason; the pin guards that the README
+table keeps up, so it was raised, not relaxed).
+
+Decisions:
+- `REFUSAL_PATIDS = "PatIDS differs from this run"`; `O3Writer._check_patids` is called from `_write_row` only, when
+  `row.table == PATIENT and current is not None`, after the sidecar / adopt / stale re-resolve current read and before
+  `_compare_and_update` or `_insert`. A new Patient (no current row) is never checked. The refusal is raised with table
+  Patient, so `counts['Patient'].refused` increments through the existing handler (runner/report unchanged).
+- Comparison is `current[PatIDS] != self._stored_text(cursor, row.owned[PatIDS])`, exact in Python. A NULL or blank
+  stored PatIDS also refuses (it differs from the run's value, which is never blank).
+- `_compare_and_update` still lists PatIDS among the owned columns; after the check it can never differ, so no PatIDS
+  UPDATE is ever issued.
+- README: refusal table row plus a note on `--patids` (set on insert, never overwritten, one O3 from one DWH under one
+  `--patids`; a dry run cannot predict the refusal).
+
+Gotchas:
+- Two existing writer tests used a differing PatIDS ("Other", "Old") as the example of an updated column; they would now
+  refuse, so they were switched to `DateOfBirth` (their intent, compare-and-update of a differing column, is unchanged).
+- A refused-patient test must check no later row was resolved: assert no statement carries the later table name in its
+  parameters (the sidecar SELECT passes the O3 table name as a parameter).

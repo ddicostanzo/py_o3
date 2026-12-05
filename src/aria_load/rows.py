@@ -460,6 +460,8 @@ def build_patient_row(
     """The ``Patient`` row (spec 5.1).
 
     MRN is ``DimPatient.PatientId`` unchanged (None when blank); ``PatIDS`` is ``patids``, ``Aria`` when blank.
+    ``PatIDS`` is set on insert only: the writer never overwrites it, and an existing Patient whose stored value
+    differs from this one refuses the patient (``o3_writer.REFUSAL_PATIDS``).
     Dates are ``date`` values, ``AgeAtDeath`` needs both dates, ``EthnicityId`` is ``Hispanic or Latino`` when the
     race label is Hispanic (which then leaves ``RaceId`` NULL). Natural key: MRN (scope ``root``).
 
