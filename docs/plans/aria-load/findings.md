@@ -479,3 +479,18 @@ records SQL + params; no database). `rows.py` is unchanged.
   task adds the CLI (`load-aria`) must add it.
 - The adopt query shape: `SELECT t.<id>, s.AriaSourceKeyId [, c.<PatientId>] FROM <T> t [JOIN <Course> c ...] LEFT JOIN
   AriaSourceKey s ON s.O3Table = ? AND s.O3RowId = t.<id> WHERE ...`; string `=` follows the database collation.
+
+## review-5 (task-07)
+- Fixed: B1 non-ASCII text in `varchar(max)` columns is compared (and natural keys matched) in its stored form,
+  converted once by the server (`SELECT CONVERT(varchar(max), ?)`, cached); before, every run re-UPDATEd those rows and
+  added a temporal history row each time. W1 sidecar key parameters are `CAST(? AS varchar(64))` so the unique
+  index is used (pyodbc binds str as nvarchar). W2 a plan adopted by UID under another course of the patient
+  refuses the patient: `plan belongs to another course` (spec 7.5). W3 a failed rollback raises `O3ConnectionLost`
+  and the writer latches: later `write_patient` calls raise without touching the database. N1 Decimal compare
+  rounds half away from zero like SQL Server. N2 `cursor()` is inside the handler. N3 empty rows are a no-op.
+- For task-08 (runner): non-pyodbc exceptions from `write_patient` are re-raised unchanged; print/log the class
+  name only, never the message or traceback (a ValueError message can carry a value). A skipped details row's
+  sidecar `LastSeenAt` is not refreshed: exclude skipped rows from the orphan count or report them separately.
+- Deferred (`hardening`): N4 shared value equal on adoption is not recorded in SharedValues; N5 a plan whose class
+  flips EBRT↔brachy is a details conflict every run, two Aria plans with one PlanUID refuse the patient every run;
+  no stateful second-run idempotence test in unit tests (task-09 integration covers it).

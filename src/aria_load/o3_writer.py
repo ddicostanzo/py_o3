@@ -52,7 +52,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
 from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Context, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Any
 
 import pyodbc
@@ -79,9 +79,14 @@ SIDECAR_COLUMNS = ("SourceTable", "SourceKey", "O3Table", "O3RowId", "PatientSou
 
 SKIP_DETAILS_CONFLICT = "details type conflict"
 REFUSAL_OTHER_PATIENT = "plan belongs to another patient"
+REFUSAL_OTHER_COURSE = "plan belongs to another course"
 REFUSAL_AMBIGUOUS = "ambiguous existing row: {table}"
 REFUSAL_REQUIRED = "required value missing: {table}.{column}"
 REFUSAL_DATABASE = "database error: {error_class}"
+
+# pyodbc binds str as nvarchar; the sidecar key columns are varchar(64), so cast the parameter or SQL Server converts
+# the column instead and cannot seek the unique index.
+_VARCHAR64 = "CAST(? AS varchar(64))"
 
 _OTHER_DETAILS = {XRT_DETAILS: BRACHY_DETAILS, BRACHY_DETAILS: XRT_DETAILS}
 _DECIMAL = re.compile(r"^decimal\(\s*\d+\s*,\s*(\d+)\s*\)$", re.IGNORECASE)
@@ -190,7 +195,7 @@ def _normalise(value: Any, sql_type: str) -> Any:
     match = _DECIMAL.match(kind)
     if match:
         number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
-        return number.quantize(Decimal(1).scaleb(-int(match.group(1))), rounding=ROUND_HALF_EVEN, context=_WIDE)
+        return number.quantize(Decimal(1).scaleb(-int(match.group(1))), rounding=ROUND_HALF_UP, context=_WIDE)  # SQL Server rounds half away from 0
     if kind.startswith("date"):
         return value.date() if isinstance(value, datetime) else value
     if kind == "bit" or kind == "int":
@@ -253,6 +258,8 @@ class O3Writer:
         # HistoryUser is not a ColumnSpec (the table generator appends it as text), so the DDL's own text is the source
         self.history_user_column = self._dialect.history_user_column().split()[0]
         self.counts: dict[str, TableCounts] = {t: TableCounts() for t in WRITTEN_TABLES}
+        self._lost: str | None = None  # set once the connection is unusable; nothing further is attempted
+        self._stored_text_cache: dict[str, str] = {}
 
     # ------------------------------------------------------------------ public
 
@@ -279,16 +286,21 @@ class O3Writer:
         Exception
             Any other non-database exception is rolled back and re-raised unchanged.
         """
+        if self._lost is not None:
+            raise O3ConnectionLost(self._lost)
         rows = tuple(rows)
+        if not rows:
+            return PatientResult(True, None, None, ())
         state = _State()
         try:
             for row in rows:
                 missing = missing_required_values(row, self._schema)
                 if missing:
                     raise _Refusal(REFUSAL_REQUIRED.format(table=row.table, column=missing[0]), row.table)
-            cursor = self._conn.cursor()
-            table = rows[0].table if rows else ""
+            cursor = None
+            table = rows[0].table
             try:
+                cursor = self._conn.cursor()
                 for row in rows:
                     table = row.table
                     self._write_row(cursor, row, state)
@@ -298,8 +310,9 @@ class O3Writer:
                     raise
                 raise _Refusal(REFUSAL_DATABASE.format(error_class=type(exc).__name__), table) from None
             finally:
-                with contextlib.suppress(Exception):
-                    cursor.close()
+                if cursor is not None:
+                    with contextlib.suppress(Exception):
+                        cursor.close()
         except _Refusal as refusal:
             self._rollback()
             self.counts[refusal.table].refused += 1
@@ -307,7 +320,8 @@ class O3Writer:
         except BaseException as exc:
             self._rollback()
             if _is_connection_error(exc, self._conn):
-                raise O3ConnectionLost(type(exc).__name__) from None
+                self._lost = type(exc).__name__
+                raise O3ConnectionLost(self._lost) from None
             raise
         for table, counts in state.counts.items():
             self.counts[table].add(counts)
@@ -316,9 +330,13 @@ class O3Writer:
     # ------------------------------------------------------------------ one row
 
     def _rollback(self) -> None:
-        # the original error stands; a failed rollback on a dead connection must not hide it
-        with contextlib.suppress(Exception):
+        # A failed rollback leaves the transaction open: the next patient's commit would commit this patient's
+        # partial writes. Treat it as a lost connection, so the run stops (class name only).
+        try:
             self._conn.rollback()
+        except Exception as exc:  # noqa: BLE001 - any failure here makes the connection unusable for us
+            self._lost = type(exc).__name__
+            raise O3ConnectionLost(self._lost) from None
 
     def _q(self, name: str) -> str:
         return self._dialect.identifier(name)
@@ -374,7 +392,8 @@ class O3Writer:
         q = self._q
         cursor.execute(
             f"SELECT {q(SIDECAR_IDENTITY)}, {q('O3RowId')}, {q('SharedValues')} FROM {q(SIDECAR_TABLE)} "
-            f"WHERE {q('SourceTable')} = ? AND {q('SourceKey')} = ? AND {q('O3Table')} = ?",
+            f"WHERE {q('SourceTable')} = {_VARCHAR64} AND {q('SourceKey')} = {_VARCHAR64} "
+            f"AND {q('O3Table')} = {_VARCHAR64}",
             row.source_table, row.source_key, row.table)
         found = cursor.fetchone()
         if found is None:
@@ -386,19 +405,20 @@ class O3Writer:
         if any(value is None for value in row.natural_key.values()):
             return None
         q, table, identity = self._q, row.table, self._schema.identity_column(row.table)
-        join = (f"LEFT JOIN {q(SIDECAR_TABLE)} s ON s.{q('O3Table')} = ? AND s.{q('O3RowId')} = t.{q(identity)}")
+        join = (f"LEFT JOIN {q(SIDECAR_TABLE)} s ON s.{q('O3Table')} = {_VARCHAR64} "
+                f"AND s.{q('O3RowId')} = t.{q(identity)}")
         conditions = [f"t.{q(column)} = ?" for column in row.natural_key]
         params: list[Any] = [table]
         patient_column = None
         if row.natural_scope == "parent":
             conditions.insert(0, f"t.{q(row.parent_column)} = ?")
             params.append(parent_id)
-        params.extend(row.natural_key.values())
+        params.extend(self._stored_text(cursor, v) for v in row.natural_key.values())
         select = f"SELECT t.{q(identity)}, s.{q(SIDECAR_IDENTITY)}"
         if row.natural_scope == "patient_checked":
             parent = row.parent.table
             patient_column = self._schema.parent_column(parent, PATIENT)
-            select += f", c.{q(patient_column)}"
+            select += f", c.{q(patient_column)}, t.{q(row.parent_column)}"
             join = (f"JOIN {q(parent)} c ON c.{q(self._schema.identity_column(parent))} = t.{q(row.parent_column)} "
                     + join)
         cursor.execute(f"{select} FROM {q(table)} t {join} WHERE {' AND '.join(conditions)}", *params)
@@ -411,6 +431,10 @@ class O3Writer:
             raise _Refusal(REFUSAL_AMBIGUOUS.format(table=table), table)
         if patient_column is not None and found[0][2] != state.patient_id:
             raise _Refusal(REFUSAL_OTHER_PATIENT, table)
+        if patient_column is not None and found[0][3] != parent_id:
+            # the plan sits under another course of this patient; the loader does not re-parent a row it did not
+            # create (spec 7.5)
+            raise _Refusal(REFUSAL_OTHER_COURSE, table)
         if found[0][1] is not None:  # claimed by another sidecar row: the natural key is not unique
             raise _Refusal(REFUSAL_AMBIGUOUS.format(table=table), table)
         return found[0][0]
@@ -459,7 +483,8 @@ class O3Writer:
         """UPDATE the differing owned columns and the shared columns 7.4 allows; returns the new ``SharedValues``."""
         types = self._types[row.table]
         changes = {column: value for column, value in row.owned.items()
-                   if _normalise(value, types[column]) != _normalise(current.get(column), types[column])}
+                   if _normalise(self._stored_text(cursor, value), types[column])
+                   != _normalise(current.get(column), types[column])}
         stored = dict(previous)
         for column, value in row.shared.items():
             held = current.get(column)
@@ -479,6 +504,20 @@ class O3Writer:
         else:
             counts.unchanged += 1
         return stored
+
+    def _stored_text(self, cursor: Any, value: Any) -> Any:
+        """``value`` as a ``varchar`` column stores it, for comparing with what was read back.
+
+        O3 text columns are ``varchar(max)``: characters outside the database code page are stored lossily. Comparing
+        the loader's text with the stored text would then always differ, and every run would UPDATE the row (a new
+        temporal history row each time). Non-ASCII strings are converted once by the server and cached.
+        """
+        if not isinstance(value, str) or value.isascii():
+            return value
+        if value not in self._stored_text_cache:
+            cursor.execute("SELECT CONVERT(varchar(max), ?)", value)
+            self._stored_text_cache[value] = cursor.fetchone()[0]
+        return self._stored_text_cache[value]
 
     def _upsert_sidecar(self, cursor: Any, row: O3Row, o3_id: int, stored: dict[str, Any],
                         sidecar: _Sidecar | None) -> None:

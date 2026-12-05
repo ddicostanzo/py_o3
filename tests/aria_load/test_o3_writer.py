@@ -224,7 +224,7 @@ def _sidecar_row(row: O3Row, o3_id: int, *, shared: dict | None = None, sidecar_
 def _known(db: FakeDb, row: O3Row, o3_id: int, current: dict | None, *, shared: dict | None = None,
            sidecar_id: int = 900) -> None:
     """Script the sidecar and the current-values SELECT for ``row`` (the row exists in O3 with ``current``)."""
-    db.when(f"{SIDECAR_SELECT} = ? AND SourceKey = ? AND O3Table = ?", lambda p: (
+    db.when(f"{SIDECAR_SELECT} = CAST(? AS varchar(64)) AND SourceKey = CAST(? AS varchar(64)) AND O3Table = CAST(? AS varchar(64))", lambda p: (
         [_sidecar_row(row, o3_id, shared=shared, sidecar_id=sidecar_id)] if p[2] == row.table and p[1] == row.source_key
         else []))
     if current is not None:
@@ -453,7 +453,7 @@ class TestResolution:
         assert len(_inserts(db, COURSE)) == 1
 
     def test_plan_adopted_by_uid_checks_the_course_patient(self, writer, db, schema):
-        db.when("JOIN RTCourse c", lambda p: [(31, None, 101)])  # a plan whose course belongs to the new patient id 101
+        db.when("JOIN RTCourse c", lambda p: [(31, None, 101, 102)])  # plan of new patient 101, under new course 102
         plan = _plan(schema)
         db.when(f"FROM {PLAN} WHERE", [tuple(_current(plan).get(n) for n in list(plan.owned) + list(plan.shared))])
         result = writer.write_patient([_patient(schema), _course(schema), plan])
@@ -464,21 +464,28 @@ class TestResolution:
         assert writer.counts[PLAN].adopted == 1
 
     def test_plan_of_another_patient_refuses_the_patient(self, writer, conn, db, schema):
-        db.when("JOIN RTCourse c", [(31, None, 999)])
+        db.when("JOIN RTCourse c", [(31, None, 999, 102)])
         result = writer.write_patient([_patient(schema), _course(schema), _plan(schema)])
         assert result == PatientResult(False, "plan belongs to another patient", PLAN, ())
         assert conn.rollbacks == 1 and conn.commits == 0
         assert writer.counts[PLAN] == TableCounts(refused=1)
 
     def test_two_plans_with_the_same_uid_are_ambiguous(self, writer, db, schema):
-        db.when("JOIN RTCourse c", [(31, None, 101), (32, None, 101)])
+        db.when("JOIN RTCourse c", [(31, None, 101, 102), (32, None, 101, 102)])
         result = writer.write_patient([_patient(schema), _course(schema), _plan(schema)])
         assert result.reason == "ambiguous existing row: RTTreatedPlan"
 
     def test_plan_claimed_by_another_source_key_is_ambiguous(self, writer, db, schema):
-        db.when("JOIN RTCourse c", [(31, 321, 101)])
+        db.when("JOIN RTCourse c", [(31, 321, 101, 102)])
         result = writer.write_patient([_patient(schema), _course(schema), _plan(schema)])
         assert result.reason == "ambiguous existing row: RTTreatedPlan"
+
+    def test_plan_under_another_course_of_the_patient_refuses_the_patient(self, writer, conn, db, schema):
+        # review-5 W2: the loader does not re-parent a plan it did not create
+        db.when("JOIN RTCourse c", [(31, None, 101, 555)])
+        result = writer.write_patient([_patient(schema), _course(schema), _plan(schema)])
+        assert result == PatientResult(False, "plan belongs to another course", PLAN, ())
+        assert conn.rollbacks == 1 and conn.commits == 0
 
     def test_plan_without_uid_cannot_adopt(self, writer, db, schema):
         writer.write_patient([_patient(schema), _course(schema), _plan(schema, uid=None)])
@@ -662,7 +669,7 @@ class TestSharedColumns:
     def test_malformed_shared_values_json_counts_as_empty(self, writer, db, schema):
         pos = self._position(schema)
         row = _plan(schema, position="HFS")
-        db.when(f"{SIDECAR_SELECT} = ? AND SourceKey = ? AND O3Table = ?",
+        db.when(f"{SIDECAR_SELECT} = CAST(? AS varchar(64)) AND SourceKey = CAST(? AS varchar(64)) AND O3Table = CAST(? AS varchar(64))",
                 lambda p: [(900, 42, "{not json")] if p[2] == PLAN else [])
         columns = list(row.owned) + list(row.shared)
         db.when(f"FROM {PLAN} WHERE", [tuple(_current(row, **{pos: "FFS"}).get(n) for n in columns)])
@@ -895,3 +902,62 @@ def test_table_counts_add_and_default():
     total.add(TableCounts(inserted=2, updated=1))
     assert total == TableCounts(inserted=3, updated=1, refused=2)
     assert TableCounts().adopted == 0 and TableCounts().skipped == 0
+
+
+class TestReviewFive:
+    """Wave-5 review fixes: idempotence with lossy varchar text, failed rollback, empty input, rounding."""
+
+    def test_non_ascii_text_compares_in_its_stored_form(self, writer, db, schema):
+        # varchar(max) stores a character outside the code page lossily; the stored form must not cause an UPDATE
+        name = schema.column(PLAN, "RTTreatedPlan_Name")
+        row = _plan(schema, **{name: "SYNTHETIC_PLAN ≥ T3"})
+        db.when("SELECT CONVERT(varchar(max), ?)", lambda p: [("SYNTHETIC_PLAN ? T3",)])
+        _known(db, row, 42, _current(row, **{name: "SYNTHETIC_PLAN ? T3"}))
+        writer.write_patient([_patient(schema), _course(schema), row])
+        assert not _updates(db, PLAN)
+        assert writer.counts[PLAN].unchanged == 1
+
+    def test_non_ascii_conversion_is_cached(self, writer, db, schema):
+        name = schema.column(PLAN, "RTTreatedPlan_Name")
+        row = _plan(schema, **{name: "SYNTHETIC ≥"})
+        db.when("SELECT CONVERT(varchar(max), ?)", lambda p: [("SYNTHETIC ?",)])
+        _known(db, row, 42, _current(row, **{name: "SYNTHETIC ?"}))
+        for _ in range(2):
+            writer.write_patient([_patient(schema), _course(schema), row])
+        assert len(db.sql("SELECT CONVERT")) == 1
+        assert not _updates(db, PLAN)
+
+    def test_ascii_text_needs_no_conversion(self, writer, db, schema):
+        writer.write_patient(_full_bundle(schema))
+        assert not db.sql("SELECT CONVERT")
+
+    def test_a_failed_rollback_stops_the_run(self, writer, conn, db, schema):
+        db.when("JOIN RTCourse c", [(31, None, 999, 102)])  # refusal path -> rollback
+
+        def broken_rollback() -> None:
+            raise pyodbc.ProgrammingError("SYNTHETIC driver text")
+
+        conn.rollback = broken_rollback
+        with pytest.raises(O3ConnectionLost) as exc:
+            writer.write_patient([_patient(schema), _course(schema), _plan(schema)])
+        assert str(exc.value) == "ProgrammingError"
+        with pytest.raises(O3ConnectionLost):  # latched: nothing further is attempted
+            writer.write_patient([_patient(schema)])
+        assert conn.commits == 0
+
+    def test_after_a_lost_connection_nothing_further_is_attempted(self, writer, conn, db, schema):
+        db.fail("INSERT INTO Patient", pyodbc.OperationalError("08S01", "SYNTHETIC"))
+        with pytest.raises(O3ConnectionLost):
+            writer.write_patient([_patient(schema)])
+        count = len(db.statements)
+        with pytest.raises(O3ConnectionLost):
+            writer.write_patient([_patient(schema)])
+        assert len(db.statements) == count
+
+    def test_no_rows_is_a_no_op(self, writer, conn, db):
+        assert writer.write_patient([]) == PatientResult(True, None, None, ())
+        assert not db.statements and conn.commits == 0
+
+    def test_decimal_compare_rounds_half_away_from_zero_like_sql_server(self):
+        from aria_load.o3_writer import _normalise
+        assert _normalise(Decimal("1.0000000005"), "decimal(19,9)") == Decimal("1.000000001")
