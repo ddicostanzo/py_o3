@@ -137,7 +137,9 @@ tests/                         # One line per group; not every file is listed
   test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*;
                                #   README load-aria options, refusal reasons and preflight messages must match the code
   test_installed_entry_point.py # Wheel install test (runs only with PY_O3_PACKAGING_TEST=1; CI `package` job)
-  test_integration.py, test_o3_writer_mssql.py  # Container tests (scripts/mssql_integration.sh); skipped by default
+  test_integration.py, test_o3_writer_mssql.py, test_aria_load_mssql.py  # Container tests
+                               #   (scripts/mssql_integration.sh); skipped by default
+  test_gen_dwh_fixture_ddl.py  # tests/fixtures/aria_dwh/dwh_schema.sql matches the schema CSVs and DWH_COLUMNS
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
   dvh_core/                    # dvh_core tests: import only dvh_core, pytest and the core fixtures (isolation test);
                                #   golden_core.py checks the core API against tests/fixtures/dvh_golden
@@ -148,9 +150,12 @@ tests/                         # One line per group; not every file is listed
 tools/
   fix_o3_schema.py             # Rewrites the raw 2026 schema into O3_20261106_Fixed.json (rule 6: nullable columns
                                #   the Aria DWH cannot fill)
+  gen_dwh_fixture_ddl.py       # Builds tests/fixtures/aria_dwh/dwh_schema.sql (the DWH tables load-aria reads)
+                               #   from docs/resources/schema_*.csv; seed_synthetic.sql holds SYNTHETIC_ rows
 scripts/
   compare_eclipse_dvh.py       # Compares ingest --json-out DVH metrics with an Eclipse DVH text export
-  mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer and migration tests
+  mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer, migration and
+                               #   load-aria (synthetic DWH subset) tests
 .env.example                   # Template for the O3_* / AURA_* connection keys (see Database Connectivity)
 docs/resources/                # schema_{tables,columns,fks}.csv: Aria DWH schema export, no patient data
 docs/plans/aria-load/          # load-aria plan, findings and validation_queries*.sql (run r7 before a first real load)
