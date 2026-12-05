@@ -35,15 +35,15 @@ def tag_problems(pyproject_text: str, docs: dict[str, str]) -> list[str]:
     """Problems found comparing the doc tag references with the pin; empty when the docs agree."""
     pin = pinned_tag(pyproject_text)
     problems: list[str] = []
-    found = 0
     for name, text in docs.items():
+        found = 0
         for pattern in DOC_REF_RES:
             for match in pattern.finditer(text):
                 found += 1
                 if match.group(1) != pin:
                     problems.append(f"{name}: {match.group(0)!r} but pyproject.toml pins {pin}")
-    if not found:
-        problems.append(f"no doc names the rt_dvh tag; add `rt_dvh@{pin}` or `rt_dvh tag: {pin}`")
+        if not found:
+            problems.append(f"{name}: names no rt_dvh tag; add `rt_dvh@{pin}` or `rt_dvh tag: {pin}`")
     return problems
 
 
@@ -92,6 +92,13 @@ def test_fails_when_marker_names_a_different_tag():
 
 def test_fails_when_no_doc_names_a_tag():
     docs = {"README.md": "rt_dvh is upstream", "CLAUDE.md": "see v0.1.4 for details"}
-    problems = tag_problems(PYPROJECT, docs)
-    assert len(problems) == 1
-    assert "no doc names" in problems[0]
+    assert tag_problems(PYPROJECT, docs) == [
+        "README.md: names no rt_dvh tag; add `rt_dvh@v0.1.4` or `rt_dvh tag: v0.1.4`",
+        "CLAUDE.md: names no rt_dvh tag; add `rt_dvh@v0.1.4` or `rt_dvh tag: v0.1.4`",
+    ]
+
+
+def test_fails_when_only_readme_names_no_tag():
+    """Review of #176: each doc must name the tag; the CLAUDE.md marker alone does not cover README."""
+    docs = {"README.md": "rt_dvh is upstream", "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    assert [p.split(":")[0] for p in tag_problems(PYPROJECT, docs)] == ["README.md"]
