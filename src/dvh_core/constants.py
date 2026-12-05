@@ -14,6 +14,8 @@ PLANAR_TOL_MM = 0.01  # a CLOSED_PLANAR contour must lie within this z spread (m
 GRID_EPS_MM = 1e-6  # tolerance for dose grid edges and frame offset comparisons (mm)
 _MAX_HIST_BINS = 10_000_000  # largest dose histogram (bins per cGy x max dose); the defaults need 1e6
 _MIN_SAMPLE_MM = 0.05  # smallest in-plane sample spacing compute_dvh accepts (mm); bounds samples per mm of extent
+_MAX_EXTENT_MM = 1000.0  # largest in-plane contour extent compute_dvh accepts (mm, per axis); no patient structure
+#                          spans 1 m, so this only rejects corrupt coordinates, whatever the sample_mm
 
 
 if __name__ == "__main__":

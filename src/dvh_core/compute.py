@@ -13,7 +13,7 @@ an ROI name, label or DICOM value.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -21,6 +21,7 @@ import numpy as np
 
 from dvh_core.accumulator import DoseAccumulator
 from dvh_core.constants import (
+    _MAX_EXTENT_MM,
     _MIN_SAMPLE_MM,
     DEFAULT_BIN_WIDTH_CGY,
     DEFAULT_SAMPLE_MM,
@@ -244,9 +245,11 @@ def compute_dvh(
     Raises
     ------
     ValueError
-        On an invalid parameter, or a sampled dose above ``max_dose_cgy``.
+        On an invalid parameter (checked before any contour is read), contours spanning more than
+        ``_MAX_EXTENT_MM`` (1000 mm) in x or y or with non-finite coordinates, or a sampled dose above
+        ``max_dose_cgy``.
     TypeError
-        When ``contours`` is neither a ``ContourSet`` nor an iterable of arrays.
+        When ``contours`` is neither a ``ContourSet`` nor a non-mapping iterable of arrays.
     MetricParseError
         When an objective does not parse. Its ``warnings`` attribute holds the warnings found before the metrics
         were evaluated (a partial grid coverage), so a caller can still report them.
@@ -255,11 +258,12 @@ def compute_dvh(
         raise ValueError(f"sample_mm must be finite and at least {_MIN_SAMPLE_MM} mm")
     if not (math.isfinite(plane_tol_mm) and plane_tol_mm >= 0):
         raise ValueError("plane_tol_mm must be finite and non-negative")
+    acc = DoseAccumulator(bin_width_cgy=bin_width_cgy, max_dose_cgy=max_dose_cgy)  # validates both up front
     from dvh_core.contours import ContourSet  # imported here: contours.py imports this module
 
     if isinstance(contours, ContourSet):
         contours = contours.contours
-    elif isinstance(contours, (str, bytes)) or not isinstance(contours, Iterable):
+    elif isinstance(contours, (str, bytes, Mapping)) or not isinstance(contours, Iterable):
         raise TypeError("contours must be a ContourSet or a sequence of (N, 3) arrays")
     contours = [np.asarray(c, dtype=float) for c in contours if len(c) >= 3]
     if not contours:
@@ -274,10 +278,13 @@ def compute_dvh(
 
     allxy = np.concatenate([c[:, :2] for c in contours])
     x0, y0 = allxy.min(axis=0)
-    nx = max(1, math.ceil((allxy[:, 0].max() - x0) / sample_mm - 1e-9))
-    ny = max(1, math.ceil((allxy[:, 1].max() - y0) / sample_mm - 1e-9))
-
-    acc = DoseAccumulator(bin_width_cgy=bin_width_cgy, max_dose_cgy=max_dose_cgy)
+    extent = allxy.max(axis=0) - (x0, y0)
+    if not np.all(np.isfinite(extent)):
+        raise ValueError("contour coordinates must be finite")
+    if extent.max() > _MAX_EXTENT_MM:  # a corrupt coordinate would otherwise size the raster without limit
+        raise ValueError(f"contours span more than {_MAX_EXTENT_MM:g} mm in x or y")
+    nx = max(1, math.ceil(extent[0] / sample_mm - 1e-9))
+    ny = max(1, math.ceil(extent[1] / sample_mm - 1e-9))
     total_cc = in_cc = 0.0
     excluded = 0
     for plane, z, t in zip(planes, zs, thickness, strict=True):
