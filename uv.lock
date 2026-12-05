@@ -371,6 +371,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "regex", version = "2026.9.29", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "regex", version = "2026.12.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "rt-dvh" },
 ]
 
 [package.optional-dependencies]
@@ -389,6 +390,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "regex", specifier = ">=2026.9.29" },
+    { name = "rt-dvh", git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.1.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
 ]
 provides-extras = ["dev"]
@@ -763,6 +765,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/fe/d3/291a06781323aa7d8fa404afbe0056ff668f715095a7079dccfc49e1f902/regex-2026.12.2-cp315-cp315t-win32.whl", hash = "sha256:95dcc3c72900a9aafb2648deee22aa088cb8ac96cc261923b69cf82a46be61f9", size = 280348, upload-time = "2026-12-02T21:25:47.933Z" },
     { url = "https://files.pythonhosted.org/packages/c2/dd/2ccafd22ee83770b21a93a57f0caa0db260dababc4386292ccccf8079d4f/regex-2026.12.2-cp315-cp315t-win_amd64.whl", hash = "sha256:089fb247c53650cf542d63f1aee06d1b2dd5fc1778dda28f73ac864cb6001f75", size = 289840, upload-time = "2026-12-02T21:25:49.294Z" },
     { url = "https://files.pythonhosted.org/packages/62/00/d6bd1fffe897b535d23f528bc7458fa5fff4f166c837fbd1d44e68d1e33b/regex-2026.12.2-cp315-cp315t-win_arm64.whl", hash = "sha256:54b58631714c9b26dcc3329b0cbe359d34f89e613b395cec4c85e42195a767fd", size = 290308, upload-time = "2026-12-02T21:25:50.769Z" },
+]
+
+[[package]]
+name = "rt-dvh"
+version = "0.1.4"
+source = { git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.1.4#b5f5c8adc3dbef425214d5e94c1f7fc4ce0c0f02" }
+dependencies = [
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pydicom" },
 ]
 
 [[package]]

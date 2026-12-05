@@ -1,7 +1,7 @@
 """DVH adapter (dicom_ingest.dvh): slot dict, O3 curve, fixed skip strings and labelled log lines.
 
 The DVH computation itself (rasterizer, slabs, gradients, flips, coverage) is tested through the core API in
-tests/dvh_core/test_compute.py and tests/dvh_core/test_contours.py (#55 task-07).
+rt_dvh's own tests/test_compute.py and tests/test_contours.py (#55 task-07).
 """
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import logging
 import numpy as np
 import pytest
 from pydicom import dcmread
+from rt_dvh import read_dose_grid
 
 from dicom_ingest import dvh
-from dvh_core.dose_grid import read_dose_grid
 from tests.dicom_ingest_fixtures import (
     RoiSpec,
     box_contours,
@@ -210,7 +210,7 @@ class TestSampleSpacing:
 
 def test_coverage_warning_is_logged_before_a_metric_parse_error(tmp_path, caplog):
     # the pre-#55 compute_slot logged the coverage warning, then raised on the bad objective (PR #78 review)
-    from dvh_core.metrics import MetricParseError
+    from rt_dvh import MetricParseError
 
     grid = _uniform(tmp_path, _axis(-25, 0, 2.5), _axis(-20, 20, 2.5), _axis(-3, 33, 3))
     with caplog.at_level(logging.WARNING, logger="dicom_ingest.dvh"), pytest.raises(MetricParseError):

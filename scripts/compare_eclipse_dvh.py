@@ -34,9 +34,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dvh_core.accumulator import DoseAccumulator  # noqa: E402
-from dvh_core.eclipse import EclipseStructure, ExportError, accumulator_from_curve, parse_eclipse_export  # noqa: E402
-from dvh_core.metrics import MetricParseError, parse_metric  # noqa: E402
+from rt_dvh import (  # noqa: E402
+    DoseAccumulator,
+    EclipseStructure,
+    ExportError,
+    MetricParseError,
+    accumulator_from_curve,
+    parse_eclipse_export,
+    parse_metric,
+)
 
 
 class BadInput(Exception):

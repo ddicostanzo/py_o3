@@ -3,9 +3,9 @@ import re
 
 import numpy as np
 import pytest
+from rt_dvh import DoseAccumulator
 
 from dicom_ingest.o3_curve import cumulative_dvh_string
-from dvh_core.accumulator import DoseAccumulator
 
 
 def _acc(doses, weights, chunks=1):

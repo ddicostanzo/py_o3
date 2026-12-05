@@ -5,7 +5,7 @@ accumulator API (``empty`` and ``volume_at_dose_pct``).
 """
 from __future__ import annotations
 
-from dvh_core.accumulator import DoseAccumulator
+from rt_dvh import DoseAccumulator
 
 
 def cumulative_dvh_string(acc: DoseAccumulator) -> str:

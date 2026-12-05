@@ -23,10 +23,10 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+from rt_dvh import MetricParseError
 
 from dicom_ingest import dvh, templates
 from dicom_ingest.o3_curve import cumulative_dvh_string
-from dvh_core.metrics import MetricParseError
 from tests.dicom_ingest_fixtures import (
     ContourSpec,
     DoseRef,
@@ -38,7 +38,7 @@ from tests.dicom_ingest_fixtures import (
     polygon_contour,
     rect_xy,
 )
-from tests.dvh_core.golden_core import (  # noqa: F401 - GOLDEN_DIR, REGEN_ENV, dumps, golden_path, load_golden* re-exported
+from tests.dvh_golden_inputs import (  # noqa: F401 - GOLDEN_DIR, REGEN_ENV, dumps, golden_path, load_golden* re-exported
     _BLOCK,
     _HEAD,
     _PCT,

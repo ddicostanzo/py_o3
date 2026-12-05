@@ -11,8 +11,8 @@ import os
 
 import pytest
 
-from tests.dvh_core.golden_core import GOLDEN_EXACT, golden_equal, golden_report
 from tests.dvh_golden import BUILDERS, REGEN_ENV, dumps, golden_path, load_golden_text, write_golden
+from tests.dvh_golden_inputs import GOLDEN_EXACT, golden_equal, golden_report
 
 
 @pytest.mark.parametrize("name", sorted(BUILDERS))
