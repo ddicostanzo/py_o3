@@ -658,3 +658,32 @@ patient / course / plan (which has a delivered placeholder record). Placeholder 
 - The `o3` fixture depends on the `runs` fixture, so every check reads state after both load-aria runs whatever the test order;
   the DWH-changing test is last in the file.
 - phi-guard flags `date of birth ... <date>` on one line: the seed keeps column lists and values on separate lines.
+
+## review-integration
+- No BLOCKING. W1 `tests/test_aria_load_mssql.py` `_run_script` runs each fixture as one batch without draining
+  results, so a later statement's error can be dropped (seed partially committed). N1 `patients_query` orders only by
+  `DimPatientID`; duplicate RO `FactPatient` rows could pick a different demographics row per run (flip-flop updates).
+  N2 rule 6 changes the Fixed schema SHA in place and `py-o3 migrate` never creates `AriaSourceKey`: load-aria needs a
+  database rebuilt from the current DDL (README line). N3 review-5 N5 / review-6 N5 cross tasks, counts only.
+- CI: integration (SQL Server 2022 container, Linux) ran tests/test_aria_load_mssql.py: 50 passed.
+
+## review-loop-pass-1 (/code-review high + spec axis, PR #164)
+- BLOCKING (patient matching / plan linkage), fixed: CR1 a row resolved through `AriaSourceKey` kept its old parent:
+  the parent FK is written only on INSERT, so a course merged into another patient (or a plan moved to another
+  course) was updated in place under the old parent. Class "parented row resolved without a parent check": every row
+  with a `parent_column` resolved by the sidecar now reads its stored parent (`_check_parent`) and a mismatch refuses
+  the patient with `source row moved to another parent: <Table>` (spec 7.5, README). One test covers the class
+  (`TestParentMoved.test_every_parented_row_resolved_by_sidecar_is_checked`).
+- Also fixed (integration N1): `patients_query` orders by `fp.FactPatientID` after `DimPatientID`, so duplicate RO
+  FactPatient rows pick the same demographics row every run; `DWH_COLUMNS`, the fixture DDL and the seed carry
+  `FactPatientID`.
+- Deferred (filed as `hardening`): CR2 XRT Energy format (`6X`) vs the O3 StandardValuesUse (`X06`), spec decision;
+  CR3 Patient natural key MRN alone, adoption overwrites PatIDS (spec §5.1 and a test pin this; refusing on a PatIDS
+  mismatch would refuse patients loaded under another PatIDS, so it is the user's call); CR4 output paths not checked
+  against `--mrn-file`; CR5 rule-6 reason text says SexAtBirth is not inferred; CR6 stale "(empty) map" docstring in
+  `dicom_ingest/coded_values.py`; SA1 unmapped facility not counted; SA2 NULL RadiationType with X gives NULL
+  modality; SA3 spec §5.7 wording for credited/deleted charges; SA5 spec §9 integration text; integration W1 fixture
+  batch errors not drained; integration N2 README line: load-aria needs a database rebuilt from the current DDL.
+- Plan text (no action): SA4 task-01 criterion under-counted the migration tests rule 6 changes
+  (also `test_migration_script.py` WITH VALUES 9 -> 8 and the PatientIdentifierHash FK drop/re-add); SA6 task-06
+  "name fallbacks" vs spec §2, already recorded (review-4 N8).

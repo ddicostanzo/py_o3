@@ -81,6 +81,7 @@ SKIP_DETAILS_CONFLICT = "details type conflict"
 REFUSAL_OTHER_PATIENT = "plan belongs to another patient"
 REFUSAL_OTHER_COURSE = "plan belongs to another course"
 REFUSAL_AMBIGUOUS = "ambiguous existing row: {table}"
+REFUSAL_MOVED = "source row moved to another parent: {table}"
 REFUSAL_REQUIRED = "required value missing: {table}.{column}"
 REFUSAL_DATABASE = "database error: {error_class}"
 
@@ -363,6 +364,7 @@ class O3Writer:
             current = self._read_current(cursor, row, sidecar.o3_id)
             if current is not None:
                 o3_id, previous = sidecar.o3_id, sidecar.shared
+                self._check_parent(cursor, row, o3_id, parent_id)
         adopted = False
         if o3_id is None:
             o3_id = self._adopt(cursor, row, parent_id, state)
@@ -399,6 +401,22 @@ class O3Writer:
         if found is None:
             return None
         return _Sidecar(found[0], found[1], _load_shared(found[2]))
+
+    def _check_parent(self, cursor: Any, row: O3Row, o3_id: int, parent_id: int | None) -> None:
+        """Refuse when the row the sidecar points at sits under another parent than the bundle's (spec 7.5).
+
+        The parent foreign key is written only on INSERT. When Aria moves a course to another patient (a merge) or a
+        plan to another course, updating the existing row in place would leave it, and everything under it, linked to
+        the old parent. The loader does not re-parent rows, so the patient is refused instead.
+        """
+        if row.parent_column is None:
+            return
+        q = self._q
+        cursor.execute(f"SELECT p.{q(row.parent_column)} FROM {q(row.table)} p "
+                       f"WHERE p.{q(self._schema.identity_column(row.table))} = ?", o3_id)
+        found = cursor.fetchone()
+        if found is not None and found[0] != parent_id:
+            raise _Refusal(REFUSAL_MOVED.format(table=row.table), row.table)
 
     def _adopt(self, cursor: Any, row: O3Row, parent_id: int | None, state: _State) -> int | None:
         """The id of the one existing row ``row`` adopts, or None (insert). Raises ``_Refusal``."""

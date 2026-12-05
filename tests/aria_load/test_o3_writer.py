@@ -961,3 +961,58 @@ class TestReviewFive:
     def test_decimal_compare_rounds_half_away_from_zero_like_sql_server(self):
         from aria_load.o3_writer import _normalise
         assert _normalise(Decimal("1.0000000005"), "decimal(19,9)") == Decimal("1.000000001")
+
+
+class TestParentMoved:
+    """Code review PR #164: a row resolved through the sidecar must still sit under the bundle's parent. The parent
+    FK is written only on INSERT, so a course merged into another patient (or a plan moved to another course) would
+    otherwise be updated in place under its old parent."""
+
+    PARENT_SELECT = "SELECT p."
+
+    @staticmethod
+    def _known_all(db, rows_ids):
+        """Script the sidecar for several rows at once (``_known`` scripts one: the first sidecar rule answers all)."""
+        ids = {(row.table, row.source_key): o3_id for row, o3_id in rows_ids}
+        db.when(SIDECAR_SELECT, lambda p: [_sidecar_row(None, ids[(p[2], p[1])], sidecar_id=900 + ids[(p[2], p[1])])]
+                if (p[2], p[1]) in ids else [])
+        for row, o3_id in rows_ids:
+            columns = list(row.owned) + list(row.shared)
+            current = _current(row)
+            db.when(f"FROM {row.table} WHERE", lambda p, c=columns, cur=current, i=o3_id: (
+                [tuple(cur.get(name) for name in c)] if p == (i,) else []))
+
+    def _setup(self, db, schema, *, course_parent: int, plan_parent: int):
+        patient, course, plan = _patient(schema), _course(schema), _plan(schema)
+        self._known_all(db, [(patient, 10), (course, 20), (plan, 30)])
+        db.when(f"FROM {COURSE} p WHERE", [(course_parent,)])
+        db.when(f"FROM {PLAN} p WHERE", [(plan_parent,)])
+        return [patient, course, plan]
+
+    def test_unmoved_rows_commit_unchanged(self, writer, conn, db, schema):
+        result = writer.write_patient(self._setup(db, schema, course_parent=10, plan_parent=20))
+        assert result.committed
+        assert len(db.sql(self.PARENT_SELECT)) == 2  # course and plan checked; Patient has no parent
+        assert writer.counts[COURSE] == TableCounts(unchanged=1)
+        assert writer.counts[PLAN] == TableCounts(unchanged=1)
+
+    def test_course_moved_to_another_patient_refuses_the_patient(self, writer, conn, db, schema):
+        result = writer.write_patient(self._setup(db, schema, course_parent=11, plan_parent=20))
+        assert result == PatientResult(False, "source row moved to another parent: RTCourse", COURSE, ())
+        assert conn.rollbacks == 1 and conn.commits == 0
+        assert not _updates(db, COURSE)
+        assert writer.counts[COURSE] == TableCounts(refused=1)
+
+    def test_plan_moved_to_another_course_refuses_the_patient(self, writer, conn, db, schema):
+        result = writer.write_patient(self._setup(db, schema, course_parent=10, plan_parent=21))
+        assert result == PatientResult(False, "source row moved to another parent: RTTreatedPlan", PLAN, ())
+        assert conn.rollbacks == 1 and conn.commits == 0
+        assert writer.counts[PLAN] == TableCounts(refused=1)
+
+    def test_every_parented_row_resolved_by_sidecar_is_checked(self, writer, db, schema):
+        # the class, not the instance: each row with a parent column that resolves through the sidecar is checked
+        rows = [_patient(schema), _info(schema), _course(schema), _plan(schema)]
+        self._known_all(db, [(row, 10 + i) for i, row in enumerate(rows)])
+        writer.write_patient(rows)
+        checked = {sql.split(" FROM ")[1].split(" ")[0] for sql, _ in db.sql(self.PARENT_SELECT)}
+        assert checked == {r.table for r in rows if r.parent_column is not None}

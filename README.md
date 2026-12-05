@@ -239,6 +239,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `ambiguous existing row: <Table>` | More than one existing O3 row matches the natural key (MRN, `DicomPlanUID`, course name), or the match is already claimed by another Aria row. |
 | Patient rolled back | `plan belongs to another patient` | A plan matched by `DicomPlanUID` sits under a course of a different patient. |
 | Patient rolled back | `plan belongs to another course` | A plan matched by `DicomPlanUID` sits under another course of the same patient. The loader does not re-parent a row it did not create. |
+| Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
 | Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
 | Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |

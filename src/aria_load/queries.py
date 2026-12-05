@@ -38,7 +38,7 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "PatientDeathStatus", "PatientDeathCause", "PatientLanguage", "ClinicalTrial", "HstryDateTime",
         "IsMOTestPatient",
     ),
-    "FactPatient": ("DimPatientID", "MOROIndicator", "DimLookupID_Gender", "DimLookupID_Race", "DimLocationID"),
+    "FactPatient": ("FactPatientID", "DimPatientID", "MOROIndicator", "DimLookupID_Gender", "DimLookupID_Race", "DimLocationID"),
     "DimLocation": ("DimLocationID", "PostalCode"),
     "DimLookup": ("DimLookupID", "LookupDescriptionENU"),
     "DimCourse": (
@@ -181,7 +181,7 @@ LEFT JOIN DWH.DimLookup gl ON gl.DimLookupID = fp.DimLookupID_Gender
 LEFT JOIN DWH.DimLookup rl ON rl.DimLookupID = fp.DimLookupID_Race
 LEFT JOIN DWH.DimLocation loc ON loc.DimLocationID = fp.DimLocationID
 WHERE p.DimPatientID IN ({marks(count)})
-ORDER BY p.DimPatientID"""
+ORDER BY p.DimPatientID, fp.FactPatientID"""
 
 
 def courses_query(count: int) -> str:

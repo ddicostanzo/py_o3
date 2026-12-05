@@ -18,11 +18,13 @@ CREATE TABLE DWH.DimPatient (
 );
 
 CREATE TABLE DWH.FactPatient (
+    FactPatientID int IDENTITY(1,1) NOT NULL,
     DimPatientID int NOT NULL,
     DimLookupID_Race int NULL,
     DimLookupID_Gender int NULL,
     DimLocationID int NULL,
-    MOROIndicator nvarchar(10) NOT NULL CONSTRAINT DF_FactPatient_MOROIndicator DEFAULT ('RO')
+    MOROIndicator nvarchar(10) NOT NULL CONSTRAINT DF_FactPatient_MOROIndicator DEFAULT ('RO'),
+    CONSTRAINT PK_FactPatient PRIMARY KEY (FactPatientID)
 );
 
 CREATE TABLE DWH.DimLocation (

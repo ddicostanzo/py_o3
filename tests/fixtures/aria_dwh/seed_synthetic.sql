@@ -104,17 +104,19 @@ INSERT INTO DWH.DimPatient (
     (9, 109, 'SYNTHETIC_MRN_TEST', '1970-01-01T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 1);
 SET IDENTITY_INSERT DWH.DimPatient OFF;
 
-INSERT INTO DWH.FactPatient (DimPatientID, MOROIndicator, DimLookupID_Gender, DimLookupID_Race, DimLocationID) VALUES
-    (0, 'RO', 0, 0, 0),
-    (1, 'RO', 1, 3, 1),
-    (2, 'RO', 2, 4, 2),
-    (3, 'RO', 1, 3, 1),
-    (4, 'RO', 2, 3, 1),
-    (5, 'RO', 1, 4, 2),
-    (6, 'RO', 2, 3, 1),
-    (7, 'RO', 1, 3, 2),
-    (8, 'MO', 1, 3, 1),
-    (9, 'RO', 1, 3, 1);
+SET IDENTITY_INSERT DWH.FactPatient ON;
+INSERT INTO DWH.FactPatient (FactPatientID, DimPatientID, MOROIndicator, DimLookupID_Gender, DimLookupID_Race, DimLocationID) VALUES
+    (1, 0, 'RO', 0, 0, 0),
+    (2, 1, 'RO', 1, 3, 1),
+    (3, 2, 'RO', 2, 4, 2),
+    (4, 3, 'RO', 1, 3, 1),
+    (5, 4, 'RO', 2, 3, 1),
+    (6, 5, 'RO', 1, 4, 2),
+    (7, 6, 'RO', 2, 3, 1),
+    (8, 7, 'RO', 1, 3, 2),
+    (9, 8, 'MO', 1, 3, 1),
+    (10, 9, 'RO', 1, 3, 1);
+SET IDENTITY_INSERT DWH.FactPatient OFF;
 
 SET IDENTITY_INSERT DWH.DimCourse ON;
 INSERT INTO DWH.DimCourse (
