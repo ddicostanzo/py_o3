@@ -127,3 +127,64 @@ def test_readme_snippet_paths_exist():
     assert paths, "expected the README snippets to name a schema file"
     missing = sorted(p for p in paths if not (ROOT / p).is_file())
     assert not missing, f"README snippet paths that do not exist from the repo root: {missing}"
+
+
+def _readme_load_aria() -> str:
+    """The README "Load Aria data into O3" section, up to the next level-2 heading."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"^## Load Aria data into O3\n(.*?)(?=^## )", readme, re.MULTILINE | re.DOTALL)
+    assert match, "README.md lost its 'Load Aria data into O3' section"
+    return match.group(1)
+
+
+def _load_aria_module(name: str):
+    sys.path.insert(0, str(ROOT / "src"))
+    try:
+        return __import__(name, fromlist=["_"])
+    finally:
+        sys.path.remove(str(ROOT / "src"))
+
+
+def test_documented_load_aria_help_runs_and_names_every_documented_option():
+    """The README documents `py-o3 load-aria`; its --help must run from the repo root and list each documented option."""
+    section = _readme_load_aria()
+    assert "uv run py-o3 load-aria" in section
+    documented = set(re.findall(r"^- `(--[a-z-]+)", section, re.MULTILINE))
+    assert documented, "expected the README to list the load-aria options"
+    result = subprocess.run([sys.executable, str(ROOT / "src" / "cli.py"), "load-aria", "--help"], cwd=ROOT,
+                            capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stderr
+    assert "usage: py-o3 load-aria" in result.stdout
+    missing = sorted(flag for flag in documented if flag not in result.stdout)
+    assert not missing, f"documented options that --help does not list: {missing}"
+    parser_flags = {opt for action in _load_aria_module("aria_load.cli").build_parser()._actions
+                    for opt in action.option_strings if opt.startswith("--") and opt != "--help"}
+    assert parser_flags == documented, f"README options differ from the parser: {sorted(parser_flags ^ documented)}"
+
+
+def test_readme_documents_load_aria_dry_run_without_running_it():
+    """--dry-run still reads the DWH, so it cannot run in a test; check that the README documents it."""
+    section = _readme_load_aria()
+    assert "--dry-run" in section
+    assert re.search(r"^- `--dry-run`:.*", section, re.MULTILINE)
+    assert "uv run py-o3 load-aria --dry-run" in section
+
+
+def test_readme_lists_every_load_aria_reason_and_preflight_message():
+    """The README refusal table names every fixed refusal, skip and abort text; the preflight table every message."""
+    writer = _load_aria_module("aria_load.o3_writer")
+    runner = _load_aria_module("aria_load.runner")
+    preflight = _load_aria_module("aria_load.preflight")
+
+    def placeholders(text: str) -> str:
+        return (text.replace("{table}", "<Table>").replace("{column}", "<Column>")
+                .replace("{error_class}", "<ClassName>").replace("{detail}", "<file>"))
+
+    reasons = [placeholders(v) for k, v in vars(writer).items() if k.startswith(("REFUSAL_", "SKIP_"))]
+    reasons += [placeholders(runner.REFUSAL_INTERNAL), placeholders(runner.ABORT_O3)]
+    messages = [placeholders(v) for k, v in vars(preflight).items() if k.startswith("MSG_") and k != "MSG_CLOCK"]
+    assert len(reasons) == 9 and len(messages) == 8, (reasons, messages)
+    section = _readme_load_aria()
+    rows = [line for line in section.splitlines() if line.startswith("| ")]
+    missing = sorted(text for text in reasons + messages if not any(f"`{text}`" in row for row in rows))
+    assert not missing, f"README 'Load Aria data into O3' tables miss: {missing}"

@@ -1,0 +1,393 @@
+{
+  "metadata": {
+    "title": "Aria DWH -> O3 loader, stage 1 (schema, framework, Patient through plan target dose)",
+    "spec": "docs/specs/2026-12-04-aria-load.md",
+    "branch": "feat/dwh-etl-plan",
+    "target": "master",
+    "created": "2026-12-04",
+    "out_of_scope": "Spec §5.8 (Prescription/Phase) and §10 later stages; items under the spec's 'Deferred' heading",
+    "guardrails": [
+      "O3 column names come only from sql.data_model_to_sql.attribute_to_column.column_name_for() (vault: py_o3 project note, single column-name rule); never hand-type an Id-suffixed name",
+      "No MRN, name, DOB, UID, Aria serial, course/plan id or target name in logs, errors, CLI output or --report (spec §8); pyodbc exception messages are never printed, class name only",
+      "All SQL parameterized; identifiers come from O3DataModel/column_name_for, never from DWH data",
+      "Tests and fixtures use SYNTHETIC_/FAKE_ values only",
+      "src/Resources/dvh_templates/ is never edited",
+      "src/etl/ stays offline-only and unchanged"
+    ],
+    "findings": "docs/plans/aria-load/findings.md (map data and codebase facts; read before starting)"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Fix rule 6: relax the spec §6.1 attributes to nullable and regenerate the Fixed schema and its pinned fixtures",
+      "depends_on": [],
+      "files": [
+        "tools/fix_o3_schema.py",
+        "src/Resources/O3_20261106_Fixed.json",
+        "src/Resources/O3_20261106_Fixed.md",
+        "tests/test_fix_o3_schema.py",
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json",
+        "tests/test_o3_2026_ddl.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_mssql.py"
+      ],
+      "file_ops": {
+        "tools/fix_o3_schema.py": "modify",
+        "src/Resources/O3_20261106_Fixed.json": "modify",
+        "src/Resources/O3_20261106_Fixed.md": "modify",
+        "tests/test_fix_o3_schema.py": "modify",
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json": "modify",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json": "modify",
+        "tests/test_o3_2026_ddl.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_mssql.py": "modify"
+      },
+      "test_approach": "RED: unit tests for rule 6 in tests/test_fix_o3_schema.py (a listed entry becomes AllowNullValues 'Yes'; an entry matching nothing raises; the manifest lists each relaxation with its reason) and test_ac3 extended so AllowNullValues may differ only on the rule-6 list. GREEN: implement rule 6 inside fix_schema(), rerun the tool to regenerate the Fixed JSON/MD, regenerate both migration fixtures with the documented migration-draft command and update their sha256 pins. Run the full suite. The full suite (test_line_endings compares working tree with HEAD for the Fixed files) is green only once the regenerated files are committed.",
+      "criteria": [
+        "Rule 6 runs inside fix_schema() with a curated (key element, StringCode, ValueName) list exactly matching spec §6.1 (Patient 4, PatientInformation 1, RTCourse 3, RTPhase 2, RTTreatedPlan 5, RTTreatedPlanDetailsXRT 3, RTTreatedPlanDetailsBrachytherapy 3); keys are the real StringCodes from the Fixed file (e.g. Patient_DateOfBirth), see findings.md",
+        "An entry that matches no attribute (or matches more than one) fails the build with a message naming the entry",
+        "O3_20261106_Fixed.md lists every rule-6 relaxation with its reason; STAT_KEYS gains a rule-6 key and the manifest shows its count (21)",
+        "test_ac2 (the tool regenerates the committed files byte for byte) passes; test_line_endings passes (CRLF kept)",
+        "test_ac3 allows AllowNullValues to differ between raw and Fixed only on the 21 rule-6 entries",
+        "tests/test_o3_2026_ddl.py is updated: the 2026 DDL has exactly the 21 rule-6 columns newly nullable and every other column's nullability unchanged; AC5a's changed-column count and _CHANGED list are updated to match (XRT/Brachy Energy now NULL)",
+        "Both migration fixtures are regenerated with migration-draft: to.sha256 matches the new Fixed file and the RTTreatedPlan.ReasonForAdaptationOrRevision backfill is removed from both; test_migration_script.py (InvolvesReIrradiation now gets ALTER COLUMN ... NULL) and test_migration_mssql.py (backfill list, test_ac7) are updated to the new decisions; no other migration test changes",
+        "uv run --extra dev pytest and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "AriaSourceKey owned table, emitted by the DDL in both dialects",
+      "depends_on": [],
+      "files": [
+        "src/sql/owned_tables.py",
+        "src/api/workflow.py",
+        "tests/test_owned_tables.py",
+        "tests/test_workflow.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_psql_history.py"
+      ],
+      "file_ops": {
+        "src/sql/owned_tables.py": "modify",
+        "src/api/workflow.py": "modify",
+        "tests/test_owned_tables.py": "modify",
+        "tests/test_workflow.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_psql_history.py": "modify"
+      },
+      "test_approach": "RED: tests/test_owned_tables.py asserts the AriaSourceKey CREATE text per dialect (columns, nullability and types per spec §6.2, both named unique constraints, no SYSTEM_VERSIONING / no history table or triggers); tests/test_workflow.py asserts ddl_commands emits it once. GREEN: add aria_source_key_create(sql_server_type) following schema_version_create, wire it into ddl_commands and _check_psql_ddl_names, extend the allowed delta in tests/test_ddl_golden.py (goldens stay unedited) and the history exclusion in tests/test_psql_history.py.",
+      "criteria": [
+        "AriaSourceKey columns per spec §6.2: AriaSourceKeyId identity PK; SourceTable, SourceKey, O3Table, PatientSourceKey string_type_short(64) NOT NULL; O3RowId int NOT NULL; SharedValues string_type() NULL; FirstLoadedAt, LastSeenAt datetime2 (MSSQL) / timestamp (PSQL) NOT NULL, no default (the loader supplies them); HistoryUser string_type_short(64) NOT NULL",
+        "Unique constraints named UQ_AriaSourceKey_Source (SourceTable, SourceKey, O3Table) and UQ_AriaSourceKey_O3Row (O3Table, O3RowId); no foreign key",
+        "The table is not system-versioned in MSSQL and gets no history table or triggers in PostgreSQL",
+        "ddl_commands emits it exactly once, in both dialects, regardless of build flags",
+        "tests/test_psql_history.py excludes ariasourcekey (with o3schemaversion) from the history-bearing set in both places and its pglast parse passes; _check_psql_ddl_names in src/api/workflow.py includes AriaSourceKey and its two constraint names; tests/test_psql_identifier_length.py passes",
+        "DDL goldens in tests/fixtures/ddl are NOT edited; tests/test_ddl_golden.py's allowed delta gains the AriaSourceKey statement(s) and its other checks are unchanged",
+        "uv run --extra dev pytest and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "aria_load package skeleton, coded-value maps and their validation",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/__init__.py",
+        "src/aria_load/maps.py",
+        "src/Resources/aria_maps/sex.json",
+        "src/Resources/aria_maps/race.json",
+        "src/Resources/aria_maps/language.json",
+        "src/Resources/aria_maps/course_intent.json",
+        "src/Resources/aria_maps/palliative_schedules.json",
+        "src/Resources/aria_maps/xrt_technique.json",
+        "src/Resources/aria_maps/brachy_technique.json",
+        "src/Resources/aria_maps/machines.json",
+        "src/Resources/aria_maps/facilities.json",
+        "src/Resources/aria_maps/dx_site.json",
+        "src/Resources/aria_maps/icd_site.json",
+        "src/Resources/aria_maps/target_site_keywords.json",
+        "tests/aria_load/__init__.py",
+        "tests/aria_load/test_maps.py"
+      ],
+      "file_ops": {
+        "src/aria_load/__init__.py": "create",
+        "src/aria_load/maps.py": "create",
+        "src/Resources/aria_maps/sex.json": "create",
+        "src/Resources/aria_maps/race.json": "create",
+        "src/Resources/aria_maps/language.json": "create",
+        "src/Resources/aria_maps/course_intent.json": "create",
+        "src/Resources/aria_maps/palliative_schedules.json": "create",
+        "src/Resources/aria_maps/xrt_technique.json": "create",
+        "src/Resources/aria_maps/brachy_technique.json": "create",
+        "src/Resources/aria_maps/machines.json": "create",
+        "src/Resources/aria_maps/facilities.json": "create",
+        "src/Resources/aria_maps/dx_site.json": "create",
+        "src/Resources/aria_maps/icd_site.json": "create",
+        "src/Resources/aria_maps/target_site_keywords.json": "create",
+        "tests/aria_load/__init__.py": "create",
+        "tests/aria_load/test_maps.py": "create"
+      },
+      "test_approach": "RED: tests/aria_load/test_maps.py loads every map and checks each output value against the O3 standard-value list of its target column (built from O3DataModel of O3_20261106_Fixed.json), checks the spec §5.9/§5.3/§5.4/§5.6/§5.7 contents, case-insensitive lookup, unmapped -> None, and that a malformed map raises a MapError naming the file (not a value). GREEN: write the JSON maps and maps.py (load_maps(), lookup helpers, allowed-input lists used for PHI-safe reporting). Device mapping reuses dicom_ingest.coded_values.load_delivery_device_map; no second device map.",
+      "criteria": [
+        "Every map output is a valid O3 standard value for its column (or a documented non-coded output: site class, facility address, schedule)",
+        "Map contents match spec §5.1 (sex), §5.9 (race, language, machines), §5.4 (course intent; the 10 schedules each with the R12 counts from findings.md), §5.6 (xrt and brachy technique), §5.3 (three facilities, postal codes 43210/43212/43210), §5.7 (dx_site, icd_site prefixes) and the target keywords in findings.md; the language map follows the rule in findings.md and lists every value there as an allowed input",
+        "Lookups are case-insensitive; an unmapped input returns None and is counted by the caller as (map, value) only when the value is on that map's allowed input list, else as <other>",
+        "No second delivery-device map exists: the loader reads src/Resources/delivery_device_map.json through dicom_ingest.coded_values.load_delivery_device_map (already seeded with the site machines)",
+        "A malformed or missing map raises an error naming the map file only",
+        "uv run --extra dev pytest tests/aria_load and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Pure derivation rules (ages, sessions, facility, objective, modality, energy, techniques, dose delivery category)",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/aria_load/models.py",
+        "src/aria_load/rules.py",
+        "tests/aria_load/test_rules.py"
+      ],
+      "file_ops": {
+        "src/aria_load/models.py": "create",
+        "src/aria_load/rules.py": "create",
+        "tests/aria_load/test_rules.py": "create"
+      },
+      "test_approach": "RED: table-driven tests per rule with spec boundary cases, written from the spec before implementation. GREEN: implement models.py (frozen dataclasses for the per-patient DWH bundle: patient, courses, plans, treatment records, billing days, diagnoses) and rules.py as pure functions over them. Decimal everywhere a dose or age is computed.",
+      "criteria": [
+        "models.py holds every DWH field the spec uses, so later tasks never edit it: patient (DimPatientID, ctrPatientSer, PatientId, DOB, death date/status/cause, gender, race, language, ClinicalTrial, HstryDateTime, postal code); course (ctrCourseSer, CourseId, intent label, dx site label, primary ICD code and scheme, HstryDateTime); plan (ctrPlanSetupSer, PlanSetupId, PlanUID, PlanIntent, TreatmentType, TreatmentTechnique, RTTreatmentTechnique, EnergyMode, VolumeId, PrimaryRefPointPlanned, NoFractions, NoFractionsTreated, TreatmentOrientation, planned machine id, HstryDateTime); treatment record (plan, record time, RecordStatus, TreatmentDeliveryType, RadiationType, NominalEnergy, FractionNumber, actual machine id, machine hospital name); brachy (isotope, delivered pulses); billing day (date, stereotactic codes, has-any-charge)",
+        "age_years: (date - DOB) days / 365.25 as Decimal rounded to 4 places; None when DOB is None",
+        "Session count: records ordered by time, a gap > 2 h starts a new session; BID day counts 2; exactly 2 h does not split",
+        "Treatment records are delivered records with TreatmentDeliveryType TREATMENT or CONTINUATION; delivered records require a record time and RecordStatus Treated/Pt. Treated",
+        "Treating machine: most frequent DimActualMachineID on treatment records ignoring the placeholder; facility fallback order per spec §5.3 (earliest real delivered machine, then any treated plan's planned machine, else None)",
+        "Course objective per spec §5.4: intent map first; schedule fallback only when every EBRT plan matches exactly (fractions equal, dose equal to 0.01 Gy under Decimal) and none has an SRS technique; reports which path set it",
+        "Modality per spec §5.5 order: machine override, brachy isotope rule (Ir-192/Co-60 -> HDR or PDR when pulses > 1; I-125/Pd-103/Cs-131 -> LDR-PERM if PERMANENT else LDR-TEMP; other -> None), EBRT radiation types X/E/P with mixed types -> None",
+        "Energy formatting per spec §5.6: kV below 1000 keV, nX with FFF token from EnergyMode, nE, proton 'min-max MeV' at 0.1, trailing zeros dropped, ascending photons then electrons joined ', ', machine override wins, none -> None",
+        "Dose delivery category per spec §5.7 rules 0-4: brachy/RADPHARM -> None; machine override; stereotactic by billing on a delivered day for the patient, with the no-billing-that-day fallback; SRS/SBRT classification and site source order (dx site, primary ICD, target keywords); d computed as Decimal rounded to 0.01 with 2.20 Conventional, 2.21 Moderately Hypofractionated, 5.00 Ultrahypofractionated, 1.49 -> None; 6 fractions never stereotactic",
+        "NFractionsDelivered falls back to distinct FractionNumber count on treatment records; VitalStatus and ClinicalTrial rules per spec §5.2",
+        "uv run --extra dev pytest tests/aria_load and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "DWH reader: cohort selection and set-based, chunked, parameterized reads into per-patient bundles",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "src/aria_load/dwh_reader.py",
+        "src/aria_load/queries.py",
+        "tests/aria_load/test_dwh_reader.py",
+        "src/aria_load/models.py"
+      ],
+      "file_ops": {
+        "src/aria_load/dwh_reader.py": "create",
+        "src/aria_load/queries.py": "create",
+        "tests/aria_load/test_dwh_reader.py": "create",
+        "src/aria_load/models.py": "modify"
+      },
+      "test_approach": "RED: mocked-cursor tests assert the SQL text structure (joins on DimPatientID, placeholder exclusion, PlanIntent exclusion, delivered-record predicate, MOROIndicator='RO', IsMOTestPatient not 1), that every value is passed as a parameter (no DWH value is formatted into SQL), that chunks keep parameter count under 2,100, that --limit orders by DimPatientID, --since applies the 7-day overlap to both delivery dates and HstryDateTime, --mrn-file counts unknown MRNs without echoing them, and that rows are grouped into the task-04 models. GREEN: implement. models.py may only gain fields if the spec needs one task-04 missed; record it in findings.md.",
+      "criteria": [
+        "Cohort per spec §4; joins on DimPatientID, never on ctrPatientSer; NA placeholder rows never returned",
+        "Treated plans exclude PlanIntent VERIFICATION, MACHINE_QA, SERVICE; brachy = TreatmentType 'Brachy'",
+        "Stereotactic billing read per patient and date of service for codes 77371, 77372, 77373, G0173, G0251 (ProcedureCode, falling back to ProcedureBillingCode), plus a has-any-billing-that-day flag for the fallback",
+        "Course diagnosis site, primary course ICD code and scheme, prescription link are read; EnergyMode, VolumeId, PrimaryRefPointPlanned, NoFractions, NoFractionsTreated, TreatmentOrientation, isotope and pulses are read",
+        "Reads covered: machine id and hospital via DimMachine.ctrResourceSer -> DimResource -> DimResourceDepartmentHospital -> DimHospitalDepartment; demographics (DimLocation.PostalCode via the RO FactPatient.DimLocationID, PatientLanguage, death date/status/cause, ClinicalTrial, gender, race, HstryDateTime); FactBrachyTreatment SourceIsotopeName and DeliveredNumberOfPulses",
+        "queries.py exports a {table: [columns]} constant of every DWH column it reads; the queries are built from it (used by task-09's fixture generator)",
+        "Every query uses ? parameters; a test fails if any SQL string contains a value from the input",
+        "Chunks stay under 2,100 parameters; options --limit/--since/--mrn-file behave per spec §4",
+        "uv run --extra dev pytest tests/aria_load and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Row builders: per-patient bundle -> O3 rows for Patient, PatientInformation, RTCourse, RTTreatedPlan, plan details and plan target dose",
+      "depends_on": [
+        "task-01",
+        "task-05"
+      ],
+      "files": [
+        "src/aria_load/rows.py",
+        "tests/aria_load/test_rows.py",
+        "tests/aria_load/test_required_columns.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rows.py": "create",
+        "tests/aria_load/test_rows.py": "create",
+        "tests/aria_load/test_required_columns.py": "create"
+      },
+      "test_approach": "RED: tests per table asserting the column dict built from a SYNTHETIC bundle (spec §5.1-5.7), and tests/aria_load/test_required_columns.py which builds the ColumnSpecs of every written table from O3DataModel(O3_20261106_Fixed.json) and fails if a NOT NULL column has no non-null source in rows.py. GREEN: implement rows.py; column names via column_name_for() only.",
+      "criteria": [
+        "Each builder returns (natural key, loader-owned column dict, shared column dict) exactly as spec §5.1-§5.7 list; no other column is set",
+        "Attribute column names are produced by column_name_for(); parent FK columns come from ChildRelationshipToColumn.column_spec and identity columns from the table generator's naming; a test fails if rows.py hard-codes an attribute column name",
+        "Loader never sets DoseCalculationVoxelSize, DicomDoseUID, DicomStructureSetUID, DicomImageSeriesUID",
+        "Plan target dose only for EBRT plans with VolumeId and PrimaryRefPointPlanned; unit CGE for proton plans, Gy otherwise",
+        "Brachy plans produce RTTreatedPlanDetailsBrachytherapy, EBRT plans RTTreatedPlanDetailsXRT, RADPHARM plans no details row",
+        "EthnicityId 'Hispanic or Latino' from the Hispanic race label (§5.1); PatientPositionId via dicom_ingest.coded_values.position_to_o3; course rows record which path set the objective (intent / schedule / none) for the report",
+        "Name fallbacks and PatIDS default 'Aria'; DateOfDeath written as a date; HistoryUser 'py-o3 load-aria'",
+        "The required-column test passes against the rule-6 schema and fails if a rule-6 relaxation is reverted (checked by a parametrized negative case)",
+        "uv run --extra dev pytest tests/aria_load and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "O3 writer: resolve/adopt/insert, compare-then-update, shared columns, sidecar upsert, refusal levels, one transaction per patient",
+      "depends_on": [
+        "task-02",
+        "task-06"
+      ],
+      "files": [
+        "src/aria_load/o3_writer.py",
+        "tests/aria_load/test_o3_writer.py"
+      ],
+      "file_ops": {
+        "src/aria_load/o3_writer.py": "create",
+        "tests/aria_load/test_o3_writer.py": "create"
+      },
+      "test_approach": "RED: mocked connection/cursor tests for every path in spec §7.3-§7.5: sidecar hit; adopt on exactly one natural-key match; ambiguous match rolls back the patient; adopted plan of another patient rolls back; insert with OUTPUT id; unchanged row issues no UPDATE; changed column only updated; Decimal/date normalization; shared column written when NULL or equal to SharedValues, left alone otherwise; sidecar row upserted in the same transaction with PatientSourceKey and SharedValues JSON; entity-level skip (details type conflict) commits the rest; required value missing rolls back with the fixed reason; DB error reports class name only. GREEN: implement.",
+      "criteria": [
+        "Parents written before children; one transaction per patient; commit only after all entities succeed or are entity-skipped",
+        "Resolution order: sidecar, then natural key adopt on exactly one match; >1 match -> patient refusal 'ambiguous existing row: <Table>'",
+        "Unchanged rows are not updated (no history row); changed rows update only differing loader-owned columns plus HistoryUser",
+        "Shared columns follow spec §7.4 exactly; SharedValues stores the loader's last written values",
+        "A connection-level database error (pyodbc OperationalError/InterfaceError or a closed connection) aborts the run (exit 1) after rolling back the current patient; other database errors refuse that patient with 'database error' + class name and the run continues",
+        "CauseOfDeath and other free text are bound as Unicode (nvarchar) parameters",
+        "Refusal reasons are exactly the fixed strings of spec §7.5; no value, MRN, UID or exception message appears in any reason or log",
+        "All SQL parameterized; table and column identifiers come from O3DataModel/column_name_for and are quoted via the dialect",
+        "Per-table counts: inserted, adopted, updated, unchanged, skipped, refused",
+        "uv run --extra dev pytest tests/aria_load and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "Preflight, run orchestration, reports and the py-o3 load-aria CLI (with packaging)",
+      "depends_on": [
+        "task-01",
+        "task-05",
+        "task-07"
+      ],
+      "files": [
+        "src/aria_load/preflight.py",
+        "src/aria_load/runner.py",
+        "src/aria_load/report.py",
+        "src/aria_load/cli.py",
+        "src/cli.py",
+        "pyproject.toml",
+        "tests/aria_load/test_preflight.py",
+        "tests/aria_load/test_runner.py",
+        "tests/aria_load/test_cli.py",
+        "tests/test_cli.py",
+        "tests/test_installed_entry_point.py"
+      ],
+      "file_ops": {
+        "src/aria_load/preflight.py": "create",
+        "src/aria_load/runner.py": "create",
+        "src/aria_load/report.py": "create",
+        "src/aria_load/cli.py": "create",
+        "src/cli.py": "modify",
+        "pyproject.toml": "modify",
+        "tests/aria_load/test_preflight.py": "create",
+        "tests/aria_load/test_runner.py": "create",
+        "tests/aria_load/test_cli.py": "create",
+        "tests/test_cli.py": "modify",
+        "tests/test_installed_entry_point.py": "modify"
+      },
+      "test_approach": "RED: preflight tests (wrong SchemaSha256, missing phi_allowed, missing AriaSourceKey, invalid map, connection failure -> exit 2 with a fixed message); runner tests with mocked reader/writer (dry-run opens no O3 connection and counts would-insert; orphan count only after a full run, excluding refused patients, run start from SYSUTCDATETIME at preflight); report tests scanning the JSON report and captured logs for SYNTHETIC_ markers; --private-report written via dicom_ingest.private_output.open_private; CLI parse and dispatch from src/cli.py. GREEN: implement; add src/aria_load to only-include.",
+      "criteria": [
+        "Preflight per spec §7.1, the expected SchemaSha256 computed at run time from the packaged O3_20261106_Fixed.json (no hard-coded hash); failures exit 2 before any write; --dry-run skips the O3 checks and never opens an O3 connection",
+        "Options per spec §4: --mrn-file, --limit (>= 1), --since (ISO date), --dry-run, --report, --private-report, --patids (default 'Aria'), --yes; --mrn-file, --limit and --since may be combined (intersection); an unreadable or empty --mrn-file exits 2 without echoing its contents",
+        "Exit codes: 0 run completed (refusals are counted, not failures), 1 fatal mid-run error, 2 usage or preflight failure",
+        "Before any write the CLI prints a header (target O3 server and database names, mode dry-run/write, full or partial run, cohort size) and, unless --yes is given, asks for confirmation on a TTY and exits 2 without writing when there is no TTY; progress lines every 500 patients carry counts only",
+        "Report and logs contain only counts, fixed reasons, table/column names and allowed-input labels; a test with SYNTHETIC_ MRN/name/UID/target values finds none of them in stdout, stderr, logs or --report",
+        "The report includes the objective counts (by intent, by schedule, NULL) and unknown-site stereotactic counts",
+        "MRNs appear only in the owner-only --private-report",
+        "Orphans counted per spec §7.6 and never deleted",
+        "py-o3 load-aria --help works from src/cli.py and from the installed wheel (src/aria_load in only-include; test_wheel_ships_only_the_runtime_modules expects aria_load in the top-level set)",
+        "uv run --extra dev pytest and ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Integration: synthetic DWH subset in the container, two load-aria runs, ingest-dicom plan match",
+      "depends_on": [
+        "task-08"
+      ],
+      "files": [
+        "tools/gen_dwh_fixture_ddl.py",
+        "tests/fixtures/aria_dwh/dwh_schema.sql",
+        "tests/fixtures/aria_dwh/seed_synthetic.sql",
+        "tests/test_gen_dwh_fixture_ddl.py",
+        "tests/test_aria_load_mssql.py",
+        "scripts/mssql_integration.sh",
+        "tests/aria_load/test_queries_columns.py"
+      ],
+      "file_ops": {
+        "tools/gen_dwh_fixture_ddl.py": "create",
+        "tests/fixtures/aria_dwh/dwh_schema.sql": "create",
+        "tests/fixtures/aria_dwh/seed_synthetic.sql": "create",
+        "tests/test_gen_dwh_fixture_ddl.py": "create",
+        "tests/test_aria_load_mssql.py": "create",
+        "scripts/mssql_integration.sh": "modify",
+        "tests/aria_load/test_queries_columns.py": "create"
+      },
+      "test_approach": "RED: tests/test_gen_dwh_fixture_ddl.py checks the generator (only the tables/columns the loader reads, VDT_* types mapped to base SQL types by name, output byte-identical to the committed fixture). tests/test_aria_load_mssql.py (skipped unless the container env is set, like test_o3_writer_mssql.py) seeds the synthetic DWH, runs load-aria twice and the ingest-dicom plan lookup. GREEN: implement the generator, the seed and the script changes (AURA_* keys pointing at the same instance; the new test file added to the pytest list so skips fail the job).",
+      "criteria": [
+        "Fixture DDL is generated from the committed docs/resources/schema_columns.csv for exactly the {table: columns} constant exported by src/aria_load/queries.py (no SQL parsing)",
+        "Seed rows are SYNTHETIC_/FAKE_ only and cover: EBRT, proton and brachy plans; a QA plan; the placeholder machine; an MO ctrPatientSer collision; a BID course; a stereotactic plan with a 77373 charge; a palliative 10x30 course with NA intent",
+        "Second run reports zero inserted and zero updated, no duplicate AriaSourceKey rows, and no new history rows",
+        "The QA plan and MO patient are not loaded; the stereotactic plan gets SBRT or SRS per its seeded site; the palliative course gets Palliative",
+        "The integration test patches MSSQLConnection.create_connection per ServerToConnect (O3 and Aura both pointing at the container) and calls aria_load.cli.main in-process with --yes; no .env file is created under /work",
+        "ingest-dicom's patient + DicomPlanUID lookup finds the loaded plan",
+        "scripts/mssql_integration.sh runs the new test and fails on any skip; unit suite and ruff pass"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Docs: README load-aria section, CLAUDE.md, docs-command test",
+      "depends_on": [
+        "task-08"
+      ],
+      "files": [
+        "README.md",
+        "CLAUDE.md",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "README.md": "modify",
+        "CLAUDE.md": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "RED: test_docs_commands covers the documented `py-o3 load-aria --help` / `--dry-run` usage. GREEN: write the README section and CLAUDE.md updates.",
+      "criteria": [
+        "README documents: purpose, PHI requirement (--phi-allowed build), preflight, options, run load-aria before ingest-dicom and never concurrently, refusal reasons, plan target dose is the primary reference point dose, that delivery_device_map.json (shared with ingest-dicom, seeded with the site machines) sets DeliveryDevice, lossy varchar for non-ASCII cause of death, periodic full run alongside --since",
+        "CLAUDE.md project structure and commands list src/aria_load, src/Resources/aria_maps, AriaSourceKey and the load-aria command",
+        "test_docs_commands passes; ruff passes"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02",
+      "task-03"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-05"
+    ],
+    [
+      "task-06"
+    ],
+    [
+      "task-07"
+    ],
+    [
+      "task-08"
+    ],
+    [
+      "task-09",
+      "task-10"
+    ]
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "description": "DimPatient.Gender label -> O3 Patient Sex at Birth (spec 5.1). Matching is case-insensitive.",
+  "o3_column": "Patient_SexAtBirth",
+  "entries": {
+    "Male": "Male",
+    "Female": "Female",
+    "Unknown": "Not Disclosed",
+    "Not Stated": "Not Disclosed",
+    "Other": null,
+    "Transsexual": null
+  }
+}

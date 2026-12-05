@@ -1,0 +1,24 @@
+{
+  "description": "Primary FactCourseDiagnosis ICD code -> site class (spec 5.7, source 2). A code belongs to a group when it starts with one of the group's prefixes (case and dots ignored); any other code is the default class; blank gives no class. Not O3 coded values.",
+  "groups": {
+    "brain": [
+      "C71",
+      "C79.3",
+      "D32",
+      "D33",
+      "D35.2",
+      "D35.3",
+      "D35.4",
+      "191",
+      "198.3",
+      "225"
+    ],
+    "bone": [
+      "C41.2",
+      "C79.5",
+      "170.2",
+      "198.5"
+    ]
+  },
+  "default": "other"
+}

@@ -1,0 +1,23 @@
+{
+  "description": "DimCourse intent label -> O3 Course Objective (spec 5.4 step 1). NULL intent also gives nothing.",
+  "o3_column": "RTCourse_Objective",
+  "entries": {
+    "Curative": "Definitive",
+    "Definitive": "Definitive",
+    "zCurative w/chemo": "Definitive",
+    "zRadical": "Definitive",
+    "zPre-op": "Definitive",
+    "zPost-op": "Definitive",
+    "zConcurrent": "Definitive",
+    "zConcomitant": "Definitive",
+    "Palliative": "Palliative",
+    "zPalliative w/chemo": "Palliative",
+    "zEmergency": "Palliative",
+    "NA": null,
+    "xUnknown": null,
+    "Other": null,
+    "zProtocol": null,
+    "zConsult Only": null,
+    "zBenign": null
+  }
+}

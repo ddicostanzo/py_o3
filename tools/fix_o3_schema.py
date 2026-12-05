@@ -6,7 +6,7 @@ Usage::
         --prior-fixed <2025 _Fixed> --out <path>.json
 
 The manifest is written next to ``--out`` with the ``.json`` suffix replaced by ``.md``.
-Spec: docs/specs/2026-12-02-o3-2026-schema.md ("Schema files").
+Spec: docs/specs/2026-12-02-o3-2026-schema.md ("Schema files"); rule 6: docs/specs/2026-12-04-aria-load.md section 6.1.
 """
 from __future__ import annotations
 
@@ -33,11 +33,60 @@ NONE_TEXT = {"None", "None specified", "None Specified"}
 REFERENCE_PREFIXES = ("Reference System", "Current ICD standard")
 PLACEHOLDER = re.compile(r"(TG263|Boolean|None specified|None)(?: ?\{O3_[^}]*\})?")
 LONG_VALUE = 200
+
+# Rule 6 (docs/specs/2026-12-04-aria-load.md section 6.1): (key element StringCode, attribute StringCode, ValueName,
+# reason). Each listed attribute becomes AllowNullValues "Yes". The Aria DWH cannot honestly fill these columns, and
+# the loader never invents a placeholder value. An entry must match exactly one attribute or the build fails.
+NULLABLE_RELAXATIONS = [
+    ("Patient", "Patient_DateOfBirth", "Date of Birth",
+     "the DWH holds a date of birth only for some patients, and a PHI-free build must not require one"),
+    ("Patient", "Patient_YearOfBirth", "Year of Birth",
+     "derived from the date of birth, which can be missing or withheld"),
+    ("Patient", "Patient_AgeAtDeath", "Age At Date of Death",
+     "applies only to deceased patients and needs both a birth and a death date"),
+    ("Patient", "Patient_SexAtBirth", "Sex at Birth",
+     "the DWH records current sex, not sex at birth; it is not inferred"),
+    ("PatientInformation", "PatientInformation_VitalStatus", "Vital Status",
+     "the DWH has no reliable vital status for every patient"),
+    ("RTCourse", "RTCourse_Facility", "Radiation Therapy Course Facility",
+     "courses whose delivered and planned machines have no hospital stay empty"),
+    ("RTCourse", "RTCourse_FacilityPostalCode", "Radiation Therapy Course Facility Postal Code",
+     "comes from a committed facility map; hospitals missing from it stay empty"),
+    ("RTCourse", "RTCourse_InvolvesReIrradiation", "Course Involves ReIrradiation",
+     "the DWH does not record whether a course re-irradiates a prior site"),
+    ("RTPhase", "RTPhase_Technique", "Technique",
+     "a phase's technique is not stored apart from its plans and is not inferred"),
+    ("RTPhase", "RTPhase_Modality", "Modality",
+     "a phase's modality is not stored apart from its plans and is not inferred"),
+    ("RTTreatedPlan", "RTTreatedPlan_NFractionsIntended", "Number of Fractions Intended",
+     "the DWH holds fractions delivered for a treated plan, not always the intended number"),
+    ("RTTreatedPlan", "RTTreatedPlan_AdaptationOrRevision", "Adaptation Or Revision",
+     "the DWH does not flag adapted or revised plans"),
+    ("RTTreatedPlan", "RTTreatedPlan_ReasonForAdaptationOrRevision", "Reason For Adaptation Or Revision",
+     "the DWH holds no reason, and the column only applies to adapted or revised plans"),
+    ("RTTreatedPlan", "RTTreatedPlan_Modality", "Modality",
+     "plans whose machine or technique cannot be mapped to an O3 modality stay empty"),
+    ("RTTreatedPlan", "RTTreatedPlan_DoseDeliveryCategory", "Dose Delivery Category",
+     "derived from billing, site and dose per fraction; brachy and radiopharmaceutical plans, unknown sites and doses outside the bands stay empty"),
+    ("RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsXRT_Technique", "Technique",
+     "plans whose technique cannot be mapped to an O3 value stay empty"),
+    ("RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsXRT_DeliveryDevice", "Delivery Device",
+     "machines missing from the delivery device map stay empty"),
+    ("RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsXRT_Energy", "Energy",
+     "the DWH holds no beam energy for some plans (O3 Energy is required in the raw schema)"),
+    ("RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanDetailsBrachytherapy_Technique", "Technique",
+     "plans whose technique cannot be mapped to an O3 value stay empty"),
+    ("RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanDetailsBrachytherapy_DeliveryDevice", "Delivery Device",
+     "brachytherapy devices in the DWH are applicators, which are not O3 delivery devices"),
+    ("RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanDetailsBrachytherapy_Energy", "Energy",
+     "the DWH holds no source energy for brachytherapy plans (O3 Energy is required in the raw schema)"),
+]
+
 STAT_KEYS = (
     "r1_rename", "r1_remove",
     "r2_ReferenceSystemForValues", "r2_StandardValuesUse",
     "r3_ReferenceSystemForValues", "r3_StandardValuesUse",
-    "r4", "r4_filled", "r5", "r5_filled",
+    "r4", "r4_filled", "r5", "r5_filled", "r6",
 )
 
 _ESCAPE = re.compile(r'\\\\|\\"|\\u[0-9a-f]{4}|[+<>&\']')
@@ -150,8 +199,45 @@ def edit_relationships(data: list[dict], stats: Counter, log: list[str]) -> None
         raise ValueError(f"expected relationship edit targets not found: {missing}")
 
 
-def fix_schema(raw: list[dict], prior_raw: list[dict], prior_fixed: list[dict]) -> tuple[list[dict], dict]:
-    """Apply edits 1-5 of the spec to a copy of the parsed raw schema.
+def relax_nullability(data: list[dict], relaxations: list[tuple[str, str, str, str]], stats: Counter) -> None:
+    """Rule 6: set ``AllowNullValues`` to ``"Yes"`` on each listed attribute, in place.
+
+    Parameters
+    ----------
+    data : list[dict]
+        The parsed schema, edited in place.
+    relaxations : list[tuple[str, str, str, str]]
+        ``(key element StringCode, attribute StringCode, ValueName, reason)`` entries.
+    stats : Counter
+        Receives the ``r6`` count.
+
+    Raises
+    ------
+    ValueError
+        If an entry matches no attribute, or more than one.
+    """
+    for element, code, name, _reason in relaxations:
+        hits = [
+            attr
+            for ke, attr in _attributes(data)
+            if ke["keyelementdetail"]["StringCode"] == element
+            and attr["StringCode"] == code
+            and attr["ValueName"] == name
+        ]
+        if len(hits) != 1:
+            problem = "matches no attribute" if not hits else f"matches more than one attribute ({len(hits)})"
+            raise ValueError(f"rule 6 entry ({element!r}, {code!r}, {name!r}) {problem}")
+        hits[0]["AllowNullValues"] = "Yes"
+        stats["r6"] += 1
+
+
+def fix_schema(
+    raw: list[dict],
+    prior_raw: list[dict],
+    prior_fixed: list[dict],
+    relaxations: list[tuple[str, str, str, str]] | None = None,
+) -> tuple[list[dict], dict]:
+    """Apply edits 1-6 of the spec to a copy of the parsed raw schema.
 
     Parameters
     ----------
@@ -161,13 +247,17 @@ def fix_schema(raw: list[dict], prior_raw: list[dict], prior_fixed: list[dict]) 
         The parsed prior raw schema.
     prior_fixed : list[dict]
         The parsed prior ``_Fixed`` schema.
+    relaxations : list[tuple[str, str, str, str]] | None
+        Rule 6 entries; defaults to ``NULLABLE_RELAXATIONS``.
 
     Returns
     -------
     tuple[list[dict], dict]
         The edited schema and a report dict with ``stats`` (Counter), ``relationships``,
-        ``guard_skips``, ``uncarried`` and ``long_values`` lists.
+        ``guard_skips``, ``uncarried``, ``long_values`` and ``relaxations`` lists.
     """
+    if relaxations is None:
+        relaxations = NULLABLE_RELAXATIONS
     data = copy.deepcopy(raw)
     stats: Counter = Counter(dict.fromkeys(STAT_KEYS, 0))  # zero counts stay visible in the manifest
     rel_log: list[str] = []
@@ -237,12 +327,15 @@ def fix_schema(raw: list[dict], prior_raw: list[dict], prior_fixed: list[dict]) 
             if isinstance(attr[f], str) and len(attr[f]) > LONG_VALUE
         ]
 
+    relax_nullability(data, relaxations, stats)  # rule 6
+
     report = {
         "stats": stats,
         "relationships": rel_log,
         "guard_skips": guard_skips,
         "uncarried": uncarried,
         "long_values": long_values,
+        "relaxations": list(relaxations),
     }
     return data, report
 
@@ -275,6 +368,10 @@ def build_manifest(inputs: list[tuple[str, str, str]], report: dict, expected: b
         lines.extend(["", f"## {title}", ""] + (body or ["- none"]))
 
     section("Relationship edits (rule 1)", report["relationships"])
+    section(
+        "Nullability relaxations (rule 6)",
+        [f"- `{ke}.{code}` ({name}): {reason}" for ke, code, name, reason in report["relaxations"]],
+    )
     section("Counts per rule", [f"- {k}: {stats[k]}" for k in sorted(stats)])
     section("StringCode-guard skips (rule 2)", report["guard_skips"])
     section("Removed list entries not carried into ReferenceSystemForValues (rules 4/5)", report["uncarried"])
@@ -282,7 +379,13 @@ def build_manifest(inputs: list[tuple[str, str, str]], report: dict, expected: b
     return "\n".join(lines) + "\n"
 
 
-def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: Path) -> None:
+def run(
+    raw_path: Path,
+    prior_raw_path: Path,
+    prior_fixed_path: Path,
+    out_path: Path,
+    relaxations: list[tuple[str, str, str, str]] | None = None,
+) -> None:
     """Read the inputs, verify the encoded output parses back, then write the fixed schema and its manifest.
 
     Parameters
@@ -295,6 +398,8 @@ def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: 
         The prior ``_Fixed`` schema, source of rule 2 values.
     out_path : Path
         Output ``.json`` path; the manifest goes next to it with a ``.md`` suffix.
+    relaxations : list[tuple[str, str, str, str]] | None
+        Rule 6 entries; defaults to ``NULLABLE_RELAXATIONS``.
     """
     if out_path.suffix != ".json":
         raise ValueError("--out must end in .json")
@@ -308,7 +413,7 @@ def run(raw_path: Path, prior_raw_path: Path, prior_fixed_path: Path, out_path: 
     prior_raw = json.loads(prior_raw_bytes.decode("utf-8-sig"))
     prior_fixed = json.loads(prior_fixed_bytes.decode("utf-8-sig"))
 
-    fixed, report = fix_schema(raw, prior_raw, prior_fixed)
+    fixed, report = fix_schema(raw, prior_raw, prior_fixed, relaxations)
     out_text = encode(fixed)
     # Verify before writing, so a failed check never leaves a bad output file behind.
     if json.loads(out_text) != fixed:

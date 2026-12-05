@@ -30,6 +30,10 @@ uv sync --extra dev
 The current schema is `O3_20261106_Fixed.json` (the 2026-11-06 release after `tools/fix_o3_schema.py`).
 The 2025 files stay in `src/Resources` for reference.
 
+The fix script's rule 6 makes 21 attributes nullable (for example `Patient.DateOfBirth`, `RTCourse.Facility`,
+`RTTreatedPlan.Modality` and `RTTreatedPlanDetailsXRT.Energy`) because the Aria DWH cannot always fill them and
+`load-aria` invents no placeholder. `src/Resources/O3_20261106_Fixed.md` lists each one with its reason.
+
 The Python snippets below run from the repository root, for example with `uv run --extra dev python` (the editable
 install puts `src/` on the import path).
 
@@ -64,7 +68,7 @@ insert_commands = lookup.insert_commands()
 fk_commands = foreign_key_constraints(model, sql_type)
 ```
 
-These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `O3SchemaVersion`). For the full DDL the CLI
+These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `AriaSourceKey`, `O3SchemaVersion`). For the full DDL the CLI
 writes, use `ddl_commands`:
 
 ```python
@@ -122,6 +126,164 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
 schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
 writes no file; an I/O error while writing several step scripts can leave the earlier ones behind.
 
+## Load Aria data into O3
+
+```bash
+uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
+```
+
+Reads patients, courses and treated plans from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
+writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
+connection is the `AURA_*` keys of `.env`, the O3 connection the `O3_*` keys (see
+[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and never deletes.
+
+Data flow:
+
+1. The cohort is every patient with `FactPatient.MOROIndicator = 'RO'` (not a test patient) and at least one treated
+   plan. A treated plan has a delivered record (`RecordStatus` `Treated` or `Pt. Treated`) and a `PlanIntent` that is
+   not VERIFICATION, MACHINE_QA or SERVICE. There is no date cutoff.
+2. The DWH is read set-based, in chunks of patients, and grouped by patient in memory.
+3. Each patient is mapped to O3 rows with the hand-curated maps in `src/Resources/aria_maps/`. A value with no map
+   entry writes NULL and is counted.
+4. Each patient is written in one transaction: `Patient`, `PatientInformation`, then per course `RTCourse`,
+   `RTTreatedPlan`, `RTTreatedPlanDetailsXRT` (or `...Brachytherapy`) and `RTTreatedPlanTargetDose`. Radiopharmaceutical
+   plans (the `Y-90` machine) get no details row. Prescriptions, phases, sessions, fractions, diagnoses and charges
+   are not loaded yet.
+5. A py_o3-owned table, `AriaSourceKey`, remembers which O3 row came from which Aria serial, so a re-run updates the
+   same rows. Only columns whose value changed are updated, so an unchanged row gets no history row.
+
+`DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
+`ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
+
+### PHI requirement
+
+The target O3 database must be built with `--phi-allowed`. The loader stores the MRN (`DimPatient.PatientId`), date of
+birth, date of death, cause of death and postal code. Run it only against a database where PHI is allowed.
+
+Logs, errors, console output and `--report` carry counts, fixed reasons, table and column names and coded labels
+from the maps' allowed input lists. Any other value is counted as `<other>`. MRNs appear only in `--private-report`
+and in the `--mrn-file` you supply. A database error is reported by its class name, never its message.
+
+### Preflight
+
+Before anything is written the loader stops with exit 2 when any check fails. `--dry-run` skips the O3 checks.
+
+| Check | Message |
+|---|---|
+| The map files validate | `the Aria map files do not validate: <file>` |
+| The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
+| The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
+| The O3 connection opens | `cannot open the O3 connection (<ClassName>)` |
+| `O3SchemaVersion` has a row | `O3SchemaVersion cannot be read or has no row` |
+| The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
+| Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
+| `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
+
+Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
+There is no migration or adopt script for either.
+
+### Options
+
+- `--dry-run`: reads the DWH, maps, applies the required-column check and prints the report. It opens no O3
+  connection and writes nothing. Every row counts as would-insert.
+- `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
+  echoed. An unreadable or empty file exits 2 without printing its contents.
+- `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
+- `--since YYYY-MM-DD`: best effort. It selects patients with a delivered record on or after DATE minus 7 days, or a
+  `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no
+  such column). Map-file edits and DWH load lag are not detected, so run a periodic full load as well.
+- `--report PATH`: the run report as JSON. The folder must exist.
+- `--private-report PATH`: an owner-only CSV (`mrn,reason`), one line per refused patient. See
+  [PHI output files](#phi-output-files) for how the file is protected; the run stops with exit 2 before any write if it
+  cannot be.
+- `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`.
+- `--yes`: skip the confirmation.
+
+`--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
+argument exits 2 with a fixed message that does not repeat the argument.
+
+### Header and confirmation
+
+Before any write the loader prints a header: the target O3 server and database names, the mode (write or dry-run),
+whether the run is full or partial, and the cohort size. A write run then asks `Write to this O3 database? [y/N]`.
+The prompt needs both stdin and stdout to be a terminal, so the answer is never given without seeing the header. With
+no terminal and no `--yes`, or when the answer is no, the loader exits 2 without writing. A dry run asks nothing.
+Progress lines every 500 patients carry counts only.
+
+### Exit codes
+
+- 0: the run completed. Refusals are counted, not failures.
+- 1: a fatal error mid-run. A lost O3 connection (or a failed rollback), a DWH read failure, an interrupt, a failed
+  orphan count or a failed report write. The current patient is rolled back and nothing further is written. The
+  reports are still written with the counts so far.
+- 2: usage, preflight or confirmation failure. Nothing was written.
+
+### Run order
+
+Run `load-aria` before `ingest-dicom`: `ingest-dicom` only matches rows that already exist. Never run the two at the
+same time; that is unsupported.
+
+`RTTreatedPlan.PatientPositionId` and `RTTreatedPlanDetailsXRT.DeliveryDeviceId` are shared columns. The loader writes
+one only while it is NULL or still holds the value the loader last wrote (kept in `AriaSourceKey.SharedValues`). A
+value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
+Every other column the loader writes is overwritten when the DWH value changes.
+
+### Refusal reasons
+
+Every reason is fixed text: it never carries a patient value, an identifier or free text. A refused patient is rolled
+back and counted under its reason; the rest of the run continues. An entity skip commits the rest of the patient.
+`tests/test_docs_commands.py` fails if a reason constant is missing from this table.
+
+| Level | Reason | Meaning |
+|---|---|---|
+| Patient rolled back | `ambiguous existing row: <Table>` | More than one existing O3 row matches the natural key (MRN, `DicomPlanUID`, course name), or the match is already claimed by another Aria row. |
+| Patient rolled back | `plan belongs to another patient` | A plan matched by `DicomPlanUID` sits under a course of a different patient. |
+| Patient rolled back | `plan belongs to another course` | A plan matched by `DicomPlanUID` sits under another course of the same patient. The loader does not re-parent a row it did not create. |
+| Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
+| Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
+| Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
+| Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
+| Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy). |
+| Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
+
+### Report contents
+
+`--report` is JSON: `schema_version`, `mode` (`write` or `dry-run`), `full_run`, `cohort_size`, `unknown_mrns`,
+`patients` (read, committed, refused), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
+`refusals` (reason to count), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
+`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
+text, or null). A dry run counts every row as `inserted`.
+
+An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
+was not refused, and it is not the row of an entity this run skipped (a details type conflict). Orphans are counted per table after a completed full write run only (not after an abort, in a dry run
+or in a partial run). They are never deleted.
+
+### Mapping notes
+
+- **Plan target dose.** `RTTreatedPlanTargetDose` holds one row per EBRT plan: `VolumeId` as the volume name and
+  `PrimaryRefPointPlanned` as the dose, in `Gy` (`CGE` for proton plans). It is the planned dose to the primary
+  reference point, not a volume prescription.
+- **Delivery device.** `src/Resources/delivery_device_map.json` sets `RTTreatedPlanDetailsXRT.DeliveryDeviceId`, keyed
+  by the treating machine's id. It is the same file `ingest-dicom` uses, and it ships seeded with the site's machines
+  (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)). A machine that is not in it gets NULL.
+- **Cause of death.** O3 string columns are `varchar(max)`. Non-ASCII text in `Patient.CauseOfDeath` is sent as
+  Unicode but stored lossily, and a re-run does not rewrite it because the comparison uses the stored form.
+- **Nullable columns.** Some O3 columns the DWH cannot honestly fill are nullable in `O3_20261106_Fixed.json`
+  (rule 6 of `tools/fix_o3_schema.py`, recorded in `src/Resources/O3_20261106_Fixed.md`). No placeholder values are
+  invented.
+- **Coded values.** Race, sex, language, course intent, technique and the rest come from the JSON maps in
+  `src/Resources/aria_maps/`. A unit test checks every map output against the O3 standard-value list of its column.
+
+### Before the first real load
+
+1. Run the validation queries in `docs/plans/aria-load/validation_queries_r7.sql` against the DWH and read the
+   results: EnergyMode and isotope spellings, Y-90 delivery types, primary diagnoses, credited charges, prescription
+   links and `TreatmentOrientation` spellings. They are aggregate only.
+2. Run `uv run py-o3 load-aria --dry-run --report dry.json` and compare the cohort size and counts with the figures in
+   `docs/specs/2026-12-04-aria-load.md` section 3.
+3. Load a small set into a scratch O3 database rebuilt from the current DDL, for example with `--limit 20`, and run it
+   a second time: the second run should report every row as unchanged.
+
 ## Ingest DICOM metadata and DVHs
 
 ```bash
@@ -136,7 +298,10 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 - `--template` is a file stem from `src/Resources/dvh_templates/` (case-insensitive); it is stored as
   `DVHIngestSource.Template`. An unknown stem, an objective the metric parser rejects, or a bad
   `src/Resources/delivery_device_map.json` aborts (exit 2) before any DICOM is read. The delivery map is read from
-  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`. Machine
+  that file only (no flag) and is validated against the O3 Delivery Device list, also with `--dry-run`. It ships
+  with this site's Aria machine ids (TrueBeams, STX1 and the Siemens Primus machines -> Linac, `HA_ET_2062` ->
+  Ring Linac, Gamma Knife -> Multi-Source); ProBeam, the HDR afterloaders and Y-90 have no O3 device and are left
+  out. Edit it when a machine is added or renamed. Machine
   names (and DICOM patient position codes) match case-insensitively, ignoring surrounding whitespace, so a map
   whose keys differ only that way (`"TrueBeam1"` and `"TRUEBEAM1"`) also aborts.
 - `--dry-run` computes everything and never constructs a DB connection. It refuses the same plans as the
@@ -310,13 +475,14 @@ On SQL Server, py_o3 targets the `dbo` schema (`MSSQL_SCHEMA` in `src/sql/dialec
 statements are unqualified, while history tables and migration scripts name `dbo` explicitly, so run the DDL under a
 login whose default schema is `dbo`.
 
-The tables py_o3 owns that are not part of O3, `DVHIngestSource` and `O3SchemaVersion`, are built in
-`src/sql/owned_tables.py` from the same dialect primitives. `api.workflow.ddl_commands(...)` returns the full DDL the
+The tables py_o3 owns that are not part of O3, `DVHIngestSource`, `AriaSourceKey` and `O3SchemaVersion`, are built in
+`src/sql/owned_tables.py` from the same dialect primitives. `AriaSourceKey` is the sidecar `load-aria` uses to find the
+O3 row for each Aria serial; like `O3SchemaVersion` it is not system-versioned (no history table in either dialect). `api.workflow.ddl_commands(...)` returns the full DDL the
 CLI writes (`"".join(...)` is the output file); `create_tables` still returns only the key element tables.
 
 #### PostgreSQL history
 
-Every table that MSSQL makes system-versioned (all but `O3SchemaVersion`) gets, in the PostgreSQL DDL:
+Every table that MSSQL makes system-versioned (all but `AriaSourceKey` and `O3SchemaVersion`) gets, in the PostgreSQL DDL:
 
 - a `HistoryDateTime timestamptz` column, set to `now()` on every INSERT and UPDATE by the `o3_history_stamp`
   trigger (a value the client supplies is overwritten);
@@ -402,7 +568,7 @@ ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING Applie
 
 ## Environment setup
 
-Every command that connects to a database (`MSSQLConnection`: `ingest-dicom` and the Aria queries) needs a `.env`
+Every command that connects to a database (`MSSQLConnection`: `ingest-dicom`, `load-aria` and the Aria queries) needs a `.env`
 file with prefixed keys; `.env.example` is the template. DDL generation, migrations and the ETL export never connect.
 
 `.env` is looked up in this order:

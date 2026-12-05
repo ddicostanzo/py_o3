@@ -1,0 +1,570 @@
+"""Tests for the DWH reader (spec 2026-12-04-aria-load.md, 3, 4, 7.3, 8). Mocked cursors, synthetic data only."""
+from __future__ import annotations
+
+import csv
+import re
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from aria_load import dwh_reader, queries
+from aria_load.dwh_reader import Cohort, DwhReader, DwhReadError
+from aria_load.models import BillingDay
+
+SCHEMA_COLUMNS = Path(__file__).resolve().parents[2] / "docs" / "resources" / "schema_columns.csv"
+ALIASES = {
+    "p": "DimPatient", "fp": "FactPatient", "loc": "DimLocation", "gl": "DimLookup", "rl": "DimLookup",
+    "il": "DimLookup", "c": "DimCourse", "s": "DimDxSite", "cd": "FactCourseDiagnosis", "dd": "DimDiagnosisCode",
+    "pl": "DimPlan", "th": "FactTreatmentHistory", "pm": "DimMachine", "m": "DimMachine",
+    "b": "FactBrachyTreatment", "fab": "FactActivityBilling", "pc": "DimProcedureCode", "r": "DimResource",
+    "rdh": "DimResourceDepartmentHospital", "hd": "DimHospitalDepartment",
+}
+DERIVED_ALIASES = {"link", "bd", "dx"}
+T0 = datetime(2026, 3, 2, 8, 0)
+
+
+# ------------------------------------------------------------------------------------------ fake connection
+def _kind(sql: str) -> str:
+    if "gl.LookupDescriptionENU" in sql:
+        return "patients"
+    if "il.LookupDescriptionENU" in sql:
+        return "courses"
+    if "link.ctrPrescriptionSer" in sql:
+        return "plans"
+    if "FROM DWH.FactTreatmentHistory th\nJOIN" in sql:
+        return "records"
+    if "FROM DWH.FactBrachyTreatment b" in sql:
+        return "brachy"
+    if "FROM DWH.FactActivityBilling fab" in sql:
+        return "billing"
+    if "MIN(hd.HospitalName)" in sql:
+        return "machines"
+    if sql.lstrip().startswith("SELECT") and "p.DimPatientID\nFROM DWH.DimPatient p" in sql:
+        return "cohort"
+    raise AssertionError("unknown query")
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self.rows: list = []
+        self.closed = False
+
+    def execute(self, sql, params=()):
+        self.conn.executed.append((sql, tuple(params)))
+        self.rows = self.conn.respond(_kind(sql), sql, tuple(params))
+        return self
+
+    def fetchall(self):
+        return self.rows
+
+    def close(self):
+        self.closed = True
+        self.conn.closed_cursors += 1
+
+
+class FakeConnection:
+    """Answers by query kind: ``responses[kind]`` is a list of rows or a callable (sql, params) -> rows."""
+
+    def __init__(self, **responses):
+        self.responses = responses
+        self.executed: list[tuple[str, tuple]] = []
+        self.cursors = 0
+        self.closed_cursors = 0
+
+    def cursor(self):
+        self.cursors += 1
+        return FakeCursor(self)
+
+    def respond(self, kind, sql, params):
+        value = self.responses.get(kind, [])
+        return value(sql, params) if callable(value) else value
+
+    def of(self, kind):
+        return [(s, p) for s, p in self.executed if _kind(s) == kind]
+
+
+def patient_row(pid=101, ser=5001, mrn="SYNTHETIC_MRN_A", **kw):
+    base = dict(dob=datetime(1960, 5, 4), death=None, status="Alive", cause=None, lang="English", trial="No",
+                hstry=T0, gender="Male", race="White", postal="43210")
+    base.update(kw)
+    return (pid, ser, mrn, base["dob"], base["death"], base["status"], base["cause"], base["lang"], base["trial"],
+            base["hstry"], base["gender"], base["race"], base["postal"])
+
+
+def course_row(pid=101, ser=7001, cid="SYNTHETIC_COURSE", intent="Curative", site="Brain", icd="C71.1", scheme=20):
+    return (pid, ser, cid, intent, site, icd, scheme)
+
+
+def plan_row(pid=101, ser=9001, course=7001, **kw):
+    base = dict(sid="SYNTHETIC_PLAN", uid="1.2.SYNTHETIC", intent="CURATIVE", ttype="Linac", tech="", rtt="STATIC",
+                emode="6X", vol="PTV", dose=24.0, nfx=3, nfx_t=3, orient="HFS", hstry=T0, pmach=301, rx=8001)
+    base.update(kw)
+    return (pid, ser, course, base["sid"], base["uid"], base["intent"], base["ttype"], base["tech"], base["rtt"],
+            base["emode"], base["vol"], base["dose"], base["nfx"], base["nfx_t"], base["orient"], base["hstry"],
+            base["pmach"], base["rx"])
+
+
+def record_row(pid=101, plan=9001, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000.0, fx=1,
+               mach=301):
+    return (pid, plan, t, status, dtype, rtype, energy, fx, mach)
+
+
+MACHINE_ROWS = [(301, "TB_SD_2022", "SYNTHETIC_HOSPITAL"), (302, "NA", None)]
+
+
+def reader_for(conn, chunk=1000):
+    return DwhReader(conn, chunk_size=chunk)
+
+
+# ------------------------------------------------------------------------------------------- SQL structure
+def _all_sql() -> dict[str, str]:
+    ids = (1, 2)
+    return {
+        "cohort": queries.cohort_query(limit=3, ids=ids, mrns=("X",), since_cutoff=T0)[0],
+        "patients": queries.patients_query(2),
+        "courses": queries.courses_query(2),
+        "plans": queries.plans_query(2),
+        "records": queries.treatment_records_query(2),
+        "brachy": queries.brachy_records_query(2),
+        "billing": queries.billing_query(2),
+        "machines": queries.machines_query(2),
+    }
+
+
+def _column_refs(sql: str) -> set[tuple[str, str]]:
+    """(table, column) pairs of every ``alias.Column`` reference of a query; aliases come from ALIASES."""
+    stripped = re.sub(r"'[^']*'", "''", sql)
+    refs = set()
+    for alias, column in re.findall(r"\b([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\b", stripped):
+        if alias in DERIVED_ALIASES or alias == "dwh":
+            continue
+        assert alias in ALIASES, f"unknown alias {alias!r}"
+        refs.add((ALIASES[alias], column))
+    return refs
+
+
+class TestColumnsConstant:
+    def test_every_table_in_the_sql_is_declared_with_its_alias(self):
+        for sql in _all_sql().values():
+            for table, alias in re.findall(r"(?:FROM|JOIN) DWH\.(\w+) (\w+)", sql):
+                assert ALIASES[alias] == table, (table, alias)
+
+    def test_dwh_columns_equals_the_columns_the_queries_read(self):
+        used: dict[str, set[str]] = {}
+        for sql in _all_sql().values():
+            for table, column in _column_refs(sql):
+                used.setdefault(table, set()).add(column)
+        declared = {t: set(c) for t, c in queries.DWH_COLUMNS.items()}
+        assert used == declared
+
+    def test_every_declared_column_exists_in_the_dwh_schema_export(self):
+        with SCHEMA_COLUMNS.open(encoding="utf-8-sig", newline="") as handle:
+            schema = {(r["TableName"], r["ColumnName"]) for r in csv.DictReader(handle) if r["SchemaName"] == "DWH"}
+        missing = [(t, c) for t, cols in queries.DWH_COLUMNS.items() for c in cols if (t, c) not in schema]
+        assert missing == []
+
+    def test_columns_have_no_duplicates(self):
+        for cols in queries.DWH_COLUMNS.values():
+            assert len(cols) == len(set(cols))
+
+
+class TestSqlText:
+    def test_patient_joins_use_dim_patient_id_never_the_serial(self):
+        for name, sql in _all_sql().items():
+            for condition in re.findall(r"\bON\b([^\n]*)", sql):
+                assert "ctrPatientSer" not in condition, name
+            assert not re.search(r"=\s*\w+\.ctrPatientSer|ctrPatientSer\s*=", sql), name
+        assert "fp.DimPatientID = p.DimPatientID" in queries.patients_query(1)
+        assert "c.DimPatientID IN" in queries.courses_query(1)
+        assert "fab.DimPatientID IN" in queries.billing_query(1)
+
+    def test_cohort_is_ro_on_own_id_not_test_patient_not_placeholder(self):
+        sql = queries.cohort_query()[0]
+        assert "fp.DimPatientID = p.DimPatientID AND fp.MOROIndicator = 'RO'" in sql
+        assert "ISNULL(p.IsMOTestPatient, 0) <> 1" in sql
+        assert "NOT IN ('', 'NA')" in sql
+        assert "ORDER BY p.DimPatientID" in sql
+        assert "RO'" in queries.patients_query(1)  # demographics come from the RO FactPatient row
+
+    def test_placeholder_course_and_plan_are_excluded_everywhere(self):
+        for name in ("courses", "plans", "records", "brachy"):
+            sql = _all_sql()[name]
+            assert "c.CourseId <> 'NA'" in sql, name
+        for name in ("plans", "records", "brachy"):
+            assert "pl.PlanSetupId <> 'NA'" in _all_sql()[name], name
+
+    def test_treated_plans_exclude_the_non_clinical_intents(self):
+        for name in ("cohort", "courses", "plans", "records", "brachy"):
+            sql = _all_sql()[name]
+            assert "NOT IN ('VERIFICATION', 'MACHINE_QA', 'SERVICE')" in sql, name
+
+    def test_delivered_record_predicate(self):
+        predicate = "th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')"
+        for name in ("cohort", "courses", "plans", "records", "brachy"):
+            assert predicate in _all_sql()[name], name
+        assert "Active" not in " ".join(_all_sql().values())
+
+    def test_brachy_rows_are_of_brachy_plans(self):
+        assert "pl.TreatmentType = 'Brachy'" in queries.brachy_records_query(1)
+        sql = queries.brachy_records_query(1)
+        assert "SourceIsotopeName" in sql and "DeliveredNumberOfPulses" in sql
+
+    def test_billing_codes_match_procedure_code_then_billing_code(self):
+        sql = queries.billing_query(1)
+        assert "('77371', '77372', '77373', 'G0173', 'G0251')" in sql
+        assert "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRIM(pc.ProcedureBillingCode)))" in sql
+        assert "CAST(fab.FromDateOfService AS date)" in sql
+        assert "GROUP BY bd.DimPatientID, bd.ServiceDate" in sql
+
+    def test_machine_hospital_goes_through_resource_and_department(self):
+        sql = queries.machines_query(1)
+        assert "r.ctrResourceSer = m.ctrResourceSer" in sql
+        assert "rdh.DimResourceID = r.DimResourceID" in sql
+        assert "hd.DimHospitalDepartmentID = rdh.DimHospitalDepartmentID" in sql
+
+    def test_course_reads_site_intent_and_primary_diagnosis(self):
+        sql = queries.courses_query(1)
+        assert "s.SiteDescENU" in sql and "il.LookupDescriptionENU" in sql
+        assert "cd.IsPrimary = 1" in sql
+        assert "dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId" in sql
+
+    def test_plan_and_record_fields_the_rules_need(self):
+        plans = queries.plans_query(1)
+        for column in ("EnergyMode", "VolumeId", "PrimaryRefPointPlanned", "NoFractions", "NoFractionsTreated",
+                       "TreatmentOrientation", "ctrPrescriptionSer", "DimPlanMachineID"):
+            assert column in plans, column
+        records = queries.treatment_records_query(1)
+        for column in ("NominalEnergy", "RadiationType", "FractionNumber", "TreatmentDeliveryType", "RecordStatus"):
+            assert column in records, column
+        assert "PostalCode" in queries.patients_query(1) and "fp.DimLocationID" in queries.patients_query(1)
+        assert "ClinicalTrial" in queries.patients_query(1) and "PatientLanguage" in queries.patients_query(1)
+
+    def test_markers_match_parameter_counts(self):
+        sql, params = queries.cohort_query(limit=3, ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
+        assert sql.count("?") == len(params) == 1 + 2 + 3 + 3
+        assert params[0] == 3
+
+    def test_empty_in_list_is_rejected(self):
+        with pytest.raises(ValueError):
+            queries.marks(0)
+
+
+# ------------------------------------------------------------------------------------------- parameters
+class TestParameters:
+    def test_no_input_value_is_formatted_into_any_sql(self):
+        ids = [918273645, 918273646]
+        mrns = ["SYNTHETIC_MRN_X1", "SYNTHETIC_MRN_X2"]
+        conn = FakeConnection(
+            cohort=[(918273645,), (918273646,)],
+            patients=[patient_row(918273645), patient_row(918273646, 5002, "SYNTHETIC_MRN_X2")],
+        )
+        reader = reader_for(conn)
+        cohort = reader.select_cohort(limit=4177, since=date(2031, 5, 6), mrns=mrns)
+        list(reader.read_bundles(ids))
+        list(reader.select_cohort(limit=4177, since=date(2031, 5, 6)).dim_patient_ids)
+        assert cohort.dim_patient_ids
+        for sql, params in conn.executed:
+            assert sql.count("?") == len(params)
+            for value in params:
+                assert str(value) not in sql, "a parameter value appears in the SQL text"
+        assert any(m in {p for _, params in conn.executed for p in params} for m in mrns)
+
+    def test_every_chunk_query_carries_only_the_chunk_ids(self):
+        conn = FakeConnection(patients=lambda s, p: [patient_row(i, i) for i in p])
+        ids = list(range(1, 11))
+        list(reader_for(conn, chunk=4).read_bundles(ids))
+        for kind in ("patients", "courses", "plans", "records", "brachy", "billing"):
+            assert [p for _, p in conn.of(kind)] == [(1, 2, 3, 4), (5, 6, 7, 8), (9, 10)], kind
+
+    def test_cursors_are_closed(self):
+        conn = FakeConnection(patients=[patient_row()])
+        list(reader_for(conn).read_bundles([101]))
+        assert conn.cursors == conn.closed_cursors > 0
+
+
+class TestChunking:
+    def test_five_thousand_patients_stay_under_the_parameter_limit(self):
+        conn = FakeConnection()
+        ids = list(range(1, 5001))
+        assert list(reader_for(conn, chunk=dwh_reader.MAX_CHUNK_SIZE).read_bundles(ids)) == []
+        assert all(len(p) < 2100 for _, p in conn.executed)
+        seen = [i for _, p in conn.of("patients") for i in p]
+        assert seen == ids
+
+    def test_default_chunk_is_well_under_the_limit(self):
+        assert dwh_reader.DEFAULT_CHUNK_SIZE < 2100
+        conn = FakeConnection()
+        list(DwhReader(conn).read_bundles(range(1, 2501)))
+        assert max(len(p) for _, p in conn.executed) == dwh_reader.DEFAULT_CHUNK_SIZE
+
+    def test_chunk_size_out_of_range_is_rejected(self):
+        for bad in (0, -1, dwh_reader.MAX_CHUNK_SIZE + 1):
+            with pytest.raises(ValueError):
+                DwhReader(FakeConnection(), chunk_size=bad)
+
+    def test_mrn_lookups_are_chunked_too(self):
+        conn = FakeConnection()
+        mrns = [f"SYNTHETIC_MRN_{i}" for i in range(4500)]
+        reader_for(conn, chunk=2000).select_cohort(mrns=mrns)
+        sizes = [len(p) for _, p in conn.of("cohort")]
+        assert sizes == [2000, 2000, 500]
+        assert max(sizes) < 2100
+
+    def test_a_statement_over_the_limit_is_refused_before_it_runs(self):
+        reader = reader_for(FakeConnection())
+        with pytest.raises(ValueError):
+            reader._fetch("x", "SELECT ?", [0] * 2101)
+
+
+# ------------------------------------------------------------------------------------------ cohort options
+class TestCohort:
+    def test_default_is_the_whole_cohort_ordered_by_id(self):
+        conn = FakeConnection(cohort=[(11,), (12,), (15,)])
+        cohort = reader_for(conn).select_cohort()
+        assert cohort == Cohort((11, 12, 15), 0)
+        (sql, params), = conn.of("cohort")
+        assert params == () and "TOP" not in sql and sql.rstrip().endswith("ORDER BY p.DimPatientID")
+
+    def test_limit_takes_the_first_n_by_dim_patient_id(self):
+        conn = FakeConnection(cohort=[(11,), (12,)])
+        reader_for(conn).select_cohort(limit=2)
+        (sql, params), = conn.of("cohort")
+        assert sql.startswith("SELECT TOP (?) p.DimPatientID") and params == (2,)
+        assert sql.rstrip().endswith("ORDER BY p.DimPatientID")
+
+    @pytest.mark.parametrize("bad", [0, -3, True, "5", 2.5])
+    def test_limit_must_be_a_positive_integer(self, bad):
+        with pytest.raises(ValueError):
+            reader_for(FakeConnection()).select_cohort(limit=bad)
+
+    def test_since_applies_seven_days_overlap_to_delivery_and_hstry_dates(self):
+        conn = FakeConnection(cohort=[(11,)])
+        reader_for(conn).select_cohort(since=date(2026, 6, 15))
+        (sql, params), = conn.of("cohort")
+        cutoff = datetime(2026, 6, 8)
+        assert params == (cutoff, cutoff, cutoff)
+        assert "th.TreatmentRecordDateTime >= ?" in sql
+        assert "p.HstryDateTime >= ?" in sql
+        assert "pl.HstryDateTime >= ?" in sql
+        assert dwh_reader.since_cutoff(datetime(2026, 6, 15, 13, 30)) == cutoff
+
+    def test_since_without_mrns_is_one_query(self):
+        conn = FakeConnection(cohort=[(11,)])
+        reader_for(conn).select_cohort(since=date(2026, 6, 15), limit=5)
+        assert len(conn.of("cohort")) == 1
+        assert conn.of("cohort")[0][1][0] == 5
+
+    def test_mrn_file_counts_unknown_mrns_without_echoing_them(self):
+        conn = FakeConnection(cohort=[(21,), (23,)])
+        mrns = ["SYNTHETIC_MRN_1", "SYNTHETIC_MRN_2", "SYNTHETIC_MRN_3", "SYNTHETIC_MRN_4"]
+        cohort = reader_for(conn).select_cohort(mrns=mrns)
+        assert cohort == Cohort((21, 23), 2)
+        assert "SYNTHETIC_MRN" not in repr(cohort)
+        (sql, params), = conn.of("cohort")
+        assert params == tuple(mrns) and "p.PatientId IN (?, ?, ?, ?)" in sql
+        assert "SYNTHETIC_MRN" not in sql
+
+    def test_mrns_are_stripped_deduplicated_and_blanks_skipped(self):
+        conn = FakeConnection(cohort=[(21,)])
+        cohort = reader_for(conn).select_cohort(mrns=[" SYNTHETIC_A ", "synthetic_a", "", "  ", "SYNTHETIC_B"])
+        (_, params), = conn.of("cohort")
+        assert params == ("SYNTHETIC_A", "SYNTHETIC_B")
+        assert cohort.unknown_mrn_count == 1
+
+    def test_empty_mrn_list_selects_nobody_without_a_query(self):
+        conn = FakeConnection()
+        assert reader_for(conn).select_cohort(mrns=[]) == Cohort((), 0)
+        assert conn.executed == []
+
+    def test_mrn_and_limit_intersect_after_ordering(self):
+        conn = FakeConnection(cohort=[(35,), (31,), (33,)])
+        cohort = reader_for(conn).select_cohort(mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3"], limit=2)
+        assert cohort.dim_patient_ids == (31, 33)
+
+    def test_mrn_and_since_intersect_and_unknown_ignores_the_window(self):
+        def respond(sql, params):
+            if "PatientId IN" in sql:
+                return [(31,), (33,), (35,)]
+            return [(33,)] if all(i in (31, 33, 35) for i in params[:3]) else []
+
+        conn = FakeConnection(cohort=respond)
+        cohort = reader_for(conn).select_cohort(mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3", "SYNTHETIC_4"],
+                                                since=date(2026, 6, 15))
+        assert cohort == Cohort((33,), 1)
+        stage2 = conn.of("cohort")[1]
+        assert stage2[1][:3] == (31, 33, 35) and "p.DimPatientID IN (?, ?, ?)" in stage2[0]
+
+    def test_driver_error_message_never_surfaces(self):
+        class SyntheticDriverError(Exception):
+            pass
+
+        def boom(sql, params):
+            raise SyntheticDriverError("SYNTHETIC_MRN_SECRET value 'SYNTHETIC_MRN_SECRET' could not be converted")
+
+        conn = FakeConnection(cohort=boom)
+        with pytest.raises(DwhReadError) as info:
+            reader_for(conn).select_cohort(mrns=["SYNTHETIC_MRN_SECRET"])
+        text = str(info.value)
+        assert "SYNTHETIC" not in text and "SyntheticDriverError" in text and "cohort_mrn" in text
+        assert info.value.__cause__ is None and info.value.__context__ is None
+        assert conn.cursors == conn.closed_cursors
+
+
+# ---------------------------------------------------------------------------------------- bundle grouping
+class TestBundles:
+    def _conn(self, **extra):
+        responses = dict(
+            patients=[patient_row(101), patient_row(102, 5002, "SYNTHETIC_MRN_B", gender=None, postal="  ",
+                                                    cause="", race="Asian")],
+            courses=[course_row(101, 7001), course_row(101, 7002, "SYNTHETIC_C2", intent=None, site=None, icd=None,
+                                                       scheme=None), course_row(102, 7003)],
+            plans=[plan_row(101, 9001, 7001), plan_row(101, 9002, 7002, pmach=None, rx=None, dose=None, nfx=None,
+                                                       nfx_t=None, ttype="Brachy"),
+                   plan_row(102, 9003, 7003, pmach=302, dose=Decimal("30.00"), nfx=10, nfx_t=10)],
+            records=[record_row(101, 9001, T0, fx=1), record_row(101, 9001, T0 + timedelta(days=1), fx=2, mach=302),
+                     record_row(101, 9001, T0 + timedelta(days=2), fx=3, status="Pt. Treated", dtype="PORTFILM",
+                                energy=None, rtype=None),
+                     record_row(102, 9003, T0, mach=None)],
+            brachy=[(101, 9002, "Ir-192", 4), (101, 9002, "  ", None)],
+            billing=[(101, date(2026, 3, 2), None), (101, date(2026, 3, 2), "77373"), (101, date(2026, 3, 3), None),
+                     (102, datetime(2026, 3, 2, 0, 0), "g0173"), (102, datetime(2026, 3, 2, 0, 0), None)],
+            machines=MACHINE_ROWS,
+        )
+        responses.update(extra)
+        return FakeConnection(**responses)
+
+    def test_rows_are_grouped_into_task_04_models_by_patient(self):
+        bundles = list(reader_for(self._conn()).read_bundles([101, 102]))
+        assert [b.patient.dim_patient_id for b in bundles] == [101, 102]
+        first, second = bundles
+        assert [c.ctr_course_ser for c in first.courses] == [7001, 7002]
+        assert [p.ctr_plan_setup_ser for p in first.plans] == [9001, 9002]
+        assert [c.ctr_course_ser for c in second.courses] == [7003]
+        assert len(first.treatment_records) == 3 and len(second.treatment_records) == 1
+        assert [b.ctr_plan_setup_ser for b in first.brachy_records] == [9002, 9002]
+        assert second.brachy_records == ()
+        assert first.plans_of(first.courses[0])[0].plan_setup_id == "SYNTHETIC_PLAN"
+        assert len(first.records_of(first.plans[0])) == 3
+
+    def test_patient_fields(self):
+        first, second = list(reader_for(self._conn()).read_bundles([101, 102]))
+        patient = first.patient
+        assert (patient.dim_patient_id, patient.ctr_patient_ser, patient.patient_id) == (101, 5001, "SYNTHETIC_MRN_A")
+        assert patient.date_of_birth == datetime(1960, 5, 4)
+        assert (patient.gender, patient.race, patient.language, patient.clinical_trial) == (
+            "Male", "White", "English", "No")
+        assert (patient.death_status, patient.postal_code, patient.hstry_datetime) == ("Alive", "43210", T0)
+        assert second.patient.gender is None and second.patient.race == "Asian"
+        assert second.patient.postal_code is None and second.patient.death_cause is None  # blank text is NULL
+
+    def test_course_fields(self):
+        first = next(iter(reader_for(self._conn()).read_bundles([101])))
+        course, bare = first.courses
+        assert (course.course_id, course.intent_label, course.dx_site_label) == ("SYNTHETIC_COURSE", "Curative", "Brain")
+        assert (course.primary_icd_code, course.primary_icd_scheme) == ("C71.1", 20)
+        assert (bare.intent_label, bare.dx_site_label, bare.primary_icd_code, bare.primary_icd_scheme) == (
+            None, None, None, None)
+
+    def test_plan_fields_decimal_and_prescription_link_and_planned_machine(self):
+        first, second = list(reader_for(self._conn()).read_bundles([101, 102]))
+        plan, brachy = first.plans
+        assert plan.primary_ref_point_planned == Decimal("24.0") and isinstance(plan.primary_ref_point_planned, Decimal)
+        assert (plan.no_fractions, plan.no_fractions_treated, plan.ctr_prescription_ser) == (3, 3, 8001)
+        assert (plan.volume_id, plan.energy_mode, plan.treatment_orientation, plan.rt_treatment_technique) == (
+            "PTV", "6X", "HFS", "STATIC")
+        assert plan.treatment_technique is None  # blank text
+        assert (plan.planned_machine_id, plan.planned_machine_hospital_name) == ("TB_SD_2022", "SYNTHETIC_HOSPITAL")
+        assert brachy.treatment_type == "Brachy" and brachy.primary_ref_point_planned is None
+        assert (brachy.planned_machine_id, brachy.ctr_prescription_ser, brachy.no_fractions) == (None, None, None)
+        assert second.plans[0].primary_ref_point_planned == Decimal("30.00")
+        assert second.plans[0].planned_machine_id == "NA"  # the placeholder machine is passed through for the rules
+
+    def test_treatment_record_fields_and_machine_resolution(self):
+        first, second = list(reader_for(self._conn()).read_bundles([101, 102]))
+        r1, r2, r3 = first.treatment_records
+        assert r1.nominal_energy == Decimal("6000.0") and isinstance(r1.nominal_energy, Decimal)
+        assert (r1.actual_machine_id, r1.machine_hospital_name, r1.dim_actual_machine_id) == (
+            "TB_SD_2022", "SYNTHETIC_HOSPITAL", 301)
+        assert (r2.actual_machine_id, r2.machine_hospital_name) == ("NA", None)
+        assert (r3.record_status, r3.treatment_delivery_type, r3.radiation_type, r3.nominal_energy) == (
+            "Pt. Treated", "PORTFILM", None, None)
+        assert r1.fraction_number == 1 and r1.record_time == T0
+        assert second.treatment_records[0].actual_machine_id is None
+
+    def test_brachy_fields(self):
+        first = next(iter(reader_for(self._conn()).read_bundles([101])))
+        isotope, blank = first.brachy_records
+        assert (isotope.source_isotope_name, isotope.delivered_number_of_pulses) == ("Ir-192", 4)
+        assert blank.source_isotope_name is None and blank.delivered_number_of_pulses is None
+
+    def test_billing_is_one_day_record_per_patient_and_calendar_day(self):
+        first, second = list(reader_for(self._conn()).read_bundles([101, 102]))
+        assert first.billing_days == (
+            BillingDay(date(2026, 3, 2), frozenset({"77373"}), True),
+            BillingDay(date(2026, 3, 3), frozenset(), True),
+        )
+        assert second.billing_days == (BillingDay(date(2026, 3, 2), frozenset({"G0173"}), True),)
+        assert all(isinstance(b.service_date, date) and not isinstance(b.service_date, datetime)
+                   for b in first.billing_days + second.billing_days)
+
+    def test_a_patient_without_a_row_is_skipped_and_one_without_plans_has_empty_tuples(self):
+        conn = FakeConnection(patients=[patient_row(101)])
+        bundles = list(reader_for(conn).read_bundles([100, 101]))
+        assert [b.patient.dim_patient_id for b in bundles] == [101]
+        assert bundles[0].courses == bundles[0].plans == bundles[0].treatment_records == ()
+        assert bundles[0].brachy_records == bundles[0].billing_days == ()
+
+    def test_duplicate_demographic_rows_keep_the_first(self):
+        conn = FakeConnection(patients=[patient_row(101), patient_row(101, mrn="SYNTHETIC_OTHER")])
+        bundles = list(reader_for(conn).read_bundles([101]))
+        assert len(bundles) == 1 and bundles[0].patient.patient_id == "SYNTHETIC_MRN_A"
+
+    def test_machines_are_read_once_across_chunks_and_by_key(self):
+        conn = FakeConnection(
+            patients=lambda s, p: [patient_row(i, i, f"SYNTHETIC_MRN_{i}") for i in p],
+            records=lambda s, p: [record_row(i, 9000 + i, mach=301) for i in p],
+            machines=MACHINE_ROWS,
+        )
+        list(reader_for(conn, chunk=2).read_bundles([1, 2, 3, 4]))
+        assert [p for _, p in conn.of("machines")] == [(301,)]
+
+    def test_a_machine_key_without_a_dimension_row_resolves_to_none(self):
+        conn = FakeConnection(patients=[patient_row(101)], records=[record_row(101, mach=999)], machines=[])
+        bundle = next(iter(reader_for(conn).read_bundles([101])))
+        record = bundle.treatment_records[0]
+        assert (record.actual_machine_id, record.machine_hospital_name, record.dim_actual_machine_id) == (
+            None, None, 999)
+
+    def test_query_failure_names_the_query_and_class_only(self):
+        class SyntheticDriverError(Exception):
+            pass
+
+        def boom(sql, params):
+            raise SyntheticDriverError("SYNTHETIC_MRN_A at row 1")
+
+        conn = FakeConnection(patients=[patient_row(101)], records=boom)
+        with pytest.raises(DwhReadError) as info:
+            list(reader_for(conn).read_bundles([101]))
+        assert str(info.value) == "DWH query failed: treatment_records (SyntheticDriverError)"
+
+    def test_module_never_logs(self):
+        source = Path(dwh_reader.__file__).read_text(encoding="utf-8") + Path(queries.__file__).read_text(
+            encoding="utf-8")
+        assert "logging" not in source and "print(" not in source
+
+
+class TestReviewFilters:
+    """Wave-3 review: placeholder ICD codes and reversed charges must not drive a clinical decision."""
+
+    def test_primary_icd_excludes_blank_and_placeholder_codes(self):
+        sql = queries.courses_query(1)
+        assert "dd.DiagnosisCode IS NOT NULL" in sql
+        assert "NOT IN ('', 'NA')" in sql
+
+    def test_billing_excludes_credited_and_deleted_charges(self):
+        sql = queries.billing_query(1)
+        assert "fab.CreditedDateTime IS NULL" in sql
+        assert "ISNULL(fab.ObjectStatus, '') <> 'Deleted'" in sql

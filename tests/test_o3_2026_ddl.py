@@ -81,7 +81,8 @@ def _columns(ddl: str) -> dict[str, dict[str, str]]:
     return tables
 
 
-# (table, column, MSSQL definition, PSQL definition) of the 30 columns that change from ``<name>Id`` to a plain column
+# (table, column, MSSQL definition, PSQL definition) of the 30 columns that change from ``<name>Id`` to a plain column;
+# the Energy rows of XRT and Brachytherapy are also made nullable by rule 6
 _CHANGED = [
     ("DiagStaging", "ICDCode", "varchar(max) NOT NULL", "text NOT NULL"),
     ("DiagStaging", "HistologyICDOSystem", "varchar(max) NOT NULL", "text NOT NULL"),
@@ -96,8 +97,9 @@ _CHANGED = [
         for t in ("RTCourse", "SysTherCourse", "InterventionalProcedure", "PatientEncounter")
     ],
     ("RTTreatedPlan", "UsedFiducialsInIGRT", "bit NULL", "boolean NULL"),
-    *[
-        (t, "Energy", "varchar(max) NOT NULL", "text NOT NULL")
+    *[  # XRT and Brachytherapy Energy are relaxed to NULL by rule 6 (_RULE6)
+        (t, "Energy", "varchar(max) NULL" if t != "RTTreatedPlanDetailsRadiopharmaceutical" else "varchar(max) NOT NULL",
+         "text NULL" if t != "RTTreatedPlanDetailsRadiopharmaceutical" else "text NOT NULL")
         for t in ("RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsBrachytherapy",
                   "RTTreatedPlanDetailsRadiopharmaceutical")
     ],
@@ -129,9 +131,26 @@ def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
     assert gen(_FIXED, server, False)[0] == clean[:-len("'clean');\n")] + "'');\n"
 
 
+# (table, column) of the 21 columns that rule 6 (tools/fix_o3_schema.py, spec 2026-12-04 section 6.1) makes nullable;
+# a coded attribute's column carries the ``Id`` suffix
+_RULE6 = [
+    *[("Patient", c) for c in ("DateOfBirth", "YearOfBirth", "AgeAtDeath", "SexAtBirthId")],
+    ("PatientInformation", "VitalStatusId"),
+    *[("RTCourse", c) for c in ("Facility", "FacilityPostalCode", "InvolvesReIrradiation")],
+    *[("RTPhase", c) for c in ("TechniqueId", "ModalityId")],
+    *[("RTTreatedPlan", c) for c in ("NFractionsIntended", "AdaptationOrRevisionId",
+                                     "ReasonForAdaptationOrRevision", "ModalityId", "DoseDeliveryCategoryId")],
+    *[(t, c) for t in ("RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsBrachytherapy")
+      for c in ("TechniqueId", "DeliveryDeviceId", "Energy")],
+]
+# the rule-6 columns that are also in _CHANGED (their raw ``...Id`` column was NOT NULL)
+_RULE6_IN_CHANGED = {("RTTreatedPlanDetailsXRT", "Energy"), ("RTTreatedPlanDetailsBrachytherapy", "Energy")}
+
+
 @pytest.mark.parametrize("server", _SERVERS)
-def test_raw_plus_edits_vs_fixed_differ_in_exactly_the_30_columns(gen, raw_plus_edits, server):  # AC5a
+def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_columns(gen, raw_plus_edits, server):  # AC5a
     assert len(_CHANGED) == 30
+    assert len(_RULE6) == 21 and len(set(_RULE6)) == 21
     raw = _columns(gen(raw_plus_edits, server, False)[0])
     fixed = _columns(gen(_FIXED, server, False)[0])
     assert raw.keys() == fixed.keys()
@@ -148,9 +167,16 @@ def test_raw_plus_edits_vs_fixed_differ_in_exactly_the_30_columns(gen, raw_plus_
     expected = {}
     for row in _CHANGED:
         table, name, typed = row[0], row[1], row[col]
-        null = "NOT NULL" if typed.endswith("NOT NULL") else "NULL"
+        null = "NOT NULL" if typed.endswith("NOT NULL") or (table, name) in _RULE6_IN_CHANGED else "NULL"
         expected[(table, name)] = (None, typed)  # new typed/plain column
         expected[(table, name + "Id")] = (f"{string_type} {null}", None)  # the former ...Id column
+    for table, name in _RULE6:
+        if (table, name) in _RULE6_IN_CHANGED:
+            assert expected[(table, name)][1].endswith(" NULL") and not expected[(table, name)][1].endswith("NOT NULL")
+            continue
+        before = raw[table][name]
+        assert before.endswith("NOT NULL"), (table, name, before)  # newly nullable, not nullable before
+        expected[(table, name)] = (before, before[: -len("NOT NULL")] + "NULL")
     assert diff == expected
 
 

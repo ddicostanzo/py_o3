@@ -49,6 +49,7 @@ py-o3 = "cli:main"
 # own environment (`uv run`, `uv tool install`, pipx).
 only-include = [
     "src/api",
+    "src/aria_load",
     "src/base",
     "src/cli.py",
     "src/dicom_ingest",

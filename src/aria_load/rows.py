@@ -1,0 +1,783 @@
+"""Row builders of the Aria -> O3 loader: one ``PatientBundle`` to the O3 rows to write (spec 2026-12-04-aria-load.md,
+5.1-5.7, 7.2-7.4).
+
+``build_bundle_rows`` turns one patient's bundle into an ordered tuple of ``O3Row`` (parents before children). An
+``O3Row`` is plain data: the O3 table, how to find an existing row, the Aria source key for the ``AriaSourceKey``
+sidecar, the loader-owned and shared column values, the parent row it hangs from and the facts the run report needs.
+Nothing here touches a database, logs or prints.
+
+Row data contract for the writer (``o3_writer``)
+------------------------------------------------
+* ``owned`` maps DDL column name to value for every loader-owned column of the table (spec 5), including the ones
+  whose value is NULL: a NULL means "the loader's value is NULL", so a changed source becomes an UPDATE to NULL.
+  No other column is ever set (INSERT leaves the rest NULL, UPDATE never touches them). ``DoseCalculationVoxelSize``,
+  ``DicomDoseUID``, ``DicomStructureSetUID`` and ``DicomImageSeriesUID`` are ingest-dicom's and are never present.
+* ``shared`` holds the two shared columns of spec 7.4 (``RTTreatedPlan.PatientPositionId`` and
+  ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``), disjoint from ``owned``. The writer applies the 7.4 ownership rule
+  to them and stores the written values in ``AriaSourceKey.SharedValues``; ``{}`` for every other table.
+* Values are Python types: ``str`` (coded columns hold the O3 standard value name), ``int`` (``bit`` columns hold
+  0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
+  ``None``.
+* The parent foreign key column (``parent_column``: ``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``) is never in
+  ``owned``. The writer sets it from the resolved O3 id of the row ``parent`` points at (``RowRef(table,
+  source_key)``, which is ``row.ref`` of an earlier row of the same bundle). ``None`` for ``Patient``.
+* Finding an existing row (spec 7.3): first the sidecar (``source_table``, ``source_key``, ``table``); otherwise
+  adopt by natural key. ``natural_key`` maps column name to value (a subset of ``owned``) and ``natural_scope`` says
+  where it applies:
+
+  ``root``
+      ``natural_key`` alone identifies the row (``Patient``: MRN).
+  ``parent``
+      the parent's resolved id (``parent_column``) plus ``natural_key`` identify the row. ``RTCourse`` is (patient,
+      Name); ``PatientInformation`` and the two plan details tables have an empty ``natural_key`` (the parent's only
+      row); a target dose is (plan, VolumeName).
+  ``patient_checked``
+      ``natural_key`` alone identifies the row (``RTTreatedPlan``: DicomPlanUID); the writer then checks that the
+      row's course belongs to this patient (``plan belongs to another patient`` refuses the patient).
+
+  A natural key value of ``None`` (a blank name, a plan without ``PlanUID``) can not adopt; the sidecar or INSERT
+  path applies. A NOT NULL column whose value is ``None`` is reported by ``missing_required_values`` and refused by
+  the writer as ``required value missing: <Table>.<Column>``.
+* ``history_user`` is ``py-o3 load-aria``. The writer binds it to ``HistoryUser`` on INSERT and on every UPDATE
+  (it is not in ``owned`` and is not compared).
+* ``source_table`` / ``source_key`` / ``patient_source_key`` are strings for the sidecar. The patient source key is
+  ``DimPatient.ctrPatientSer`` on every row of the patient. The details and target dose rows share the plan's
+  serial and are told apart by ``table`` (the sidecar unique key includes the O3 table).
+* ``facts`` and ``unmapped`` are for the report only and contain no value other than fixed labels. ``unmapped`` is
+  ``(map name, label, count)`` triples (labels as ``UnmappedCounter`` reports them, ``<other>`` off a map's allowed
+  list); the caller adds them to the run counters only for a patient it commits.
+
+Column names are never typed here: ``RowSchema`` resolves them from the ``O3DataModel`` with the DDL's own naming
+(``column_name_for``, ``ChildRelationshipToColumn``, the table generator's identity column), and the builders refer
+to attributes by their O3 string code.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal, NamedTuple
+
+from api.data_model import O3DataModel
+from aria_load import rules
+from aria_load.maps import OTHER_LABEL, AriaMaps, UnmappedCounter
+from aria_load.models import CourseRecord, PatientBundle, PlanRecord
+from dicom_ingest.coded_values import delivery_device_for, position_to_o3
+from helpers.enums import SupportedSQLServers
+from sql.column_spec import ColumnSpec
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+
+HISTORY_USER = "py-o3 load-aria"
+DEFAULT_PATIDS = "Aria"
+
+# O3 table names (the key element string codes, which the DDL uses for table names)
+PATIENT = "Patient"
+PATIENT_INFORMATION = "PatientInformation"
+COURSE = "RTCourse"
+PLAN = "RTTreatedPlan"
+XRT_DETAILS = "RTTreatedPlanDetailsXRT"
+BRACHY_DETAILS = "RTTreatedPlanDetailsBrachytherapy"
+TARGET_DOSE = "RTTreatedPlanTargetDose"
+WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE)
+
+NaturalScope = Literal["root", "parent", "patient_checked"]
+
+
+class TableColumns(NamedTuple):
+    """The attributes (O3 string codes) the loader sets on a table: ``owned`` and ``shared`` (spec 5, 7.4)."""
+
+    owned: tuple[str, ...]
+    shared: tuple[str, ...] = ()
+
+
+TABLE_COLUMNS: dict[str, TableColumns] = {
+    PATIENT: TableColumns((
+        "Patient_MRN", "Patient_PatIDS", "Patient_DateOfBirth", "Patient_YearOfBirth", "Patient_DateOfDeath",
+        "Patient_AgeAtDeath", "Patient_CauseOfDeath", "Patient_SexAtBirth", "Patient_Race", "Patient_Ethnicity")),
+    PATIENT_INFORMATION: TableColumns((
+        "PatientInformation_DateOfRecord", "PatientInformation_VitalStatus",
+        "PatientInformation_HasBeenOnAnyClinicalTrial", "PatientInformation_PostalCodeDomicile",
+        "PatientInformation_LanguageSpokenAtHome")),
+    COURSE: TableColumns((
+        "RTCourse_Name", "RTCourse_DateOfRecord", "RTCourse_AgeAtRecord", "RTCourse_Facility",
+        "RTCourse_FacilityPostalCode", "RTCourse_FacilityAddress", "RTCourse_Objective",
+        "RTCourse_NSessionsInCourse", "RTCourse_InvolvesReIrradiation")),
+    PLAN: TableColumns((
+        "RTTreatedPlan_Name", "RTTreatedPlan_NFractionsIntended", "RTTreatedPlan_NFractionsDelivered",
+        "RTTreatedPlan_Modality", "RTTreatedPlan_DoseDeliveryCategory", "RTTreatedPlan_IsPlanSum",
+        "RTTreatedPlan_IsPlanRepCumulativePhase", "RTTreatedPlan_IsPlanRepCumulativeCourse",
+        "RTTreatedPlan_DicomPlan_UID", "RTTreatedPlan_AdaptationOrRevision",
+        "RTTreatedPlan_ReasonForAdaptationOrRevision"), ("RTTreatedPlan_PatientPosition",)),
+    XRT_DETAILS: TableColumns((
+        "RTTreatedPlanDetailsXRT_Technique", "RTTreatedPlanDetailsXRT_IMRTLeafMotion",
+        "RTTreatedPlanDetailsXRT_Energy"), ("RTTreatedPlanDetailsXRT_DeliveryDevice",)),
+    BRACHY_DETAILS: TableColumns((
+        "RTTreatedPlanDetailsBrachytherapy_Technique", "RTTreatedPlanDetailsBrachytherapy_DeliveryDevice",
+        "RTTreatedPlanDetailsBrachytherapy_Energy")),
+    TARGET_DOSE: TableColumns((
+        "RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
+        "RTTreatedPlanTargetDose_DoseUnit")),
+}
+
+# Attributes whose value the builders always fill with a non-null value when the DWH row is sound. Every NOT NULL
+# column of a written table must be listed here (or be the parent key); the rule-6 columns, whose source can be
+# NULL, must not be. ``required_column_gaps`` checks this against the schema and ``missing_required_values``
+# catches the unsound DWH row at run time.
+NON_NULL_SOURCES: dict[str, tuple[str, ...]] = {
+    PATIENT: ("Patient_MRN", "Patient_PatIDS"),
+    PATIENT_INFORMATION: ("PatientInformation_DateOfRecord",),
+    COURSE: ("RTCourse_DateOfRecord", "RTCourse_NSessionsInCourse"),
+    PLAN: ("RTTreatedPlan_Name", "RTTreatedPlan_NFractionsDelivered", "RTTreatedPlan_IsPlanSum",
+           "RTTreatedPlan_IsPlanRepCumulativePhase", "RTTreatedPlan_IsPlanRepCumulativeCourse"),
+    XRT_DETAILS: (),
+    BRACHY_DETAILS: (),
+    TARGET_DOSE: ("RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
+                  "RTTreatedPlanTargetDose_DoseUnit"),
+}
+
+_NATURAL_CODES: dict[str, tuple[str, ...]] = {
+    PATIENT: ("Patient_MRN",),
+    COURSE: ("RTCourse_Name",),
+    PLAN: ("RTTreatedPlan_DicomPlan_UID",),
+    TARGET_DOSE: ("RTTreatedPlanTargetDose_VolumeName",),
+}
+_NATURAL_SCOPE: dict[str, NaturalScope] = {
+    PATIENT: "root", PATIENT_INFORMATION: "parent", COURSE: "parent", PLAN: "patient_checked",
+    XRT_DETAILS: "parent", BRACHY_DETAILS: "parent", TARGET_DOSE: "parent",
+}
+_PARENT_TABLE: dict[str, str] = {
+    PATIENT_INFORMATION: PATIENT, COURSE: PATIENT, PLAN: COURSE, XRT_DETAILS: PLAN, BRACHY_DETAILS: PLAN,
+    TARGET_DOSE: PLAN,
+}
+
+
+# ------------------------------------------------------------------ column names from the schema
+
+class RowSchema:
+    """The DDL columns of every table the loader writes, built once from an ``O3DataModel``.
+
+    The ``ColumnSpec`` of each column is read from the same objects that render the CREATE TABLE text
+    (``KeyElementTableCreator``), so names, nullability and defaults here are the DDL's.
+
+    Parameters
+    ----------
+    model : O3DataModel
+        The parsed O3 schema (the Fixed 2026 file).
+    phi_allowed : bool, optional
+        The target O3 is built ``--phi-allowed`` (the loader requires it), which makes MRN and PatIDS NOT NULL.
+    sql_server_type : SupportedSQLServers, optional
+        The dialect the column text is built for; names are the same in both dialects for these tables.
+
+    Raises
+    ------
+    KeyError
+        A written table is missing from ``model``.
+    """
+
+    def __init__(self, model: O3DataModel, *, phi_allowed: bool = True,
+                 sql_server_type: SupportedSQLServers = SupportedSQLServers.MSSQL) -> None:
+        self._by_code: dict[str, dict[str, str]] = {}
+        self._specs: dict[str, tuple[ColumnSpec, ...]] = {}
+        self._parents: dict[str, dict[str, str]] = {}
+        self._identity: dict[str, str] = {}
+        for table in WRITTEN_TABLES:
+            element = model.key_elements_by_string_code[table]
+            creator = KeyElementTableCreator(sql_server_type, element, phi_allowed=phi_allowed)
+            creator.sql_table()  # builds creator.columns exactly as the DDL does
+            self._identity[table] = creator.identity_column.split()[0]
+            self._by_code[table] = {}
+            self._parents[table] = {}
+            specs = []
+            for column in creator.columns:
+                specs.append(column.column_spec)
+                if hasattr(column, "attribute"):
+                    self._by_code[table][column.attribute.string_code] = column.column_name
+                else:
+                    self._parents[table][column.relationship.predicate_element] = column.column_spec.name
+            self._specs[table] = tuple(specs)
+
+    def column(self, table: str, string_code: str) -> str:
+        """The DDL column name of the attribute ``string_code`` of ``table`` (``column_name_for``).
+
+        Parameters
+        ----------
+        table : str
+            An O3 table name from ``WRITTEN_TABLES``.
+        string_code : str
+            The attribute's O3 string code, e.g. ``Patient_MRN``.
+
+        Returns
+        -------
+        str
+            The unquoted column name, e.g. ``MRN`` or ``SexAtBirthId``.
+
+        Raises
+        ------
+        KeyError
+            The table or attribute is unknown.
+        """
+        return self._by_code[table][string_code]
+
+    def parent_column(self, table: str, parent_table: str) -> str:
+        """The foreign key column of ``table`` that points at ``parent_table`` (``ChildRelationshipToColumn``).
+
+        Parameters
+        ----------
+        table : str
+            The child table.
+        parent_table : str
+            The parent table's string code, e.g. ``RTCourse``.
+
+        Returns
+        -------
+        str
+            e.g. ``RTCourseId``.
+
+        Raises
+        ------
+        KeyError
+            ``table`` is not a child of ``parent_table``.
+        """
+        return self._parents[table][parent_table]
+
+    def identity_column(self, table: str) -> str:
+        """The identity (primary key) column of ``table``, named by the table generator (``<Table>Id``)."""
+        return self._identity[table]
+
+    def specs(self, table: str) -> tuple[ColumnSpec, ...]:
+        """Every non-identity column of ``table`` in DDL order: parent foreign keys, then attributes."""
+        return self._specs[table]
+
+    def required_columns(self, table: str) -> tuple[str, ...]:
+        """The NOT NULL columns without a DEFAULT that the loader must supply, parent foreign keys excluded."""
+        parents = set(self._parents[table].values())
+        return tuple(s.name for s in self._specs[table] if not s.nullable and s.default is None
+                     and s.name not in parents)
+
+
+def required_column_gaps(
+    schema: RowSchema, sources: Mapping[str, Iterable[str]] | None = None,
+) -> list[tuple[str, str]]:
+    """The NOT NULL columns of the written tables that have no non-null source in the row builders (spec 7.2).
+
+    A column is covered when the builders set it (``TABLE_COLUMNS``) and its attribute is declared always non-null
+    (``NON_NULL_SOURCES``).
+
+    Parameters
+    ----------
+    schema : RowSchema
+        The columns of the target schema.
+    sources : Mapping[str, Iterable[str]] | None, optional
+        Table to string codes with a non-null source; defaults to ``NON_NULL_SOURCES``.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        ``(table, column)`` pairs, empty when the schema's required columns are all covered.
+    """
+    declared = NON_NULL_SOURCES if sources is None else sources
+    gaps = []
+    for table in WRITTEN_TABLES:
+        built = TABLE_COLUMNS[table]
+        produced = {schema.column(table, c) for c in built.owned + built.shared}
+        covered = {schema.column(table, c) for c in declared.get(table, ())} & produced
+        gaps.extend((table, name) for name in schema.required_columns(table) if name not in covered)
+    return gaps
+
+
+def missing_required_values(row: O3Row, schema: RowSchema) -> tuple[str, ...]:
+    """The NOT NULL columns of ``row``'s table that the row leaves NULL or does not set (spec 7.2, run time).
+
+    Parameters
+    ----------
+    row : O3Row
+        A row from the builders.
+    schema : RowSchema
+        The columns of the target schema.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Column names in DDL order; empty when the row can be written. The writer refuses the patient with
+        ``required value missing: <Table>.<Column>`` for the first one.
+    """
+    values = {**row.owned, **row.shared}
+    return tuple(name for name in schema.required_columns(row.table) if values.get(name) is None)
+
+
+# ------------------------------------------------------------------ row data
+
+@dataclass(frozen=True)
+class RowRef:
+    """Identifies a row inside one patient's bundle: the O3 table and the Aria source key (a string)."""
+
+    table: str
+    source_key: str
+
+
+@dataclass(frozen=True)
+class RowFacts:
+    """What the run report needs about a row; fixed labels only, never a DWH value.
+
+    ``objective_source`` (course): ``intent``, ``schedule`` or ``none``. ``facility_source`` (course):
+    ``delivered``, ``plan`` or ``none``. ``plan_class`` (plan): ``ebrt``, ``brachy`` or ``radpharm``.
+    ``dose_category_path`` (plan): the ``rules.DoseCategoryResult.path``. ``site_unknown`` (plan): a stereotactic
+    plan whose site could not be resolved (category NULL, to be counted).
+    """
+
+    objective_source: str | None = None
+    facility_source: str | None = None
+    plan_class: str | None = None
+    dose_category_path: str | None = None
+    site_unknown: bool = False
+
+
+@dataclass(frozen=True)
+class O3Row:
+    """One O3 row to write; see the module docstring for the writer contract.
+
+    Attributes
+    ----------
+    table : str
+        The O3 table name.
+    natural_key : dict[str, object]
+        Column name to value used to adopt an existing row (a subset of ``owned``); see ``natural_scope``.
+    natural_scope : str
+        ``root``, ``parent`` or ``patient_checked``.
+    source_table, source_key, patient_source_key : str
+        The ``AriaSourceKey`` sidecar key of the row and of its patient.
+    owned : dict[str, object]
+        Loader-owned columns (column name to value, NULLs included).
+    shared : dict[str, object]
+        Shared columns (spec 7.4), disjoint from ``owned``.
+    parent : RowRef | None
+        The row this one hangs from, or None for ``Patient``.
+    parent_column : str | None
+        The foreign key column the writer fills from the parent's resolved id.
+    history_user : str
+        The ``HistoryUser`` value.
+    facts : RowFacts
+        Report facts.
+    unmapped : tuple[tuple[str, str, int], ...]
+        ``(map name, label, count)`` NULL outcomes of coded lookups for this row.
+    """
+
+    table: str
+    natural_key: dict[str, object]
+    natural_scope: NaturalScope
+    source_table: str
+    source_key: str
+    patient_source_key: str
+    owned: dict[str, object]
+    shared: dict[str, object]
+    parent: RowRef | None
+    parent_column: str | None
+    history_user: str = HISTORY_USER
+    facts: RowFacts = field(default_factory=RowFacts)
+    unmapped: tuple[tuple[str, str, int], ...] = ()
+
+    @property
+    def ref(self) -> RowRef:
+        """This row's reference, which children use as their ``parent``."""
+        return RowRef(self.table, self.source_key)
+
+
+# ------------------------------------------------------------------ helpers
+
+def _date(value: date | datetime | None) -> date | None:
+    return value.date() if isinstance(value, datetime) else value
+
+
+def _text(value: str | None) -> str | None:
+    """``value`` unchanged when it has any non-blank character, else None."""
+    return value if value is not None and value.strip() else None
+
+
+def _decimal(value: Decimal | int | float | None) -> Decimal | None:
+    if value is None or isinstance(value, Decimal):
+        return value
+    return Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+
+
+def _record_other(counter: UnmappedCounter, name: str) -> None:
+    """Count one ``<other>`` outcome for a lookup that is not a ``CodedMap`` (nothing but the map name is kept)."""
+    key = (name, OTHER_LABEL)
+    counter.counts[key] = counter.counts.get(key, 0) + 1
+
+
+def _unmapped(counter: UnmappedCounter) -> tuple[tuple[str, str, int], ...]:
+    return tuple(sorted((name, label, n) for (name, label), n in counter.counts.items()))
+
+
+def _make_row(
+    schema: RowSchema, table: str, values: Mapping[str, object], *, bundle: PatientBundle, source_table: str,
+    source_key: int, parent: RowRef | None, facts: RowFacts | None = None,
+    counter: UnmappedCounter | None = None,
+) -> O3Row:
+    """Assemble an ``O3Row``: resolve the string codes in ``values`` to column names and split owned from shared."""
+    declared = TABLE_COLUMNS[table]
+    if set(values) != set(declared.owned) | set(declared.shared):
+        raise ValueError(f"row values do not match the declared columns of {table}")
+    owned = {schema.column(table, c): values[c] for c in declared.owned}
+    shared = {schema.column(table, c): values[c] for c in declared.shared}
+    return O3Row(
+        table=table,
+        natural_key={schema.column(table, c): values[c] for c in _NATURAL_CODES.get(table, ())},
+        natural_scope=_NATURAL_SCOPE[table],
+        source_table=source_table,
+        source_key=str(source_key),
+        patient_source_key=str(bundle.patient.ctr_patient_ser),
+        owned=owned,
+        shared=shared,
+        parent=parent,
+        parent_column=None if parent is None else schema.parent_column(table, _PARENT_TABLE[table]),
+        facts=facts or RowFacts(),
+        unmapped=_unmapped(counter) if counter else (),
+    )
+
+
+def _patient_ref(bundle: PatientBundle) -> RowRef:
+    return RowRef(PATIENT, str(bundle.patient.ctr_patient_ser))
+
+
+def _course_of(bundle: PatientBundle, plan: PlanRecord) -> CourseRecord:
+    for course in bundle.courses:
+        if course.ctr_course_ser == plan.ctr_course_ser:
+            return course
+    raise ValueError("plan without a course in the bundle")
+
+
+def _plan_class(bundle: PatientBundle, plan: PlanRecord, maps: AriaMaps) -> str:
+    return rules.classify_plan(plan, bundle.records_of(plan), maps)
+
+
+# ------------------------------------------------------------------ builders
+
+def build_patient_row(
+    bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, patids: str | None = DEFAULT_PATIDS,
+) -> O3Row:
+    """The ``Patient`` row (spec 5.1).
+
+    MRN is ``DimPatient.PatientId`` unchanged (None when blank); ``PatIDS`` is ``patids``, ``Aria`` when blank.
+    Dates are ``date`` values, ``AgeAtDeath`` needs both dates, ``EthnicityId`` is ``Hispanic or Latino`` when the
+    race label is Hispanic (which then leaves ``RaceId`` NULL). Natural key: MRN (scope ``root``).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+    patids : str | None, optional
+        The ``PatIDS`` value; blank or None gives ``Aria``.
+
+    Returns
+    -------
+    O3Row
+        The row; ``unmapped`` counts the sex and race labels that map to NULL (never the ethnicity map).
+    """
+    p = bundle.patient
+    counter = UnmappedCounter()
+    counter.record(maps.sex, p.gender)
+    counter.record(maps.race, p.race)  # race only: the ethnicity map lists every race label (review-1 N1)
+    dob = _date(p.date_of_birth)
+    values = {
+        "Patient_MRN": _text(p.patient_id),
+        "Patient_PatIDS": _text(patids) or DEFAULT_PATIDS,
+        "Patient_DateOfBirth": dob,
+        "Patient_YearOfBirth": None if dob is None else dob.year,
+        "Patient_DateOfDeath": rules.date_of_death(p),
+        "Patient_AgeAtDeath": rules.age_at_death(p),
+        "Patient_CauseOfDeath": _text(p.death_cause),
+        "Patient_SexAtBirth": maps.sex.lookup(p.gender),
+        "Patient_Race": maps.race.lookup(p.race),
+        "Patient_Ethnicity": maps.ethnicity.lookup(p.race),
+    }
+    return _make_row(schema, PATIENT, values, bundle=bundle, source_table="DimPatient", source_key=p.ctr_patient_ser,
+                     parent=None, counter=counter)
+
+
+def build_patient_information_row(bundle: PatientBundle, maps: AriaMaps, schema: RowSchema) -> O3Row:
+    """The ``PatientInformation`` snapshot row (spec 5.2): the patient's only row, a child of ``Patient``.
+
+    ``DateOfRecord`` is the date of ``DimPatient.HstryDateTime``; all other columns are not set.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    O3Row
+        The row; ``unmapped`` counts a language that maps to NULL.
+    """
+    p = bundle.patient
+    counter = UnmappedCounter()
+    counter.record(maps.language, p.language)
+    values = {
+        "PatientInformation_DateOfRecord": _date(p.hstry_datetime),
+        "PatientInformation_VitalStatus": rules.vital_status(p),
+        "PatientInformation_HasBeenOnAnyClinicalTrial": rules.has_been_on_clinical_trial(p),
+        "PatientInformation_PostalCodeDomicile": _text(p.postal_code),
+        "PatientInformation_LanguageSpokenAtHome": maps.language.lookup(p.language),
+    }
+    return _make_row(schema, PATIENT_INFORMATION, values, bundle=bundle, source_table="DimPatient",
+                     source_key=p.ctr_patient_ser, parent=_patient_ref(bundle), counter=counter)
+
+
+def build_course_row(bundle: PatientBundle, course: CourseRecord, maps: AriaMaps, schema: RowSchema) -> O3Row:
+    """The ``RTCourse`` row (spec 5.3, 5.4), a child of ``Patient``; natural key (patient, Name).
+
+    The first delivered record gives ``DateOfRecord`` and ``AgeAtRecord``; the facility comes from
+    ``rules.course_facility`` (name kept when the hospital is not on ``facilities.json``, then postal code and
+    address are NULL); the objective from ``rules.course_objective`` over the course's EBRT plans.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    course : CourseRecord
+        A course of ``bundle``.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    O3Row
+        The row; ``facts`` carry the objective and facility sources, ``unmapped`` a course intent that maps to NULL.
+    """
+    plans = bundle.plans_of(course)
+    records = [r for plan in plans for r in bundle.records_of(plan)]
+    counter = UnmappedCounter()
+    counter.record(maps.course_intent, course.intent_label)
+    first = rules.first_delivered(records)
+    record_date = None if first is None else first.record_time.date()
+    age = None if record_date is None else rules.age_years(record_date, bundle.patient.date_of_birth)
+    facility = rules.course_facility(records, plans, maps)
+    address = facility.facility
+    ebrt_plans = [p for p in plans if _plan_class(bundle, p, maps) == "ebrt"]
+    objective = rules.course_objective(course.intent_label, ebrt_plans, maps)
+    values = {
+        "RTCourse_Name": _text(course.course_id),
+        "RTCourse_DateOfRecord": record_date,
+        "RTCourse_AgeAtRecord": age,
+        "RTCourse_Facility": facility.hospital_name,
+        "RTCourse_FacilityPostalCode": None if address is None else address.postal_code,
+        "RTCourse_FacilityAddress": None if address is None else address.address,
+        "RTCourse_Objective": objective.value,
+        "RTCourse_NSessionsInCourse": rules.count_sessions(records),
+        "RTCourse_InvolvesReIrradiation": None,
+    }
+    facts = RowFacts(objective_source=objective.source, facility_source=facility.source)
+    return _make_row(schema, COURSE, values, bundle=bundle, source_table="DimCourse", source_key=course.ctr_course_ser,
+                     parent=_patient_ref(bundle), facts=facts, counter=counter)
+
+
+def build_plan_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMaps, schema: RowSchema) -> O3Row:
+    """The ``RTTreatedPlan`` row (spec 5.5), a child of its course; natural key ``DicomPlanUID`` (scope
+    ``patient_checked``).
+
+    ``PatientPositionId`` is the one shared column (``position_to_o3`` of ``TreatmentOrientation``). The ingest-owned
+    ``DoseCalculationVoxelSize``, ``DicomDoseUID``, ``DicomStructureSetUID`` and ``DicomImageSeriesUID`` are not set.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    plan : PlanRecord
+        A treated plan of ``bundle``.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    O3Row
+        The row; ``facts`` carry the plan class, the dose-category path and the unknown-site flag.
+
+    Raises
+    ------
+    ValueError
+        The plan's course is not in the bundle.
+    """
+    course = _course_of(bundle, plan)
+    records = bundle.records_of(plan)
+    category = rules.dose_delivery_category(plan, course, records, bundle.billing_days, maps)
+    counter = UnmappedCounter()
+    position = position_to_o3(plan.treatment_orientation)
+    if _text(plan.treatment_orientation) and position is None:
+        _record_other(counter, "patient_position")
+    values = {
+        "RTTreatedPlan_Name": _text(plan.plan_setup_id),
+        "RTTreatedPlan_NFractionsIntended": plan.no_fractions,
+        "RTTreatedPlan_NFractionsDelivered": rules.n_fractions_delivered(plan, records),
+        "RTTreatedPlan_Modality": rules.plan_modality(plan, records, bundle.brachy_of(plan), maps),
+        "RTTreatedPlan_DoseDeliveryCategory": category.category,
+        "RTTreatedPlan_IsPlanSum": 0,
+        "RTTreatedPlan_IsPlanRepCumulativePhase": 0,
+        "RTTreatedPlan_IsPlanRepCumulativeCourse": 0,
+        "RTTreatedPlan_DicomPlan_UID": _text(plan.plan_uid),
+        "RTTreatedPlan_AdaptationOrRevision": None,
+        "RTTreatedPlan_ReasonForAdaptationOrRevision": None,
+        "RTTreatedPlan_PatientPosition": position,
+    }
+    facts = RowFacts(plan_class=_plan_class(bundle, plan, maps), dose_category_path=category.path,
+                     site_unknown=category.site_unknown)
+    return _make_row(schema, PLAN, values, bundle=bundle, source_table="DimPlan", source_key=plan.ctr_plan_setup_ser,
+                     parent=RowRef(COURSE, str(course.ctr_course_ser)), facts=facts, counter=counter)
+
+
+def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMaps, schema: RowSchema) -> O3Row | None:
+    """The details row of a plan (spec 5.6): ``RTTreatedPlanDetailsXRT`` for an EBRT plan,
+    ``RTTreatedPlanDetailsBrachytherapy`` for a brachy plan, None for a RADPHARM plan.
+
+    The XRT ``DeliveryDeviceId`` is the shared column: ``delivery_device_map.json`` by the treating machine's
+    ``MachineId`` (NULL when there is no real machine or it is unmapped). The brachytherapy delivery device is NULL.
+    Natural key: the plan's only details row (empty ``natural_key``, scope ``parent``).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    plan : PlanRecord
+        A treated plan of ``bundle``.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    O3Row | None
+        The row, or None for a RADPHARM plan.
+    """
+    records = bundle.records_of(plan)
+    plan_class = rules.classify_plan(plan, records, maps)
+    if plan_class == "radpharm":
+        return None
+    counter = UnmappedCounter()
+    parent = RowRef(PLAN, str(plan.ctr_plan_setup_ser))
+    facts = RowFacts(plan_class=plan_class)
+    if plan_class == "brachy":
+        counter.record(maps.brachy_technique, plan.treatment_technique)
+        values = {
+            "RTTreatedPlanDetailsBrachytherapy_Technique": rules.brachy_technique(plan, maps),
+            "RTTreatedPlanDetailsBrachytherapy_DeliveryDevice": None,
+            "RTTreatedPlanDetailsBrachytherapy_Energy": rules.brachy_energy(bundle.brachy_of(plan)),
+        }
+        return _make_row(schema, BRACHY_DETAILS, values, bundle=bundle, source_table="DimPlan",
+                         source_key=plan.ctr_plan_setup_ser, parent=parent, facts=facts, counter=counter)
+    counter.record(maps.xrt_technique, plan.rt_treatment_technique)
+    machine = rules.treating_machine(records)
+    device = None if machine is None else delivery_device_for(maps.delivery_devices, machine.machine_id)
+    if machine is not None and device is None:
+        _record_other(counter, "delivery_device")
+    values = {
+        "RTTreatedPlanDetailsXRT_Technique": rules.xrt_technique(plan, records, maps),
+        "RTTreatedPlanDetailsXRT_IMRTLeafMotion": None,
+        "RTTreatedPlanDetailsXRT_Energy": rules.xrt_energy(plan, records, maps),
+        "RTTreatedPlanDetailsXRT_DeliveryDevice": device,
+    }
+    return _make_row(schema, XRT_DETAILS, values, bundle=bundle, source_table="DimPlan",
+                     source_key=plan.ctr_plan_setup_ser, parent=parent, facts=facts, counter=counter)
+
+
+def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMaps, schema: RowSchema) -> O3Row | None:
+    """The ``RTTreatedPlanTargetDose`` row (spec 5.6), for an EBRT plan with a ``VolumeId`` and a
+    ``PrimaryRefPointPlanned``; None otherwise.
+
+    ``VolumeDose`` is the planned dose to the primary reference point (in Gy for EBRT), not a volume
+    prescription. ``DoseUnitId`` is ``CGE`` for a proton plan (``TreatmentType`` Proton or Proton modality), else
+    ``Gy``. Natural key: (plan, ``VolumeName``) (scope ``parent``). A zero dose is still a dose.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    plan : PlanRecord
+        A treated plan of ``bundle``.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    O3Row | None
+        The row, or None when the plan is not an EBRT plan or lacks the volume or the dose.
+    """
+    records = bundle.records_of(plan)
+    if rules.classify_plan(plan, records, maps) != "ebrt":
+        return None
+    volume, dose = _text(plan.volume_id), _decimal(plan.primary_ref_point_planned)
+    if volume is None or dose is None:
+        return None
+    modality = rules.plan_modality(plan, records, bundle.brachy_of(plan), maps)
+    proton = (plan.treatment_type or "").strip().casefold() == "proton" or modality == "Proton"
+    values = {
+        "RTTreatedPlanTargetDose_VolumeName": volume,
+        "RTTreatedPlanTargetDose_VolumeDose": dose,
+        "RTTreatedPlanTargetDose_DoseUnit": "CGE" if proton else "Gy",
+    }
+    return _make_row(schema, TARGET_DOSE, values, bundle=bundle, source_table="DimPlan",
+                     source_key=plan.ctr_plan_setup_ser, parent=RowRef(PLAN, str(plan.ctr_plan_setup_ser)),
+                     facts=RowFacts(plan_class="ebrt"))
+
+
+def build_bundle_rows(
+    bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, *, patids: str | None = DEFAULT_PATIDS,
+) -> tuple[O3Row, ...]:
+    """Every row of one patient, parents before children.
+
+    Order: ``Patient``, ``PatientInformation``, then per course (bundle order) the ``RTCourse`` row followed, per
+    plan of the course, by its ``RTTreatedPlan`` row, details row and target dose row (when they exist).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver, built once per run.
+    patids : str | None, optional
+        The ``Patient.PatIDS`` value; blank or None gives ``Aria``.
+
+    Returns
+    -------
+    tuple[O3Row, ...]
+        The rows in write order; each ``parent`` is an earlier row's ``ref``.
+
+    Raises
+    ------
+    ValueError
+        A plan's course is not in the bundle.
+    """
+    course_serials = {c.ctr_course_ser for c in bundle.courses}
+    if any(p.ctr_course_ser not in course_serials for p in bundle.plans):
+        raise ValueError("plan without a course in the bundle")
+    built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
+    for course in bundle.courses:
+        built.append(build_course_row(bundle, course, maps, schema))
+        for plan in bundle.plans_of(course):
+            built.append(build_plan_row(bundle, plan, maps, schema))
+            for row in (build_plan_details_row(bundle, plan, maps, schema),
+                        build_target_dose_row(bundle, plan, maps, schema)):
+                if row is not None:
+                    built.append(row)
+    return tuple(built)
+
+
+if __name__ == "__main__":
+    pass

@@ -1,0 +1,202 @@
+-- Synthetic Aria DWH rows for the load-aria integration test (tests/test_aria_load_mssql.py). Every name, id and MRN is
+-- invented (SYNTHETIC_ / FAKE_); the other strings are the vocabulary the loader's maps and rules key on (machine ids,
+-- site and intent labels, status and delivery types, procedure codes). Ids are explicit (SET IDENTITY_INSERT), and
+-- id 0 / 'NA' is the DWH's placeholder (unknown) member of each dimension.
+--
+-- Loaded patients (the cohort), one scenario each:
+--   A  DimPatientID 1  EBRT 30 x 2.0 Gy VMAT on TB_SD_2022, plus a MACHINE_QA plan (never loaded, dated before the real
+--      treatment so a leak would move the course date), an untreated plan in a second course (no course, no plan),
+--      an Active (not delivered) record, a placeholder 'NA' primary diagnosis
+--   B  2  proton plan on PB360_TR1, 70-100 MeV, facility from the machine's hospital
+--   C  3  brachytherapy (HDR Ir-192, INTRACAVITARY) on H64A067, deceased
+--   D  4  BID course (two records a day, so 4 sessions) with a record on the placeholder machine 'NA' that is the
+--      earliest of all
+--   E  5  stereotactic: 3 fractions with a 77373 charge, site Lung -> SBRT; a credited 77371 charge must be ignored
+--   F  6  stereotactic: 3 fractions, charge code only in ProcedureBillingCode (blank ProcedureCode), site from the
+--      primary ICD code C71.9 -> brain -> SRS
+--   G  7  palliative 10 x 30 Gy, course intent 'NA', PlanIntent NULL -> Palliative by schedule
+-- Never loaded:
+--   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
+--   9  RO patient flagged IsMOTestPatient
+--   0  the placeholder patient / course / plan, whose placeholder plan has a delivered placeholder record
+
+SET IDENTITY_INSERT DWH.DimHospitalDepartment ON;
+INSERT INTO DWH.DimHospitalDepartment (DimHospitalDepartmentID, HospitalName) VALUES
+    (0, 'NA'),
+    (1, 'OSUCCC - James'),
+    (2, 'The James Outpatient Care');
+SET IDENTITY_INSERT DWH.DimHospitalDepartment OFF;
+
+SET IDENTITY_INSERT DWH.DimResource ON;
+INSERT INTO DWH.DimResource (DimResourceID, ctrResourceSer) VALUES
+    (0, 0),
+    (1, 501),
+    (2, 502),
+    (3, 503);
+SET IDENTITY_INSERT DWH.DimResource OFF;
+
+INSERT INTO DWH.DimResourceDepartmentHospital (DimResourceID, DimHospitalDepartmentID) VALUES
+    (1, 1),
+    (2, 2),
+    (3, 1);
+
+SET IDENTITY_INSERT DWH.DimMachine ON;
+INSERT INTO DWH.DimMachine (DimMachineID, MachineId, ctrResourceSer) VALUES
+    (0, 'NA', 0),
+    (1, 'TB_SD_2022', 501),
+    (2, 'PB360_TR1', 502),
+    (3, 'H64A067', 503);
+SET IDENTITY_INSERT DWH.DimMachine OFF;
+
+SET IDENTITY_INSERT DWH.DimLookup ON;
+INSERT INTO DWH.DimLookup (DimLookupID, LookupDescriptionENU) VALUES
+    (0, 'NA'),
+    (1, 'Male'),
+    (2, 'Female'),
+    (3, 'White'),
+    (4, 'Asian'),
+    (5, 'Curative'),
+    (6, 'Palliative');
+SET IDENTITY_INSERT DWH.DimLookup OFF;
+
+SET IDENTITY_INSERT DWH.DimLocation ON;
+INSERT INTO DWH.DimLocation (DimLocationID, PostalCode) VALUES
+    (0, 'NA'),
+    (1, 'FAKE_ZIP1'),
+    (2, 'FAKE_ZIP2');
+SET IDENTITY_INSERT DWH.DimLocation OFF;
+
+SET IDENTITY_INSERT DWH.DimDxSite ON;
+INSERT INTO DWH.DimDxSite (DimDxSiteID, SiteDescENU) VALUES
+    (0, 'NA'),
+    (1, 'Lung');
+SET IDENTITY_INSERT DWH.DimDxSite OFF;
+
+SET IDENTITY_INSERT DWH.DimDiagnosisCode ON;
+INSERT INTO DWH.DimDiagnosisCode (DimDiagnosisCodeID, DiagnosisCode, DiagnosisCodeClsSchemeId) VALUES
+    (0, 'NA', NULL),
+    (1, 'C71.9', 20),
+    (2, 'C34.9', 20);
+SET IDENTITY_INSERT DWH.DimDiagnosisCode OFF;
+
+SET IDENTITY_INSERT DWH.DimProcedureCode ON;
+INSERT INTO DWH.DimProcedureCode (DimProcedureCodeID, ProcedureCode, ProcedureBillingCode) VALUES
+    (0, 'NA', 'NA'),
+    (1, '77373', NULL),
+    (2, '', '77373'),
+    (3, '77371', NULL),
+    (4, '77300', NULL);
+SET IDENTITY_INSERT DWH.DimProcedureCode OFF;
+
+SET IDENTITY_INSERT DWH.DimPatient ON;
+INSERT INTO DWH.DimPatient (
+    DimPatientID, ctrPatientSer, PatientId, PatientDateOfBirth, PatientDeathDate, PatientDeathStatus,
+    PatientDeathCause, PatientLanguage, ClinicalTrial, HstryDateTime, IsMOTestPatient) VALUES
+    (0, 0, 'NA', NULL, NULL, NULL, NULL, NULL, 'No', '2000-01-01T00:00:00', 0),
+    (1, 101, 'SYNTHETIC_MRN_A', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
+    (2, 102, 'SYNTHETIC_MRN_B', '1971-05-06T00:00:00', NULL, NULL, NULL, 'Spanish', 'No', '2024-04-01T00:00:00', NULL),
+    (3, 103, 'SYNTHETIC_MRN_C', '1945-07-08T00:00:00', '2024-09-10T00:00:00', 'Dead', 'SYNTHETIC_CAUSE', NULL, 'No', '2024-07-01T00:00:00', 0),
+    (4, 104, 'SYNTHETIC_MRN_D', '1980-01-03T00:00:00', NULL, 'Alive', NULL, 'CHINESE - MANDAR', 'Yes', '2024-04-01T00:00:00', 0),
+    (5, 105, 'SYNTHETIC_MRN_E', '1955-02-04T00:00:00', NULL, 'Alive', NULL, 'UNDEFINED', 'No', '2024-05-01T00:00:00', 0),
+    (6, 106, 'SYNTHETIC_MRN_F', '1966-03-05T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-06-01T00:00:00', 0),
+    (7, 107, 'SYNTHETIC_MRN_G', '1950-04-06T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-08-01T00:00:00', 0),
+    (8, 101, 'SYNTHETIC_MRN_MO', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
+    (9, 109, 'SYNTHETIC_MRN_TEST', '1970-01-01T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 1);
+SET IDENTITY_INSERT DWH.DimPatient OFF;
+
+SET IDENTITY_INSERT DWH.FactPatient ON;
+INSERT INTO DWH.FactPatient (FactPatientID, DimPatientID, MOROIndicator, DimLookupID_Gender, DimLookupID_Race, DimLocationID) VALUES
+    (1, 0, 'RO', 0, 0, 0),
+    (2, 1, 'RO', 1, 3, 1),
+    (3, 2, 'RO', 2, 4, 2),
+    (4, 3, 'RO', 1, 3, 1),
+    (5, 4, 'RO', 2, 3, 1),
+    (6, 5, 'RO', 1, 4, 2),
+    (7, 6, 'RO', 2, 3, 1),
+    (8, 7, 'RO', 1, 3, 2),
+    (9, 8, 'MO', 1, 3, 1),
+    (10, 9, 'RO', 1, 3, 1);
+SET IDENTITY_INSERT DWH.FactPatient OFF;
+
+SET IDENTITY_INSERT DWH.DimCourse ON;
+INSERT INTO DWH.DimCourse (
+    DimCourseID, DimPatientID, CourseId, ctrCourseSer, DimLookupID_TreatmentIntentType, DimDxSiteID) VALUES
+    (0, 0, 'NA', 0, 0, 0),
+    (1, 1, 'SYNTHETIC_C1', 1001, 5, 0),
+    (2, 2, 'SYNTHETIC_C2', 1002, 5, 0),
+    (3, 3, 'SYNTHETIC_C3', 1003, 5, 0),
+    (4, 4, 'SYNTHETIC_C4', 1004, 5, 0),
+    (5, 5, 'SYNTHETIC_C5', 1005, 5, 1),
+    (6, 6, 'SYNTHETIC_C6', 1006, 5, 0),
+    (7, 7, 'SYNTHETIC_C7', 1007, 0, 0),
+    (8, 8, 'SYNTHETIC_C8', 1008, 5, 0),
+    (9, 9, 'SYNTHETIC_C9', 1009, 5, 0),
+    (10, 1, 'SYNTHETIC_C10', 1010, 5, 0);
+SET IDENTITY_INSERT DWH.DimCourse OFF;
+
+SET IDENTITY_INSERT DWH.FactCourseDiagnosis ON;
+INSERT INTO DWH.FactCourseDiagnosis (FactCourseDiagnosisID, DimCourseID, DimDiagnosisCodeID, IsPrimary) VALUES
+    (1, 6, 1, 1),
+    (2, 6, 2, 0),
+    (3, 5, 2, 1),
+    (4, 1, 0, 1);
+SET IDENTITY_INSERT DWH.FactCourseDiagnosis OFF;
+
+SET IDENTITY_INSERT DWH.DimPlan ON;
+INSERT INTO DWH.DimPlan (
+    DimPlanID, DimCourseID, ctrPlanSetupSer, PlanSetupId, PlanUID, PlanIntent, TreatmentType, TreatmentTechnique,
+    RTTreatmentTechnique, EnergyMode, VolumeId, PrimaryRefPointPlanned, NoFractions, NoFractionsTreated,
+    TreatmentOrientation, HstryDateTime) VALUES
+    (0, 0, 0, 'NA', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+    (1, 1, 2001, 'SYNTHETIC_PLAN_A', 'SYNTHETIC_UID_A', 'CURATIVE', 'Linac', NULL, 'ARC VMAT', NULL, 'SYNTHETIC_PTV', 60.0, 30, 30, 'HFS', '2024-03-01T00:00:00'),
+    (2, 1, 2002, 'SYNTHETIC_PLAN_QA', 'SYNTHETIC_UID_QA', 'MACHINE_QA', 'Linac', NULL, 'STATIC', NULL, NULL, 2.0, 1, 1, 'HFS', '2024-03-01T00:00:00'),
+    (3, 2, 2003, 'SYNTHETIC_PLAN_B', 'SYNTHETIC_UID_B', 'CURATIVE', 'Proton', NULL, 'MODULAT_SCANNING', NULL, 'SYNTHETIC_PTV', 54.0, 27, 27, 'HFS', '2024-04-01T00:00:00'),
+    (4, 3, 2004, 'SYNTHETIC_PLAN_C', 'SYNTHETIC_UID_C', 'CURATIVE', 'Brachy', 'INTRACAVITARY', NULL, NULL, NULL, 7.0, 1, 1, NULL, '2024-07-01T00:00:00'),
+    (5, 4, 2005, 'SYNTHETIC_PLAN_D', 'SYNTHETIC_UID_D', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 45.0, 30, NULL, 'HFS', '2024-04-01T00:00:00'),
+    (6, 5, 2006, 'SYNTHETIC_PLAN_E', 'SYNTHETIC_UID_E', 'CURATIVE', 'Linac', NULL, 'ARC VMAT', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
+    (7, 6, 2007, 'SYNTHETIC_PLAN_F', 'SYNTHETIC_UID_F', 'CURATIVE', 'Linac', NULL, 'SRS STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-06-01T00:00:00'),
+    (8, 7, 2008, 'SYNTHETIC_PLAN_G', 'SYNTHETIC_UID_G', NULL, 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 30.0, 10, 10, 'HFS', '2024-08-01T00:00:00'),
+    (9, 8, 2009, 'SYNTHETIC_PLAN_MO', 'SYNTHETIC_UID_MO', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 10, 'HFS', '2024-03-01T00:00:00'),
+    (10, 9, 2010, 'SYNTHETIC_PLAN_T', 'SYNTHETIC_UID_T', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 10, 'HFS', '2024-03-01T00:00:00'),
+    (11, 10, 2011, 'SYNTHETIC_PLAN_U', 'SYNTHETIC_UID_U', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 0, 'HFS', '2024-03-01T00:00:00');
+SET IDENTITY_INSERT DWH.DimPlan OFF;
+
+SET IDENTITY_INSERT DWH.FactTreatmentHistory ON;
+INSERT INTO DWH.FactTreatmentHistory (
+    FactTreatmentHistoryID, DimPlanID, TreatmentRecordDateTime, RecordStatus, TreatmentDeliveryType, RadiationType,
+    NominalEnergy, FractionNumber, DimActualMachineID, DimPlanMachineID, ctrPrescriptionSer) VALUES
+    (1, 0, '2020-01-01T00:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL),
+    (2, 0, NULL, 'NA', NULL, NULL, NULL, NULL, 0, 0, NULL),
+    (3, 1, '2024-03-04T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (4, 1, '2024-03-05T08:00:00', 'Pt. Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
+    (5, 1, '2024-03-06T08:00:00', 'Active', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
+    (6, 2, '2024-03-01T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (7, 3, '2024-04-08T10:00:00', 'Treated', 'TREATMENT', 'P', 70000.0, 1, 2, 2, NULL),
+    (8, 3, '2024-04-09T10:00:00', 'Treated', 'TREATMENT', 'P', 100000.0, 2, 2, 2, NULL),
+    (9, 4, '2024-07-15T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL),
+    (10, 5, '2024-04-01T07:30:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL),
+    (11, 5, '2024-04-01T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (12, 5, '2024-04-01T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
+    (13, 5, '2024-04-02T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
+    (14, 5, '2024-04-02T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 4, 1, 1, NULL),
+    (15, 6, '2024-05-06T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (16, 6, '2024-05-07T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
+    (17, 6, '2024-05-08T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
+    (18, 7, '2024-06-03T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (19, 7, '2024-06-04T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
+    (20, 7, '2024-06-05T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
+    (21, 8, '2024-08-05T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (22, 8, '2024-08-06T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
+    (23, 9, '2024-03-04T14:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
+    (24, 10, '2024-03-04T15:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL);
+SET IDENTITY_INSERT DWH.FactTreatmentHistory OFF;
+
+INSERT INTO DWH.FactBrachyTreatment (DimPlanID, SourceIsotopeName, DeliveredNumberOfPulses) VALUES
+    (4, 'Ir-192', 1);
+
+INSERT INTO DWH.FactActivityBilling (
+    DimPatientID, DimProcedureCodeID, FromDateOfService, CreditedDateTime, ObjectStatus) VALUES
+    (5, 1, '2024-05-07T00:00:00', NULL, 'Active'),
+    (5, 3, '2024-05-06T00:00:00', '2024-05-20T00:00:00', 'Active'),
+    (5, 4, '2024-05-07T12:00:00', NULL, 'Active'),
+    (6, 2, '2024-06-03T00:00:00', NULL, 'Active');

@@ -1,0 +1,364 @@
+"""The run orchestration and the report of ``py-o3 load-aria`` (spec 2026-12-04-aria-load.md 4, 7.3, 7.5, 7.6, 8).
+
+Reader and writer are mocked (``aria_fakes``); rows come from the real builders. SYNTHETIC_ / FAKE_ values only.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from datetime import datetime
+
+import pytest
+
+from api.data_model import O3DataModel
+from aria_load import rows as rows_mod
+from aria_load.dwh_reader import Cohort, DwhReadError
+from aria_load.maps import load_maps
+from aria_load.models import PatientBundle
+from aria_load.o3_writer import O3ConnectionLost, PatientResult
+from aria_load.report import LoadReport, RefusedPatient
+from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
+from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
+from tests.aria_load.aria_fakes import (
+    FIXED_SCHEMA,
+    RUN_START,
+    FakeConnection,
+    FakeReader,
+    FakeWriter,
+    o3_answers,
+)
+from tests.aria_load.test_rows import make_course, make_patient, make_plan, rec
+
+LEAK = "SYNTHETIC_SECRET_IN_AN_EXCEPTION_MESSAGE"
+
+
+@pytest.fixture(scope="module")
+def maps():
+    return load_maps()
+
+
+@pytest.fixture(scope="module")
+def schema():
+    return RowSchema(O3DataModel(str(FIXED_SCHEMA), clean=True))
+
+
+def bundle(n: int, *, mrn: str | None = None, course_kw=None, plan_kw=None, patient_kw=None) -> PatientBundle:
+    """One synthetic patient with one course and one plan; ``n`` makes every serial and MRN distinct."""
+    patient = make_patient(dim_patient_id=n, ctr_patient_ser=1000 + n, patient_id=mrn or f"SYNTHETIC_MRN_{n}",
+                           **(patient_kw or {}))
+    course = make_course(ctr_course_ser=2000 + n, **(course_kw or {}))
+    plan = make_plan(ctr_plan_setup_ser=3000 + n, ctr_course_ser=2000 + n, plan_uid=f"FAKE_UID_{n}",
+                     **(plan_kw or {}))
+    records = (rec(plan=3000 + n, fx=1), rec(plan=3000 + n, fx=2, t=datetime(2026, 3, 3, 8, 0)))
+    return PatientBundle(patient, (course,), (plan,), records)
+
+
+def run(maps, schema, bundles, *, writer=None, dry_run=False, full_run=True, orphan_connection=None, reader=None,
+        cohort=None, **kw):
+    reader = reader or FakeReader(bundles=bundles, cohort=cohort)
+    writer = writer if writer is not None else (DryRunWriter(schema) if dry_run else FakeWriter())
+    lines: list[str] = []
+    result = run_load(reader, writer, maps, schema, reader.cohort, dry_run=dry_run, full_run=full_run,
+                      run_start=RUN_START, orphan_connection=orphan_connection, emit=lines.append, **kw)
+    return result, lines, writer, reader
+
+
+class TestWriteRun:
+    def test_every_patient_is_written_and_counted(self, maps, schema):
+        result, _, writer, reader = run(maps, schema, [bundle(1), bundle(2), bundle(3)])
+        r = result.report
+        assert (r.mode, r.cohort_size, r.patients_read, r.patients_committed, r.patients_refused) == \
+            ("write", 3, 3, 3, 0)
+        assert len(writer.written) == 3
+        assert reader.read_ids == (1, 2, 3)
+        assert r.tables[PATIENT].inserted == 3 and r.tables[PLAN].inserted == 3
+        assert r.aborted is None
+
+    def test_table_counts_come_from_the_writer(self, maps, schema):
+        writer = FakeWriter()
+        writer.counts[COURSE].adopted = 4
+        writer.counts[COURSE].updated = 2
+        writer.counts[COURSE].unchanged = 1
+        writer.counts[COURSE].skipped = 5
+        result, *_ = run(maps, schema, [bundle(1)], writer=writer)
+        t = result.report.tables[COURSE]
+        assert (t.adopted, t.updated, t.unchanged, t.skipped) == (4, 2, 1, 5)
+
+    def test_patids_reaches_the_patient_row(self, maps, schema):
+        _, _, writer, _ = run(maps, schema, [bundle(1)], patids="FAKE_IDS")
+        assert writer.written[0][0].owned["PatIDS"] == "FAKE_IDS"
+
+    def test_default_patids_is_aria(self, maps, schema):
+        _, _, writer, _ = run(maps, schema, [bundle(1)])
+        assert writer.written[0][0].owned["PatIDS"] == "Aria"
+
+    def test_a_patient_missing_from_the_reader_output_is_not_counted_as_read(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], cohort=Cohort((1, 2, 3)))
+        assert result.report.cohort_size == 3 and result.report.patients_read == 1
+
+    def test_unknown_mrns_are_carried_from_the_cohort(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], cohort=Cohort((1,), unknown_mrn_count=4))
+        assert result.report.unknown_mrns == 4
+
+
+class TestRefusals:
+    def refusal(self, reason, table=PLAN):
+        return PatientResult(False, reason, table, ())
+
+    def test_refused_patient_is_counted_by_fixed_reason_and_listed_privately(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": self.refusal("plan belongs to another patient")})
+        result, _, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        r = result.report
+        assert (r.patients_committed, r.patients_refused) == (1, 1)
+        assert r.refusals == {"plan belongs to another patient": 1}
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", "plan belongs to another patient")]
+        assert r.tables[PLAN].refused == 1
+
+    def test_refusals_are_not_failures(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.refusal("database error: ProgrammingError")})
+        result, *_ = run(maps, schema, [bundle(1)], writer=writer)
+        assert result.report.aborted is None
+
+    def test_facts_and_unmapped_of_a_refused_patient_are_not_reported(self, maps, schema):
+        bad = dict(patient_kw={"race": "SYNTHETIC_RACE"}, course_kw={"intent_label": "Curative"})
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": self.refusal("ambiguous existing row: RTCourse", COURSE)})
+        result, *_ = run(maps, schema, [bundle(1, **bad), bundle(2, **bad)], writer=writer)
+        r = result.report
+        assert r.unmapped == {("race", "<other>"): 1}
+        assert r.objectives["intent"] == 1
+
+    def test_unexpected_exception_refuses_the_patient_by_class_name_and_continues(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": ValueError(LEAK)})
+        result, _, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        r = result.report
+        assert r.refusals == {"internal error: ValueError": 1}
+        assert r.patients_committed == 1 and r.aborted is None
+        assert LEAK not in json.dumps(r.to_dict()) and LEAK not in "\n".join(r.summary_lines())
+
+    def test_row_build_failure_is_an_internal_error_refusal(self, maps, schema):
+        orphan_plan = bundle(1)
+        broken = dataclasses.replace(orphan_plan, courses=())
+        result, *_ = run(maps, schema, [broken, bundle(2)])
+        assert result.report.refusals == {"internal error: ValueError": 1}
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_1", "internal error: ValueError")]
+
+    def test_required_value_refusal_in_the_writer_flows_through(self, maps, schema):
+        reason = "required value missing: RTTreatedPlan.Name"
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.refusal(reason)})
+        result, *_ = run(maps, schema, [bundle(1)], writer=writer)
+        assert result.report.refusals == {reason: 1}
+
+
+class TestFatalErrors:
+    def test_o3_connection_lost_aborts_after_the_counts_so_far(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_3": O3ConnectionLost("OperationalError")})
+        result, _, w, _ = run(maps, schema, [bundle(1), bundle(2), bundle(3), bundle(4)], writer=writer,
+                              orphan_connection=FakeConnection(o3_answers()))
+        r = result.report
+        assert r.aborted is not None and "OperationalError" in r.aborted
+        assert r.patients_committed == 2 and len(w.written) == 3  # the 4th is never attempted
+        assert r.tables[PATIENT].inserted == 2
+        assert r.orphans is None
+
+    def test_dwh_read_error_mid_run_aborts(self, maps, schema):
+        error = DwhReadError("DWH query failed: plans (ProgrammingError)")
+        reader = FakeReader(bundles=[bundle(1), bundle(2)], fail_after=1, error=error)
+        result, *_ = run(maps, schema, [], reader=reader, orphan_connection=FakeConnection(o3_answers()))
+        r = result.report
+        assert r.aborted == "DWH query failed: plans (ProgrammingError)"
+        assert r.patients_committed == 1 and r.orphans is None
+
+    def test_other_reader_exception_is_reported_by_class_name_only(self, maps, schema):
+        reader = FakeReader(bundles=[bundle(1), bundle(2)], fail_after=1, error=KeyError(LEAK))
+        result, *_ = run(maps, schema, [], reader=reader)
+        assert result.report.aborted == "DWH read failed (KeyError)"
+        assert LEAK not in json.dumps(result.report.to_dict())
+
+    def test_keyboard_interrupt_aborts_with_the_counts_so_far(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": KeyboardInterrupt()})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
+        assert result.report.aborted == "interrupted" and result.report.patients_committed == 1
+
+
+class TestObjectivesAndSites:
+    def test_objective_counts_by_intent_schedule_and_none(self, maps, schema):
+        by_intent = bundle(1, course_kw={"intent_label": "Curative"})
+        by_schedule = bundle(2, course_kw={"intent_label": None},
+                             plan_kw={"no_fractions": 10, "primary_ref_point_planned": 30})
+        neither = bundle(3, course_kw={"intent_label": None}, plan_kw={"no_fractions": 7})
+        result, *_ = run(maps, schema, [by_intent, by_schedule, neither, bundle(4, course_kw={"intent_label": "x"}, plan_kw={"no_fractions": 7})])
+        assert result.report.objectives == {"intent": 1, "schedule": 1, "none": 2}
+
+    def test_unknown_site_stereotactic_count(self, maps, schema):
+        srs = dict(rt_treatment_technique="SRS VMAT", no_fractions=1, no_fractions_treated=1,
+                   volume_id="SYNTHETIC_TARGET", primary_ref_point_planned=18)
+        built = rows_mod.build_bundle_rows(bundle(1, plan_kw=srs), maps, schema)
+        assert any(r.facts.site_unknown for r in built), "fixture must produce an unknown-site stereotactic plan"
+        result, *_ = run(maps, schema, [bundle(1, plan_kw=srs), bundle(2)])
+        assert result.report.stereotactic_unknown_site == 1
+
+    def test_plan_classes_and_category_paths_are_counted(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1), bundle(2)])
+        assert result.report.plan_classes == {"ebrt": 2}
+        assert sum(result.report.dose_category_paths.values()) == 2
+
+
+class TestDryRun:
+    def test_everything_counts_as_would_insert(self, maps, schema):
+        result, _, writer, _ = run(maps, schema, [bundle(1), bundle(2)], dry_run=True)
+        r = result.report
+        assert r.mode == "dry-run" and r.patients_committed == 2
+        assert r.tables[PATIENT].inserted == 2 and r.tables[PLAN].inserted == 2
+        assert all(t.updated == t.adopted == t.unchanged == t.skipped == 0 for t in r.tables.values())
+
+    def test_required_value_check_refuses_like_the_writer(self, maps, schema):
+        blank_plan_name = bundle(1, plan_kw={"plan_setup_id": "  "})
+        result, *_ = run(maps, schema, [blank_plan_name, bundle(2)], dry_run=True)
+        r = result.report
+        assert r.refusals == {"required value missing: RTTreatedPlan.Name": 1}
+        assert r.tables[PLAN].refused == 1 and r.tables[PLAN].inserted == 1
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_1", "required value missing: RTTreatedPlan.Name")]
+
+    def test_dry_run_writer_has_the_writer_interface(self, schema):
+        w = DryRunWriter(schema)
+        assert set(w.counts) == set(rows_mod.WRITTEN_TABLES)
+        assert w.write_patient(()).committed is True
+
+    def test_no_orphans_in_a_dry_run(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True)
+        assert result.report.orphans is None
+
+
+def _stale(table: str, patient_key: str, source_key: str = "1") -> tuple[str, str, str, str]:
+    """A stale sidecar row as the orphan query returns it: (O3Table, PatientSourceKey, SourceTable, SourceKey)."""
+    source_table = {"RTCourse": "DimCourse", "Patient": "DimPatient"}.get(table, "DimPlan")
+    return table, patient_key, source_table, source_key
+
+
+class TestOrphans:
+    def orphans(self, maps, schema, bundles, rows_, *, full_run=True, writer=None):
+        conn = FakeConnection(o3_answers(orphan_rows=rows_))
+        result, _, _, _ = run(maps, schema, bundles, orphan_connection=conn, full_run=full_run, writer=writer)
+        return result, conn
+
+    def test_counted_per_table_after_a_full_run(self, maps, schema):
+        stale = [_stale("RTCourse", "9001"), _stale("RTCourse", "9002"), _stale("RTTreatedPlan", "9002")]
+        result, conn = self.orphans(maps, schema, [bundle(1)], stale)
+        assert result.report.orphans["RTCourse"] == 2 and result.report.orphans["RTTreatedPlan"] == 1
+        assert result.report.orphans["Patient"] == 0
+        sql, params = next((s, p) for s, p in conn.statements if "LastSeenAt" in s)
+        assert params == (RUN_START,) and "<" in sql
+
+    def test_never_deletes(self, maps, schema):
+        _, conn = self.orphans(maps, schema, [bundle(1)], [_stale("RTCourse", "9001")])
+        for sql, _ in conn.statements:
+            assert sql.lstrip().upper().startswith("SELECT"), "orphans are counted, never deleted"
+            assert "DELETE" not in sql.upper() and "UPDATE" not in sql.upper()
+
+    def test_refused_patients_are_excluded(self, maps, schema):
+        stale = [_stale("RTCourse", "1002"), _stale("RTTreatedPlan", "1002"), _stale("RTCourse", "9001")]
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": PatientResult(False, "plan belongs to another patient",
+                                                                      PLAN, ())})
+        result, _ = self.orphans(maps, schema, [bundle(1), bundle(2)], stale, writer=writer)
+        assert result.report.orphans["RTCourse"] == 1 and result.report.orphans["RTTreatedPlan"] == 0
+
+    def test_skipped_entities_are_excluded_not_their_patient(self, maps, schema):
+        stale = [_stale("RTTreatedPlanDetailsXRT", "1001", "7001"), _stale("RTCourse", "1001")]
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": PatientResult(
+            True, None, None, (("RTTreatedPlanDetailsXRT", "details type conflict"),),
+            (("RTTreatedPlanDetailsXRT", "DimPlan", "7001"),))})
+        result, _ = self.orphans(maps, schema, [bundle(1)], stale, writer=writer)
+        assert result.report.orphans["RTTreatedPlanDetailsXRT"] == 0 and result.report.orphans["RTCourse"] == 1
+
+    def test_only_the_skipped_row_is_excluded_not_its_table_for_the_patient(self, maps, schema):
+        # Plan 7001's details row was skipped; plan 7002 left the DWH, so its old details row is still an orphan.
+        stale = [_stale("RTTreatedPlanDetailsXRT", "1001", "7001"), _stale("RTTreatedPlanDetailsXRT", "1001", "7002")]
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": PatientResult(
+            True, None, None, (("RTTreatedPlanDetailsXRT", "details type conflict"),),
+            (("RTTreatedPlanDetailsXRT", "DimPlan", "7001"),))})
+        result, _ = self.orphans(maps, schema, [bundle(1)], stale, writer=writer)
+        assert result.report.orphans["RTTreatedPlanDetailsXRT"] == 1
+
+    @pytest.mark.parametrize("kw", [dict(full_run=False)])
+    def test_not_counted_after_a_partial_run(self, maps, schema, kw):
+        result, conn = self.orphans(maps, schema, [bundle(1)], [_stale("RTCourse", "9001")], **kw)
+        assert result.report.orphans is None
+        assert not [s for s, _ in conn.statements if "LastSeenAt" in s]
+
+    def test_count_orphans_directly(self):
+        conn = FakeConnection(o3_answers(orphan_rows=[_stale("RTCourse", "5", "51"), _stale("RTCourse", "6", "61"),
+                                                      _stale("RTCourse", "5", "52")]))
+        counts = count_orphans(conn, RUN_START, refused_patients={"6"},
+                               skipped_entities={("RTCourse", "DimCourse", "52")})
+        assert counts["RTCourse"] == 1 and set(rows_mod.WRITTEN_TABLES) <= set(counts)
+
+    def test_failure_of_the_orphan_query_is_fatal_and_class_name_only(self, maps, schema):
+        conn = FakeConnection([("FROM AriaSourceKey", RuntimeError(LEAK))])
+        result, *_ = run(maps, schema, [bundle(1)], orphan_connection=conn)
+        assert result.report.aborted == "orphan count failed (RuntimeError)"
+        assert LEAK not in json.dumps(result.report.to_dict())
+
+    def test_read_transaction_is_ended(self, maps, schema):
+        _, conn = self.orphans(maps, schema, [bundle(1)], [])
+        assert conn.rollbacks >= 1
+
+
+class TestProgress:
+    def test_default_is_every_500_patients(self):
+        assert PROGRESS_EVERY == 500
+
+    def test_a_line_every_n_patients_with_counts_only(self, maps, schema):
+        result, lines, *_ = run(maps, schema, [bundle(n) for n in range(1, 6)], progress_every=2)
+        progress = [x for x in lines if x.startswith("progress")]
+        assert len(progress) == 2
+        assert progress[0] == "progress: 2/5 patients, 2 committed, 0 refused"
+        assert all("SYNTHETIC" not in x and "FAKE" not in x for x in lines)
+
+    def test_default_interval_emits_at_500(self, maps, schema):
+        built = bundle(1)
+        many = [dataclasses.replace(built, patient=dataclasses.replace(built.patient, patient_id=f"SYNTHETIC_M{n}"))
+                for n in range(PROGRESS_EVERY + 1)]
+        _, lines, *_ = run(maps, schema, many, dry_run=True, cohort=Cohort(tuple(range(len(many)))))
+        assert [x for x in lines if x.startswith("progress")] == [
+            f"progress: 500/{len(many)} patients, 500 committed, 0 refused"]
+
+
+class TestReport:
+    def make(self) -> LoadReport:
+        report = LoadReport(mode="write", full_run=True, cohort_size=3)
+        report.refusals = {"plan belongs to another patient": 1}
+        report.unmapped = {("race", "<other>"): 2, ("language", "Somali"): 1}
+        report.objectives = {"intent": 1, "schedule": 1, "none": 1}
+        report.orphans = {"RTCourse": 2}
+        return report
+
+    def test_json_shape(self):
+        d = self.make().to_dict()
+        assert d["mode"] == "write" and d["full_run"] is True and d["cohort_size"] == 3
+        assert d["refusals"] == {"plan belongs to another patient": 1}
+        assert {"map": "race", "label": "<other>", "count": 2} in d["unmapped"]
+        assert d["objectives"] == {"intent": 1, "schedule": 1, "none": 1}
+        assert d["orphans"] == {"RTCourse": 2} and d["aborted"] is None
+        assert set(d["tables"]) == set(rows_mod.WRITTEN_TABLES)
+        assert set(d["tables"][PATIENT]) == {"inserted", "adopted", "updated", "unchanged", "skipped", "refused"}
+        json.dumps(d)
+
+    def test_summary_lines_mention_every_section(self):
+        text = "\n".join(self.make().summary_lines())
+        for needle in ("Patient", "refused", "plan belongs to another patient", "race", "<other>", "intent",
+                       "schedule", "orphan", "RTCourse"):
+            assert needle in text
+
+    def test_summary_has_orphan_note_for_partial_runs(self):
+        report = self.make()
+        report.full_run, report.orphans = False, None
+        assert "orphan" in "\n".join(report.summary_lines()).lower()
+
+    def test_report_carries_no_synthetic_value(self, maps, schema):
+        built = bundle(1, patient_kw={"race": "SYNTHETIC_RACE", "language": "SYNTHETIC_LANGUAGE"},
+                       plan_kw={"treatment_orientation": "SYNTHETIC_POSITION"})
+        result, *_ = run(maps, schema, [built])
+        text = json.dumps(result.report.to_dict()) + "\n".join(result.report.summary_lines())
+        for value in ("SYNTHETIC", "FAKE_UID", "1001", "2001", "3001"):
+            assert value not in text
+        assert ("language", "<other>") in result.report.unmapped

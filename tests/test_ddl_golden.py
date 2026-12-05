@@ -1,6 +1,7 @@
 """AC8: the 2025 _Fixed DDL equals the goldens captured from master, plus only the allowed delta.
 
-The allowed delta is (1) the trailing O3SchemaVersion statements (with their BuildFlags column) and (2) the widened
+The allowed delta is (1) the trailing AriaSourceKey and O3SchemaVersion statements (the latter with their
+BuildFlags column) and (2) the widened
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
 and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
 attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
@@ -22,6 +23,7 @@ from api.workflow import o3_schema_version_table
 from cli import main
 from helpers.enums import SupportedSQLServers
 from sql.dialects.psql_dialect import PSQLDialect
+from sql.owned_tables import aria_source_key_create
 
 _ROOT = os.path.join(os.path.dirname(__file__), "..")
 _SCHEMA = os.path.join(_ROOT, "src", "Resources", "O3_20250128_Fixed.json")
@@ -109,5 +111,6 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     total = sum(len(a.standard_values_list) for ke in model.key_elements.values() for a in ke.list_attributes)
     assert golden_rows <= actual_rows
     assert actual_rows.total() == total > golden_rows.total()
-    # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n" before the version table
-    assert actual == expected + "\n" + create + insert
+    # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n", then the AriaSourceKey
+    # table, then the version table
+    assert actual == expected + "\n" + aria_source_key_create(server) + create + insert
