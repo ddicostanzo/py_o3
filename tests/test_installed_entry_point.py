@@ -52,7 +52,7 @@ def _run(exe: Path, *args: str, cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run([str(exe), *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("sub", [[], ["ingest-dicom"], ["migrate"], ["migration-draft"]])
+@pytest.mark.parametrize("sub", [[], ["ingest-dicom"], ["migrate"], ["migration-draft"], ["load-aria"]])
 def test_help_runs_for_every_subcommand(installed, tmp_path, sub):
     r = _run(installed, *sub, "--help", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
@@ -78,6 +78,6 @@ def test_wheel_ships_only_the_runtime_modules(wheel):
     """Each module is top level (no `src` package); the experimental, offline-only etl_main is left out."""
     names = zipfile.ZipFile(wheel).namelist()
     top = {n.split("/")[0] for n in names if not n.startswith("py_o3-")}
-    assert top == {"Resources", "api", "base", "cli.py", "dicom_ingest", "dvh_core", "etl", "helpers", "migrations",
-                   "sql"}
+    assert top == {"Resources", "api", "aria_load", "base", "cli.py", "dicom_ingest", "dvh_core", "etl", "helpers",
+                   "migrations", "sql"}
     assert not [n for n in names if "__pycache__" in n or n.endswith((".pyc", ".env"))]

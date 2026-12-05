@@ -488,7 +488,8 @@ class TestDdlMapping:
                "N'COLUMN';" in script
         # case-only renames
         assert "'[dbo].[RTCourse].[InvolvesReirradiation]', 'InvolvesReIrradiation'" in script
-        assert "ALTER COLUMN [InvolvesReIrradiation]" not in script
+        # rule 6: the 2026 column is nullable, so the case-only rename is followed by a relaxation
+        assert "ALTER TABLE [dbo].[RTCourse] ALTER COLUMN [InvolvesReIrradiation] bit NULL;" in script
 
     def test_copy_toggle_is_a_rename_plus_alter_in_a_later_batch(self, real):
         _, _, b = real
@@ -552,7 +553,7 @@ class TestDdlMapping:
         add = _first(b, site)
         drop = _first(b, "ALTER TABLE [dbo].[SYNTHETIC_Plan] DROP CONSTRAINT DF_mig_2;")
         assert add < drop
-        assert real[1].count("WITH VALUES;") == 9 and real[1].count("DROP CONSTRAINT DF_mig_") == 9
+        assert real[1].count("WITH VALUES;") == 8 and real[1].count("DROP CONSTRAINT DF_mig_") == 8
 
     def test_backfill_equal_to_the_fresh_build_default_keeps_the_constraint(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Site", 2)])
@@ -690,7 +691,11 @@ class TestForeignKeys:
         assert re.search(r"ALTER TABLE DVHIngestSource ADD CONSTRAINT fk_DVHIngestSource_DVHCurve FOREIGN KEY "
                          r"\(DVHCurveId\) REFERENCES DVHCurve \(DVHCurveId\) ON DELETE NO ACTION ON UPDATE NO ACTION;",
                          script)
-        assert "fk_PatientIdentifierHash_Patient" not in script  # Patient is not changed by the real pair
+        # Patient has relaxed columns (rule 6), so its py_o3 FK is dropped and re-added too
+        assert "ALTER TABLE [dbo].[PatientIdentifierHash] DROP CONSTRAINT IF EXISTS " \
+               "[fk_PatientIdentifierHash_Patient];" in script
+        assert re.search(r"ADD CONSTRAINT fk_PatientIdentifierHash_Patient FOREIGN KEY \(PatientId\) REFERENCES "
+                         r"Patient \(PatientId\) ON DELETE NO ACTION ON UPDATE NO ACTION;", script)
 
     def test_synthetic_pair_leaves_the_untouched_py_o3_fks_alone(self, syn):
         _, script, _ = syn

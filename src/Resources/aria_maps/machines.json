@@ -1,0 +1,16 @@
+{
+  "description": "Machine id -> overrides (spec 5.9). modality is an O3 Treated Plan Modality, category an O3 Dose Delivery Category, technique an O3 EBRT Technique, energy free text. Delivery devices live in delivery_device_map.json, shared with ingest-dicom, not here.",
+  "machines": {
+    "Y-90": {
+      "modality": "RADPHARM"
+    },
+    "Gamma Knife": {
+      "category": "SRS",
+      "energy": "Co-60"
+    },
+    "Mobetron": {
+      "technique": "IORT",
+      "category": "IORT"
+    }
+  }
+}

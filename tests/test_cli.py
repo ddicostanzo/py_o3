@@ -205,3 +205,23 @@ class TestSchemaVersionLast:
             assert main(args) == 0
 
         assert out.read_text().endswith(", 'clean,include_lookup,include_patient_hash,phi_allowed');\n")
+
+
+class TestLoadAriaDispatch:
+    def test_load_aria_is_dispatched_to_the_loader_cli(self, monkeypatch):
+        import aria_load.cli as load_cli
+
+        seen = []
+        monkeypatch.setattr(load_cli, "main", lambda argv: seen.append(argv) or 7)
+        assert main(["load-aria", "--dry-run", "--limit", "2"]) == 7
+        assert seen == [["--dry-run", "--limit", "2"]]
+
+    def test_load_aria_help_names_the_subcommand(self, capsys):
+        with pytest.raises(SystemExit) as info:
+            main(["load-aria", "--help"])
+        assert info.value.code == 0
+        assert "usage: py-o3 load-aria" in capsys.readouterr().out
+
+    def test_ddl_path_is_unchanged_by_the_dispatch(self):
+        with pytest.raises(SystemExit):  # still requires -i/-o, so "load-aria" is only special as the first word
+            _build_parser().parse_args(["--output", "out.sql"])

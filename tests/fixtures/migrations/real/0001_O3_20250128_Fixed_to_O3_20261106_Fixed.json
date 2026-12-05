@@ -6,7 +6,7 @@
   },
   "to": {
     "file": "O3_20261106_Fixed.json",
-    "sha256": "62aa5cc777ad1bec6bc141569baeff707776559c90e55495f4278dfba86c4111"
+    "sha256": "7698f0975474817844c7244444b4d4937d26d174a28822b8b314fdb7f38c30a0"
   },
   "renames": {
     "tables": [],
@@ -352,12 +352,6 @@
       "column": "LocInstName",
       "value": "Unknown",
       "reason": "Local ROI name not recorded before 2026; the writer fills it for new rows"
-    },
-    {
-      "table": "RTTreatedPlan",
-      "column": "ReasonForAdaptationOrRevision",
-      "value": "Unknown",
-      "reason": "Not recorded before 2026; Unknown marks the gap"
     }
   ]
 }

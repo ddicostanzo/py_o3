@@ -169,6 +169,12 @@ class TestCheckUniqueIdentifiers:
         with pytest.raises(ValueError, match="(?i)synthetic_plan"):
             ddl_commands(model, SupportedSQLServers.PSQL, _schema_file(tmp_path))
 
+    @pytest.mark.parametrize("name", ["AriaSourceKey", "UQ_AriaSourceKey_Source", "uq_ariasourcekey_o3row"])
+    def test_ddl_commands_fails_on_a_relation_that_collides_with_aria_source_key(self, tmp_path, name):
+        model = _from_dict([_ke(name, "1", [_attr(f"{name}_Note", "2")])])
+        with pytest.raises(ValueError, match="(?i)" + name):
+            ddl_commands(model, SupportedSQLServers.PSQL, _schema_file(tmp_path))
+
     def test_ddl_commands_on_mssql_is_not_checked(self, tmp_path):
         model = _from_dict([_ke("SYNTHETIC_Plan", "1", [_attr("SYNTHETIC_PlanNote", "2")]),
                             _ke("synthetic_plan", "3", [_attr("synthetic_planNote", "4")])])

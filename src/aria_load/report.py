@@ -1,0 +1,179 @@
+"""The run report of ``py-o3 load-aria`` (spec 2026-12-04-aria-load.md 4, 7.3, 7.6, 8).
+
+``LoadReport`` holds counts and fixed labels only: per-table outcome counts, refusals by their fixed reason,
+unmapped ``(map, label)`` counts (labels are on a map's allowed input list, else ``<other>``), the course-objective
+counts, the unknown-site stereotactic count and the orphan counts. Nothing in it is a DWH value: no MRN, name, UID,
+Aria serial, course or plan id, target name or free text. MRNs appear only in the owner-only private report
+(``write_private_report``).
+"""
+from __future__ import annotations
+
+import csv
+import dataclasses
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, NamedTuple, TextIO
+
+from aria_load.o3_writer import TableCounts
+from aria_load.rows import WRITTEN_TABLES
+
+REPORT_SCHEMA_VERSION = 1
+OBJECTIVE_SOURCES = ("intent", "schedule", "none")
+PRIVATE_REPORT_HEADER = ("mrn", "reason")
+
+
+class RefusedPatient(NamedTuple):
+    """A refused patient for the private report: the MRN (PHI) and the fixed refusal reason."""
+
+    mrn: str
+    reason: str
+
+
+def _empty_tables() -> dict[str, TableCounts]:
+    return {table: TableCounts() for table in WRITTEN_TABLES}
+
+
+@dataclass
+class LoadReport:
+    """Counts of one ``load-aria`` run.
+
+    Attributes
+    ----------
+    mode : str
+        ``write`` or ``dry-run``. In a dry run every written row counts under ``inserted`` (would-insert).
+    full_run : bool
+        True without ``--mrn-file``, ``--limit`` and ``--since``; orphans are counted only then.
+    cohort_size : int
+        Patients selected.
+    unknown_mrns : int
+        ``--mrn-file`` MRNs that match no cohort patient (counted, never echoed).
+    patients_read, patients_committed, patients_refused : int
+        Bundles read, patients committed (possibly with entity skips) and patients rolled back.
+    tables : dict[str, TableCounts]
+        Per written table: inserted, adopted, updated, unchanged, skipped, refused.
+    refusals : dict[str, int]
+        Refused patients by fixed reason.
+    unmapped : dict[tuple[str, str], int]
+        NULL outcomes of coded lookups by ``(map name, label)``; only committed patients.
+    objectives : dict[str, int]
+        Course objectives set by ``intent``, by ``schedule`` and left NULL (``none``); only committed patients.
+    stereotactic_unknown_site : int
+        Stereotactic plans whose site could not be resolved (category NULL); only committed patients.
+    plan_classes, dose_category_paths, facility_sources : dict[str, int]
+        Counts of the fixed ``RowFacts`` labels of committed rows.
+    orphans : dict[str, int] | None
+        Sidecar rows not seen in a full run, per table; None when not counted.
+    aborted : str | None
+        The fixed reason the run stopped early (exit 1), else None.
+    """
+
+    mode: str
+    full_run: bool
+    cohort_size: int
+    unknown_mrns: int = 0
+    patients_read: int = 0
+    patients_committed: int = 0
+    patients_refused: int = 0
+    tables: dict[str, TableCounts] = field(default_factory=_empty_tables)
+    refusals: dict[str, int] = field(default_factory=dict)
+    unmapped: dict[tuple[str, str], int] = field(default_factory=dict)
+    objectives: dict[str, int] = field(default_factory=lambda: dict.fromkeys(OBJECTIVE_SOURCES, 0))
+    stereotactic_unknown_site: int = 0
+    plan_classes: dict[str, int] = field(default_factory=dict)
+    dose_category_paths: dict[str, int] = field(default_factory=dict)
+    facility_sources: dict[str, int] = field(default_factory=dict)
+    orphans: dict[str, int] | None = None
+    aborted: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """The report as a JSON-serializable dict (``--report``)."""
+        return {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "mode": self.mode,
+            "full_run": self.full_run,
+            "cohort_size": self.cohort_size,
+            "unknown_mrns": self.unknown_mrns,
+            "patients": {"read": self.patients_read, "committed": self.patients_committed,
+                         "refused": self.patients_refused},
+            "tables": {table: dataclasses.asdict(counts) for table, counts in self.tables.items()},
+            "refusals": dict(sorted(self.refusals.items())),
+            "unmapped": [{"map": name, "label": label, "count": n}
+                         for (name, label), n in sorted(self.unmapped.items())],
+            "objectives": dict(self.objectives),
+            "stereotactic_unknown_site": self.stereotactic_unknown_site,
+            "plan_classes": dict(sorted(self.plan_classes.items())),
+            "dose_category_paths": dict(sorted(self.dose_category_paths.items())),
+            "facility_sources": dict(sorted(self.facility_sources.items())),
+            "orphans": None if self.orphans is None else dict(sorted(self.orphans.items())),
+            "aborted": self.aborted,
+        }
+
+    def summary_lines(self) -> list[str]:
+        """The console summary: counts, fixed reasons, table and column names and allowed-input labels only."""
+        would = " (would-insert)" if self.mode == "dry-run" else ""
+        lines = [f"Run {'aborted: ' + self.aborted if self.aborted else 'completed'} ({self.mode})",
+                 f"patients: {self.patients_read} read of {self.cohort_size} selected, "
+                 f"{self.patients_committed} committed, {self.patients_refused} refused"]
+        if self.unknown_mrns:
+            lines.append(f"MRNs from --mrn-file not in the cohort: {self.unknown_mrns}")
+        lines.append(f"per table{would}: inserted / adopted / updated / unchanged / skipped / refused")
+        for table in WRITTEN_TABLES:
+            c = self.tables[table]
+            lines.append(f"  {table}: {c.inserted} / {c.adopted} / {c.updated} / {c.unchanged} / "
+                         f"{c.skipped} / {c.refused}")
+        if self.refusals:
+            lines.append("refusals by reason:")
+            lines.extend(f"  {reason}: {n}" for reason, n in sorted(self.refusals.items()))
+        if self.unmapped:
+            lines.append("unmapped values (map, label):")
+            lines.extend(f"  {name} {label}: {n}" for (name, label), n in sorted(self.unmapped.items()))
+        lines.append("course objectives: " + ", ".join(f"{k} {self.objectives.get(k, 0)}" for k in OBJECTIVE_SOURCES))
+        lines.append(f"stereotactic plans with an unknown site: {self.stereotactic_unknown_site}")
+        if self.orphans is not None:
+            lines.append("orphans (sidecar rows not seen in this full run; never deleted):")
+            lines.extend(f"  {table}: {n}" for table, n in sorted(self.orphans.items()))
+        elif not self.full_run:
+            lines.append("orphans: not counted (partial run)")
+        elif self.mode == "dry-run":
+            lines.append("orphans: not counted (dry run)")
+        else:
+            lines.append("orphans: not counted (run did not complete)")
+        return lines
+
+
+def write_report(path: str | Path, report: LoadReport) -> None:
+    """Write the JSON report (counts and labels only) with LF line endings.
+
+    Parameters
+    ----------
+    path : str or Path
+        The ``--report`` file; its folder must exist.
+    report : LoadReport
+        The run report.
+    """
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(report.to_dict(), handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient]) -> None:
+    """Write the refused patients (MRN and fixed reason) as CSV to an owner-only handle.
+
+    Parameters
+    ----------
+    handle : TextIO
+        A handle from ``dicom_ingest.private_output.open_private``, opened with ``truncate=False``.
+    refused : Iterable[RefusedPatient]
+        The refused patients in processing order.
+    """
+    handle.truncate(0)
+    writer = csv.writer(handle, lineterminator="\n")
+    writer.writerow(PRIVATE_REPORT_HEADER)
+    for patient in refused:
+        writer.writerow([patient.mrn, patient.reason])
+
+
+if __name__ == "__main__":
+    pass

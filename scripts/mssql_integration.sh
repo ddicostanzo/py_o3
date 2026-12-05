@@ -6,8 +6,11 @@
 #     (file, hash and the literal BuildFlags of each load). On PostgreSQL it also counts the <T>History tables and
 #     the history triggers (#44) and, for 2026 _Fixed, runs one synthetic row through INSERT, UPDATE, DELETE and
 #     TRUNCATE on StandardValuesLookup to check the trigger-based history periods and the read-only history guard (#92).
-#  3. Runs tests/test_o3_writer_mssql.py and tests/test_migration_mssql.py (pyodbc and sqlcmd; the server image doubles
-#     as the client) in one pytest run and fails on any skip in either file.
+#  3. Runs tests/test_o3_writer_mssql.py, tests/test_migration_mssql.py and tests/test_aria_load_mssql.py (pyodbc and
+#     sqlcmd; the server image doubles as the client) in one pytest run and fails on any skip in any file.
+#     The load-aria test builds its own databases on the same instance: a synthetic Aria DWH (tests/fixtures/aria_dwh)
+#     and an O3 database from the CLI DDL (--phi-allowed --clean). It points MSSQLConnection at both by patching
+#     create_connection per ServerToConnect (the AURA_* and O3_* keys), so no .env file exists under /work.
 # One private network, --rm containers, no published ports; the trap removes every container and the network.
 # Passwords are random and travel by environment variable only (never as a command-line value).
 set -euo pipefail
@@ -112,11 +115,12 @@ load() { # <schema file> <server> <sql file>
   fi
   check "version" "$schema $want_hash" "$row"
   check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
-  if [ "$server" = psql ]; then  # trigger-based history (#44): every table but O3SchemaVersion
-    # counted in the database, not the file: every base table but O3SchemaVersion has exactly one history table
+  if [ "$server" = psql ]; then  # trigger-based history (#44): every table but the plain owned ones
+    # counted in the database, not the file: every base table but O3SchemaVersion and AriaSourceKey (plain, not
+    # versioned) has exactly one history table
     local history tracked
     history=$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND column_name='validto'")
-    check "history tbls" "$(( tables - 1 - history ))" "$history"
+    check "history tbls" "$(( tables - 2 - history ))" "$history"
     check "history file" "$(occurrences 'History (LIKE ' "$file")" "$history"
     tracked=$(q "SELECT COUNT(DISTINCT c.relname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal")
@@ -224,13 +228,13 @@ done
 (cd "$REPO" && git ls-files -z --cached --others --exclude-standard \
   | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done \
   | tar --null -T - -cf "$WORK/src.tar") || fail "could not build the source tarball"
-echo "== writer test (2026 _Fixed, Pelvis - Prostate) and migration tests (AC6-AC11, AC13)"
+echo "== writer test (2026 _Fixed, Pelvis - Prostate), migration tests (AC6-AC11, AC13) and load-aria test"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$WORK/src.tar":/src.tar:ro -v "$UV":/usr/local/bin/uv:ro \
   -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
   "$MSSQL_IMAGE" -c 'set -o pipefail; mkdir /work && tar -C /work -xf /src.tar \
     && { [ -z "$(find /work \( -name .env -o -name ".env.*" \) ! -name .env.example)" ] || { echo "FAIL: ignored env file copied" >&2; exit 1; }; } \
-    && cd /work && uv run --locked -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py "$@" | tee /tmp/pytest.out \
+    && cd /work && uv run --locked -q --extra dev pytest -q --tb=short -rs --durations=5 tests/test_o3_writer_mssql.py tests/test_migration_mssql.py tests/test_aria_load_mssql.py "$@" | tee /tmp/pytest.out \
     && { ! grep -Eq "[0-9]+ skipped" /tmp/pytest.out || { echo "FAIL: integration tests were skipped" >&2; exit 1; }; }' bash "$@"
 
-echo "OK: all loads, writer tests and migration tests passed"
+echo "OK: all loads, writer tests, migration tests and load-aria tests passed"

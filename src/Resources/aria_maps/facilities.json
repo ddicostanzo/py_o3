@@ -1,0 +1,17 @@
+{
+  "description": "Treating machine's HospitalName -> course facility address and postal code (spec 5.3). Not O3 coded values.",
+  "facilities": {
+    "OSUCCC - James": {
+      "address": "460 W 10th Ave, Columbus OH",
+      "postal_code": "43210"
+    },
+    "JamesCare Comprehensive Breast Center": {
+      "address": "1145 Olentangy River Rd, Columbus OH",
+      "postal_code": "43212"
+    },
+    "The James Outpatient Care": {
+      "address": "2121 Kenny Rd, Columbus OH",
+      "postal_code": "43210"
+    }
+  }
+}

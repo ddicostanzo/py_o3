@@ -1,0 +1,274 @@
+"""SQL text of the Aria DWH reader (spec 2026-12-04-aria-load.md, 3, 4, 7.3).
+
+Every value that varies (patient ids, MRNs, dates, the ``--limit`` count) is a ``?`` parameter; identifiers and the
+spec's own predicate constants (``'RO'``, ``'Brachy'``, the delivered statuses, the plan intents that are never
+loaded, the stereotactic codes) are fixed strings written here and never built from input. All joins between
+patient-level tables use ``DimPatientID`` (``ctrPatientSer`` collides between RO and MO rows, spec 3). The placeholder
+(``NA``) dimension rows are excluded by their natural id (``PatientId``, ``CourseId`` and ``PlanSetupId`` ``NA``,
+as in validation rounds R14 and R21), and they have no delivered records, so they never reach the cohort.
+
+``DWH_COLUMNS`` lists every DWH table and column the queries read. ``tests/aria_load/test_dwh_reader.py`` checks the
+SQL text against it in both directions (task-09 generates its fixture schema from it) and against
+``docs/resources/schema_columns.csv``.
+
+The table aliases are fixed across all queries, so a reader of the SQL (and the test) can resolve them:
+``p`` DimPatient, ``fp`` FactPatient, ``loc`` DimLocation, ``gl`` / ``rl`` / ``il`` DimLookup (gender, race,
+course intent), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
+``pl`` DimPlan, ``th`` FactTreatmentHistory, ``pm`` / ``m`` DimMachine, ``b`` FactBrachyTreatment,
+``fab`` FactActivityBilling, ``pc`` DimProcedureCode, ``r`` DimResource, ``rdh`` DimResourceDepartmentHospital,
+``hd`` DimHospitalDepartment. ``link`` and the derived table ``bd`` are not DWH tables.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+
+MAX_PARAMETERS = 2100  # SQL Server's limit on parameters in one statement
+
+DELIVERED_STATUSES = ("Treated", "Pt. Treated")
+EXCLUDED_PLAN_INTENTS = ("VERIFICATION", "MACHINE_QA", "SERVICE")
+STEREOTACTIC_CODES = ("77371", "77372", "77373", "G0173", "G0251")
+BRACHY_TREATMENT_TYPE = "Brachy"
+RO_INDICATOR = "RO"
+PLACEHOLDER = "NA"
+
+DWH_COLUMNS: dict[str, tuple[str, ...]] = {
+    "DimPatient": (
+        "DimPatientID", "ctrPatientSer", "PatientId", "PatientDateOfBirth", "PatientDeathDate",
+        "PatientDeathStatus", "PatientDeathCause", "PatientLanguage", "ClinicalTrial", "HstryDateTime",
+        "IsMOTestPatient",
+    ),
+    "FactPatient": ("DimPatientID", "MOROIndicator", "DimLookupID_Gender", "DimLookupID_Race", "DimLocationID"),
+    "DimLocation": ("DimLocationID", "PostalCode"),
+    "DimLookup": ("DimLookupID", "LookupDescriptionENU"),
+    "DimCourse": (
+        "DimCourseID", "DimPatientID", "CourseId", "ctrCourseSer", "DimLookupID_TreatmentIntentType", "DimDxSiteID",
+    ),
+    "DimDxSite": ("DimDxSiteID", "SiteDescENU"),
+    "FactCourseDiagnosis": ("FactCourseDiagnosisID", "DimCourseID", "DimDiagnosisCodeID", "IsPrimary"),
+    "DimDiagnosisCode": ("DimDiagnosisCodeID", "DiagnosisCode", "DiagnosisCodeClsSchemeId"),
+    "DimPlan": (
+        "DimPlanID", "DimCourseID", "ctrPlanSetupSer", "PlanSetupId", "PlanUID", "PlanIntent", "TreatmentType",
+        "TreatmentTechnique", "RTTreatmentTechnique", "EnergyMode", "VolumeId", "PrimaryRefPointPlanned",
+        "NoFractions", "NoFractionsTreated", "TreatmentOrientation", "HstryDateTime",
+    ),
+    "FactTreatmentHistory": (
+        "FactTreatmentHistoryID", "DimPlanID", "TreatmentRecordDateTime", "RecordStatus", "TreatmentDeliveryType",
+        "RadiationType", "NominalEnergy", "FractionNumber", "DimActualMachineID", "DimPlanMachineID",
+        "ctrPrescriptionSer",
+    ),
+    "FactBrachyTreatment": ("DimPlanID", "SourceIsotopeName", "DeliveredNumberOfPulses"),
+    "FactActivityBilling": (
+        "DimPatientID", "DimProcedureCodeID", "FromDateOfService", "CreditedDateTime", "ObjectStatus",
+    ),
+    "DimProcedureCode": ("DimProcedureCodeID", "ProcedureCode", "ProcedureBillingCode"),
+    "DimMachine": ("DimMachineID", "MachineId", "ctrResourceSer"),
+    "DimResource": ("DimResourceID", "ctrResourceSer"),
+    "DimResourceDepartmentHospital": ("DimResourceID", "DimHospitalDepartmentID"),
+    "DimHospitalDepartment": ("DimHospitalDepartmentID", "HospitalName"),
+}
+
+
+def marks(count: int) -> str:
+    """``count`` comma-separated ``?`` markers for an ``IN (...)`` list."""
+    if count < 1:
+        raise ValueError("an IN list needs at least one parameter")
+    return ", ".join("?" * count)
+
+
+def _literals(values: Sequence[str]) -> str:
+    """Fixed spec constants as SQL string literals (never used for input values)."""
+    return ", ".join("'" + v.replace("'", "''") + "'" for v in values)
+
+
+# ----------------------------------------------------------------------------------------------- predicates
+DELIVERED = (
+    f"th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ({_literals(DELIVERED_STATUSES)})"
+)
+PLAN_INTENT_LOADED = f"ISNULL(pl.PlanIntent, '') NOT IN ({_literals(EXCLUDED_PLAN_INTENTS)})"
+NOT_PLACEHOLDER = (
+    f"c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}' "
+    f"AND pl.PlanSetupId IS NOT NULL AND pl.PlanSetupId <> '{PLACEHOLDER}'"
+)
+TREATED_PLAN = (
+    f"{PLAN_INTENT_LOADED} AND {NOT_PLACEHOLDER} AND EXISTS ("
+    f"SELECT 1 FROM DWH.FactTreatmentHistory th WHERE th.DimPlanID = pl.DimPlanID AND {DELIVERED})"
+)
+_REAL_MACHINE = f"pm.MachineId IS NOT NULL AND LTRIM(RTRIM(pm.MachineId)) NOT IN ('', '{PLACEHOLDER}')"
+_BILLING_CODE = "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRIM(pc.ProcedureBillingCode)))"
+
+_COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
+
+
+# ---------------------------------------------------------------------------------------------- cohort (4)
+def cohort_query(
+    *,
+    limit: int | None = None,
+    ids: Sequence[int] = (),
+    mrns: Sequence[str] = (),
+    since_cutoff: datetime | None = None,
+) -> tuple[str, tuple]:
+    """The cohort query and its parameters (spec 4).
+
+    The cohort is the RO patients (on their own ``DimPatientID``), not MO test patients, not the placeholder row, with
+    at least one treated plan. ``ids`` and ``mrns`` restrict it; ``since_cutoff`` (the ``--since`` date minus 7 days)
+    keeps the patients with a delivered record of a treated plan on or after it, or a ``HstryDateTime`` on or after
+    it on their ``DimPatient`` row or a treated ``DimPlan`` row (``DimCourse`` has no ``HstryDateTime`` column).
+    ``limit`` gives the first N by ``DimPatientID``.
+
+    Parameters
+    ----------
+    limit : int or None
+        ``TOP (?)`` count, ordered by ``DimPatientID``.
+    ids : Sequence[int]
+        Restrict to these ``DimPatientID`` values.
+    mrns : Sequence[str]
+        Restrict to these MRNs (``DimPatient.PatientId``).
+    since_cutoff : datetime or None
+        The lower bound of the ``--since`` window, overlap already applied.
+
+    Returns
+    -------
+    tuple[str, tuple]
+        The SQL text and the parameters, in marker order. The query returns one ``DimPatientID`` per row.
+    """
+    params: list = []
+    top = ""
+    if limit is not None:
+        top = "TOP (?) "
+        params.append(limit)
+    parts = [
+        f"SELECT {top}p.DimPatientID",
+        "FROM DWH.DimPatient p",
+        "WHERE ISNULL(p.IsMOTestPatient, 0) <> 1",
+        f"  AND p.PatientId IS NOT NULL AND LTRIM(RTRIM(p.PatientId)) NOT IN ('', '{PLACEHOLDER}')",
+        "  AND EXISTS (SELECT 1 FROM DWH.FactPatient fp WHERE fp.DimPatientID = p.DimPatientID"
+        f" AND fp.MOROIndicator = '{RO_INDICATOR}')",
+        f"  AND EXISTS (SELECT 1 {_COURSE_PLAN_FROM} WHERE c.DimPatientID = p.DimPatientID AND {TREATED_PLAN})",
+    ]
+    if ids:
+        parts.append(f"  AND p.DimPatientID IN ({marks(len(ids))})")
+        params.extend(ids)
+    if mrns:
+        parts.append(f"  AND p.PatientId IN ({marks(len(mrns))})")
+        params.extend(mrns)
+    if since_cutoff is not None:
+        parts.append(
+            "  AND (EXISTS (SELECT 1 " + _COURSE_PLAN_FROM
+            + " JOIN DWH.FactTreatmentHistory th ON th.DimPlanID = pl.DimPlanID"
+            + f" WHERE c.DimPatientID = p.DimPatientID AND {PLAN_INTENT_LOADED} AND {NOT_PLACEHOLDER}"
+            + f" AND {DELIVERED} AND th.TreatmentRecordDateTime >= ?)"
+        )
+        parts.append("    OR p.HstryDateTime >= ?")
+        parts.append(
+            "    OR EXISTS (SELECT 1 " + _COURSE_PLAN_FROM
+            + f" WHERE c.DimPatientID = p.DimPatientID AND {TREATED_PLAN} AND pl.HstryDateTime >= ?))"
+        )
+        params.extend([since_cutoff] * 3)
+    parts.append("ORDER BY p.DimPatientID")
+    return "\n".join(parts), tuple(params)
+
+
+# ----------------------------------------------------------------------------------------- chunk reads (7.3)
+def patients_query(count: int) -> str:
+    """RO ``DimPatient`` rows with gender, race and postal code (one row per ``DimPatientID`` in the chunk)."""
+    return f"""SELECT p.DimPatientID, p.ctrPatientSer, p.PatientId, p.PatientDateOfBirth, p.PatientDeathDate,
+       p.PatientDeathStatus, p.PatientDeathCause, p.PatientLanguage, p.ClinicalTrial, p.HstryDateTime,
+       gl.LookupDescriptionENU, rl.LookupDescriptionENU, loc.PostalCode
+FROM DWH.DimPatient p
+JOIN DWH.FactPatient fp ON fp.DimPatientID = p.DimPatientID AND fp.MOROIndicator = '{RO_INDICATOR}'
+LEFT JOIN DWH.DimLookup gl ON gl.DimLookupID = fp.DimLookupID_Gender
+LEFT JOIN DWH.DimLookup rl ON rl.DimLookupID = fp.DimLookupID_Race
+LEFT JOIN DWH.DimLocation loc ON loc.DimLocationID = fp.DimLocationID
+WHERE p.DimPatientID IN ({marks(count)})
+ORDER BY p.DimPatientID"""
+
+
+def courses_query(count: int) -> str:
+    """Courses with a treated plan, with intent label, diagnosis site and the primary ICD code and scheme."""
+    return f"""SELECT c.DimPatientID, c.ctrCourseSer, c.CourseId, il.LookupDescriptionENU, s.SiteDescENU,
+       dx.DiagnosisCode, dx.DiagnosisCodeClsSchemeId
+FROM DWH.DimCourse c
+LEFT JOIN DWH.DimLookup il ON il.DimLookupID = c.DimLookupID_TreatmentIntentType
+LEFT JOIN DWH.DimDxSite s ON s.DimDxSiteID = c.DimDxSiteID
+OUTER APPLY (SELECT TOP 1 dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId
+             FROM DWH.FactCourseDiagnosis cd
+             JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
+             WHERE cd.DimCourseID = c.DimCourseID AND cd.IsPrimary = 1
+               AND dd.DiagnosisCode IS NOT NULL AND LTRIM(RTRIM(dd.DiagnosisCode)) NOT IN ('', '{PLACEHOLDER}')
+             ORDER BY cd.FactCourseDiagnosisID) dx
+WHERE c.DimPatientID IN ({marks(count)})
+  AND c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'
+  AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})
+ORDER BY c.DimPatientID, c.ctrCourseSer"""
+
+
+def plans_query(count: int) -> str:
+    """Treated plans with the planned machine and the prescription link of their delivered records."""
+    return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, c.ctrCourseSer, pl.PlanSetupId, pl.PlanUID, pl.PlanIntent,
+       pl.TreatmentType, pl.TreatmentTechnique, pl.RTTreatmentTechnique, pl.EnergyMode, pl.VolumeId,
+       pl.PrimaryRefPointPlanned, pl.NoFractions, pl.NoFractionsTreated, pl.TreatmentOrientation,
+       pl.HstryDateTime, link.DimPlanMachineID, link.ctrPrescriptionSer
+FROM DWH.DimPlan pl
+JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
+OUTER APPLY (SELECT MIN(CASE WHEN {_REAL_MACHINE} THEN th.DimPlanMachineID END) AS DimPlanMachineID,
+                    MIN(th.ctrPrescriptionSer) AS ctrPrescriptionSer
+             FROM DWH.FactTreatmentHistory th
+             LEFT JOIN DWH.DimMachine pm ON pm.DimMachineID = th.DimPlanMachineID
+             WHERE th.DimPlanID = pl.DimPlanID AND {DELIVERED}) link
+WHERE c.DimPatientID IN ({marks(count)}) AND {TREATED_PLAN}
+ORDER BY c.DimPatientID, pl.ctrPlanSetupSer"""
+
+
+def treatment_records_query(count: int) -> str:
+    """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included)."""
+    return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.RecordStatus,
+       th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID
+FROM DWH.FactTreatmentHistory th
+JOIN DWH.DimPlan pl ON pl.DimPlanID = th.DimPlanID
+JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
+WHERE c.DimPatientID IN ({marks(count)}) AND {PLAN_INTENT_LOADED} AND {NOT_PLACEHOLDER} AND {DELIVERED}
+ORDER BY c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.FactTreatmentHistoryID"""
+
+
+def brachy_records_query(count: int) -> str:
+    """``FactBrachyTreatment`` rows of the treated brachy plans (``TreatmentType`` ``Brachy``)."""
+    return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, b.SourceIsotopeName, b.DeliveredNumberOfPulses
+FROM DWH.FactBrachyTreatment b
+JOIN DWH.DimPlan pl ON pl.DimPlanID = b.DimPlanID
+JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
+WHERE c.DimPatientID IN ({marks(count)}) AND pl.TreatmentType = '{BRACHY_TREATMENT_TYPE}' AND {TREATED_PLAN}
+ORDER BY c.DimPatientID, pl.ctrPlanSetupSer, b.SourceIsotopeName"""
+
+
+def billing_query(count: int) -> str:
+    """Billing by patient and calendar day: one row per stereotactic code of the day, plus one row (code NULL) for
+    days with other charges. ``ProcedureCode`` is used, ``ProcedureBillingCode`` only when it is blank. Credited
+    (``CreditedDateTime`` set) and deleted (``ObjectStatus`` Deleted) charges are ignored: a reversed charge is no
+    evidence of a stereotactic delivery."""
+    return f"""SELECT bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
+FROM (SELECT fab.DimPatientID, CAST(fab.FromDateOfService AS date) AS ServiceDate,
+             CASE WHEN {_BILLING_CODE} IN ({_literals(STEREOTACTIC_CODES)}) THEN {_BILLING_CODE} END AS StereotacticCode
+      FROM DWH.FactActivityBilling fab
+      LEFT JOIN DWH.DimProcedureCode pc ON pc.DimProcedureCodeID = fab.DimProcedureCodeID
+      WHERE fab.DimPatientID IN ({marks(count)}) AND fab.FromDateOfService IS NOT NULL
+        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> 'Deleted') bd
+GROUP BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
+ORDER BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode"""
+
+
+def machines_query(count: int) -> str:
+    """Machine id and hospital: ``DimMachine.ctrResourceSer`` -> ``DimResource`` -> ``DimResourceDepartmentHospital``
+    -> ``DimHospitalDepartment`` (the first hospital name alphabetically when a machine has several)."""
+    return f"""SELECT m.DimMachineID, m.MachineId, MIN(hd.HospitalName)
+FROM DWH.DimMachine m
+LEFT JOIN DWH.DimResource r ON r.ctrResourceSer = m.ctrResourceSer
+LEFT JOIN DWH.DimResourceDepartmentHospital rdh ON rdh.DimResourceID = r.DimResourceID
+LEFT JOIN DWH.DimHospitalDepartment hd ON hd.DimHospitalDepartmentID = rdh.DimHospitalDepartmentID
+WHERE m.DimMachineID IN ({marks(count)})
+GROUP BY m.DimMachineID, m.MachineId
+ORDER BY m.DimMachineID"""
+
+
+if __name__ == "__main__":
+    pass

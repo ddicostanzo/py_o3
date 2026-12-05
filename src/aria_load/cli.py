@@ -1,0 +1,236 @@
+"""``py-o3 load-aria``: load the Aria DWH cohort into O3 (spec docs/specs/2026-12-04-aria-load.md 4, 7, 8).
+
+Flow: validate the options, claim the private report, run the preflight (exit 2 on failure), select the cohort,
+print the header (target O3 server and database names, mode, full or partial run, cohort size), confirm on a
+terminal unless ``--yes``, run, print the summary and write the reports.
+
+Exit codes: 0 the run completed (refusals are counted, not failures); 1 a fatal error mid-run (lost O3 connection,
+DWH read failure, interrupt) or an unexpected error; 2 usage, preflight or confirmation failure (nothing written).
+
+stdout, stderr and the ``--report`` file carry only counts, fixed reasons, table and column names and allowed-input
+labels. MRNs appear only in the owner-only ``--private-report`` and in the ``--mrn-file`` input. An unexpected
+exception is reported by its class name only.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import re
+import sys
+from datetime import date
+from pathlib import Path
+
+from aria_load.dwh_reader import DwhReader, DwhReadError
+from aria_load.o3_writer import O3Writer
+from aria_load.preflight import PreflightError, run_preflight
+from aria_load.report import write_private_report, write_report
+from aria_load.rows import DEFAULT_PATIDS
+from aria_load.runner import DryRunWriter, run_load
+from dicom_ingest.private_output import PrivateOutputError, open_private
+
+EXIT_OK = 0
+EXIT_FATAL = 1
+EXIT_USAGE = 2
+
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+INVALID_ARGUMENTS = "Error: invalid arguments (see --help)"
+PRIVATE_REFUSAL = ("Error: cannot make the --private-report file readable by its owner only; "
+                   "nothing was written to it")
+
+
+class _QuietArgumentParser(argparse.ArgumentParser):
+    """Argument errors print a fixed message: argparse would echo the arguments (paths, MRN file names)."""
+
+    def error(self, message: str):  # noqa: ARG002 - the message quotes user arguments
+        self.exit(EXIT_USAGE, f"{INVALID_ARGUMENTS}\n")
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not an integer") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _iso_date(text: str) -> date:
+    if not _ISO_DATE.match(text):
+        raise argparse.ArgumentTypeError("not YYYY-MM-DD")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a date") from None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the ``load-aria`` argument parser.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        The parser; an invalid argument exits 2 with a fixed message that does not echo the argument.
+    """
+    p = _QuietArgumentParser(
+        prog="py-o3 load-aria",
+        description="Load Varian Aria data-warehouse patients, courses and treated plans into the O3 database "
+                    "(idempotent; never deletes). Run it before ingest-dicom.",
+    )
+    p.add_argument("--mrn-file", metavar="PATH", help="Load only the MRNs in this file, one per line.")
+    p.add_argument("--limit", type=_positive_int, metavar="N", help="Load only the first N cohort patients.")
+    p.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD",
+                   help="Best effort: patients with a delivered record or a DWH change on or after DATE minus 7 days.")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Read, map and check required values; never open an O3 connection or write.")
+    p.add_argument("--report", metavar="PATH", help="Write the run report as JSON (counts and labels only).")
+    p.add_argument("--private-report", metavar="PATH",
+                   help="Write an owner-only CSV of refused patients (MRN and reason; PHI file).")
+    p.add_argument("--patids", default=DEFAULT_PATIDS, metavar="TEXT",
+                   help="The Patient.PatIDS value (default: Aria).")
+    p.add_argument("--yes", action="store_true", help="Skip the confirmation before writing.")
+    return p
+
+
+def _read_mrn_file(path: str) -> list[str] | None:
+    """The non-blank, stripped lines of the MRN file, or None when it is unreadable or has none."""
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return [line.strip() for line in text.splitlines() if line.strip()] or None
+
+
+def _header(args: argparse.Namespace, pre, cohort_size: int, full_run: bool) -> list[str]:
+    scope = "full cohort" if full_run else "partial (" + ", ".join(
+        flag for flag, given in (("--mrn-file", args.mrn_file), ("--limit", args.limit),
+                                 ("--since", args.since)) if given is not None) + ")"
+    target = "none (dry run: no O3 connection)" if args.dry_run else f"{pre.o3_server} / {pre.o3_database}"
+    return ["py-o3 load-aria",
+            f"target O3 (server / database): {target}",
+            "mode: " + ("dry-run (nothing is written)" if args.dry_run else "write"),
+            f"run: {scope}",
+            f"cohort: {cohort_size} patient{'' if cohort_size == 1 else 's'}"]
+
+
+def _stdout_is_terminal() -> bool:
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
+def _confirmed() -> bool:
+    """Ask on a terminal; False without one, on a decline, at end of input or on Ctrl-C.
+
+    Both stdin and stdout must be a terminal: with stdout redirected the user would answer without having seen the
+    header that names the target O3 database.
+    """
+    if not getattr(sys.stdin, "isatty", lambda: False)() or not _stdout_is_terminal():
+        return False
+    try:
+        answer = input("Write to this O3 database? [y/N]: ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
+    mrns = None
+    if args.mrn_file is not None:
+        mrns = _read_mrn_file(args.mrn_file)
+        if mrns is None:
+            print("Error: --mrn-file cannot be read or has no MRNs", file=sys.stderr)
+            return EXIT_USAGE
+    for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
+        if value is not None and not value.strip():
+            print(f"Error: {flag} needs a file path", file=sys.stderr)
+            return EXIT_USAGE
+    if args.report and (not Path(args.report).resolve().parent.is_dir() or Path(args.report).is_dir()):
+        print("Error: the --report folder does not exist or the path is a folder", file=sys.stderr)
+        return EXIT_USAGE
+    if args.report and args.private_report and Path(args.report).resolve() == Path(args.private_report).resolve():
+        print("Error: --report and --private-report must be different files", file=sys.stderr)
+        return EXIT_USAGE
+    private_fh = None
+    if args.private_report:
+        try:  # claimed before any write, emptied only when written: a later failure keeps an old file's content
+            private_fh = outputs.enter_context(open_private(args.private_report, truncate=False))
+        except (PrivateOutputError, OSError):
+            print(PRIVATE_REFUSAL, file=sys.stderr)
+            return EXIT_USAGE
+
+    try:
+        pre = run_preflight(dry_run=args.dry_run)
+    except PreflightError as exc:
+        print(f"Error: preflight failed: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    outputs.callback(pre.close)
+
+    reader = DwhReader(pre.aura_connection)
+    try:
+        cohort = reader.select_cohort(limit=args.limit, since=args.since, mrns=mrns)
+    except DwhReadError as exc:
+        print(f"Error: cannot select the cohort: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    full_run = mrns is None and args.limit is None and args.since is None
+    for line in _header(args, pre, len(cohort.dim_patient_ids), full_run):
+        print(line)
+    if not args.dry_run and not args.yes and not _confirmed():
+        print("Error: not confirmed (no terminal for the header and prompt and no --yes, or the answer was no); "
+              "nothing was written",
+              file=sys.stderr)
+        return EXIT_USAGE
+
+    writer = DryRunWriter(pre.schema) if args.dry_run else O3Writer(pre.o3_connection, pre.schema, pre.run_start)
+    result = run_load(
+        reader, writer, pre.maps, pre.schema, cohort, dry_run=args.dry_run, full_run=full_run,
+        run_start=pre.run_start, patids=args.patids,
+        orphan_connection=None if args.dry_run else pre.o3_connection, emit=print)
+    report = result.report
+    for line in report.summary_lines():
+        print(line)
+
+    code = EXIT_FATAL if report.aborted else EXIT_OK
+    if args.report:
+        try:
+            write_report(args.report, report)
+        except OSError as exc:
+            print(f"Error: cannot write the --report file ({type(exc).__name__})", file=sys.stderr)
+            code = EXIT_FATAL
+    if private_fh is not None:
+        try:
+            write_private_report(private_fh, result.refused)
+        except OSError as exc:
+            print(f"Error: cannot write the --private-report file ({type(exc).__name__})", file=sys.stderr)
+            code = EXIT_FATAL
+    if report.aborted:
+        print(f"Error: run aborted: {report.aborted}", file=sys.stderr)
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ``py-o3 load-aria``; never lets a traceback or exception message reach stderr.
+
+    Parameters
+    ----------
+    argv : list[str], optional
+        Arguments after ``load-aria``; ``sys.argv[1:]`` when None.
+
+    Returns
+    -------
+    int
+        0 the run completed, 1 a fatal error, 2 usage or preflight failure.
+    """
+    args = build_parser().parse_args(argv)
+    try:
+        with contextlib.ExitStack() as outputs:
+            return _run(args, outputs)
+    except KeyboardInterrupt:
+        print("Error: interrupted", file=sys.stderr)
+        return EXIT_FATAL
+    except Exception as exc:  # noqa: BLE001 - the message may hold a value
+        print(f"Error: load-aria failed ({type(exc).__name__})", file=sys.stderr)
+        return EXIT_FATAL
+
+
+if __name__ == "__main__":
+    pass

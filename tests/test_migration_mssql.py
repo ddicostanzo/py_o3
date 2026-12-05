@@ -478,7 +478,6 @@ def _real_seeds():
                  ("DiagStaging", "HistologyICDOSystem", "Unknown"), ("DiagStaging", "HistologyICDOCode", "Unknown"),
                  ("DiagStaging", "HistologyICDODescription", "Unknown"), ("DiagStaging", "MarginStatusId", None),
                  ("PatientTreatmentOutcome", "IsBaselineId", "Unknown"), ("RTPlanningStructure", "LocInstName", "Unknown"),
-                 ("RTTreatedPlan", "ReasonForAdaptationOrRevision", "Unknown"),
                  ("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoMLCModel", "Unknown")]
     for seed in seeds:  # a table with no varying column is touched through HistoryUser
         seed.v2 = seed.v2 or {"HistoryUser": "SYNTHETIC_touched"}

@@ -215,9 +215,16 @@ class TestCodedValues:
         with pytest.raises(DeliveryDeviceMapError):
             O3Writer(Factory(), "T", {"SYNTHETIC_A": "Linac", "synthetic_a": "Linac"})
 
-    def test_shipped_map_is_empty_object(self):
-        assert json.loads(coded_values.DELIVERY_DEVICE_MAP_PATH.read_text()) == {}
-        assert load_delivery_device_map() == {}
+    def test_shipped_map_holds_the_site_machines(self):
+        raw = json.loads(coded_values.DELIVERY_DEVICE_MAP_PATH.read_text())
+        loaded = load_delivery_device_map()  # every value is on the O3 Delivery Device list
+        assert len(loaded) == len(raw) == 20
+        assert delivery_device_for(loaded, "tb_sd_2060") == "Linac"
+        assert delivery_device_for(loaded, "HA_ET_2062") == "Ring Linac"
+        assert delivery_device_for(loaded, "Gamma Knife") == "Multi-Source"
+        # no O3 value fits: protons, afterloaders (brachy applicators are a different list), Y-90
+        for name in ("PB360_TR1", "PB360_TR2", "H64A067", "H651517", "Y-90"):
+            assert delivery_device_for(loaded, name) is None
 
     def test_map_loads_valid_and_rejects_unlisted_value(self, tmp_path):
         good = tmp_path / "good.json"

@@ -1,4 +1,5 @@
-"""Tables py_o3 owns that are not part of O3: the DVHIngestSource sidecar and the O3SchemaVersion log (#49)."""
+"""Tables py_o3 owns that are not part of O3: the DVHIngestSource sidecar, the O3SchemaVersion log (#49) and the
+AriaSourceKey map."""
 from __future__ import annotations
 
 import hashlib
@@ -84,6 +85,50 @@ def schema_version_create(sql_server_type: SupportedSQLServers) -> str:
         dialect.utc_now_column("AppliedAt"),
     ]
     return f"CREATE TABLE O3SchemaVersion ({', '.join(columns)});\n"
+
+
+ARIA_SOURCE_KEY_CONSTRAINTS = ("UQ_AriaSourceKey_Source", "UQ_AriaSourceKey_O3Row")
+
+
+def aria_source_key_create(sql_server_type: SupportedSQLServers) -> str:
+    """
+    Creates the CREATE TABLE statement for AriaSourceKey, the map from an Aria source row to the O3 row it was loaded
+    into
+
+    A plain table like O3SchemaVersion: no history (system versioning or history triggers), no foreign key (O3RowId
+    points at several tables) and no default on FirstLoadedAt and LastSeenAt (the loader supplies them). Both unique
+    constraints are named in ``ARIA_SOURCE_KEY_CONSTRAINTS``.
+
+    Parameters
+    ----------
+    sql_server_type: SupportedSQLServers
+        The sql server type to create the command for
+
+    Returns
+    -------
+        str
+            The CREATE TABLE statement, on one line
+    """
+    dialect = get_dialect(sql_server_type)
+    short = dialect.string_type_short(64)
+    # datetime2 on MSSQL; PostgreSQL gets a naive timestamp (not the dialect's timestamptz) per spec 6.2
+    timestamp = "datetime2" if sql_server_type is SupportedSQLServers.MSSQL else "timestamp"
+    source, o3_row = ARIA_SOURCE_KEY_CONSTRAINTS
+    columns = [
+        dialect.identity_column("AriaSourceKey"),
+        f"SourceTable {short} NOT NULL",
+        f"SourceKey {short} NOT NULL",
+        f"O3Table {short} NOT NULL",
+        f"O3RowId {dialect.integer_type} NOT NULL",
+        f"PatientSourceKey {short} NOT NULL",
+        f"SharedValues {dialect.string_type} NULL",
+        f"FirstLoadedAt {timestamp} NOT NULL",
+        f"LastSeenAt {timestamp} NOT NULL",
+        f"HistoryUser {short} NOT NULL",
+        f"CONSTRAINT {source} UNIQUE (SourceTable, SourceKey, O3Table)",
+        f"CONSTRAINT {o3_row} UNIQUE (O3Table, O3RowId)",
+    ]
+    return f"CREATE TABLE AriaSourceKey ({', '.join(columns)});\n"
 
 
 def _schema_file_type(sql_server_type: SupportedSQLServers) -> str:

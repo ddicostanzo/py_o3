@@ -28,6 +28,7 @@ _BUILDABLE = ["O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
               "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
 _ALL_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
 _PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; the PSQL dialect shortens longer names (#80)
+_PLAIN = {"o3schemaversion", "ariasourcekey"}  # owned tables without history
 _FUNCTIONS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate", "o3_history_read_only"}
 _BASE_TRIGGERS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate"}  # on each <T>
 _HISTORY_TRIGGERS = {"o3_history_read_only", "o3_history_no_truncate"}  # on each <T>History (#92)
@@ -102,9 +103,9 @@ class TestEveryBuildableSchema:
     def test_history_objects_on_exactly_the_tables_with_historydatetime(self, built):
         _, tree = built
         bearing = tree.history_bearing()
-        assert "o3schemaversion" in tree.columns and "o3schemaversion" not in bearing
+        assert set(tree.columns) >= _PLAIN and not _PLAIN & bearing
         assert {"patient", "patientidentifierhash", "standardvalueslookup", "dvhingestsource"} <= bearing
-        assert bearing == set(tree.columns) - {"o3schemaversion"}
+        assert bearing == set(tree.columns) - _PLAIN
         assert tree.like == {f"{t}history": t for t in bearing}
         assert set(tree.triggers) == bearing | set(tree.like)
         assert set(tree.added) == set(tree.like)
@@ -262,7 +263,7 @@ class TestOtherHistoryTables:
 
     def test_without_optional_tables_the_ddl_still_has_history(self, tmp_path):
         tree = _Tree(_psql_ddl(tmp_path, "O3_20261106_Fixed.json", False, []))
-        assert tree.history_bearing() == set(tree.columns) - {"o3schemaversion"}
+        assert tree.history_bearing() == set(tree.columns) - _PLAIN
         assert set(tree.triggers) == tree.history_bearing() | set(tree.like)
 
     def test_mssql_ddl_has_no_psql_history_objects(self, tmp_path):

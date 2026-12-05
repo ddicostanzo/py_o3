@@ -1,0 +1,647 @@
+"""Pure derivation rules of the Aria -> O3 loader (spec 2026-12-04-aria-load.md, 3, 4, 5.1-5.7).
+
+Every function is a pure function of the ``aria_load.models`` records and the ``aria_load.maps.AriaMaps``: no I/O,
+no logging, no randomness. Ages, doses and dose per fraction use ``Decimal`` and round **half up**
+(``ROUND_HALF_UP``, so 2.205 Gy per fraction is 2.21), not Python's half-even; doses may be passed as ``Decimal``,
+``int`` or ``float`` (a float is read through its shortest repr, so ``14.8`` is ``Decimal("14.8")``).
+
+Functions that take ``records`` accept every ``FactTreatmentHistory`` row of the plan (or course) and apply the
+delivered / treatment-record definitions of spec 3 themselves.
+
+Where a caller needs to know which path produced a value, the function returns a small result type
+(``ObjectiveResult``, ``FacilityResult``, ``SiteResult``, ``DoseCategoryResult``).
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+
+from aria_load.maps import AriaMaps, Facility, MachineOverride
+from aria_load.models import (
+    BillingDay,
+    BrachyRecord,
+    CourseRecord,
+    PatientRecord,
+    PlanRecord,
+    TreatmentRecord,
+)
+
+DELIVERED_STATUSES = frozenset({"treated", "pt. treated"})
+TREATMENT_DELIVERY_TYPES = frozenset({"treatment", "continuation"})
+PLACEHOLDER_MACHINE_ID = "NA"
+GAMMA_KNIFE_MACHINE_ID = "Gamma Knife"
+STEREOTACTIC_CODES = frozenset({"77371", "77372", "77373", "G0173", "G0251"})
+SRS_CHARGE_CODES = frozenset({"77371", "77372", "G0173"})
+SESSION_GAP = timedelta(hours=2)
+DAYS_PER_YEAR = Decimal("365.25")
+
+PlanClass = Literal["ebrt", "brachy", "radpharm"]
+
+_CENTI = Decimal("0.01")
+_DECI = Decimal("0.1")
+_AGE_PLACES = Decimal("0.0001")
+_HDR_ISOTOPES = frozenset({"ir192", "co60"})
+_LDR_ISOTOPES = frozenset({"i125", "pd103", "cs131"})
+_RADIATION_MODALITY = {"X": "Photon", "E": "Electron", "P": "Proton"}
+
+
+def _fold(value: str | None) -> str:
+    return value.strip().casefold() if value else ""
+
+
+def _dec(value: Decimal | int | float | str | None) -> Decimal | None:
+    """``value`` as a ``Decimal``; None stays None, a float goes through its repr."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+
+
+def _to_date(value: date | datetime | None) -> date | None:
+    return value.date() if isinstance(value, datetime) else value
+
+
+def _ordered(records: Iterable[TreatmentRecord]) -> list[TreatmentRecord]:
+    """Records with a time, ordered by time (stable for equal times)."""
+    return sorted((r for r in records if r.record_time is not None), key=lambda r: r.record_time)
+
+
+# ------------------------------------------------------------------ ages (5.1, 5.3)
+
+def age_years(on: date | datetime, date_of_birth: date | datetime | None) -> Decimal | None:
+    """Age in years at ``on``: (date - DOB) days / 365.25, rounded half up to 4 places.
+
+    Parameters
+    ----------
+    on : date | datetime
+        The date of the record (a datetime's time of day is ignored).
+    date_of_birth : date | datetime | None
+        The date of birth.
+
+    Returns
+    -------
+    Decimal | None
+        The age with exponent -4, or None when ``date_of_birth`` is None.
+    """
+    dob = _to_date(date_of_birth)
+    if dob is None:
+        return None
+    days = (_to_date(on) - dob).days
+    return (Decimal(days) / DAYS_PER_YEAR).quantize(_AGE_PLACES, rounding=ROUND_HALF_UP)
+
+
+def date_of_death(patient: PatientRecord) -> date | None:
+    """The patient's death date as a date (the DWH column is a datetime), or None."""
+    return _to_date(patient.death_date)
+
+
+def age_at_death(patient: PatientRecord) -> Decimal | None:
+    """Age at death (``age_years``); None unless both the death date and the date of birth exist."""
+    died = date_of_death(patient)
+    return None if died is None else age_years(died, patient.date_of_birth)
+
+
+# ------------------------------------------------------------------ delivered and treatment records (3)
+
+def is_delivered(record: TreatmentRecord) -> bool:
+    """A delivered record has a record time and a RecordStatus of Treated or Pt. Treated (case-insensitive)."""
+    return record.record_time is not None and _fold(record.record_status) in DELIVERED_STATUSES
+
+
+def delivered_records(records: Iterable[TreatmentRecord]) -> list[TreatmentRecord]:
+    """The delivered records of ``records``, in input order."""
+    return [r for r in records if is_delivered(r)]
+
+
+def treatment_records(records: Iterable[TreatmentRecord]) -> list[TreatmentRecord]:
+    """The delivered records whose TreatmentDeliveryType is TREATMENT or CONTINUATION, in input order."""
+    return [r for r in records if is_delivered(r) and _fold(r.treatment_delivery_type) in TREATMENT_DELIVERY_TYPES]
+
+
+def first_delivered(records: Iterable[TreatmentRecord]) -> TreatmentRecord | None:
+    """The earliest delivered record (the course's DateOfRecord source), or None."""
+    ordered = _ordered(delivered_records(records))
+    return ordered[0] if ordered else None
+
+
+# ------------------------------------------------------------------ sessions (5.3)
+
+def count_sessions(records: Iterable[TreatmentRecord]) -> int:
+    """Number of sessions among the delivered records.
+
+    Records are ordered by time. A record starts a new session when more than 2 h separate it from the previous
+    record, so twice-daily (BID) treatment counts twice and a gap of exactly 2 h does not split.
+
+    Parameters
+    ----------
+    records : Iterable[TreatmentRecord]
+        Any treatment-history rows; only delivered records are counted.
+
+    Returns
+    -------
+    int
+        The session count, 0 when there is no delivered record.
+    """
+    ordered = _ordered(delivered_records(records))
+    if not ordered:
+        return 0
+    return 1 + sum(1 for a, b in zip(ordered, ordered[1:], strict=False) if b.record_time - a.record_time > SESSION_GAP)
+
+
+# ------------------------------------------------------------------ treating machine, facility (5.3, 5.5)
+
+@dataclass(frozen=True)
+class TreatingMachine:
+    """The machine that delivered most of a plan's treatment records."""
+
+    dim_machine_id: int | None
+    machine_id: str
+    hospital_name: str | None
+
+
+def is_placeholder_machine(machine_id: str | None) -> bool:
+    """True for the DWH's unknown machine: a blank ``MachineId`` or ``NA`` (case-insensitive)."""
+    return not _fold(machine_id) or _fold(machine_id) == _fold(PLACEHOLDER_MACHINE_ID)
+
+
+def treating_machine(records: Iterable[TreatmentRecord]) -> TreatingMachine | None:
+    """The most frequent actual machine on the treatment records, ignoring the placeholder.
+
+    Machines are counted by ``DimActualMachineID`` (by ``MachineId`` when the key is missing). A tie goes to the
+    machine whose first treatment record is earliest.
+
+    Parameters
+    ----------
+    records : Iterable[TreatmentRecord]
+        Any treatment-history rows; only treatment records count.
+
+    Returns
+    -------
+    TreatingMachine | None
+        None when no treatment record has a real machine.
+    """
+    groups: dict[object, list[TreatmentRecord]] = {}
+    for r in _ordered(treatment_records(records)):
+        if is_placeholder_machine(r.actual_machine_id):
+            continue
+        key = r.dim_actual_machine_id if r.dim_actual_machine_id is not None else _fold(r.actual_machine_id)
+        groups.setdefault(key, []).append(r)
+    if not groups:
+        return None
+    # groups preserve first-seen (earliest) order and max() keeps the first of equal counts
+    rows = groups[max(groups, key=lambda k: len(groups[k]))]
+    hospital = next((r.machine_hospital_name.strip() for r in rows if _fold(r.machine_hospital_name)), None)
+    return TreatingMachine(rows[0].dim_actual_machine_id, rows[0].actual_machine_id.strip(), hospital)
+
+
+def _override(machine: TreatingMachine | None, maps: AriaMaps) -> MachineOverride | None:
+    return maps.machines.override_for(machine.machine_id) if machine else None
+
+
+@dataclass(frozen=True)
+class FacilityResult:
+    """The course facility: the hospital name, its address (None when unmapped) and where it came from.
+
+    ``source`` is ``delivered`` (earliest delivered record with a real machine), ``plan`` (a treated plan's planned
+    machine) or ``none``.
+    """
+
+    hospital_name: str | None
+    facility: Facility | None
+    source: Literal["delivered", "plan", "none"]
+
+
+def course_facility(
+    records: Iterable[TreatmentRecord], plans: Iterable[PlanRecord], maps: AriaMaps,
+) -> FacilityResult:
+    """The course's facility per spec 5.3.
+
+    The hospital of the machine on the earliest delivered record with a real machine; when there is none (or that
+    machine has no hospital), the hospital of the planned machine of the first treated plan (by serial) that has a
+    real planned machine with a hospital; else none.
+
+    Parameters
+    ----------
+    records : Iterable[TreatmentRecord]
+        Treatment-history rows of the course (all plans).
+    plans : Iterable[PlanRecord]
+        The course's treated plans.
+    maps : AriaMaps
+        Supplies the facility address map.
+
+    Returns
+    -------
+    FacilityResult
+        The hospital name and its mapped address, and which path set it.
+    """
+    first_real = next((r for r in _ordered(delivered_records(records))
+                       if not is_placeholder_machine(r.actual_machine_id)), None)
+    if first_real is not None and _fold(first_real.machine_hospital_name):
+        name = first_real.machine_hospital_name.strip()
+        return FacilityResult(name, maps.facilities.lookup(name), "delivered")
+    for p in sorted(plans, key=lambda p: p.ctr_plan_setup_ser):
+        if not is_placeholder_machine(p.planned_machine_id) and _fold(p.planned_machine_hospital_name):
+            name = p.planned_machine_hospital_name.strip()
+            return FacilityResult(name, maps.facilities.lookup(name), "plan")
+    return FacilityResult(None, None, "none")
+
+
+# ------------------------------------------------------------------ course objective (5.4)
+
+@dataclass(frozen=True)
+class ObjectiveResult:
+    """A course objective and the path that set it: ``intent``, ``schedule`` or ``none`` (value None)."""
+
+    value: str | None
+    source: Literal["intent", "schedule", "none"]
+
+
+def _is_srs_technique(plan: PlanRecord) -> bool:
+    return _fold(plan.rt_treatment_technique).startswith("srs")
+
+
+def _matches_schedule(plan: PlanRecord, maps: AriaMaps) -> bool:
+    dose = _dec(plan.primary_ref_point_planned)
+    if dose is None or plan.no_fractions is None:
+        return False
+    rounded = dose.quantize(_CENTI, rounding=ROUND_HALF_UP)
+    return any(s.fractions == plan.no_fractions and rounded == s.total_gy.quantize(_CENTI)
+               for s in maps.palliative_schedules)
+
+
+def course_objective(intent_label: str | None, ebrt_plans: Sequence[PlanRecord], maps: AriaMaps) -> ObjectiveResult:
+    """The course objective: the intent map first, then the palliative-schedule fallback.
+
+    The schedule fallback applies only when the intent gives nothing, there is at least one EBRT plan, every EBRT
+    plan matches a schedule exactly (fractions equal and dose equal at 0.01 Gy, half up), and no EBRT plan has an
+    SRS technique.
+
+    Parameters
+    ----------
+    intent_label : str | None
+        ``DimCourse`` intent label.
+    ebrt_plans : Sequence[PlanRecord]
+        The course's EBRT plans (see ``classify_plan``).
+    maps : AriaMaps
+        Supplies ``course_intent`` and the palliative schedules.
+
+    Returns
+    -------
+    ObjectiveResult
+        ``Definitive`` / ``Palliative`` with the path that set it, or ``(None, "none")``.
+    """
+    mapped = maps.course_intent.lookup(intent_label)
+    if mapped is not None:
+        return ObjectiveResult(mapped, "intent")
+    if (ebrt_plans and not any(_is_srs_technique(p) for p in ebrt_plans)
+            and all(_matches_schedule(p, maps) for p in ebrt_plans)):
+        return ObjectiveResult("Palliative", "schedule")
+    return ObjectiveResult(None, "none")
+
+
+# ------------------------------------------------------------------ plan class, modality (4, 5.5, 5.6)
+
+def classify_plan(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> PlanClass:
+    """``radpharm`` when the treating machine's modality override is RADPHARM, else ``brachy`` for
+    ``TreatmentType`` Brachy, else ``ebrt``.
+
+    The machine override is tested first, as in the modality order of spec 5.5.
+    """
+    override = _override(treating_machine(records), maps)
+    if override is not None and override.modality == "RADPHARM":
+        return "radpharm"
+    return "brachy" if _fold(plan.treatment_type) == "brachy" else "ebrt"
+
+
+def _iso_key(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", _fold(name))
+
+
+def _dominant_isotope(brachy: Iterable[BrachyRecord]) -> tuple[str, str] | None:
+    """(match key, first spelling) of the most frequent isotope; ties go to the first one seen."""
+    counts: dict[str, int] = {}
+    spelling: dict[str, str] = {}
+    for b in brachy:
+        key = _iso_key(b.source_isotope_name)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+            spelling.setdefault(key, b.source_isotope_name.strip())
+    if not counts:
+        return None
+    key = max(counts, key=counts.__getitem__)
+    return key, spelling[key]
+
+
+def brachy_energy(brachy_records: Iterable[BrachyRecord]) -> str | None:
+    """The plan's most frequent ``SourceIsotopeName`` (the brachytherapy Energy column), or None."""
+    top = _dominant_isotope(brachy_records)
+    return top[1] if top else None
+
+
+def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord]) -> str | None:
+    top = _dominant_isotope(brachy_records)
+    if top is None:
+        return None
+    if top[0] in _HDR_ISOTOPES:
+        pulses = max((b.delivered_number_of_pulses or 0 for b in brachy_records), default=0)
+        return "PDR" if pulses > 1 else "HDR"
+    if top[0] in _LDR_ISOTOPES:
+        return "LDR-PERM" if _fold(plan.treatment_technique) == "permanent" else "LDR-TEMP"
+    return None
+
+
+def plan_modality(
+    plan: PlanRecord, records: Iterable[TreatmentRecord], brachy_records: Sequence[BrachyRecord], maps: AriaMaps,
+) -> str | None:
+    """The plan's O3 modality per spec 5.5.
+
+    Order: the treating machine's modality override; for a brachy plan the isotope rule (Ir-192 / Co-60 give HDR,
+    or PDR when any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT
+    technique, else LDR-TEMP; any other isotope gives None); for an EBRT plan the RadiationType of the treatment
+    records (X Photon, E Electron, P Proton), None when the types are mixed or unknown.
+
+    Parameters
+    ----------
+    plan : PlanRecord
+        The treated plan.
+    records : Iterable[TreatmentRecord]
+        The plan's treatment-history rows.
+    brachy_records : Sequence[BrachyRecord]
+        The plan's brachytherapy rows.
+    maps : AriaMaps
+        Supplies the machine overrides.
+
+    Returns
+    -------
+    str | None
+        An O3 modality value, or None.
+    """
+    records = list(records)
+    override = _override(treating_machine(records), maps)
+    if override is not None and override.modality is not None:
+        return override.modality
+    if _fold(plan.treatment_type) == "brachy":
+        return _brachy_modality(plan, brachy_records)
+    types = {_fold(r.radiation_type) for r in treatment_records(records)}
+    if len(types) != 1:
+        return None
+    return _RADIATION_MODALITY.get(next(iter(types)).upper())
+
+
+# ------------------------------------------------------------------ energy (5.6)
+
+_ENERGY_TOKEN = re.compile(r"^(\d+(?:\.\d+)?)(?:x|mv|mev)?$")
+
+
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[Decimal]]]:
+    """(has the FFF token, energies named) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
+    out = []
+    for part in re.split(r"[,;/|]", energy_mode or ""):
+        tokens = re.findall(r"[a-z0-9.]+", part.casefold())
+        named = {Decimal(m.group(1)) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
+        out.append(("fff" in tokens, named))
+    return out
+
+
+def _fff_for(segments: list[tuple[bool, set[Decimal]]], mev: Decimal) -> bool:
+    return any(fff and (not named or mev in named) for fff, named in segments)
+
+
+def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> str | None:
+    """The EBRT Energy text per spec 5.6.
+
+    Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
+    are ``<n>kV``, from 1000 keV ``<n/1000>X`` with ``FFF`` appended when ``EnergyMode`` names FFF for that
+    energy (matched by whole token; an FFF part naming no energy applies to every photon energy); electrons are
+    ``<n/1000>E``; protons are ``<min>-<max> MeV`` with each end rounded half up to 0.1 (one value, ``70 MeV``,
+    when both ends round to the same number). Trailing zeros are dropped; values are joined with ``", "`` in
+    ascending order, photons then electrons then protons. A machine energy override (Gamma Knife) wins.
+
+    Parameters
+    ----------
+    plan : PlanRecord
+        The plan; ``energy_mode`` is read.
+    records : Iterable[TreatmentRecord]
+        The plan's treatment-history rows.
+    maps : AriaMaps
+        Supplies the machine overrides.
+
+    Returns
+    -------
+    str | None
+        The energy text, or None when no energy is known.
+    """
+    records = list(records)
+    override = _override(treating_machine(records), maps)
+    if override is not None and override.energy is not None:
+        return override.energy
+    photons: set[Decimal] = set()
+    electrons: set[Decimal] = set()
+    protons: set[Decimal] = set()
+    buckets = {"X": photons, "E": electrons, "P": protons}
+    for r in treatment_records(records):
+        kev = _dec(r.nominal_energy)
+        bucket = buckets.get((r.radiation_type or "").strip().upper())
+        if bucket is not None and kev is not None and kev > 0:
+            bucket.add(kev)
+    segments = _fff_segments(plan.energy_mode)
+    parts = []
+    for kev in sorted(photons):
+        if kev < 1000:
+            parts.append(f"{_plain(kev)}kV")
+        else:
+            mev = kev / 1000
+            parts.append(f"{_plain(mev)}X" + ("FFF" if _fff_for(segments, mev) else ""))
+    parts.extend(f"{_plain(kev / 1000)}E" for kev in sorted(electrons))
+    if protons:
+        ends = [(v / 1000).quantize(_DECI, rounding=ROUND_HALF_UP) for v in (min(protons), max(protons))]
+        lo, hi = _plain(ends[0]), _plain(ends[1])
+        parts.append(f"{lo} MeV" if lo == hi else f"{lo}-{hi} MeV")
+    seen = list(dict.fromkeys(parts))
+    return ", ".join(seen) if seen else None
+
+
+# ------------------------------------------------------------------ techniques (5.6)
+
+def xrt_technique(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> str | None:
+    """The EBRT Technique: the treating machine's technique override (Mobetron: IORT), else
+    ``RTTreatmentTechnique`` through ``xrt_technique.json``; None when unmapped."""
+    override = _override(treating_machine(list(records)), maps)
+    if override is not None and override.technique is not None:
+        return override.technique
+    return maps.xrt_technique.lookup(plan.rt_treatment_technique)
+
+
+def brachy_technique(plan: PlanRecord, maps: AriaMaps) -> str | None:
+    """The brachytherapy Technique: ``TreatmentTechnique`` through ``brachy_technique.json``; None when unmapped."""
+    return maps.brachy_technique.lookup(plan.treatment_technique)
+
+
+# ------------------------------------------------------------------ site, dose delivery category (5.7)
+
+@dataclass(frozen=True)
+class SiteResult:
+    """A resolved site class (``brain``, ``bone``, ``other`` or ``unknown``) and its source: ``dx_site``, ``icd``,
+    ``target`` or None when unknown."""
+
+    site_class: str
+    source: Literal["dx_site", "icd", "target"] | None
+
+
+def resolve_site(course: CourseRecord, plan: PlanRecord, maps: AriaMaps) -> SiteResult:
+    """The treatment site, from the first source that resolves.
+
+    1. The course ``DimDxSite`` label through ``dx_site.json`` (a blank or ``unknown`` class tries the next).
+    2. The primary ICD code through ``icd_site.json`` (any non-blank code resolves; the code scheme is not used).
+    3. ``DimPlan.VolumeId`` tokens through ``target_site_keywords.json`` (a ``spine`` match is ``bone``; heuristic).
+
+    Parameters
+    ----------
+    course : CourseRecord
+        Supplies the diagnosis site label and primary ICD code.
+    plan : PlanRecord
+        Supplies ``volume_id``.
+    maps : AriaMaps
+        Supplies the three site maps.
+
+    Returns
+    -------
+    SiteResult
+        ``("unknown", None)`` when no source resolves.
+    """
+    dx = maps.dx_site.lookup(course.dx_site_label)
+    if dx is not None and dx != "unknown":
+        return SiteResult(dx, "dx_site")
+    icd = maps.icd_site.lookup(course.primary_icd_code)
+    if icd is not None:
+        return SiteResult(icd, "icd")
+    target = maps.target_site_keywords.classify(plan.volume_id)
+    if target is not None:
+        return SiteResult("bone" if target == "spine" else target, "target")
+    return SiteResult("unknown", None)
+
+
+@dataclass(frozen=True)
+class DoseCategoryResult:
+    """A Dose Delivery Category and the rule that decided it.
+
+    ``path`` is ``excluded`` (brachy or RADPHARM), ``machine_override``, ``stereotactic``, ``site_unknown``
+    (stereotactic with no resolvable site: category None, ``site_unknown`` True, to be counted),
+    ``fractionation`` or ``unclassified`` (no category: missing or zero dose or fractions, or d below 1.5).
+    """
+
+    category: str | None
+    path: Literal["excluded", "machine_override", "stereotactic", "site_unknown", "fractionation", "unclassified"]
+    site_unknown: bool = False
+
+
+def _stereotactic_codes(billing_days: Iterable[BillingDay]) -> set[str]:
+    return {c.strip().upper() for b in billing_days for c in b.stereotactic_codes} & STEREOTACTIC_CODES
+
+
+def dose_delivery_category(
+    plan: PlanRecord, course: CourseRecord, records: Iterable[TreatmentRecord],
+    billing_days: Iterable[BillingDay], maps: AriaMaps,
+) -> DoseCategoryResult:
+    """The plan's Dose Delivery Category per spec 5.7 (first match wins).
+
+    0. Brachy and RADPHARM plans: None.
+    1. The treating machine's category override.
+    2. Stereotactic: 1 to 5 planned fractions and either a stereotactic charge (77371, 77372, 77373, G0173,
+       G0251) on a calendar day of one of the plan's delivered records, or no billing at all on those days and
+       an SRS technique or treatment on Gamma Knife. Then SRS for Gamma Knife or a 77371 / 77372 / G0173 charge,
+       a brain site, or 1 fraction with a bone site; any other known site is SBRT; an unknown site is None
+       (``site_unknown``).
+    3. Dose per fraction d = dose / fractions at 0.01 Gy (half up): 1.5 <= d <= 2.20 Conventional,
+       2.20 < d < 5 Moderately Hypofractionated, d >= 5 Ultrahypofractionated.
+    4. Otherwise None.
+
+    Parameters
+    ----------
+    plan : PlanRecord
+        The treated plan.
+    course : CourseRecord
+        The plan's course (site label and primary ICD code).
+    records : Iterable[TreatmentRecord]
+        The plan's treatment-history rows.
+    billing_days : Iterable[BillingDay]
+        The patient's billing by day (all days; filtered to the plan's delivered days here).
+    maps : AriaMaps
+        Supplies machine overrides and the site maps.
+
+    Returns
+    -------
+    DoseCategoryResult
+        The category (an O3 value or None) and the path that decided it.
+    """
+    records = list(records)
+    if classify_plan(plan, records, maps) != "ebrt":
+        return DoseCategoryResult(None, "excluded")
+    machine = treating_machine(records)
+    override = _override(machine, maps)
+    if override is not None and override.category is not None:
+        return DoseCategoryResult(override.category, "machine_override")
+
+    fractions = plan.no_fractions
+    gamma_knife = machine is not None and _fold(machine.machine_id) == _fold(GAMMA_KNIFE_MACHINE_ID)
+    days = {r.record_time.date() for r in delivered_records(records)}
+    if fractions is not None and 1 <= fractions <= 5 and days:
+        on_days = [b for b in billing_days if _to_date(b.service_date) in days]
+        codes = _stereotactic_codes(on_days)
+        unbilled = not any(b.has_any_charge or b.stereotactic_codes for b in on_days)
+        if codes or (unbilled and (_is_srs_technique(plan) or gamma_knife)):
+            if gamma_knife or codes & SRS_CHARGE_CODES:
+                return DoseCategoryResult("SRS", "stereotactic")
+            site = resolve_site(course, plan, maps).site_class
+            if site == "brain" or (site == "bone" and fractions == 1):
+                return DoseCategoryResult("SRS", "stereotactic")
+            if site == "unknown":
+                return DoseCategoryResult(None, "site_unknown", True)
+            return DoseCategoryResult("SBRT", "stereotactic")
+
+    dose = _dec(plan.primary_ref_point_planned)
+    if dose is None or not fractions or fractions < 0 or dose <= 0:
+        return DoseCategoryResult(None, "unclassified")
+    per_fraction = (dose / fractions).quantize(_CENTI, rounding=ROUND_HALF_UP)
+    if per_fraction < Decimal("1.5"):
+        return DoseCategoryResult(None, "unclassified")
+    if per_fraction <= Decimal("2.20"):
+        return DoseCategoryResult("Conventional", "fractionation")
+    if per_fraction < 5:
+        return DoseCategoryResult("Moderately Hypofractionated", "fractionation")
+    return DoseCategoryResult("Ultrahypofractionated", "fractionation")
+
+
+# ------------------------------------------------------------------ fractions, vital status, trial (5.2, 5.5)
+
+def n_fractions_delivered(plan: PlanRecord, records: Iterable[TreatmentRecord]) -> int:
+    """``NoFractionsTreated``; when NULL, the count of distinct ``FractionNumber`` on the treatment records."""
+    if plan.no_fractions_treated is not None:
+        return plan.no_fractions_treated
+    return len({r.fraction_number for r in treatment_records(records) if r.fraction_number is not None})
+
+
+def vital_status(patient: PatientRecord) -> str | None:
+    """``Dead`` when the status is Dead or a death date exists; ``Alive`` when the status is Alive; else None."""
+    status = _fold(patient.death_status)
+    if status == "dead" or patient.death_date is not None:
+        return "Dead"
+    return "Alive" if status == "alive" else None
+
+
+def has_been_on_clinical_trial(patient: PatientRecord) -> int | None:
+    """1 when ``ClinicalTrial`` is Yes (case-insensitive), else None."""
+    return 1 if _fold(patient.clinical_trial) == "yes" else None
+
+
+if __name__ == "__main__":
+    pass

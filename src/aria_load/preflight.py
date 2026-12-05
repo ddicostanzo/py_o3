@@ -1,0 +1,235 @@
+"""Preflight of ``py-o3 load-aria`` (spec 2026-12-04-aria-load.md 7.1): checks everything before the first write.
+
+``run_preflight`` fails with a ``PreflightError`` (CLI exit 2) when any of these does not hold:
+
+* the map files validate;
+* the DWH (Aura) and O3 connections open;
+* the newest ``O3SchemaVersion`` row has the ``SchemaSha256`` of the packaged ``O3_20261106_Fixed.json``, computed
+  here from the file's bytes at run time (no hash is written into the code);
+* its ``BuildFlags`` contain ``phi_allowed``;
+* ``AriaSourceKey`` exists.
+
+It also reads the run start, ``SELECT SYSUTCDATETIME()`` on the O3 server (naive UTC), which the orphan count uses.
+``--dry-run`` skips every O3 step and never asks for the O3 connection.
+
+Every message is fixed text. It may name a file, a table or the exception *class* of a failed connection, never a
+value: a driver message can quote a bound value or a connection string.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from api.data_model import O3DataModel
+from aria_load.maps import AriaMaps, MapError, load_maps
+from aria_load.rows import RowSchema
+from helpers.enums import ServerToConnect
+from sql.connection.mssql import MSSQLConnection
+
+SCHEMA_FILE = Path(__file__).resolve().parent.parent / "Resources" / "O3_20261106_Fixed.json"
+PHI_FLAG = "phi_allowed"
+
+MSG_MAPS = "the Aria map files do not validate: {detail}"
+MSG_SCHEMA = "the packaged O3 schema file cannot be read or parsed ({error_class})"
+MSG_AURA = "cannot open the DWH (Aura) connection ({error_class})"
+MSG_O3 = "cannot open the O3 connection ({error_class})"
+MSG_VERSION_READ = "O3SchemaVersion cannot be read or has no row"
+MSG_VERSION = "the O3 database was not built from the packaged O3_20261106_Fixed.json"
+MSG_PHI = "the O3 database was not built with --phi-allowed"
+MSG_SIDECAR = "the AriaSourceKey table does not exist in the O3 database"
+MSG_CLOCK = "cannot read the O3 server time"
+
+_VERSION_SQL = "SELECT TOP (1) SchemaSha256, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId DESC"
+_SIDECAR_SQL = "SELECT CASE WHEN OBJECT_ID(N'AriaSourceKey', N'U') IS NULL THEN 0 ELSE 1 END"
+_CLOCK_SQL = "SELECT SYSUTCDATETIME()"
+
+
+class PreflightError(Exception):
+    """A preflight check failed. The message is fixed text without any value."""
+
+
+def expected_schema_sha256(schema_file: str | Path = SCHEMA_FILE) -> str:
+    """The lowercase hex SHA-256 of the schema file's bytes, computed now.
+
+    Parameters
+    ----------
+    schema_file : str or Path, default the packaged ``O3_20261106_Fixed.json``
+        The O3 schema file the target database must have been built from.
+
+    Returns
+    -------
+    str
+        The 64-character digest, the same value ``O3SchemaVersion.SchemaSha256`` holds for that file.
+    """
+    return hashlib.sha256(Path(schema_file).read_bytes()).hexdigest()
+
+
+@dataclass
+class Preflight:
+    """What a passed preflight hands to the run.
+
+    Attributes
+    ----------
+    maps : AriaMaps
+        The validated coded maps.
+    schema : RowSchema
+        The O3 column schema built from the packaged Fixed schema with ``clean=True`` (as the DDL is).
+    aura_connection : Any
+        The open DWH connection.
+    o3_connection : Any | None
+        The open O3 connection (autocommit off), or None in a dry run.
+    o3_server, o3_database : str | None
+        The target server and database names from the connection config (not PHI), or None in a dry run.
+    run_start : datetime
+        ``SYSUTCDATETIME()`` of the O3 server (naive UTC); the local UTC clock in a dry run, where it is unused.
+    """
+
+    maps: AriaMaps
+    schema: RowSchema
+    aura_connection: Any
+    o3_connection: Any | None
+    o3_server: str | None
+    o3_database: str | None
+    run_start: datetime
+
+    def close(self) -> None:
+        """Close both connections, ignoring errors."""
+        for connection in (self.o3_connection, self.aura_connection):
+            if connection is not None:
+                with contextlib.suppress(Exception):
+                    connection.close()
+
+
+def _open(create_connection: Callable[[ServerToConnect], Any], server: ServerToConnect, message: str) -> tuple[Any, Any]:
+    """Create the config object and open the connection; any failure becomes ``message`` with the class name."""
+    label = None
+    try:
+        config = create_connection(server)
+        return config, config.connection()
+    except Exception as exc:  # noqa: BLE001 - the driver message can quote the connection string
+        label = type(exc).__name__
+    # raised outside the except block: neither __cause__ nor __context__ holds the driver error
+    raise PreflightError(message.format(error_class=label))
+
+
+def _o3_checks(connection: Any, expected_sha: str) -> datetime:
+    """Run the O3 checks (read-only) and return the server's UTC time; raises ``PreflightError``."""
+    failure: str | None = None
+    run_start = None
+    cursor = connection.cursor()
+    try:
+        try:
+            cursor.execute(_VERSION_SQL)
+            row = cursor.fetchone()
+            if row is None:
+                failure = MSG_VERSION_READ
+            elif str(row[0]).strip().lower() != expected_sha:
+                failure = MSG_VERSION
+            elif PHI_FLAG not in [flag.strip() for flag in str(row[1] or "").split(",")]:
+                failure = MSG_PHI
+        except Exception:  # noqa: BLE001 - the table is missing or unreadable; the driver message is not printed
+            failure = MSG_VERSION_READ
+        if failure is None:
+            try:
+                cursor.execute(_SIDECAR_SQL)
+                present = cursor.fetchone()
+                if present is None or not present[0]:
+                    failure = MSG_SIDECAR
+            except Exception:  # noqa: BLE001
+                failure = MSG_SIDECAR
+        if failure is None:
+            try:
+                cursor.execute(_CLOCK_SQL)
+                clock = cursor.fetchone()
+                if clock is None or not isinstance(clock[0], datetime):
+                    failure = MSG_CLOCK
+                else:
+                    run_start = clock[0].replace(tzinfo=None)
+            except Exception:  # noqa: BLE001
+                failure = MSG_CLOCK
+    finally:
+        with contextlib.suppress(Exception):
+            cursor.close()
+        with contextlib.suppress(Exception):
+            connection.rollback()  # ends the read transaction; the first patient starts a clean one
+    if failure is not None:
+        raise PreflightError(failure)
+    return run_start
+
+
+def run_preflight(
+    *,
+    dry_run: bool,
+    create_connection: Callable[[ServerToConnect], Any] | None = None,
+    schema_file: str | Path = SCHEMA_FILE,
+    maps_dir: str | Path | None = None,
+) -> Preflight:
+    """Run every preflight check; nothing is written.
+
+    Parameters
+    ----------
+    dry_run : bool
+        Skip the O3 checks and never ask for the O3 connection.
+    create_connection : Callable[[ServerToConnect], Any], optional
+        Returns a config object with ``host``, ``database`` and ``connection()`` (``MSSQLConnection`` by default;
+        looked up at call time so a test can replace ``MSSQLConnection.create_connection``).
+    schema_file : str or Path, optional
+        The O3 schema file the database must have been built from (tests only; the packaged Fixed file).
+    maps_dir : str or Path, optional
+        The map folder (tests only).
+
+    Returns
+    -------
+    Preflight
+        The maps, the column schema, the open connections and the run start. The caller closes it.
+
+    Raises
+    ------
+    PreflightError
+        A check failed (CLI exit 2). Connections opened so far are closed first.
+    """
+    create = create_connection or MSSQLConnection.create_connection
+    detail = None
+    try:
+        maps = load_maps(maps_dir)
+    except MapError as exc:
+        detail = str(exc)  # names the file only, never a value from it
+    if detail is not None:
+        raise PreflightError(MSG_MAPS.format(detail=detail))
+    label = None
+    try:
+        expected = expected_schema_sha256(schema_file)
+        with warnings.catch_warnings():  # clean=True warns once per normalised attribute (names only); keep stderr quiet
+            warnings.simplefilter("ignore", UserWarning)
+            schema = RowSchema(O3DataModel(str(schema_file), clean=True), phi_allowed=True)
+    except Exception as exc:  # noqa: BLE001 - class name only
+        label = type(exc).__name__
+    if label is not None:
+        raise PreflightError(MSG_SCHEMA.format(error_class=label))
+
+    opened: list[Any] = []
+    try:
+        _, aura = _open(create, ServerToConnect.Aura, MSG_AURA)
+        opened.append(aura)
+        if dry_run:
+            return Preflight(maps, schema, aura, None, None, None,
+                             datetime.now(timezone.utc).replace(tzinfo=None))
+        o3_config, o3 = _open(create, ServerToConnect.O3, MSG_O3)
+        opened.append(o3)
+        run_start = _o3_checks(o3, expected)
+        return Preflight(maps, schema, aura, o3, str(o3_config.host), str(o3_config.database), run_start)
+    except BaseException:
+        for connection in opened:
+            with contextlib.suppress(Exception):
+                connection.close()
+        raise
+
+
+if __name__ == "__main__":
+    pass
