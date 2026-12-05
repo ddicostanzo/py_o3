@@ -7,7 +7,7 @@ rounded half up; FFF matched on the unrounded energy; numeric ordering). The Pat
 resolved Patient whose stored PatIDS is not exactly the run's value refuses the patient ('PatIDS differs from this
 run'). PatientInformation.AgeAtRecord is computed with rules.age_years.
 
-Environment: UV_PROJECT_ENVIRONMENT must point at a local-disk venv (C:/Users/dico01/.venvs/...). Write files
+Environment: UV_PROJECT_ENVIRONMENT must point at a local-disk venv (a venv on a local disk, not the U: share). Write files
 with LF endings. Synthetic SYNTHETIC_/FAKE_ values only. Baseline: tests/aria_load + test_docs_commands 834 passed.
 
 Append your task's findings below under `## <task-id>` (append only).
