@@ -421,3 +421,61 @@ exactly that `(table, column)` gap. The two RTPhase relaxations are irrelevant t
 - For the user (spec-level): N7 proton plans get `RTTreatedPlanDetailsXRT` per spec §5.6 although O3 has
   `RTTreatedPlanDetailsHadrons`; PatientInformation.AgeAtRecord is left NULL per §5.2. N8 no name fallbacks are
   invented (spec §2); blank MRN / plan name refuses the patient.
+
+## task-07
+
+Files: `src/aria_load/o3_writer.py`, `tests/aria_load/test_o3_writer.py` (76 tests, scripted fake connection/cursor that
+records SQL + params; no database). `rows.py` is unchanged.
+
+### Writer API for task-08 (`aria_load.o3_writer`)
+- `O3Writer(connection, schema, run_start, *, dialect=None)`: `connection` is a DB-API connection with autocommit off
+  (`ValueError` if `connection.autocommit is True`); `schema` is the run's `RowSchema`; `run_start` is a **naive UTC**
+  datetime (`ValueError` when tz-aware), written as `LastSeenAt` (and `FirstLoadedAt` on insert) of every sidecar row.
+  The writer never opens or closes the connection. MSSQL only (`OUTPUT INSERTED`).
+- `write_patient(rows) -> PatientResult(committed, reason, refused_table, skips)`: `rows` = `build_bundle_rows(...)`.
+  `skips` is `((table, 'details type conflict'), ...)` of a committed patient. Refusal reasons are the exact 7.5 strings:
+  `ambiguous existing row: <Table>`, `plan belongs to another patient`, `required value missing: <Table>.<Column>`,
+  `database error: <ExceptionClassName>`. Constants: `REFUSAL_*`, `SKIP_DETAILS_CONFLICT` (not `REASON_*`, which `test_docs_commands` scans for the ingest README).
+- `writer.counts: dict[table, TableCounts]` (`inserted, adopted, updated, unchanged, skipped, refused`; `TableCounts.add`).
+  Merged only for a committed patient; a refused patient adds one `refused` to the table that caused it. Task-08 should
+  add `row.facts`/`row.unmapped` to the run report only when `result.committed`.
+- `O3ConnectionLost(error_class)`: raised after a rollback when the error is `pyodbc.OperationalError`/`InterfaceError`,
+  any `pyodbc.Error` whose SQLSTATE starts with `08`, a `closed connection` message, or `connection.closed is True`.
+  `str(exc)` is the class name; raised `from None`. The CLI maps it to exit 1. Any non-pyodbc exception is rolled back and
+  re-raised unchanged (a programming error, e.g. the `ValueError` for a parent that is not an earlier row), so the
+  caller must not print its message.
+- Other constants: `SIDECAR_TABLE`, `SIDECAR_IDENTITY`, `SIDECAR_COLUMNS` (pinned against `aria_source_key_create`).
+
+### Decisions on spec ambiguities
+- Counts: `inserted`, `updated`, `unchanged` are exclusive outcomes of a written row; `adopted` is an additional tally
+  of rows resolved by natural key (each also lands in `updated` or `unchanged`). `skipped`/`refused` are separate.
+- A natural-key candidate already claimed by another sidecar row is never adopted: `Patient` (MRN) and `RTTreatedPlan`
+  (UID) refuse with `ambiguous existing row`; a parent-scope row (two courses with the same Name) ignores the claimed
+  row and inserts a new one. Without this rule the second row would hit `UQ_AriaSourceKey_O3Row` and the patient would
+  be refused as a generic database error on every run.
+- A stale sidecar row (its O3 row was deleted) is re-resolved (adopt or insert) and re-pointed with an UPDATE; no new
+  sidecar row.
+- Details type conflict is checked only when the plan has no row yet in the row's own details table; a sidecar-owned
+  details row is updated normally. A child of a skipped row is skipped with the same reason (no child exists today).
+- Required-value check runs for the whole patient before the first statement, then rolls back (so every refusal ends in
+  `rollback`). `missing_required_values` is the `rows.py` function, unchanged.
+- INSERT omits None values (NULL is the default) and never writes a None shared column; UPDATE sets None owned columns
+  to NULL. Shared columns (7.4): written only when the current value is NULL or equals `SharedValues[col]`, never with
+  None; `SharedValues` stores the value actually written (kept as it was when the write was refused); the column is
+  NULL when no shared value was ever written. Malformed SharedValues JSON counts as empty.
+- Adopting a plan by UID checks only the course's patient; the plan's `RTCourseId` is not re-pointed at the course row
+  of the bundle (the parent FK is never updated).
+- `HistoryUser` is not a `ColumnSpec` (the table generator appends it as text), so its name comes from
+  `dialect.history_user_column()` (the DDL's own text); the value is `row.history_user`.
+- A `pyodbc.Error` that is not connection-level refuses the patient as `database error: <ClassName>` (also when it
+  comes from `commit`).
+
+### Gotchas
+- Compare normalisation reads the `ColumnSpec.sql_type`: `decimal(p,s)` quantizes at scale `s` (half-even, wide context),
+  `date*` compares as dates, `bit`/`int` as `int` (pyodbc returns `bool` for bit), everything else exactly (SQL Server's
+  default collation compares `=` case-insensitively in WHERE, but the compare step is exact, so a case-only change updates).
+- pyodbc binds `str` as nvarchar, so free text is Unicode on the wire; `varchar(max)` storage can still be lossy.
+- `aria_load` is not yet in `pyproject.toml` `only-include` (nor in `test_installed_entry_point`'s module set); whichever
+  task adds the CLI (`load-aria`) must add it.
+- The adopt query shape: `SELECT t.<id>, s.AriaSourceKeyId [, c.<PatientId>] FROM <T> t [JOIN <Course> c ...] LEFT JOIN
+  AriaSourceKey s ON s.O3Table = ? AND s.O3RowId = t.<id> WHERE ...`; string `=` follows the database collation.
