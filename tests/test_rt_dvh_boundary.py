@@ -6,38 +6,76 @@ Imports (also inside functions):
 
 - ``import rt_dvh`` and ``import rt_dvh.testing.phantoms``, each optionally ``as x``, are allowed. Any other
   ``rt_dvh.<submodule>`` import is rejected, as is a relative import of rt_dvh.
-- ``from rt_dvh import X`` needs X in ``rt_dvh.__all__``; star imports and private names are rejected.
+- ``from rt_dvh import X`` needs X in ``rt_dvh.__all__``; star imports and private names are rejected. That includes
+  ``from rt_dvh import __version__``: it is rejected because ``__version__`` is not in ``__all__``. Write
+  ``rt_dvh.__version__`` instead (the dunder allowlist below covers attribute access only).
 - ``from rt_dvh.testing.phantoms import X`` needs X in ``rt_dvh.testing.phantoms.__all__`` (the phantoms are test
   support and their public names are pinned by rt_dvh); star imports and private names are rejected.
+- ``from rt_dvh.testing import phantoms [as x]`` is allowed and binds ``phantoms`` (or ``x``) as the phantoms module.
+  A statement that imports any other name from ``rt_dvh.testing``, or ``*``, is rejected with one message; a
+  ``phantoms`` alias in that statement still binds.
 
 Attribute access on names bound to rt_dvh in the scanned source (``import rt_dvh`` binds ``rt_dvh``, ``import rt_dvh
 as d`` binds ``d``, ``import rt_dvh.testing.phantoms`` binds ``rt_dvh``, ``import rt_dvh.testing.phantoms as ph``
-binds ``ph`` as the phantoms module):
+binds ``ph`` as the phantoms module, ``from rt_dvh.testing import phantoms`` binds ``phantoms``):
 
-- ``rt_dvh.<attr>``: ``attr`` must be a dunder or in ``rt_dvh.__all__``, so ``rt_dvh.compute.x`` is rejected;
-- ``rt_dvh.testing.phantoms.<attr>`` and ``ph.<attr>``: ``attr`` must be a dunder or in the phantoms' ``__all__``;
-  ``rt_dvh.testing`` and ``rt_dvh.testing.phantoms`` are allowed as the prefix of that chain, nothing else under
-  ``rt_dvh.testing``;
+- ``rt_dvh.<attr>``: ``attr`` must be in ``rt_dvh.__all__`` or be one of ``ALLOWED_DUNDERS`` (``__all__``,
+  ``__version__``, ``__name__``, ``__doc__``, ``__file__``), so ``rt_dvh.compute.x`` and ``rt_dvh.__dict__`` are
+  rejected;
+- ``rt_dvh.testing.phantoms.<attr>`` and ``ph.<attr>``: ``attr`` must be in the phantoms' ``__all__`` or in
+  ``ALLOWED_DUNDERS``; ``rt_dvh.testing`` and ``rt_dvh.testing.phantoms`` are allowed as the prefix of that chain,
+  nothing else under ``rt_dvh.testing``, and only an allowed dunder after ``rt_dvh.testing``;
 - only the first attribute after the bound name (or after the phantoms chain) is checked, so
   ``rt_dvh.compute_dvh.__code__.co_filename`` passes;
 - names not bound to rt_dvh are ignored.
 
-Dynamic imports: ``importlib.import_module("...")`` (also ``import importlib as il``, ``from importlib import
-import_module [as x]``) and ``__import__("...")`` with a string literal that is ``rt_dvh`` or starts with ``rt_dvh.``
-must name ``rt_dvh`` or ``rt_dvh.testing.phantoms``. Literals for other packages are ignored.
+Dynamic imports. ``importlib.import_module(...)`` (also ``import importlib as il``, ``from importlib import
+import_module [as x]``) and ``__import__(...)`` are checked. These spellings count as ``__import__``: the bare name,
+``importlib.__import__``, ``builtins.__import__`` and ``__builtins__.__import__`` (also ``import importlib as il``,
+``import builtins as b``), and names bound by ``from importlib import __import__ [as x]`` or ``from builtins import
+__import__ [as x]``. (``importlib.__import__`` is a different object from ``builtins.__import__``, but it behaves the
+same way.)
+
+- A string-literal target that is ``rt_dvh`` or starts with ``rt_dvh.`` must be ``rt_dvh`` or
+  ``rt_dvh.testing.phantoms``. Literals for other packages are ignored. A literal target is still checked when the call
+  has ``*args`` or ``**kwargs``.
+- fromlist: for ``__import__``, the ``fromlist=`` keyword or the 4th positional argument. When it is a list or tuple
+  literal of strings, each entry is checked like ``from <target> import <entry>``, but only when the target is allowed.
+  Target ``rt_dvh``: the entry must be in ``rt_dvh.__all__``. Target ``rt_dvh.testing.phantoms``: in the phantoms'
+  ``__all__``. Target ``rt_dvh.testing``: the entry must be ``phantoms``; with no fromlist, an empty one or a
+  non-literal one the target is rejected. A rejected target (``rt_dvh.compute``) gives one message and its fromlist is
+  not checked. ``*`` and private names are never in ``__all__``.
+- level: the ``level=`` keyword or the 5th positional argument. A literal level above 0 makes the call a relative
+  import. It is rejected as ``relative import of rt_dvh`` when the target is ``rt_dvh`` or starts with ``rt_dvh.``, or
+  when the target is ``''`` and the literal fromlist contains ``rt_dvh``. That call gets only that one message.
+- ``import_module(name, package)`` (``package`` positional or by keyword) with a literal name that starts with ``.``
+  and a literal package is resolved with ``importlib.util.resolve_name``; the resolved name is then checked like an
+  absolute target. A pair that cannot be resolved (``ImportError``) is ignored.
+- ``__import__('rt_dvh.testing', fromlist=['phantoms'])`` is allowed; the return value of a dynamic import is not
+  tracked as a binding.
+- With ``*args`` or ``**kwargs`` in the call, the fromlist and level count as non-literal.
 
 Limits (an AST scan cannot see these, and they are not checked):
 
-- a non-literal argument to ``import_module`` or ``__import__``, and a relative ``import_module(".x", package=...)``;
-- ``getattr(rt_dvh, "x")``;
-- ``import_module`` reached under a name the scan does not track (``f = importlib.import_module``, then ``f(...)``);
+- a non-literal fromlist (except for the ``rt_dvh.testing`` target), level, or ``import_module`` name or package;
+- ``*args`` or ``**kwargs`` in a dynamic-import call (the fromlist and level are then treated as non-literal);
+- the return value of a dynamic import: it is not tracked as a binding, so ``m = __import__("rt_dvh")`` and then
+  ``m.compute`` is not seen;
+- ``__import__`` or ``import_module`` reached under a name the scan does not track (``f = __import__``,
+  ``f = importlib.import_module``, ``getattr(importlib, "__import__")``, ``__builtins__["__import__"]``,
+  ``builtins.__dict__["__import__"]``);
+- reflection and lookups: ``getattr(rt_dvh, "x")``, ``vars(rt_dvh)``, ``inspect.getmembers(rt_dvh)``,
+  ``sys.modules["rt_dvh.compute"]``;
+- other loaders: ``runpy.run_module``, ``importlib.util.find_spec``, ``pkgutil``;
 - aliasing a bound module to another name (``m = rt_dvh``, then ``m.compute``), and names bound by assignment.
 
 Bindings are collected per file, not per scope. src/rt_dvh must not exist, so a ``sys.path`` insert of src/ can
 never shadow the installed package.
 """
 import ast
+import importlib.util
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import rt_dvh
@@ -46,7 +84,9 @@ import rt_dvh.testing.phantoms as phantoms_module
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = ("src", "scripts", "tests")
 PACKAGE = "rt_dvh"
+TESTING = "rt_dvh.testing"
 PHANTOMS = "rt_dvh.testing.phantoms"
+ALLOWED_DUNDERS = frozenset({"__all__", "__version__", "__name__", "__doc__", "__file__"})
 
 
 def _is_rt_dvh(module: str | None) -> bool:
@@ -57,29 +97,109 @@ def _is_dunder(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
-def _bound_names(tree: ast.AST) -> tuple[set[str], set[str], set[str], set[str]]:
-    """Names bound to rt_dvh, to the phantoms module, to ``importlib`` and to ``import_module`` in ``tree``."""
-    package, phantoms, importlib_, import_module = set(), set(), {"importlib"}, {"import_module"}
+class _Bound(NamedTuple):
+    """Names bound in one file to rt_dvh, the phantoms, ``importlib``, ``builtins``, ``import_module`` and ``__import__``."""
+
+    package: set[str]
+    phantoms: set[str]
+    importlib: set[str]
+    builtins: set[str]
+    import_module: set[str]
+    dunder_import: set[str]
+
+
+def _bound_names(tree: ast.AST) -> _Bound:
+    """The names ``tree`` binds to rt_dvh, the phantoms module, the dynamic-import helpers and their modules."""
+    b = _Bound(set(), set(), {"importlib"}, {"builtins", "__builtins__"}, {"import_module"}, {"__import__"})
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == PHANTOMS and alias.asname:
-                    phantoms.add(alias.asname)
+                    b.phantoms.add(alias.asname)
                 elif _is_rt_dvh(alias.name) and (alias.name in (PACKAGE, PHANTOMS) or not alias.asname):
-                    package.add(alias.asname or PACKAGE)
+                    b.package.add(alias.asname or PACKAGE)
                 elif alias.name == "importlib" and alias.asname:
-                    importlib_.add(alias.asname)
-        elif isinstance(node, ast.ImportFrom) and not node.level and node.module == "importlib":
-            import_module.update(a.asname or a.name for a in node.names if a.name == "import_module")
-    return package, phantoms, importlib_, import_module
+                    b.importlib.add(alias.asname)
+                elif alias.name == "builtins" and alias.asname:
+                    b.builtins.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            for alias in node.names:
+                if node.module == "importlib" and alias.name == "import_module":
+                    b.import_module.add(alias.asname or alias.name)
+                elif node.module in ("importlib", "builtins") and alias.name == "__import__":
+                    b.dunder_import.add(alias.asname or alias.name)
+                elif node.module == TESTING and alias.name == "phantoms":
+                    b.phantoms.add(alias.asname or alias.name)
+    return b
+
+
+def _dynamic_kind(func: ast.expr, bound: _Bound) -> str | None:
+    """``import`` for a call to ``__import__``, ``module`` for a call to ``import_module``, else None."""
+    if isinstance(func, ast.Name):
+        return "import" if func.id in bound.dunder_import else "module" if func.id in bound.import_module else None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if func.attr == "import_module" and func.value.id in bound.importlib:
+            return "module"
+        if func.attr == "__import__" and func.value.id in bound.importlib | bound.builtins:
+            return "import"
+    return None
+
+
+def _str_literal(node: ast.expr | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _literal_target(call: ast.Call) -> str | None:
     """The string literal naming the module in ``call``'s first argument (or ``name=``), if there is one."""
-    arg = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "name"), None)
-    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-        return arg.value
+    return _str_literal(call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "name"), None))
+
+
+def _call_arg(call: ast.Call, index: int, name: str) -> ast.expr | None:
+    """Positional argument ``index`` or keyword ``name``; None if absent or if ``*``/``**`` arguments hide it."""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return None
+    return call.args[index] if index < len(call.args) else next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def _literal_fromlist(node: ast.expr | None) -> list[str] | None:
+    """The entries of a list or tuple literal made only of strings, else None."""
+    if isinstance(node, (ast.List, ast.Tuple)) and all(_str_literal(e) is not None for e in node.elts):
+        return [e.value for e in node.elts]
     return None
+
+
+def _resolve_relative(name: str, package: str | None) -> str | None:
+    """The absolute name of ``import_module(name, package)``; None if ``package`` is not a literal or cannot resolve."""
+    if package is None:
+        return None
+    try:
+        return importlib.util.resolve_name(name, package)
+    except ImportError:
+        return None
+
+
+def _dynamic_import_problems(call: ast.Call, import_call: bool, allowed: frozenset[str],
+                             allowed_phantoms: frozenset[str]) -> list[str]:
+    """What is wrong with a dynamic import, as summaries (``__import__`` if ``import_call``, else ``import_module``)."""
+    target = _literal_target(call)
+    if not import_call:
+        if target is not None and target.startswith("."):
+            target = _resolve_relative(target, _str_literal(_call_arg(call, 1, "package")))
+        return [f"import of {target}"] if _is_rt_dvh(target) and target not in (PACKAGE, PHANTOMS) else []
+    fromlist = _literal_fromlist(_call_arg(call, 3, "fromlist"))
+    level = _call_arg(call, 4, "level")
+    if isinstance(level, ast.Constant) and type(level.value) is int and level.value > 0:
+        relative = _is_rt_dvh(target) or (target == "" and PACKAGE in (fromlist or ()))
+        return [f"relative import of {PACKAGE}"] if relative else []
+    if target == PACKAGE:
+        names = allowed
+    elif target == PHANTOMS:
+        names = allowed_phantoms
+    elif target == TESTING and fromlist:
+        names = frozenset({"phantoms"})
+    else:
+        return [f"import of {target}"] if _is_rt_dvh(target) else []
+    return [f"import of {target}, fromlist {entry}" for entry in fromlist or () if entry not in names]
 
 
 def boundary_violations(source: str, public: frozenset[str] | None = None,
@@ -91,12 +211,12 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
     allowed = frozenset(rt_dvh.__all__) if public is None else public
     allowed_phantoms = frozenset(phantoms_module.__all__) if phantoms is None else phantoms
     tree = ast.parse(source)
-    package, phantom_names, importlib_names, import_module_names = _bound_names(tree)
+    bound = _bound_names(tree)
 
     def kind(node: ast.expr) -> str | None:
         """``pkg``, ``testing`` or ``phantoms`` for an expression that is rt_dvh, rt_dvh.testing or the phantoms."""
         if isinstance(node, ast.Name):
-            return "pkg" if node.id in package else "phantoms" if node.id in phantom_names else None
+            return "pkg" if node.id in bound.package else "phantoms" if node.id in bound.phantoms else None
         if isinstance(node, ast.Attribute):
             inner = kind(node.value)
             if inner == "pkg" and node.attr == "testing":
@@ -104,12 +224,6 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
             if inner == "testing" and node.attr == "phantoms":
                 return "phantoms"
         return None
-
-    def is_dynamic_import(func: ast.expr) -> bool:
-        if isinstance(func, ast.Name):
-            return func.id == "__import__" or func.id in import_module_names
-        return (isinstance(func, ast.Attribute) and func.attr == "import_module"
-                and isinstance(func.value, ast.Name) and func.value.id in importlib_names)
 
     found = []
     for node in ast.walk(tree):
@@ -127,13 +241,19 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
                 names = allowed if module == PACKAGE else allowed_phantoms
                 found += [f"line {node.lineno}: from {module} import {a.name}"
                           for a in node.names if a.name not in names]
+            elif module == TESTING:
+                # only `from rt_dvh.testing import phantoms [as x]` is allowed; one message per statement
+                if any(a.name != "phantoms" for a in node.names):
+                    found.append(f"line {node.lineno}: from {module} import ...")
             elif _is_rt_dvh(module):
                 found.append(f"line {node.lineno}: from {module} import ...")
         elif isinstance(node, ast.Attribute):
             owner = kind(node.value)
-            if owner is None or _is_dunder(node.attr):
+            if owner is None:
                 continue
-            if owner == "pkg":
+            if _is_dunder(node.attr):
+                ok = node.attr in ALLOWED_DUNDERS
+            elif owner == "pkg":
                 ok = node.attr == "testing" or node.attr in allowed
             elif owner == "testing":
                 ok = node.attr == "phantoms"
@@ -141,10 +261,9 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
                 ok = node.attr in allowed_phantoms
             if not ok:
                 found.append(f"line {node.lineno}: {ast.unparse(node)}")
-        elif isinstance(node, ast.Call) and is_dynamic_import(node.func):
-            target = _literal_target(node)
-            if _is_rt_dvh(target) and target not in (PACKAGE, PHANTOMS):
-                found.append(f"line {node.lineno}: import of {target}")
+        elif isinstance(node, ast.Call) and (dynamic := _dynamic_kind(node.func, bound)):
+            found += [f"line {node.lineno}: {problem}"
+                      for problem in _dynamic_import_problems(node, dynamic == "import", allowed, allowed_phantoms)]
     return found
 
 
@@ -159,7 +278,6 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
     "import rt_dvh.compute",
     "import rt_dvh.compute as c",
     "import rt_dvh.testing",
-    "from rt_dvh.testing import phantoms",
     "from rt_dvh.compute import compute_dvh",
     "from .rt_dvh.compute import compute_dvh",
     "from . import rt_dvh",
@@ -189,6 +307,48 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
     "import rt_dvh.testing.phantoms as ph\nph._save",
     "import rt_dvh.testing.phantoms as ph\nph.not_a_phantom_name",
     "import rt_dvh\nimport rt_dvh.testing.phantoms as ph\nx = (rt_dvh.compute_dvh, ph._save)",
+    # literal fromlist of __import__ (AC1)
+    "__import__('rt_dvh', fromlist=['compute'])",
+    "__import__('rt_dvh', None, None, ['compute'])",
+    "__import__('rt_dvh.testing.phantoms', fromlist=['_save'])",
+    "__import__('rt_dvh', fromlist=['*'])",
+    "__import__('rt_dvh', fromlist=('compute_dvh', '_private'))",
+    # __import__ spellings (AC3 and extras)
+    "import importlib\nimportlib.__import__('rt_dvh.compute')",
+    "import builtins\nbuiltins.__import__('rt_dvh.compute')",
+    "__builtins__.__import__('rt_dvh.compute')",
+    "import importlib as il\nil.__import__('rt_dvh.compute')",
+    "from importlib import __import__ as imp\nimp('rt_dvh.compute')",
+    "from builtins import __import__\n__import__('rt_dvh', fromlist=['compute'])",
+    "import importlib\nimportlib.__import__('rt_dvh', fromlist=['compute'])",
+    "__import__('rt_dvh.compute', **kw)",
+    "import builtins as b\nb.__import__('rt_dvh.compute')",
+    "from builtins import __import__ as x\nx('rt_dvh.compute')",
+    # relative dynamic imports (AC4)
+    "__import__('rt_dvh', globals(), None, [], 1)",
+    "__import__('rt_dvh', level=1)",
+    "__import__('', globals(), None, ['rt_dvh'], 1)",
+    "from importlib import import_module\nimport_module('.compute', 'rt_dvh')",
+    "import importlib\nimportlib.import_module('.compute', package='rt_dvh')",
+    # dunder allowlist (AC6)
+    "import rt_dvh\nrt_dvh.__dict__['compute']",
+    "import rt_dvh.testing.phantoms\nrt_dvh.testing.phantoms.__dict__['_save']",
+    "import rt_dvh.testing.phantoms as ph\nph.__dict__",
+    "import rt_dvh\nrt_dvh.__getattr__",
+    "import rt_dvh\nrt_dvh.__spec__",
+    "import rt_dvh\nrt_dvh.testing.__dict__",
+    # from rt_dvh.testing import ... (AC8)
+    "from rt_dvh.testing import phantoms as p\np._save",
+    "from rt_dvh.testing import phantoms\nphantoms.__dict__",
+    "from rt_dvh.testing import other",
+    "from rt_dvh.testing import *",
+    "from rt_dvh.testing import phantoms, other",
+    "__import__('rt_dvh.testing')",
+    "__import__('rt_dvh.testing', fromlist=[])",
+    "__import__('rt_dvh.testing', fromlist=['other'])",
+    "__import__('rt_dvh.testing', fromlist=names)",
+    # from rt_dvh import __version__ (AC9)
+    "from rt_dvh import __version__",
 ])
 def test_boundary_check_rejects(snippet):
     assert boundary_violations(snippet), snippet
@@ -228,6 +388,27 @@ def test_boundary_check_rejects(snippet):
     "import importlib\nimportlib.import_module('rt_dvh_other')",
     "import importlib\nimportlib.import_module(name)",
     "import rt_dvh\ngetattr(rt_dvh, 'compute')",
+    # literal fromlist, non-literal fromlist and *args are Limits (AC2)
+    "__import__('rt_dvh', fromlist=['compute_dvh'])",
+    "__import__('rt_dvh.testing.phantoms', fromlist=['new_dataset'])",
+    "__import__('rt_dvh', fromlist=names)",
+    "__import__('rt_dvh', *args)",
+    "__import__('rt_dvh', **kw)",
+    # relative import_module outside rt_dvh, non-literal package (AC5)
+    "import importlib\nimportlib.import_module('.phantoms', 'rt_dvh.testing')",
+    "import importlib\nimportlib.import_module('.x', 'other_pkg')",
+    "import importlib\nimportlib.import_module('.compute', pkg)",
+    # the dunder allowlist (AC7)
+    "import rt_dvh\nrt_dvh.testing.__name__",
+    "import rt_dvh\nrt_dvh.__name__\nrt_dvh.__doc__\nrt_dvh.__file__",
+    "import rt_dvh.testing.phantoms as ph\nph.__name__\nph.__doc__\nph.__file__\nph.__version__",
+    "import rt_dvh.testing.phantoms\nrt_dvh.testing.phantoms.__name__",
+    # from rt_dvh.testing import phantoms (AC8)
+    "from rt_dvh.testing import phantoms",
+    "from rt_dvh.testing import phantoms as p\np.new_dataset",
+    "__import__('rt_dvh.testing', fromlist=['phantoms'])",
+    # an unrelated target through a tracked spelling
+    "import importlib\nimportlib.__import__('hashlib')",
 ])
 def test_boundary_check_accepts(snippet):
     assert boundary_violations(snippet) == [], snippet
@@ -266,6 +447,60 @@ def test_boundary_check_accepts_exactly_the_given_phantom_names():
 def test_boundary_check_accepts_exactly_the_given_public_names():
     assert boundary_violations("from rt_dvh import only_this", frozenset({"only_this"})) == []
     assert boundary_violations("from rt_dvh import compute_dvh", frozenset({"only_this"}))
+
+
+def test_allowed_dunders_are_exactly_the_five():
+    assert {"__all__", "__version__", "__name__", "__doc__", "__file__"} == ALLOWED_DUNDERS
+
+
+@pytest.mark.parametrize("dunder", ["__all__", "__version__", "__name__", "__doc__", "__file__"])
+def test_each_allowed_dunder_passes_after_rt_dvh_the_testing_chain_and_the_phantoms(dunder):
+    assert boundary_violations(f"import rt_dvh\nrt_dvh.{dunder}") == []
+    assert boundary_violations(f"import rt_dvh\nrt_dvh.testing.{dunder}") == []
+    assert boundary_violations(f"import rt_dvh.testing.phantoms as ph\nph.{dunder}") == []
+    assert boundary_violations(f"import rt_dvh.testing.phantoms\nrt_dvh.testing.phantoms.{dunder}") == []
+    assert boundary_violations(f"from rt_dvh.testing import phantoms\nphantoms.{dunder}") == []
+
+
+@pytest.mark.parametrize("snippet, expected", [
+    ("import os\n__import__('rt_dvh', fromlist=['compute'])", ["line 2: import of rt_dvh, fromlist compute"]),
+    ("__import__('rt_dvh', fromlist=['compute', 'also_not_public'])",
+     ["line 1: import of rt_dvh, fromlist compute", "line 1: import of rt_dvh, fromlist also_not_public"]),
+    ("__import__('rt_dvh.testing', fromlist=['phantoms', 'other'])",
+     ["line 1: import of rt_dvh.testing, fromlist other"]),
+    ("__import__('rt_dvh.compute', fromlist=['x'])", ["line 1: import of rt_dvh.compute"]),
+    ("__import__('rt_dvh.testing')", ["line 1: import of rt_dvh.testing"]),
+    ("__import__('', globals(), None, ['rt_dvh'], 1)", ["line 1: relative import of rt_dvh"]),
+    ("__import__('rt_dvh', None, None, ['_x'], 1)", ["line 1: relative import of rt_dvh"]),
+    ("__import__('rt_dvh', level=1)", ["line 1: relative import of rt_dvh"]),
+    ("import importlib\nimportlib.import_module('.compute', 'rt_dvh')", ["line 2: import of rt_dvh.compute"]),
+    ("from rt_dvh.testing import phantoms, other", ["line 1: from rt_dvh.testing import ..."]),
+    ("from rt_dvh.testing import phantoms as p, other\np._save", ["line 1: from rt_dvh.testing import ...",
+                                                                 "line 2: p._save"]),
+    ("from rt_dvh.testing import *", ["line 1: from rt_dvh.testing import ..."]),
+    ("import rt_dvh\nrt_dvh.__dict__", ["line 2: rt_dvh.__dict__"]),
+])
+def test_boundary_check_exact_messages(snippet, expected):
+    assert sorted(boundary_violations(snippet)) == sorted(expected), snippet
+
+
+def test_a_phantoms_alias_in_a_rejected_testing_import_still_binds():
+    assert boundary_violations("from rt_dvh.testing import other, phantoms as p\np._save") == [
+        "line 1: from rt_dvh.testing import ...", "line 2: p._save"]
+    assert boundary_violations("from rt_dvh.testing import other, phantoms as p\np.new_dataset") == [
+        "line 1: from rt_dvh.testing import ..."]
+
+
+def test_a_relative_import_module_that_cannot_resolve_is_ignored():
+    assert boundary_violations("import importlib\nimportlib.import_module('..x', 'rt_dvh')") == []
+    assert boundary_violations("import importlib\nimportlib.import_module('.x', '')") == []
+    assert boundary_violations("import importlib\nimportlib.import_module('...compute', 'rt_dvh.testing')") == []
+
+
+def test_module_docstring_documents_the_rules_and_limits():
+    doc = __doc__
+    for phrase in ("fromlist", "__builtins__", "vars(", "sys.modules", "runpy", "from rt_dvh import __version__"):
+        assert phrase in doc, phrase
 
 
 # --- The repo satisfies it ----------------------------------------------------------------------------------------
