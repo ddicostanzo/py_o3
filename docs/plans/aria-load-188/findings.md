@@ -79,3 +79,15 @@ wording. Seams checked: docs match `_FLUENCE_STATE`, `dwh_reader`, `TreatmentRec
 `X06FFF, X10, X15` and plan N `SBRT` follow from the final code; no `_FFF_FLAG` or `brachy_energy` left.
 Merge gotcha: the squash merge kept the stray CR in `aria-load-166/findings.md` (git saw it as binary, `i/-text`);
 fixed in 551eb39 and now guarded by `tests/test_line_endings.py`.
+
+## review-loop-pass-1
+
+`/code-review high` on PR #191 plus the spec axis (all 31 plan criteria and 17 ACs met). BLOCKING, fixed in
+2a5ee99: fluence codes compared as written followed the DWH collation (a lowercase `fff` on a case-sensitive DWH
+would veto an EnergyMode FFF -> `X06` for an FFF beam); now UPPER(LTRIM(RTRIM(...))) on both codes, with a class
+test over every comparison in the fluence expression. Fixed alongside: ISNULL over COALESCE (subquery once); docs
+state that names like `Co0.A86` cannot be mapped; README "no ASCII letter or digit". Deferred: #193, #194.
+
+## review-loop-pass-1-verify
+
+PASS (opus): both fixes verified; the class test fails on the pre-fix SQL; no test weakened.
