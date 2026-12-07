@@ -902,7 +902,7 @@ def test_resolve_brachy_isotope_keeps_the_r25_spellings(maps, spelling, expected
 
 
 @pytest.mark.parametrize("spelling", ["Ir-125", "I-1251", "192Ir", "Ir-1920", "Co-192", "I\u00a0126"])
-def test_resolve_brachy_isotope_rejects_wrong_mass_and_order(hdr_maps, spelling):
+def test_resolve_brachy_isotope_wrong_mass_is_none_when_the_map_has_no_key(hdr_maps, spelling):
     assert rules.resolve_brachy_isotope(spelling, hdr_maps) is None
 
 
@@ -918,9 +918,46 @@ def test_unknown_leading_letters_fall_through_to_the_map(hdr_maps, spelling, exp
     assert rules.resolve_brachy_isotope(spelling, hdr_maps) == expected
 
 
-def test_a_known_element_with_the_wrong_mass_never_consults_the_map(hdr_maps):
-    assert rules.resolve_brachy_isotope("Ir-125 HDR", hdr_maps) is None
-    assert rules.resolve_brachy_isotope("Co-192 HDR", hdr_maps) is None
+def test_a_wrong_mass_falls_back_to_the_map_and_the_map_is_trusted(hdr_maps):
+    # #193 decision 5: the short key `hdr` now resolves wrong-mass spellings, the second across elements
+    assert rules.resolve_brachy_isotope("Ir-125 HDR", hdr_maps) == "Ir-192"
+    assert rules.resolve_brachy_isotope("Co-192 HDR", hdr_maps) == "Ir-192"
+
+
+def _map_with(maps, entries):
+    return dataclasses.replace(maps, brachy_sources=BrachySources(entries))
+
+
+@pytest.mark.parametrize("spelling, key, isotope", [
+    ("Co0.A86", "co0.a86", "Co-60"),
+    ("Ir2.A85-2", "ir2.a85", "Ir-192"),
+    ("Ir-125", "ir-125", "I-125"),   # the map is trusted: another element than the parsed one
+])
+def test_a_wrong_mass_name_is_mapped_by_its_key(maps, spelling, key, isotope):
+    assert rules.resolve_brachy_isotope(spelling, _map_with(maps, {key: isotope})) == isotope
+    assert rules.resolve_brachy_isotope(spelling, maps) is None
+
+
+def test_a_right_mass_never_consults_the_map(maps):
+    clash = _map_with(maps, {"ir 192": "Co-60"})
+    assert rules.resolve_brachy_isotope("Ir 192", clash) == "Ir-192"
+
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("\u00a0Ir-192", "Ir-192"),                 # no-break space
+    ("\u3000I-125", "I-125"),                   # ideographic space
+    ("\u200bCo-60", "Co-60"),                   # zero-width space (not str.isspace)
+    ("\ufeffCs-131", "Cs-131"),                 # byte order mark (not str.isspace)
+    (" \t Pd-103 ", "Pd-103"),
+    ("\u200b \ufeffIr-192", "Ir-192"),          # a mixed run is removed as one set
+    ("\ufeff\u00a0\u200b\u3000I-125\u200b", "I-125"),
+])
+def test_resolve_brachy_isotope_strips_surrounding_whitespace_zero_width_and_bom(maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, maps) == expected
+
+
+def test_a_stripped_name_still_finds_its_map_key(maps):
+    assert rules.resolve_brachy_isotope("\ufeffCo0.A86", _map_with(maps, {"co0.a86": "Co-60"})) == "Co-60"
 
 
 def test_element_plus_mass_runs_before_the_map(maps):
