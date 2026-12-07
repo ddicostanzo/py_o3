@@ -51,6 +51,7 @@ VDT_TYPES: dict[str, str] = {
     "VDT_ENERGYMODE": "nvarchar(16)",
     "VDT_OBJECTSTATUS": "nvarchar(16)",
     "VDT_ACTIVITYCODE": "nvarchar(64)",
+    "VDT_TABLENAME": "nvarchar(64)",  # the export gives no length; 64 holds the add-on types ('PrimaryFluenceMode')
 }
 
 _SIMPLE_TYPES = frozenset({"int", "bigint", "bit", "tinyint", "datetime", "float", "uniqueidentifier"})

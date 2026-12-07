@@ -479,6 +479,23 @@ class TestDetailsRows:
         assert row.shared == {}
         assert row.parent == RowRef("RTTreatedPlan", "11")
 
+    def test_brachy_energy_is_the_canonical_isotope(self, maps, schema):
+        plan = make_plan(treatment_type="Brachy", treatment_technique="INTERSTITIAL")
+        b = PatientBundle(make_patient(), (make_course(),), (plan,), (rec(rtype=None, energy=None),),
+                          (BrachyRecord(11, "Ir 192", 1), BrachyRecord(11, "Iridium-192", 1)))
+        row = rows.build_plan_details_row(b, plan, maps, schema)
+        assert row.owned["Energy"] == "Ir-192"
+        assert not any(name == "brachy_sources" for name, _, _ in row.unmapped)
+
+    def test_brachy_unresolved_isotope_is_raw_and_counted_once_per_plan(self, maps, schema):
+        plan = make_plan(treatment_type="Brachy", treatment_technique="INTERSTITIAL")
+        b = PatientBundle(make_patient(), (make_course(),), (plan,), (rec(rtype=None, energy=None),),
+                          (BrachyRecord(11, " SYNTHETIC_SOURCE ", 1), BrachyRecord(11, "SYNTHETIC_SOURCE", 1)))
+        row = rows.build_plan_details_row(b, plan, maps, schema)
+        assert row.owned["Energy"] == "SYNTHETIC_SOURCE"
+        assert row.unmapped == (("brachy_sources", "<other>", 1),)
+        assert not any("SYNTHETIC" in label for _, label, _ in row.unmapped)
+
     def test_brachy_unmapped_technique_counted(self, maps, schema):
         plan = make_plan(treatment_type="Brachy", treatment_technique="SYNTHETIC_TECH")
         b = PatientBundle(make_patient(), (make_course(),), (plan,), (rec(rtype=None),), (BrachyRecord(11, "Ir-192"),))

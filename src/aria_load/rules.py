@@ -43,8 +43,6 @@ PlanClass = Literal["ebrt", "brachy", "radpharm"]
 
 _CENTI = Decimal("0.01")
 _AGE_PLACES = Decimal("0.0001")
-_HDR_ISOTOPES = frozenset({"ir192", "co60"})
-_LDR_ISOTOPES = frozenset({"i125", "pd103", "cs131"})
 _RADIATION_MODALITY = {"X": "Photon", "E": "Electron", "P": "Proton"}
 
 
@@ -321,35 +319,88 @@ def _iso_key(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", _fold(name))
 
 
-def _dominant_isotope(brachy: Iterable[BrachyRecord]) -> tuple[str, str] | None:
-    """(match key, first spelling) of the most frequent isotope; ties go to the first one seen."""
-    counts: dict[str, int] = {}
-    spelling: dict[str, str] = {}
-    for b in brachy:
-        key = _iso_key(b.source_isotope_name)
-        if key:
-            counts[key] = counts.get(key, 0) + 1
-            spelling.setdefault(key, b.source_isotope_name.strip())
+# element (symbol or name) -> (canonical isotope, mass number); the fixed pairs of the brachy isotope rule
+_ELEMENT_MASS = {
+    "ir": ("Ir-192", "192"), "iridium": ("Ir-192", "192"),
+    "i": ("I-125", "125"), "iodine": ("I-125", "125"),
+    "pd": ("Pd-103", "103"), "palladium": ("Pd-103", "103"),
+    "co": ("Co-60", "60"), "cobalt": ("Co-60", "60"),
+    "cs": ("Cs-131", "131"), "cesium": ("Cs-131", "131"), "caesium": ("Cs-131", "131"),
+}
+_ELEMENT_MASS_TOKEN = re.compile(r"\s*([a-z]+)[ -]?(\d+)(?!\d)", re.ASCII | re.IGNORECASE)
+_HDR_ISOTOPES = frozenset({"Ir-192", "Co-60"})
+_LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
+
+
+def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | None:
+    """The canonical isotope (``Ir-192``, ``I-125``, ``Pd-103``, ``Co-60``, ``Cs-131``) of a ``SourceIsotopeName``.
+
+    Resolved in order: the source-model map (``brachy_sources.json``: a casefolded substring, the longest match
+    wins), then a leading element-plus-mass token (symbol or name, an optional space or hyphen, the mass number,
+    then a non-digit or the end; the rest of the text is ignored), else None. ``Ir 192``, ``IR-192``,
+    ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve; ``Ir-125``, ``I-1251`` and
+    ``192Ir`` do not.
+    """
+    mapped = maps.brachy_sources.lookup(source_name)
+    if mapped is not None:
+        return mapped
+    match = _ELEMENT_MASS_TOKEN.match(source_name or "")
+    if match is None:
+        return None
+    isotope, mass = _ELEMENT_MASS.get(match.group(1).casefold(), (None, None))
+    return isotope if match.group(2) == mass else None
+
+
+@dataclass(frozen=True)
+class DominantIsotope:
+    """The most frequent isotope of a brachy plan: its canonical name (``resolved``) or its raw trimmed spelling."""
+
+    name: str
+    resolved: bool
+
+
+def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> DominantIsotope | None:
+    """The most frequent isotope of ``brachy_records``, or None when no row names one.
+
+    Rows are counted on the canonical isotope; an unresolved spelling is counted on its folded text and is
+    reported as its first raw spelling, trimmed. A tie goes to the first one seen (rows arrive in query order,
+    alphabetical by the raw spelling).
+    """
+    counts: dict[tuple[bool, str], int] = {}
+    names: dict[tuple[bool, str], str] = {}
+    for b in brachy_records:
+        raw = _fold(b.source_isotope_name)
+        if not raw:
+            continue
+        isotope = resolve_brachy_isotope(b.source_isotope_name, maps)
+        key = (True, isotope) if isotope else (False, _iso_key(b.source_isotope_name))
+        counts[key] = counts.get(key, 0) + 1
+        names.setdefault(key, isotope or b.source_isotope_name.strip())
     if not counts:
         return None
     key = max(counts, key=counts.__getitem__)
-    return key, spelling[key]
+    return DominantIsotope(names[key], key[0])
 
 
-def brachy_energy(brachy_records: Iterable[BrachyRecord]) -> str | None:
-    """The plan's most frequent ``SourceIsotopeName`` (the brachytherapy Energy column), or None."""
-    top = _dominant_isotope(brachy_records)
-    return top[1] if top else None
+def brachy_energy(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> str | None:
+    """The brachytherapy Energy column: the canonical name of the plan's most frequent isotope, or None.
+
+    ``SourceIsotopeName`` is resolved by ``resolve_brachy_isotope`` and rows are counted on the canonical name
+    (``I-125`` and ``I-125 Model: 2301`` are one isotope). When the most frequent spelling is unresolved, the
+    first raw spelling, trimmed, is returned. None when no row names an isotope.
+    """
+    top = dominant_brachy_isotope(brachy_records, maps)
+    return top.name if top else None
 
 
-def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord]) -> str | None:
-    top = _dominant_isotope(brachy_records)
-    if top is None:
+def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord], maps: AriaMaps) -> str | None:
+    top = dominant_brachy_isotope(brachy_records, maps)
+    if top is None or not top.resolved:
         return None
-    if top[0] in _HDR_ISOTOPES:
+    if top.name in _HDR_ISOTOPES:
         pulses = max((b.delivered_number_of_pulses or 0 for b in brachy_records), default=0)
         return "PDR" if pulses > 1 else "HDR"
-    if top[0] in _LDR_ISOTOPES:
+    if top.name in _LDR_ISOTOPES:
         return "LDR-PERM" if _fold(plan.treatment_technique) == "permanent" else "LDR-TEMP"
     return None
 
@@ -359,9 +410,10 @@ def plan_modality(
 ) -> str | None:
     """The plan's O3 modality per spec 5.5.
 
-    Order: the treating machine's modality override; for a brachy plan the isotope rule (Ir-192 / Co-60 give HDR,
-    or PDR when any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT
-    technique, else LDR-TEMP; any other isotope gives None); for an EBRT plan the RadiationType of the treatment
+    Order: the treating machine's modality override; for a brachy plan the isotope rule on the canonical isotope
+    of the most frequent ``SourceIsotopeName`` (``resolve_brachy_isotope``: Ir-192 / Co-60 give HDR, or PDR when
+    any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT technique,
+    else LDR-TEMP; an unresolved isotope gives None); for an EBRT plan the RadiationType of the treatment
     records (X Photon, E Electron, P Proton), None when the types are mixed or unknown.
 
     Parameters
@@ -373,7 +425,7 @@ def plan_modality(
     brachy_records : Sequence[BrachyRecord]
         The plan's brachytherapy rows.
     maps : AriaMaps
-        Supplies the machine overrides.
+        Supplies the machine overrides and the source-model map.
 
     Returns
     -------
@@ -385,7 +437,7 @@ def plan_modality(
     if override is not None and override.modality is not None:
         return override.modality
     if _fold(plan.treatment_type) == "brachy":
-        return _brachy_modality(plan, brachy_records)
+        return _brachy_modality(plan, brachy_records, maps)
     types = {_fold(r.radiation_type) for r in treatment_records(records)}
     if len(types) != 1:
         return None
@@ -401,12 +453,17 @@ def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _token_mev(number: Decimal) -> Decimal:
+    """The MV energy an EnergyMode token names: 1000 or more is keV (``6000X`` is 6 MV), below 1000 is MV (``6X``)."""
+    return number / 1000 if number >= 1000 else number
+
+
 def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[Decimal]]]:
-    """(has the FFF token, energies named) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
+    """(has the FFF token, energies named in MV) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
     out = []
     for part in re.split(r"[,;/|]", energy_mode or ""):
         tokens = re.findall(r"[a-z0-9.]+", part.casefold())
-        named = {Decimal(m.group(1)) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
+        named = {_token_mev(Decimal(m.group(1))) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
         out.append(("fff" in tokens, named))
     return out
 
@@ -426,8 +483,17 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
     stay ``<n>kV`` (``120kV``); from 1000 keV they are ``X`` plus the MV energy rounded half up to a whole number
     and zero-padded to 2 digits (``X06``, ``X15``; 100 or more keeps every digit, ``X100``), with ``FFF``
-    appended when ``EnergyMode`` names FFF for the energy before rounding (matched by whole token; an FFF part
-    naming no energy applies to every photon energy), so 6500 keV with ``6X-FFF`` is ``X07``. Electrons are ``E``
+    appended in two cases, both judged on the energy before rounding (so 6500 keV with ``6X-FFF`` is ``X07``):
+
+    - the delivered fluence add-on: any photon treatment record (TREATMENT / CONTINUATION, 1000 keV or more) at that
+      ``NominalEnergy`` has ``TreatmentRecord.is_fff`` (the ``DimAddOn`` ``PrimaryFluenceMode`` / ``FFF`` add-on).
+      FFF wins: a plan delivering 6000 keV both flagged and unflagged is ``X06FFF`` only. The flag is ignored on
+      kV photons, electrons, protons and records with NULL or zero energy;
+    - otherwise ``EnergyMode`` names FFF for the energy (matched by whole token; an FFF part naming no energy
+      applies to every photon energy). An energy token of 1000 or more is keV (``6000X`` names 6 MV), below 1000
+      it is MV (``6X``, ``6MV``); the single token ``6FFF`` is not matched.
+
+    Electrons are ``E``
     plus the whole MeV, 2 digits (``E06``). Protons are ``P`` plus 3-digit whole MeV: ``P<min>-<max>``
     (``P070-226``), or ``P<n>`` (``P150``) when both ends round to the same number. Values are ordered numerically
     on the rounded energy (kV, then MV with the plain text before the FFF text at the same energy, then
@@ -439,7 +505,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     plan : PlanRecord
         The plan; ``energy_mode`` is read.
     records : Iterable[TreatmentRecord]
-        The plan's treatment-history rows.
+        The plan's treatment-history rows; ``is_fff`` is read.
     maps : AriaMaps
         Supplies the machine overrides.
 
@@ -453,6 +519,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     if override is not None and override.energy is not None:
         return override.energy
     photons: set[Decimal] = set()
+    flagged: set[Decimal] = set()  # photon energies (keV) with a treatment record carrying the fluence add-on
     electrons: set[Decimal] = set()
     protons: set[Decimal] = set()
     buckets = {"X": photons, "E": electrons, "P": protons}
@@ -461,6 +528,8 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
         bucket = buckets.get((r.radiation_type or "").strip().upper())
         if bucket is not None and kev is not None and kev > 0:
             bucket.add(kev)
+            if bucket is photons and kev >= 1000 and r.is_fff:
+                flagged.add(kev)
     segments = _fff_segments(plan.energy_mode)
     # (group, rounded energy, FFF flag, text): sorting on the tuple orders numerically, never on the text
     keyed: list[tuple[int, Decimal, bool, str]] = []
@@ -469,7 +538,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
             keyed.append((0, kev, False, f"{_plain(kev)}kV"))
         else:
             whole = _whole_mev(kev)
-            fff = _fff_for(segments, kev / 1000)
+            fff = kev in flagged or _fff_for(segments, kev / 1000)
             keyed.append((1, Decimal(whole), fff, f"X{whole:02d}" + ("FFF" if fff else "")))
     for kev in electrons:
         whole = _whole_mev(kev)

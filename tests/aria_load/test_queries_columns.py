@@ -29,8 +29,10 @@ VOCABULARY = frozenset({
     "TB_SD_2022", "PB360_TR1", "H64A067",
     "CURATIVE", "MACHINE_QA", "Linac", "Proton", "Brachy", "INTRACAVITARY",
     "ARC VMAT", "STATIC", "MODULAT_SCANNING", "SRS STATIC", "HFS",
-    "Treated", "Pt. Treated", "Active", "TREATMENT", "X", "P", "Ir-192",
+    "Treated", "Pt. Treated", "Active", "Deleted", "TREATMENT", "X", "P", "Ir-192",
     "C71.9", "C34.9", "77373", "77371", "77300", "",
+    "PrimaryFluenceMode", "FFF",
+    "Pd-103 Model 200", "PERMANENT",
 })
 DATETIME_LITERAL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 SYNTHETIC_PREFIXES = ("SYNTHETIC_", "FAKE_")

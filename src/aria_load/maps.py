@@ -234,6 +234,33 @@ class TargetSiteKeywords:
         return None
 
 
+BRACHY_ISOTOPES = ("Ir-192", "I-125", "Pd-103", "Co-60", "Cs-131")
+
+
+@dataclass(frozen=True)
+class BrachySources:
+    """Source model -> canonical isotope (spec 2026-12-07-aria-load-166.md, brachy isotope).
+
+    A key is a casefolded substring of the casefolded ``SourceIsotopeName``; of several matching keys the longest
+    wins.
+    """
+
+    entries: Mapping[str, str]
+    _by_length: tuple[tuple[str, str], ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        pairs = sorted(((_norm(k), v) for k, v in self.entries.items()), key=lambda kv: -len(kv[0]))
+        object.__setattr__(self, "_by_length", tuple(pairs))
+
+    def lookup(self, source_name: str | None) -> str | None:
+        """The canonical isotope of the longest key found in ``source_name``, or None."""
+        text = _norm(source_name)
+        for key, isotope in self._by_length:
+            if key in text:
+                return isotope
+        return None
+
+
 @dataclass(frozen=True)
 class AriaMaps:
     """Every map of the loader, as read by ``load_maps``."""
@@ -251,6 +278,7 @@ class AriaMaps:
     dx_site: CodedMap
     icd_site: IcdSiteMap
     target_site_keywords: TargetSiteKeywords
+    brachy_sources: BrachySources
     delivery_devices: dict[str, str]
 
 
@@ -434,6 +462,20 @@ def _target_keywords(directory: Path) -> TargetSiteKeywords:
     return TargetSiteKeywords(out)
 
 
+def _brachy_sources(directory: Path) -> BrachySources:
+    name = "brachy_sources"
+    entries = _read(directory, name).get("entries")
+    if not isinstance(entries, dict):
+        raise _fail(name, "entries must be an object")
+    if not all(isinstance(k, str) and _norm(k) for k in entries):
+        raise _fail(name, "entries has a blank key")
+    if not all(v in BRACHY_ISOTOPES for v in entries.values()):
+        raise _fail(name, f"every value must be one of {', '.join(BRACHY_ISOTOPES)}")
+    if len({_norm(k) for k in entries}) != len(entries):
+        raise _fail(name, "entries has keys that differ only in case or spacing")
+    return BrachySources(entries)
+
+
 def _device_map(path: Path | str) -> dict[str, str]:
     try:
         return load_delivery_device_map(path)
@@ -484,6 +526,7 @@ def load_maps(directory: Path | str | None = None, device_map_path: Path | str |
         dx_site=_site_classes(folder, "dx_site"),
         icd_site=_icd_site(folder),
         target_site_keywords=_target_keywords(folder),
+        brachy_sources=_brachy_sources(folder),
         delivery_devices=_device_map(device_map_path or DELIVERY_DEVICE_MAP_PATH),
     )
 

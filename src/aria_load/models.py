@@ -40,8 +40,10 @@ class PatientRecord:
 class CourseRecord:
     """One ``DimCourse`` row with the course intent, diagnosis site and primary diagnosis code (spec 5.3, 5.4, 5.7).
 
-    ``primary_icd_code`` and ``primary_icd_scheme`` come from the primary ``FactCourseDiagnosis`` row
-    (scheme 19 ICD-9-CM, 20 ICD-10, 60 ICD-10-CM).
+    ``primary_icd_code`` and ``primary_icd_scheme`` come from the course's primary ``FactCourseDiagnosis`` row
+    (scheme 19 ICD-9-CM, 20 ICD-10, 60 ICD-10-CM). A primary whose object status is Deleted is ignored; of the rest
+    an Active one is taken first, then the lowest ``FactCourseDiagnosisID``; a NULL status is kept. With no usable
+    primary both are None and the site falls through to its next source (spec 5.7).
     """
 
     ctr_course_ser: int
@@ -88,6 +90,9 @@ class TreatmentRecord:
     ``rules.delivered_records`` and ``rules.treatment_records`` apply the delivered and treatment-record
     definitions. ``dim_actual_machine_id`` is ``DimActualMachineID``, ``actual_machine_id`` the machine's
     ``MachineId`` (equipment name) and ``machine_hospital_name`` its hospital. ``nominal_energy`` is in keV.
+    ``is_fff`` is True when the delivered fluence add-on of the record (``DimAddOn`` ``AddOnType``
+    ``PrimaryFluenceMode``, ``AddOnId`` ``FFF``, in any of ``DimActualAddOnID1``-``10``) says FFF; the planned add-on
+    slots are not read. ``rules.xrt_energy`` uses it for photon treatment records of 1000 keV or more.
     """
 
     ctr_plan_setup_ser: int
@@ -100,6 +105,7 @@ class TreatmentRecord:
     dim_actual_machine_id: int | None = None
     actual_machine_id: str | None = None
     machine_hospital_name: str | None = None
+    is_fff: bool = False
 
 
 @dataclass(frozen=True)

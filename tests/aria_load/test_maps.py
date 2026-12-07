@@ -25,6 +25,7 @@ FINDINGS = ROOT / "docs" / "plans" / "aria-load" / "findings.md"
 MAP_FILES = (
     "sex", "race", "language", "course_intent", "palliative_schedules", "xrt_technique", "brachy_technique",
     "machines", "facilities", "dx_site", "icd_site", "target_site_keywords",
+    "brachy_sources",
 )
 
 
@@ -463,3 +464,46 @@ class TestMalformedMaps:
 
     def test_map_error_is_a_value_error(self):
         assert issubclass(MapError, ValueError)
+
+
+class TestBrachySources:
+    def test_shipped_entry_maps_gammamed_to_ir_192(self, maps):
+        assert _raw("brachy_sources")["entries"] == {"gammamed plus hdr": "Ir-192"}
+        assert maps.brachy_sources.lookup("GammaMed Plus HDR source 0.9 mm") == "Ir-192"
+        assert maps.brachy_sources.lookup("GammaMed Plus HDR source 0.9mm (2012)") == "Ir-192"
+        assert maps.brachy_sources.lookup("SYNTHETIC_SOURCE") is None
+        assert maps.brachy_sources.lookup(None) is None
+
+    def test_longest_matching_key_wins(self, tmp_path):
+        directory = TestMalformedMaps()._copy_maps(tmp_path)
+        data = {"entries": {"synthetic": "I-125", "synthetic seed": "Pd-103"}}
+        (directory / "brachy_sources.json").write_text(json.dumps(data), encoding="utf-8")
+        loaded = load_maps(directory)
+        assert loaded.brachy_sources.lookup("FAKE SYNTHETIC SEED 1") == "Pd-103"
+        assert loaded.brachy_sources.lookup("FAKE SYNTHETIC OTHER") == "I-125"
+
+    @pytest.mark.parametrize("data", [
+        {"entries": ["gammamed plus hdr"]},
+        {"entries": "Ir-192"},
+        {},
+        {"entries": {"": "Ir-192"}},
+        {"entries": {"  ": "Ir-192"}},
+        {"entries": {"synthetic": "Sr-90"}},
+        {"entries": {"synthetic": None}},
+        {"entries": {"synthetic": 192}},
+        {"entries": {"synthetic": "ir-192"}},
+        {"entries": {"Synthetic": "Ir-192", "synthetic": "I-125"}},
+    ])
+    def test_malformed_entries_name_the_file_and_no_value(self, tmp_path, data):
+        directory = TestMalformedMaps()._copy_maps(tmp_path)
+        (directory / "brachy_sources.json").write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(MapError) as exc:
+            load_maps(directory)
+        assert "brachy_sources.json" in str(exc.value)
+        assert "synthetic" not in str(exc.value).casefold().replace("brachy_sources", "")
+
+    def test_every_canonical_isotope_is_accepted(self, tmp_path):
+        directory = TestMalformedMaps()._copy_maps(tmp_path)
+        entries = {f"synthetic {i}": v for i, v in enumerate(("Ir-192", "I-125", "Pd-103", "Co-60", "Cs-131"))}
+        (directory / "brachy_sources.json").write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        assert load_maps(directory).brachy_sources.lookup("synthetic 3") == "Co-60"

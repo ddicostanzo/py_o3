@@ -12,11 +12,12 @@ SQL text against it in both directions (task-09 generates its fixture schema fro
 ``docs/resources/schema_columns.csv``.
 
 The table aliases are fixed across all queries, so a reader of the SQL (and the test) can resolve them:
-``p`` DimPatient, ``fp`` FactPatient, ``loc`` DimLocation, ``gl`` / ``rl`` / ``il`` DimLookup (gender, race,
-course intent), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
+``p`` DimPatient, ``fp`` FactPatient, ``loc`` DimLocation, ``gl`` / ``rl`` / ``il`` / ``ds`` DimLookup (gender, race,
+course intent, diagnosis object status), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
 ``pl`` DimPlan, ``th`` FactTreatmentHistory, ``pm`` / ``m`` DimMachine, ``b`` FactBrachyTreatment,
 ``fab`` FactActivityBilling, ``pc`` DimProcedureCode, ``r`` DimResource, ``rdh`` DimResourceDepartmentHospital,
-``hd`` DimHospitalDepartment. ``link`` and the derived table ``bd`` are not DWH tables.
+``hd`` DimHospitalDepartment, ``ao`` DimAddOn (the delivered fluence add-on of a treatment record).
+``link`` and the derived table ``bd`` are not DWH tables.
 """
 from __future__ import annotations
 
@@ -31,6 +32,11 @@ STEREOTACTIC_CODES = ("77371", "77372", "77373", "G0173", "G0251")
 BRACHY_TREATMENT_TYPE = "Brachy"
 RO_INDICATOR = "RO"
 PLACEHOLDER = "NA"
+DELETED_STATUS = "Deleted"  # a reversed or withdrawn row: billing ``ObjectStatus`` and the diagnosis object status
+ACTIVE_STATUS = "Active"
+FLUENCE_ADDON_TYPE = "PrimaryFluenceMode"  # DimAddOn.AddOnType of the fluence mode add-on
+FLUENCE_ADDON_FFF = "FFF"  # DimAddOn.AddOnId of the flattening-filter-free fluence mode
+FLUENCE_ADDON_SLOTS = 10  # FactTreatmentHistory.DimActualAddOnID1 .. DimActualAddOnID10
 
 DWH_COLUMNS: dict[str, tuple[str, ...]] = {
     "DimPatient": (
@@ -45,7 +51,9 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "DimCourseID", "DimPatientID", "CourseId", "ctrCourseSer", "DimLookupID_TreatmentIntentType", "DimDxSiteID",
     ),
     "DimDxSite": ("DimDxSiteID", "SiteDescENU"),
-    "FactCourseDiagnosis": ("FactCourseDiagnosisID", "DimCourseID", "DimDiagnosisCodeID", "IsPrimary"),
+    "FactCourseDiagnosis": (
+        "FactCourseDiagnosisID", "DimCourseID", "DimDiagnosisCodeID", "IsPrimary", "DimLookupID_DiagnosisObjectStatus",
+    ),
     "DimDiagnosisCode": ("DimDiagnosisCodeID", "DiagnosisCode", "DiagnosisCodeClsSchemeId"),
     "DimPlan": (
         "DimPlanID", "DimCourseID", "ctrPlanSetupSer", "PlanSetupId", "PlanUID", "PlanIntent", "TreatmentType",
@@ -56,7 +64,9 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "FactTreatmentHistoryID", "DimPlanID", "TreatmentRecordDateTime", "RecordStatus", "TreatmentDeliveryType",
         "RadiationType", "NominalEnergy", "FractionNumber", "DimActualMachineID", "DimPlanMachineID",
         "ctrPrescriptionSer",
+        *(f"DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1)),
     ),
+    "DimAddOn": ("DimAddOnID", "AddOnType", "AddOnId"),
     "FactBrachyTreatment": ("DimPlanID", "SourceIsotopeName", "DeliveredNumberOfPulses"),
     "FactActivityBilling": (
         "DimPatientID", "DimProcedureCodeID", "FromDateOfService", "CreditedDateTime", "ObjectStatus",
@@ -96,6 +106,13 @@ TREATED_PLAN = (
 )
 _REAL_MACHINE = f"pm.MachineId IS NOT NULL AND LTRIM(RTRIM(pm.MachineId)) NOT IN ('', '{PLACEHOLDER}')"
 _BILLING_CODE = "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRIM(pc.ProcedureBillingCode)))"
+
+_FFF_FLAG = (
+    "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN ("
+    + ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1))
+    + f") AND LTRIM(RTRIM(ao.AddOnType)) = '{FLUENCE_ADDON_TYPE}' AND LTRIM(RTRIM(ao.AddOnId)) = '{FLUENCE_ADDON_FFF}')"
+    " THEN 1 ELSE 0 END"
+)
 
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
 
@@ -185,7 +202,15 @@ ORDER BY p.DimPatientID, fp.FactPatientID"""
 
 
 def courses_query(count: int) -> str:
-    """Courses with a treated plan, with intent label, diagnosis site and the primary ICD code and scheme."""
+    """Courses with a treated plan, with intent label, diagnosis site and the primary ICD code and scheme.
+
+    The primary diagnosis is a ``FactCourseDiagnosis`` row with ``IsPrimary = 1`` and a real code (not blank, not the
+    ``NA`` placeholder). A row whose ``DimLookupID_DiagnosisObjectStatus`` resolves, through ``DimLookup``
+    (``LookupDescriptionENU``, trimmed), to the deleted status is ignored; a NULL status, or an id with no
+    ``DimLookup`` row (the column has no foreign key), is kept. Among the remaining rows an Active status comes
+    first, then the lowest ``FactCourseDiagnosisID``. A course with no remaining primary gets no code (NULL), so
+    site resolution moves on to its next source (spec 5.7).
+    """
     return f"""SELECT c.DimPatientID, c.ctrCourseSer, c.CourseId, il.LookupDescriptionENU, s.SiteDescENU,
        dx.DiagnosisCode, dx.DiagnosisCodeClsSchemeId
 FROM DWH.DimCourse c
@@ -194,9 +219,12 @@ LEFT JOIN DWH.DimDxSite s ON s.DimDxSiteID = c.DimDxSiteID
 OUTER APPLY (SELECT TOP 1 dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId
              FROM DWH.FactCourseDiagnosis cd
              JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
+             LEFT JOIN DWH.DimLookup ds ON ds.DimLookupID = cd.DimLookupID_DiagnosisObjectStatus
              WHERE cd.DimCourseID = c.DimCourseID AND cd.IsPrimary = 1
                AND dd.DiagnosisCode IS NOT NULL AND LTRIM(RTRIM(dd.DiagnosisCode)) NOT IN ('', '{PLACEHOLDER}')
-             ORDER BY cd.FactCourseDiagnosisID) dx
+               AND ISNULL(LTRIM(RTRIM(ds.LookupDescriptionENU)), '') <> '{DELETED_STATUS}'
+             ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = '{ACTIVE_STATUS}' THEN 0 ELSE 1 END,
+                      cd.FactCourseDiagnosisID) dx
 WHERE c.DimPatientID IN ({marks(count)})
   AND c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'
   AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})
@@ -221,9 +249,16 @@ ORDER BY c.DimPatientID, pl.ctrPlanSetupSer"""
 
 
 def treatment_records_query(count: int) -> str:
-    """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included)."""
+    """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included).
+
+    The last column is the FFF flag, 1 when any of the record's ``DimActualAddOnID1``-``10`` is a ``DimAddOn`` row
+    with (trimmed) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId`` ``FFF``, else 0. Only the delivered
+    (actual) add-on slots are read, never ``DimPlannedAddOnID*``: what was delivered wins over what was planned.
+    ``rules.xrt_energy`` turns the flag into the ``FFF`` suffix of a photon energy.
+    """
     return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.RecordStatus,
-       th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID
+       th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID,
+       {_FFF_FLAG}
 FROM DWH.FactTreatmentHistory th
 JOIN DWH.DimPlan pl ON pl.DimPlanID = th.DimPlanID
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
@@ -252,7 +287,7 @@ FROM (SELECT fab.DimPatientID, CAST(fab.FromDateOfService AS date) AS ServiceDat
       FROM DWH.FactActivityBilling fab
       LEFT JOIN DWH.DimProcedureCode pc ON pc.DimProcedureCodeID = fab.DimProcedureCodeID
       WHERE fab.DimPatientID IN ({marks(count)}) AND fab.FromDateOfService IS NOT NULL
-        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> 'Deleted') bd
+        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> '{DELETED_STATUS}') bd
 GROUP BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
 ORDER BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode"""
 

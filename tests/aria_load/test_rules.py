@@ -30,11 +30,11 @@ def maps():
 
 
 def rec(plan=1, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000, fx=1, key=11,
-        machine="TB_SD_2022", hosp="OSUCCC - James"):
+        machine="TB_SD_2022", hosp="OSUCCC - James", fff=False):
     return TreatmentRecord(
         ctr_plan_setup_ser=plan, record_time=t, record_status=status, treatment_delivery_type=dtype,
         radiation_type=rtype, nominal_energy=None if energy is None else D(energy), fraction_number=fx,
-        dim_actual_machine_id=key, actual_machine_id=machine, machine_hospital_name=hosp)
+        dim_actual_machine_id=key, actual_machine_id=machine, machine_hospital_name=hosp, is_fff=fff)
 
 
 def plan(**kw):
@@ -364,9 +364,9 @@ def test_brachy_modality_uses_most_frequent_isotope_and_any_multi_pulse_record(m
     rows = [BrachyRecord(1, "Ir-192", 1), BrachyRecord(1, "Ir-192", 4), BrachyRecord(1, "I-125", 1),
             BrachyRecord(1, "ir-192", 1)]
     assert rules.plan_modality(p, [rec()], rows, maps) == "PDR"
-    assert rules.brachy_energy(rows) == "Ir-192"
-    assert rules.brachy_energy([]) is None
-    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)]) is None
+    assert rules.brachy_energy(rows, maps) == "Ir-192"
+    assert rules.brachy_energy([], maps) is None
+    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)], maps) is None
 
 
 @pytest.mark.parametrize("types, expected", [
@@ -439,6 +439,67 @@ def test_ebrt_modality_ignores_non_treatment_records(maps):
 def test_xrt_energy(maps, rows, mode, expected):
     rs = [rec(rtype=r, energy=e, t=T0 + timedelta(days=i)) for i, (r, e) in enumerate(rows)]
     assert rules.xrt_energy(plan(energy_mode=mode), rs, maps) == expected
+
+
+# the DimAddOn PrimaryFluenceMode flag (is_fff) and the EnergyMode keV tokens (#182)
+
+def _fff_plan_energy(maps, rows, mode=None):
+    """rows: (radiation type, keV, flagged[, delivery type]) -> xrt_energy text."""
+    rs = [rec(rtype=r, energy=e, fff=f, dtype=(d[0] if d else "TREATMENT"), t=T0 + timedelta(days=i))
+          for i, (r, e, f, *d) in enumerate(rows)]
+    return rules.xrt_energy(plan(energy_mode=mode), rs, maps)
+
+
+@pytest.mark.parametrize("rows, expected", [
+    ([("X", 6000, True)], "X06FFF"),
+    ([("X", 6000, True), ("X", 10000, False)], "X06FFF, X10"),                 # AC6
+    ([("X", 6000, True), ("X", 6000, False)], "X06FFF"),                      # FFF wins, either order
+    ([("X", 6000, False), ("X", 6000, True)], "X06FFF"),
+    ([("X", 6000, False)], "X06"),
+    ([("X", 6000, True), ("X", 6000, True), ("X", 15000, True)], "X06FFF, X15FFF"),
+    ([("X", 6000, True, "CONTINUATION")], "X06FFF"),                          # a continuation record counts
+    ([("X", 6000, False), ("X", 6000, True, "PORTFILM")], "X06"),             # a non-treatment record does not
+    ([("X", 6000, False), ("X", 10000, True, "SETUP")], "X06"),
+    ([("E", 9000, True)], "E09"),                                              # electrons, kV, NULL and zero ignore it
+    ([("X", 120, True)], "120kV"),
+    ([("X", 999, True)], "999kV"),
+    ([("X", None, True)], None),
+    ([("X", 0, True)], None),
+    ([("P", 150000, True)], "P150"),
+    ([("X", 6000, False), ("E", 6000, True), ("X", None, True)], "X06, E06"),
+    ([("X", 6500, True)], "X07FFF"),                                          # rounding comes after the flag
+    ([("X", 6500, True), ("X", 6400, False)], "X06, X07FFF"),                 # unrounded energies are separate
+    ([("X", 1000, True)], "X01FFF"),
+])
+def test_xrt_energy_fff_from_the_addon_flag(maps, rows, expected):
+    assert _fff_plan_energy(maps, rows) == expected
+
+
+@pytest.mark.parametrize("rows, mode, expected", [
+    ([("X", 6000, False)], "6000X-FFF", "X06FFF"),                             # AC7: keV token, fallback
+    ([("X", 6000, False)], "6X-FFF", "X06FFF"),
+    ([("X", 6000, False)], "6MV-FFF", "X06FFF"),
+    ([("X", 6000, False)], "6MeV FFF", "X06FFF"),
+    ([("X", 6000, False)], "10000X-FFF", "X06"),                               # 10000 is keV: 10 MV, not 6 MV
+    ([("X", 10000, False)], "10000X-FFF", "X10FFF"),
+    ([("X", 6000, False), ("X", 10000, False)], "6000X, 10000X-FFF", "X06, X10FFF"),
+    ([("X", 6000, False), ("X", 10000, False)], "6000X-FFF / 10000X", "X06FFF, X10"),
+    ([("X", 6000, False)], "6FFF", "X06"),                                     # the single token stays unmatched
+    ([("X", 6000, False)], "6000X", "X06"),
+    ([("X", 6000, False), ("X", 10000, True)], "6000X-FFF", "X06FFF, X10FFF"),  # fallback and flag combine per energy
+    ([("X", 6000, True)], "10000X-FFF", "X06FFF"),
+])
+def test_xrt_energy_energy_mode_fallback(maps, rows, mode, expected):
+    assert _fff_plan_energy(maps, rows, mode) == expected
+
+
+def test_a_record_flag_is_per_unrounded_energy(maps):
+    # 6000 flagged does not flag 6400 even though both round to X06
+    assert _fff_plan_energy(maps, [("X", 6000, True), ("X", 6400, False)]) == "X06, X06FFF"
+
+
+def test_treatment_record_is_fff_defaults_to_false():
+    assert TreatmentRecord(ctr_plan_setup_ser=1).is_fff is False
 
 
 def test_energy_uses_treatment_records_only(maps):
@@ -700,3 +761,73 @@ def test_billing_day_with_a_datetime_service_date_still_matches(maps):
 def test_plan_without_delivered_records_is_never_stereotactic(maps):
     p = plan(no_fractions=1, primary_ref_point_planned=D("18"), rt_treatment_technique="SRS VMAT")
     assert cat(maps, p, c=course(dx_site_label="Brain"), records=[]) != "SRS"
+
+
+# ------------------------------------------------------------------ brachy isotope resolution (#166, spec AC1-AC3)
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("Pd-103 Model 200", "Pd-103"),
+    ("I-125 Model: 2301", "I-125"),
+    ("Ir 192", "Ir-192"),
+    ("IR-192", "Ir-192"),
+    ("Iridium-192", "Ir-192"),
+    ("  iridium 192", "Ir-192"),
+    ("Iodine125", "I-125"),
+    ("Palladium-103 seed", "Pd-103"),
+    ("Co-60", "Co-60"),
+    ("Cobalt 60", "Co-60"),
+    ("Cs 131", "Cs-131"),
+    ("Cesium-131", "Cs-131"),
+    ("Caesium-131", "Cs-131"),
+    ("GammaMed Plus HDR source 0.9 mm", "Ir-192"),
+    ("GammaMed Plus HDR source 0.9mm (2012)", "Ir-192"),
+    ("Ir-125", None),
+    ("I-1251", None),
+    ("192Ir", None),
+    ("SYNTHETIC_SOURCE", None),
+    ("", None),
+    ("  ", None),
+    (None, None),
+])
+def test_resolve_brachy_isotope(maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, maps) == expected
+
+
+@pytest.mark.parametrize("spelling, isotope, technique, expected", [
+    ("Ir 192", 1, "INTERSTITIAL", "HDR"),
+    ("Iridium-192", 2, "INTERSTITIAL", "PDR"),
+    ("GammaMed Plus HDR source 0.9 mm", 1, "INTERSTITIAL", "HDR"),
+    ("Pd-103 Model 200", 1, "PERMANENT", "LDR-PERM"),
+    ("Pd-103 Model 200", 1, "INTERSTITIAL", "LDR-TEMP"),
+    ("I-125 Model: 2301", 1, "PERMANENT", "LDR-PERM"),
+    ("I-125 Model: 2301", 1, None, "LDR-TEMP"),
+    ("Ir-125", 1, "PERMANENT", None),
+    ("SYNTHETIC_SOURCE", 1, "INTERSTITIAL", None),
+])
+def test_brachy_modality_follows_the_canonical_isotope(maps, spelling, isotope, technique, expected):
+    p = plan(treatment_type="Brachy", treatment_technique=technique)
+    assert rules.plan_modality(p, [rec()], [BrachyRecord(1, spelling, isotope)], maps) == expected
+
+
+def test_dominant_isotope_counts_the_canonical_name(maps):
+    rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "I-125 Model: 2301", 1), BrachyRecord(1, "Pd-103", 1)]
+    assert rules.brachy_energy(rows, maps) == "I-125"
+    p = plan(treatment_type="Brachy", treatment_technique="PERMANENT")
+    assert rules.plan_modality(p, [rec()], rows, maps) == "LDR-PERM"
+
+
+def test_dominant_isotope_tie_goes_to_the_first_row(maps):
+    rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "Pd-103 Model 200", 1)]
+    assert rules.brachy_energy(rows, maps) == "I-125"
+    assert rules.brachy_energy(list(reversed(rows)), maps) == "Pd-103"
+
+
+def test_unresolved_dominant_spelling_is_the_raw_trimmed_text(maps):
+    rows = [BrachyRecord(1, "  SYNTHETIC_SOURCE ", 1), BrachyRecord(1, "synthetic_source", 1),
+            BrachyRecord(1, "I-125", 1)]
+    assert rules.brachy_energy(rows, maps) == "SYNTHETIC_SOURCE"
+    top = rules.dominant_brachy_isotope(rows, maps)
+    assert (top.name, top.resolved) == ("SYNTHETIC_SOURCE", False)
+    top = rules.dominant_brachy_isotope([BrachyRecord(1, "Ir 192", 1)], maps)
+    assert (top.name, top.resolved) == ("Ir-192", True)
+    assert rules.dominant_brachy_isotope([], maps) is None

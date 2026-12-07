@@ -60,6 +60,7 @@ CREATE TABLE DWH.FactCourseDiagnosis (
     DimCourseID int NOT NULL,
     DimDiagnosisCodeID int NOT NULL,
     IsPrimary int NULL,
+    DimLookupID_DiagnosisObjectStatus int NULL,
     CONSTRAINT PK_FactCourseDiagnosis PRIMARY KEY (FactCourseDiagnosisID)
 );
 
@@ -95,6 +96,16 @@ CREATE TABLE DWH.FactTreatmentHistory (
     DimPlanID int NULL,
     DimPlanMachineID int NULL,
     DimActualMachineID int NULL,
+    DimActualAddOnID1 int NULL,
+    DimActualAddOnID2 int NULL,
+    DimActualAddOnID3 int NULL,
+    DimActualAddOnID4 int NULL,
+    DimActualAddOnID5 int NULL,
+    DimActualAddOnID6 int NULL,
+    DimActualAddOnID7 int NULL,
+    DimActualAddOnID8 int NULL,
+    DimActualAddOnID9 int NULL,
+    DimActualAddOnID10 int NULL,
     TreatmentRecordDateTime datetime NULL,
     RecordStatus nvarchar(16) NULL,
     FractionNumber int NULL,
@@ -103,6 +114,13 @@ CREATE TABLE DWH.FactTreatmentHistory (
     NominalEnergy float NULL,
     RadiationType nvarchar(16) NULL,
     CONSTRAINT PK_FactTreatmentHistory PRIMARY KEY (FactTreatmentHistoryID)
+);
+
+CREATE TABLE DWH.DimAddOn (
+    DimAddOnID int IDENTITY(1,1) NOT NULL,
+    AddOnId nvarchar(64) NULL,
+    AddOnType nvarchar(64) NULL,
+    CONSTRAINT PK_DimAddOn PRIMARY KEY (DimAddOnID)
 );
 
 CREATE TABLE DWH.FactBrachyTreatment (

@@ -380,6 +380,7 @@ class DwhReader:
             dim_actual_machine_id=_int(row[8]),
             actual_machine_id=machine.machine_id,
             machine_hospital_name=machine.hospital_name,
+            is_fff=bool(row[9]),
         )
 
     @staticmethod

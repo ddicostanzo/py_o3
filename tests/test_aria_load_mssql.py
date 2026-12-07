@@ -40,9 +40,12 @@ DWH_SEED_SQL = REPO / "tests" / "fixtures" / "aria_dwh" / "seed_synthetic.sql"
 
 WRITTEN = ("Patient", "PatientInformation", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT",
            "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose")
-# rows the seed's cohort (patients A to G) must produce, per table: 7 patients, 7 snapshots, 7 courses, 7 plans,
-# 6 EBRT/proton details, 1 brachy details, 6 target doses (every EBRT plan has a volume and a dose)
-LOADED = dict(zip(WRITTEN, (7, 7, 7, 7, 6, 1, 6), strict=True))
+# rows the seed's cohort (patients A to G) must produce, per table: 7 patients, 7 snapshots, 13 courses and 13 plans
+# (A to G, the five primary-diagnosis cases H to L on patient E, and the Pd-103 brachy plan M in a second course of
+# patient C), 11 EBRT/proton details, 2 brachy details (C and M), 11 target doses (every EBRT plan has a volume and a
+# dose; a brachy plan has none)
+LOADED = dict(zip(WRITTEN, (7, 7, 13, 13, 11, 2, 11), strict=True))
+PLAN_LETTERS = "ABCDEFGHIJKLM"
 MRNS = {f"SYNTHETIC_MRN_{s}" for s in "ABCDEFG"}
 NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST"}
 NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T", "SYNTHETIC_PLAN_U"}
@@ -185,7 +188,7 @@ def test_first_run_loads_the_cohort(runs):
     code, report, _ = runs.first
     assert code == 0 and report["aborted"] is None
     assert report["mode"] == "write" and report["full_run"] is True
-    assert report["cohort_size"] == 7
+    assert report["cohort_size"] == 7  # H to L are courses of patient E, not patients
     assert report["patients"] == {"read": 7, "committed": 7, "refused": 0}
     assert report["refusals"] == {}
     for table, rows in LOADED.items():
@@ -198,14 +201,14 @@ def test_only_the_cohort_is_loaded(o3):
     assert {r[0] for r in o3.execute("SELECT MRN FROM Patient").fetchall()} == MRNS  # not the MO or test patient
     assert not NOT_LOADED_MRNS & MRNS
     names = {r[0] for r in o3.execute("SELECT Name FROM RTTreatedPlan").fetchall()}
-    assert names == {f"SYNTHETIC_PLAN_{s}" for s in "ABCDEFG"}
+    assert names == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS}
     assert not NOT_LOADED_PLANS & names  # QA plan, MO plan, test patient's plan, untreated plan
     assert not o3.execute("SELECT 1 FROM RTCourse WHERE Name = 'SYNTHETIC_C10'").fetchall()  # no treated plan
 
 
 def test_every_plan_has_its_ingest_key(o3):
     uids = {r[0] for r in o3.execute("SELECT DicomPlanUID FROM RTTreatedPlan").fetchall()}
-    assert uids == {f"SYNTHETIC_UID_{s}" for s in "ABCDEFG"}
+    assert uids == {f"SYNTHETIC_UID_{s}" for s in PLAN_LETTERS}
 
 
 def test_dose_delivery_category_per_plan(o3):
@@ -215,6 +218,19 @@ def test_dose_delivery_category_per_plan(o3):
     assert category["SYNTHETIC_PLAN_A"] == "Conventional"  # 60 Gy / 30 fx; the QA plan is not read
     assert category["SYNTHETIC_PLAN_G"] == "Moderately Hypofractionated"  # 3 Gy / fx
     assert category["SYNTHETIC_PLAN_C"] is None  # brachytherapy
+    assert category["SYNTHETIC_PLAN_M"] is None  # brachytherapy
+
+
+def test_primary_diagnosis_picks_the_active_non_deleted_code(o3):
+    """#166: every case is a course of patient E with a treated 3-fraction plan, a 77373 charge and no DxSite; the
+    winning primary carries C71.9 (brain -> SRS), the loser C34.9 (other -> SBRT), and a course left with no primary
+    falls through to the plan's VolumeId (no keyword -> unknown site -> no category)."""
+    category = dict(o3.execute("SELECT Name, DoseDeliveryCategoryId FROM RTTreatedPlan").fetchall())
+    assert category["SYNTHETIC_PLAN_H"] == "SRS"  # Deleted C34.9 at the lower id is ignored, Active C71.9 wins
+    assert category["SYNTHETIC_PLAN_I"] == "SRS"  # NULL-status C34.9 at the lower id loses to Active C71.9
+    assert category["SYNTHETIC_PLAN_J"] == "SRS"  # a NULL-status primary alone is kept
+    assert category["SYNTHETIC_PLAN_K"] == "SRS"  # a status id with no DimLookup row is kept
+    assert category["SYNTHETIC_PLAN_L"] is None  # only a Deleted primary: source 3, VolumeId has no keyword
 
 
 def test_course_objective_and_dates(o3):
@@ -234,16 +250,29 @@ def test_modality_energy_and_details(o3):
     modality = dict(o3.execute("SELECT Name, ModalityId FROM RTTreatedPlan").fetchall())
     assert (modality["SYNTHETIC_PLAN_A"], modality["SYNTHETIC_PLAN_B"], modality["SYNTHETIC_PLAN_C"]) == (
         "Photon", "Proton", "HDR")
+    assert modality["SYNTHETIC_PLAN_M"] == "LDR-PERM"  # 'Pd-103 Model 200' resolves to Pd-103; PERMANENT technique
     xrt = {r[0]: (r[1], r[2]) for r in o3.execute(
         "SELECT p.Name, x.TechniqueId, x.Energy FROM RTTreatedPlanDetailsXRT x "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
-    assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in "ABDEFG"}
+    assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS if s not in "CM"}
     assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "X06")
+    # plan G: a 6000 keV record with the FFF fluence add-on (DimActualAddOnID3) and a 10000 keV record with an add-on
+    # of another type (#182): FFF only on the flagged energy
+    assert xrt["SYNTHETIC_PLAN_G"][1] == "X06FFF, X10"
     assert xrt["SYNTHETIC_PLAN_B"][1] == "P070-100"
-    (brachy,) = o3.execute(
+    brachy = {r[0]: (r[1], r[2]) for r in o3.execute(
         "SELECT p.Name, b.TechniqueId, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "
-        "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = b.RTTreatedPlanId").fetchall()
-    assert tuple(brachy) == ("SYNTHETIC_PLAN_C", "CAV", "Ir-192")
+        "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = b.RTTreatedPlanId").fetchall()}
+    assert set(brachy) == {"SYNTHETIC_PLAN_C", "SYNTHETIC_PLAN_M"}
+    assert brachy["SYNTHETIC_PLAN_C"] == ("CAV", "Ir-192")
+    # #166: the spelling 'Pd-103 Model 200' stores the canonical isotope; PERMANENT maps to INSTIT
+    assert brachy["SYNTHETIC_PLAN_M"] == ("INSTIT", "Pd-103")
+
+
+def test_brachy_isotopes_and_techniques_are_all_mapped(runs):
+    """Both brachy plans resolve their isotope and technique, so neither map reports an unmapped value."""
+    for _, report, _ in (runs.first, runs.second):
+        assert not [u for u in report["unmapped"] if u["map"] in ("brachy_sources", "brachy_technique")]
 
 
 def test_patient_demographics(o3):

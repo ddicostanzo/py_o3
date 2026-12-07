@@ -16,10 +16,11 @@ from aria_load.models import BillingDay
 SCHEMA_COLUMNS = Path(__file__).resolve().parents[2] / "docs" / "resources" / "schema_columns.csv"
 ALIASES = {
     "p": "DimPatient", "fp": "FactPatient", "loc": "DimLocation", "gl": "DimLookup", "rl": "DimLookup",
-    "il": "DimLookup", "c": "DimCourse", "s": "DimDxSite", "cd": "FactCourseDiagnosis", "dd": "DimDiagnosisCode",
+    "il": "DimLookup", "ds": "DimLookup", "c": "DimCourse", "s": "DimDxSite", "cd": "FactCourseDiagnosis", "dd": "DimDiagnosisCode",
     "pl": "DimPlan", "th": "FactTreatmentHistory", "pm": "DimMachine", "m": "DimMachine",
     "b": "FactBrachyTreatment", "fab": "FactActivityBilling", "pc": "DimProcedureCode", "r": "DimResource",
     "rdh": "DimResourceDepartmentHospital", "hd": "DimHospitalDepartment",
+    "ao": "DimAddOn",
 }
 DERIVED_ALIASES = {"link", "bd", "dx"}
 T0 = datetime(2026, 3, 2, 8, 0)
@@ -108,8 +109,8 @@ def plan_row(pid=101, ser=9001, course=7001, **kw):
 
 
 def record_row(pid=101, plan=9001, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000.0, fx=1,
-               mach=301):
-    return (pid, plan, t, status, dtype, rtype, energy, fx, mach)
+               mach=301, fff=0):
+    return (pid, plan, t, status, dtype, rtype, energy, fx, mach, fff)
 
 
 MACHINE_ROWS = [(301, "TB_SD_2022", "SYNTHETIC_HOSPITAL"), (302, "NA", None)]
@@ -205,7 +206,9 @@ class TestSqlText:
         predicate = "th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')"
         for name in ("cohort", "courses", "plans", "records", "brachy"):
             assert predicate in _all_sql()[name], name
-        assert "Active" not in " ".join(_all_sql().values())
+        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering
+        assert "Active" not in " ".join(sql for name, sql in _all_sql().items() if name != "courses")
+        assert "th.RecordStatus IN ('Treated', 'Pt. Treated')" in queries.courses_query(1)
 
     def test_brachy_rows_are_of_brachy_plans(self):
         assert "pl.TreatmentType = 'Brachy'" in queries.brachy_records_query(1)
@@ -241,6 +244,21 @@ class TestSqlText:
             assert column in records, column
         assert "PostalCode" in queries.patients_query(1) and "fp.DimLocationID" in queries.patients_query(1)
         assert "ClinicalTrial" in queries.patients_query(1) and "PatientLanguage" in queries.patients_query(1)
+
+    def test_the_fff_flag_is_one_exists_over_the_actual_addon_slots(self):
+        sql = queries.treatment_records_query(1)
+        slots = ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, 11))
+        assert "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN (" + slots + ")" in sql
+        assert "LTRIM(RTRIM(ao.AddOnType)) = 'PrimaryFluenceMode'" in sql
+        assert "LTRIM(RTRIM(ao.AddOnId)) = 'FFF') THEN 1 ELSE 0 END" in sql
+        assert "DimPlannedAddOnID" not in sql
+        assert sql.count("CASE WHEN EXISTS") == 1
+        assert (queries.FLUENCE_ADDON_TYPE, queries.FLUENCE_ADDON_FFF) == ("PrimaryFluenceMode", "FFF")
+
+    def test_dwh_columns_list_the_addon_table_and_slots(self):
+        assert queries.DWH_COLUMNS["DimAddOn"] == ("DimAddOnID", "AddOnType", "AddOnId")
+        slots = [f"DimActualAddOnID{n}" for n in range(1, 11)]
+        assert set(slots) <= set(queries.DWH_COLUMNS["FactTreatmentHistory"])
 
     def test_markers_match_parameter_counts(self):
         sql, params = queries.cohort_query(limit=3, ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
@@ -494,6 +512,16 @@ class TestBundles:
         assert r1.fraction_number == 1 and r1.record_time == T0
         assert second.treatment_records[0].actual_machine_id is None
 
+    def test_the_fff_flag_is_read_into_is_fff(self):
+        conn = FakeConnection(
+            patients=[patient_row(101)],
+            records=[record_row(101, 9001, T0, fff=1), record_row(101, 9001, T0 + timedelta(days=1), fx=2, fff=0),
+                     record_row(101, 9001, T0 + timedelta(days=2), fx=3, fff=None)],
+            machines=MACHINE_ROWS)
+        bundle = next(iter(reader_for(conn).read_bundles([101])))
+        assert [r.is_fff for r in bundle.treatment_records] == [True, False, False]
+        assert all(isinstance(r.is_fff, bool) for r in bundle.treatment_records)
+
     def test_brachy_fields(self):
         first = next(iter(reader_for(self._conn()).read_bundles([101])))
         isotope, blank = first.brachy_records
@@ -563,6 +591,27 @@ class TestReviewFilters:
         sql = queries.courses_query(1)
         assert "dd.DiagnosisCode IS NOT NULL" in sql
         assert "NOT IN ('', 'NA')" in sql
+
+    def test_primary_icd_ignores_a_deleted_diagnosis_and_keeps_unknown_statuses(self):
+        sql = queries.courses_query(1)
+        # the status is looked up with a LEFT JOIN: a NULL status, or an id with no DimLookup row, stays a candidate
+        assert "LEFT JOIN DWH.DimLookup ds ON ds.DimLookupID = cd.DimLookupID_DiagnosisObjectStatus" in sql
+        assert "ISNULL(LTRIM(RTRIM(ds.LookupDescriptionENU)), '') <> 'Deleted'" in sql
+
+    def test_primary_icd_prefers_active_then_the_lowest_diagnosis_id(self):
+        sql = " ".join(queries.courses_query(1).split())
+        assert ("ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = 'Active' THEN 0 ELSE 1 END, "
+                "cd.FactCourseDiagnosisID") in sql
+
+    def test_status_literals_are_module_constants_shared_with_billing(self):
+        assert (queries.DELETED_STATUS, queries.ACTIVE_STATUS) == ("Deleted", "Active")
+        assert f"ISNULL(fab.ObjectStatus, '') <> '{queries.DELETED_STATUS}'" in queries.billing_query(1)
+        assert f"<> '{queries.DELETED_STATUS}'" in queries.courses_query(1)
+        source = Path(queries.__file__).read_text(encoding="utf-8")
+        assert source.count("'Deleted'") == 0 and source.count('"Deleted"') == 1  # the constant's definition only
+
+    def test_dwh_columns_list_the_diagnosis_status(self):
+        assert "DimLookupID_DiagnosisObjectStatus" in queries.DWH_COLUMNS["FactCourseDiagnosis"]
 
     def test_billing_excludes_credited_and_deleted_charges(self):
         sql = queries.billing_query(1)

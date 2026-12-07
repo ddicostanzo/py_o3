@@ -678,10 +678,13 @@ def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMa
     facts = RowFacts(plan_class=plan_class)
     if plan_class == "brachy":
         counter.record(maps.brachy_technique, plan.treatment_technique)
+        isotope = rules.dominant_brachy_isotope(bundle.brachy_of(plan), maps)
+        if isotope is not None and not isotope.resolved:
+            _record_other(counter, "brachy_sources")
         values = {
             "RTTreatedPlanDetailsBrachytherapy_Technique": rules.brachy_technique(plan, maps),
             "RTTreatedPlanDetailsBrachytherapy_DeliveryDevice": None,
-            "RTTreatedPlanDetailsBrachytherapy_Energy": rules.brachy_energy(bundle.brachy_of(plan)),
+            "RTTreatedPlanDetailsBrachytherapy_Energy": None if isotope is None else isotope.name,
         }
         return _make_row(schema, BRACHY_DETAILS, values, bundle=bundle, source_table="DimPlan",
                          source_key=plan.ctr_plan_setup_ser, parent=parent, facts=facts, counter=counter)
