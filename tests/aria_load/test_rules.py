@@ -898,9 +898,65 @@ def test_resolve_brachy_isotope_keeps_the_r25_spellings(maps, spelling, expected
     assert rules.resolve_brachy_isotope(spelling, maps) == expected
 
 
-@pytest.mark.parametrize("spelling", ["Ir-125", "I-1251", "192Ir", "Ir-1920", "Co-192", "I\u00a0126"])
+@pytest.mark.parametrize("spelling", ["Ir-125", "I-1251", "Ir-1920", "Co-192", "I\u00a0126"])
 def test_resolve_brachy_isotope_wrong_mass_is_none_when_the_map_has_no_key(hdr_maps, spelling):
     assert rules.resolve_brachy_isotope(spelling, hdr_maps) is None
+
+
+def test_resolve_brachy_isotope_without_a_token_is_none_when_the_map_has_no_key(hdr_maps):
+    # #199: a leading mass is no element-plus-mass token at all, so this is not a wrong-mass case
+    assert rules.resolve_brachy_isotope("192Ir", hdr_maps) is None
+
+
+@pytest.fixture(scope="module")
+def broad_maps(maps):
+    """Broad source-model keys that would relabel any wrong-mass spelling containing them (#199)."""
+    return dataclasses.replace(maps, brachy_sources=BrachySources({"ldr": "Cs-131", "hdr": "Ir-192", "seed": "I-125"}))
+
+
+@pytest.mark.parametrize("spelling", [
+    "Cs-137 LDR", "Cesium-137 LDR", "Caesium 137 LDR", "CS_137 LDR", "Ra-226 LDR", "Radium-226 LDR",
+    "Au-198 seed", "Gold-198 seed", "Sr-90 LDR", "Strontium-90 LDR", "Ru-106 LDR", "Ruthenium-106 LDR",
+    "Yb-169 HDR", "Ytterbium-169 HDR", "Se-75 HDR", "Selenium-75 HDR", "I-131 seed", "Iodine-131 seed",
+    "Y-90 LDR", "Yttrium-90 LDR", "Am-241 LDR", "Americium-241 LDR",
+])
+def test_a_non_canonical_isotope_never_reads_the_map(broad_maps, spelling):
+    # #199: a broad key must not relabel a real, different isotope (Cs-137 is not Cs-131)
+    assert rules.resolve_brachy_isotope(spelling, broad_maps) is None
+
+
+def test_a_non_canonical_isotope_ignores_even_its_own_map_key(maps):
+    assert rules.resolve_brachy_isotope("Cs-137", _map_with(maps, {"cs-137": "Cs-131"})) is None
+
+
+def test_a_non_canonical_isotope_is_stored_as_an_unresolved_spelling(broad_maps):
+    top = rules.dominant_brachy_isotope([BrachyRecord(1, " Cs-137 LDR ", 1)], broad_maps)
+    assert (top.name, top.resolved) == ("Cs-137 LDR", False)
+
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("Cs-1370 LDR", "Cs-131"),   # mass 1370, not 137: a wrong mass, so the map is read
+    ("Co0.A86 seed", "I-125"),   # wrong-mass vendor names still reach the map
+    ("Ir-125 HDR", "Ir-192"),
+])
+def test_wrong_masses_outside_the_non_canonical_list_still_read_the_map(broad_maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, broad_maps) == expected
+
+
+@pytest.mark.parametrize("separator", [
+    chr(0x3000), chr(0x2009), chr(0x202F), chr(0x200B), chr(0xFEFF), chr(0x00A0) + chr(0x200B) + "-",
+    " " + chr(0x3000) + "_",
+])
+def test_unicode_blanks_between_element_and_mass_are_separators(maps, separator):
+    # #199: the separator class is the stripped set (Unicode whitespace, U+200B, U+FEFF) plus _ . - en/em dash
+    assert rules.resolve_brachy_isotope(f"Ir{separator}192", maps) == "Ir-192"
+    assert rules.resolve_brachy_isotope(f"Cs{separator}137 LDR", _map_with(maps, {"ldr": "Cs-131"})) is None
+
+
+def test_the_mass_digits_stay_ascii(maps):
+    # #199: \d is no longer used; Arabic-Indic digits are no mass number
+    arabic_192 = chr(0x0661) + chr(0x0669) + chr(0x0662)
+    assert rules.resolve_brachy_isotope(f"Ir-{arabic_192}", maps) is None
 
 
 @pytest.mark.parametrize("spelling, expected", [

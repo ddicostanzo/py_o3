@@ -175,18 +175,20 @@ error on the first batch.
 `RTTreatedPlanDetailsBrachytherapy.Energy` is the canonical isotope of the plan's most frequent
 `FactBrachyTreatment.SourceIsotopeName`: `Ir-192`, `I-125`, `Pd-103`, `Co-60` or `Cs-131`. A spelling resolves by its
 leading element and mass number first, on the spelling with surrounding whitespace, zero-width spaces and byte order
-marks removed: the element symbol or name, a run of separators (whitespace, a no-break space,
-`_`, `.`, `-`, an en or em dash), then the mass (`Ir 192`, `Ir_192`, `Iridium-192`, `I-125 Model: 2301` and
-`Pd-103 Model 200` give `Ir-192`, `I-125` and `Pd-103`). Every other spelling, including a known element with the
-wrong mass (`Ir-125`, `Co0.A86`), goes to the source-model map
-`src/Resources/aria_maps/brachy_sources.json` (a source model, for example `GammaMed Plus HDR`, to its
-isotope); a right-mass spelling never reads the map. The map is trusted: the isotope a matching key names is returned,
-even when it is another element than the one parsed, so keep keys specific. An unresolved
-spelling is stored trimmed, leaves `RTTreatedPlan.Modality` NULL and is counted once per plan as `brachy_sources`
-`<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is skipped. A new source model, or a
-vendor name such as `Co0.A86` (a known element followed by a number that is not its mass), is a JSON edit. Modality follows
-the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered pulse); `I-125`, `Pd-103` and `Cs-131`
-give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
+marks removed: the element symbol or name, a run of separators (any whitespace, no-break and ideographic spaces
+included, a zero-width space, a byte order mark, `_`, `.`, `-`, an en or em dash), then the mass (`Ir 192`, `Ir_192`,
+`Iridium-192`, `I-125 Model: 2301` and `Pd-103 Model 200` give `Ir-192`, `I-125` and `Pd-103`). A spelling that names
+a real isotope outside those five (`Cs-137`, `Ra-226`, `Au-198`, `Sr-90`, `Ru-106`, `Yb-169`, `Se-75`, `I-131`,
+`Y-90`, `Am-241`, by symbol or name) is unresolved and never reads the map. Every other spelling, including a known
+element with the wrong mass (`Ir-125`, `Co0.A86`), goes to the source-model map
+`src/Resources/aria_maps/brachy_sources.json` (a source model, for example `GammaMed Plus HDR`, to its isotope); a
+right-mass spelling never reads the map. The map is trusted: the isotope a matching key names is returned, even when
+it is another element than the one parsed, so keep keys specific. An unresolved spelling is stored trimmed of
+surrounding whitespace, zero-width spaces and byte order marks, leaves `RTTreatedPlan.Modality` NULL and is counted
+once per plan as `brachy_sources` `<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is
+skipped. A new source model, or a vendor name such as `Co0.A86` (a known element followed by a number that is not its
+mass), is a JSON edit. Modality follows the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered
+pulse); `I-125`, `Pd-103` and `Cs-131` give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
 
 The stereotactic site (SRS versus SBRT) comes from the course's `DimDxSite`, else from its primary diagnosis ICD code,
 else from the plan's `VolumeId` keywords. A primary diagnosis whose status is Deleted is ignored, and an Active one
