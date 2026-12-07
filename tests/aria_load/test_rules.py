@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from aria_load import rules
-from aria_load.maps import MachineMap, MachineOverride, load_maps
+from aria_load.maps import BrachySources, MachineMap, MachineOverride, load_maps
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
@@ -365,9 +365,9 @@ def test_brachy_modality_uses_most_frequent_isotope_and_any_multi_pulse_record(m
     rows = [BrachyRecord(1, "Ir-192", 1), BrachyRecord(1, "Ir-192", 4), BrachyRecord(1, "I-125", 1),
             BrachyRecord(1, "ir-192", 1)]
     assert rules.plan_modality(p, [rec()], rows, maps) == "PDR"
-    assert rules.brachy_energy(rows, maps) == "Ir-192"
-    assert rules.brachy_energy([], maps) is None
-    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)], maps) is None
+    assert rules.dominant_brachy_isotope(rows, maps).name == "Ir-192"
+    assert rules.dominant_brachy_isotope([], maps) is None
+    assert rules.dominant_brachy_isotope([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)], maps) is None
 
 
 @pytest.mark.parametrize("types, expected", [
@@ -862,7 +862,7 @@ def test_resolve_brachy_isotope(maps, spelling, expected):
     assert rules.resolve_brachy_isotope(spelling, maps) == expected
 
 
-@pytest.mark.parametrize("spelling, isotope, technique, expected", [
+@pytest.mark.parametrize("spelling, pulses, technique, expected", [
     ("Ir 192", 1, "INTERSTITIAL", "HDR"),
     ("Iridium-192", 2, "INTERSTITIAL", "PDR"),
     ("GammaMed Plus HDR source 0.9 mm", 1, "INTERSTITIAL", "HDR"),
@@ -873,28 +873,89 @@ def test_resolve_brachy_isotope(maps, spelling, expected):
     ("Ir-125", 1, "PERMANENT", None),
     ("SYNTHETIC_SOURCE", 1, "INTERSTITIAL", None),
 ])
-def test_brachy_modality_follows_the_canonical_isotope(maps, spelling, isotope, technique, expected):
+def test_brachy_modality_follows_the_canonical_isotope(maps, spelling, pulses, technique, expected):
     p = plan(treatment_type="Brachy", treatment_technique=technique)
-    assert rules.plan_modality(p, [rec()], [BrachyRecord(1, spelling, isotope)], maps) == expected
+    assert rules.plan_modality(p, [rec()], [BrachyRecord(1, spelling, pulses)], maps) == expected
+
+
+@pytest.fixture(scope="module")
+def hdr_maps(maps):
+    """The shipped maps with a short source-model key ``hdr`` -> Ir-192 (the #189 hazard)."""
+    return dataclasses.replace(maps, brachy_sources=BrachySources({"hdr": "Ir-192", "gammamed plus hdr": "Ir-192"}))
+
+
+@pytest.mark.parametrize("spelling", [
+    "Ir_192", "Ir  192", "Ir - 192", "Ir.192", "Ir\u2013192", "Ir\u2014192", "Ir192", "Ir\u00a0192",
+    "Ir \u2013 192", "Ir_ _192", "Iridium_192", "  Ir.192 seed",
+])
+def test_resolve_brachy_isotope_accepts_any_separator_run(maps, spelling):
+    assert rules.resolve_brachy_isotope(spelling, maps) == "Ir-192"
+
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("I_125", "I-125"), ("Pd.103", "Pd-103"), ("Co\u201360", "Co-60"), ("Cs\u00a0131", "Cs-131"),
+    ("Ir 192", "Ir-192"), ("I-125", "I-125"), ("Pd-103 Model 200", "Pd-103"), ("I-125 Model: 2301", "I-125"),
+    ("GammaMed Plus HDR source 0.9 mm", "Ir-192"), ("GammaMed Plus HDR source 0.9mm (2012)", "Ir-192"),
+])
+def test_resolve_brachy_isotope_keeps_the_r25_spellings(maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, maps) == expected
+
+
+@pytest.mark.parametrize("spelling", ["Ir-125", "I-1251", "192Ir", "Ir-1920", "Co-192", "I\u00a0126"])
+def test_resolve_brachy_isotope_rejects_wrong_mass_and_order(hdr_maps, spelling):
+    assert rules.resolve_brachy_isotope(spelling, hdr_maps) is None
+
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("Co-60 HDR", "Co-60"),
+    ("SYNTHETIC HDR", "Ir-192"),
+    ("SYNTHETIC 2012 HDR", "Ir-192"),
+    ("Flexisource 192", None),          # not an element: falls to the map, which has no matching key
+    ("Flexisource HDR", "Ir-192"),
+    ("Xx 60 HDR", "Ir-192"),
+])
+def test_unknown_leading_letters_fall_through_to_the_map(hdr_maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, hdr_maps) == expected
+
+
+def test_a_known_element_with_the_wrong_mass_never_consults_the_map(hdr_maps):
+    assert rules.resolve_brachy_isotope("Ir-125 HDR", hdr_maps) is None
+    assert rules.resolve_brachy_isotope("Co-192 HDR", hdr_maps) is None
+
+
+def test_element_plus_mass_runs_before_the_map(maps):
+    clash = dataclasses.replace(maps, brachy_sources=BrachySources({"hdr": "Pd-103"}))
+    assert rules.resolve_brachy_isotope("Ir-192 HDR", clash) == "Ir-192"
+    assert rules.resolve_brachy_isotope("SYNTHETIC HDR", clash) == "Pd-103"
+
+
+def test_dominant_isotope_skips_rows_with_an_empty_key(maps):
+    rows = [BrachyRecord(1, "-", 1), BrachyRecord(1, "-", 1), BrachyRecord(1, "-", 1), BrachyRecord(1, "I-125", 1)]
+    top = rules.dominant_brachy_isotope(rows, maps)
+    assert (top.name, top.resolved) == ("I-125", True)
+
+
+@pytest.mark.parametrize("names", [["-", "?", "  --  "], ["\u00e9\u00e8", "\u2013"], ["-", None, "  "]])
+def test_dominant_isotope_is_none_for_punctuation_or_non_ascii_only_rows(maps, names):
+    assert rules.dominant_brachy_isotope([BrachyRecord(1, n, 1) for n in names], maps) is None
 
 
 def test_dominant_isotope_counts_the_canonical_name(maps):
     rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "I-125 Model: 2301", 1), BrachyRecord(1, "Pd-103", 1)]
-    assert rules.brachy_energy(rows, maps) == "I-125"
+    assert rules.dominant_brachy_isotope(rows, maps).name == "I-125"
     p = plan(treatment_type="Brachy", treatment_technique="PERMANENT")
     assert rules.plan_modality(p, [rec()], rows, maps) == "LDR-PERM"
 
 
 def test_dominant_isotope_tie_goes_to_the_first_row(maps):
     rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "Pd-103 Model 200", 1)]
-    assert rules.brachy_energy(rows, maps) == "I-125"
-    assert rules.brachy_energy(list(reversed(rows)), maps) == "Pd-103"
+    assert rules.dominant_brachy_isotope(rows, maps).name == "I-125"
+    assert rules.dominant_brachy_isotope(list(reversed(rows)), maps).name == "Pd-103"
 
 
 def test_unresolved_dominant_spelling_is_the_raw_trimmed_text(maps):
     rows = [BrachyRecord(1, "  SYNTHETIC_SOURCE ", 1), BrachyRecord(1, "synthetic_source", 1),
             BrachyRecord(1, "I-125", 1)]
-    assert rules.brachy_energy(rows, maps) == "SYNTHETIC_SOURCE"
     top = rules.dominant_brachy_isotope(rows, maps)
     assert (top.name, top.resolved) == ("SYNTHETIC_SOURCE", False)
     top = rules.dominant_brachy_isotope([BrachyRecord(1, "Ir 192", 1)], maps)

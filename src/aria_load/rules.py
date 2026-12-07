@@ -327,28 +327,50 @@ _ELEMENT_MASS = {
     "co": ("Co-60", "60"), "cobalt": ("Co-60", "60"),
     "cs": ("Cs-131", "131"), "cesium": ("Cs-131", "131"), "caesium": ("Cs-131", "131"),
 }
-_ELEMENT_MASS_TOKEN = re.compile(r"\s*([a-z]+)[ -]?(\d+)(?!\d)", re.ASCII | re.IGNORECASE)
+
+# element, a run of separators (whitespace, U+00A0, "_", ".", "-", en dash, em dash), the mass number, then a
+# non-digit or the end. re.ASCII keeps \s and the letters ASCII; U+00A0 is listed explicitly.
+_ELEMENT_MASS_TOKEN = re.compile(
+    r"\s*([a-z]+)[\s\u00a0_.\-\u2013\u2014]*(\d+)(?!\d)", re.ASCII | re.IGNORECASE,
+)
 _HDR_ISOTOPES = frozenset({"Ir-192", "Co-60"})
 _LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
 
 
 def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | None:
-    """The canonical isotope (``Ir-192``, ``I-125``, ``Pd-103``, ``Co-60``, ``Cs-131``) of a ``SourceIsotopeName``.
+    """The canonical isotope of a ``FactBrachyTreatment.SourceIsotopeName``, or None when it is unknown.
 
-    Resolved in order: the source-model map (``brachy_sources.json``: a casefolded substring, the longest match
-    wins), then a leading element-plus-mass token (symbol or name, an optional space or hyphen, the mass number,
-    then a non-digit or the end; the rest of the text is ignored), else None. ``Ir 192``, ``IR-192``,
-    ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve; ``Ir-125``, ``I-1251`` and
-    ``192Ir`` do not.
+    Resolved in order:
+
+    1. A leading element-plus-mass token: an element symbol or name that is a key of ``_ELEMENT_MASS``, a run of
+       whitespace, U+00A0, ``_``, ``.``, ``-``, en dash or em dash, the mass number, then a non-digit or the end
+       (the rest of the text is ignored). The right mass gives the canonical isotope; a known element with the
+       wrong mass (``Ir-125``) gives None without consulting the source-model map. Leading letters that are no
+       known element are not a match and go on to step 2.
+    2. The source-model map (``brachy_sources.json``: a casefolded substring, the longest key wins).
+
+    ``Ir 192``, ``Ir_192``, ``IR-192``, ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve
+    in step 1; ``I-1251`` and ``192Ir`` do not.
+
+    Parameters
+    ----------
+    source_name : str or None
+        The raw ``SourceIsotopeName``.
+    maps : AriaMaps
+        The loaded maps; ``maps.brachy_sources`` is the source-model map.
+
+    Returns
+    -------
+    str or None
+        One of ``Ir-192``, ``I-125``, ``Pd-103``, ``Co-60``, ``Cs-131``, else None.
     """
-    mapped = maps.brachy_sources.lookup(source_name)
-    if mapped is not None:
-        return mapped
     match = _ELEMENT_MASS_TOKEN.match(source_name or "")
-    if match is None:
-        return None
-    isotope, mass = _ELEMENT_MASS.get(match.group(1).casefold(), (None, None))
-    return isotope if match.group(2) == mass else None
+    if match is not None:
+        known = _ELEMENT_MASS.get(match.group(1).casefold())
+        if known is not None:
+            isotope, mass = known
+            return isotope if match.group(2) == mass else None
+    return maps.brachy_sources.lookup(source_name)
 
 
 @dataclass(frozen=True)
@@ -362,35 +384,38 @@ class DominantIsotope:
 def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> DominantIsotope | None:
     """The most frequent isotope of ``brachy_records``, or None when no row names one.
 
-    Rows are counted on the canonical isotope; an unresolved spelling is counted on its folded text and is
-    reported as its first raw spelling, trimmed. A tie goes to the first one seen (rows arrive in query order,
-    alphabetical by the raw spelling).
+    Rows are counted on the canonical isotope (``I-125`` and ``I-125 Model: 2301`` are one isotope); an
+    unresolved spelling is counted on its folded text and is reported as its first raw spelling, trimmed. A row
+    whose folded key (``_iso_key``: ASCII letters and digits only) is empty, such as ``-`` or ``?``, is skipped.
+    A tie goes to the first one seen (rows arrive in query order, alphabetical by the raw spelling).
+
+    Parameters
+    ----------
+    brachy_records : Iterable[BrachyRecord]
+        The plan's brachytherapy rows.
+    maps : AriaMaps
+        The loaded maps, passed to ``resolve_brachy_isotope``.
+
+    Returns
+    -------
+    DominantIsotope or None
+        The canonical name (``resolved`` True) or the raw trimmed spelling (``resolved`` False); None when no row
+        names an isotope.
     """
     counts: dict[tuple[bool, str], int] = {}
     names: dict[tuple[bool, str], str] = {}
     for b in brachy_records:
-        raw = _fold(b.source_isotope_name)
-        if not raw:
+        folded = _iso_key(b.source_isotope_name)
+        if not folded:
             continue
         isotope = resolve_brachy_isotope(b.source_isotope_name, maps)
-        key = (True, isotope) if isotope else (False, _iso_key(b.source_isotope_name))
+        key = (True, isotope) if isotope else (False, folded)
         counts[key] = counts.get(key, 0) + 1
         names.setdefault(key, isotope or b.source_isotope_name.strip())
     if not counts:
         return None
     key = max(counts, key=counts.__getitem__)
     return DominantIsotope(names[key], key[0])
-
-
-def brachy_energy(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> str | None:
-    """The brachytherapy Energy column: the canonical name of the plan's most frequent isotope, or None.
-
-    ``SourceIsotopeName`` is resolved by ``resolve_brachy_isotope`` and rows are counted on the canonical name
-    (``I-125`` and ``I-125 Model: 2301`` are one isotope). When the most frequent spelling is unresolved, the
-    first raw spelling, trimmed, is returned. None when no row names an isotope.
-    """
-    top = dominant_brachy_isotope(brachy_records, maps)
-    return top.name if top else None
 
 
 def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord], maps: AriaMaps) -> str | None:
