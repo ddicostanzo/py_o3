@@ -63,3 +63,10 @@ N3 `_fff_for`: an EnergyMode naming one MV twice lets the FFF part win, undocume
 - Patient E's only 77373 charge is on 2024-05-07; plan N's records on 05-06/07/08 match plans H-L.
 - Side effect: course C7's NSessionsInCourse goes from 2 to 3 (plan G's new record is a third day); not asserted.
 - Container tests are traced statically; CI runs them with the `integration` label.
+
+## review-group-2
+
+PASS (opus). No BLOCKING. Deferred: W1 vendor model names that start with a known element and a non-mass number
+(`Co0.A86`, `Ir2.A85-2`) parse as wrong mass and return None, so a `brachy_sources.json` entry for them never
+applies (unresolved, never a wrong isotope; a spec decision to revisit). N1 leading `\s*` is ASCII-only, so a
+leading NBSP is not skipped. N2 C7 NSessionsInCourse 2 -> 3 is unasserted. N3 `test_rows.py` untouched (correct).
