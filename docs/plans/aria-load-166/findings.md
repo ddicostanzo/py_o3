@@ -45,3 +45,11 @@ path in tracked files (tests/test_repo_hygiene.py). Append your notes under `## 
   `stereotactic_unknown_site`, not an error). Before the fix H, I and L would have loaded SBRT, SBRT and SRS.
 - Container edits are UNVERIFIED locally: `docker` is not available on this machine, so
   `scripts/mssql_integration.sh` was not run (the integration job in CI covers it).
+
+## review-1
+
+PASS (Opus, group 1: task-01, task-02). No BLOCKING.
+- W1 `test_delivered_record_predicate` (tests/aria_load/test_dwh_reader.py:208) now skips courses_query entirely;
+  exempt only the one Active status use. Deferred.
+- N1 a punctuation-only SourceIsotopeName now counts as an unresolved isotope and can win (rules.py:370). Deferred.
+- N2 `Ir192` / `Iodine125` resolve (spec allows no separator). Note only.
