@@ -84,3 +84,12 @@ Shared notes for this run (append only). Spec: `docs/specs/2026-12-07-rt-dvh-har
 ## review-group-5
 
 - task-05: no BLOCKING. WARNING fixed: findings.md recorded a user-profile venv path (public repo); replaced. Notes for task-06: old private-name accept snippet and docstring rules; p._save via module alias.
+
+## task-06
+
+- py_o3 `feat/task-06-rt-dvh-hardening`: `boundary_violations(source, public=None, phantoms=None)` now checks (a) `from rt_dvh.testing.phantoms import X` against `phantoms.__all__` (star and private names rejected; `phantoms` injectable like `public`), (b) the first attribute after a name bound to rt_dvh (`import rt_dvh [as d]`, `import rt_dvh.testing.phantoms` binds `rt_dvh`, `... as ph` binds the phantoms module; dunders pass; chain `rt_dvh.testing.phantoms.<name>` checked against phantoms.__all__; other `rt_dvh.testing.<x>` rejected), (c) string-literal `importlib.import_module` / `import_module` (from-import and `import importlib as il` forms) / `__import__` targets that are rt_dvh-ish must be `rt_dvh` or `rt_dvh.testing.phantoms`. Messages keep `line N: ...`.
+- Bindings are collected per file, not per scope; the `rt_dvh.testing` / `rt_dvh.testing.phantoms` prefix is allowed whenever `rt_dvh` is bound (even by plain `import rt_dvh`), and a bare use of the phantoms module as a value is not flagged. Documented limits in the docstring: non-literal and relative `import_module` args, `getattr(rt_dvh, "x")`, `import_module` under an untracked name (`f = importlib.import_module`), aliasing (`m = rt_dvh`).
+- Removed the accept snippet `from rt_dvh.testing.phantoms import _new_dataset, _save` (now a reject); `test_fixtures_import_no_private_phantom_names` kept. The test module imports the phantoms as `import rt_dvh.testing.phantoms as phantoms_module` (the scan flags `from rt_dvh.testing import phantoms`). No repo file under src/, scripts/ or tests/ was flagged by the new rules.
+- CLAUDE.md: test_rt_dvh_boundary.py tree entry and the adapter paragraph updated to the new rules.
+- RED: 24 new/changed rejects and 3 new helper tests failed against the old check (all accept snippets already passed). GREEN: test_rt_dvh_boundary.py 240 passed.
+- Verify (Python 3.13.4, local-disk venv): ruff clean; full suite 2932 passed, 60 skipped; uv.lock unchanged.

@@ -137,8 +137,9 @@ tests/                         # One line per group; not every file is listed
                                #   (scripts/mssql_integration.sh); skipped by default
   test_gen_dwh_fixture_ddl.py  # tests/fixtures/aria_dwh/dwh_schema.sql matches the schema CSVs and DWH_COLUMNS
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
-  test_rt_dvh_boundary.py      # Public-API boundary: py_o3 imports rt_dvh only through names in rt_dvh.__all__
-                               #   (or rt_dvh.testing.phantoms)
+  test_rt_dvh_boundary.py      # Public-API boundary (AST): imports, first attribute after a name bound to rt_dvh, and
+                               #   literal importlib/__import__ targets use only rt_dvh.__all__ and, for
+                               #   rt_dvh.testing.phantoms, phantoms.__all__ (no star or private names); dunders pass
   test_rt_dvh_pin_docs.py      # Every rt_dvh tag named in README.md and CLAUDE.md equals the pin in pyproject.toml
   dvh_golden.py                # Golden DVH corpus builders (float.hex), adapter level; DVH_GOLDEN_REGEN=1 rewrites the
                                #   JSON. Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest
@@ -242,8 +243,9 @@ because uv sources are not in the built wheel and a non-uv install would resolve
 rt_dvh tag: v0.1.5
 
 - `src/dicom_ingest/dvh.py` is the adapter (skip strings, log lines, slot dicts). py_o3 imports rt_dvh only through its
-  public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms` for test phantoms); `tests/test_rt_dvh_boundary.py`
-  enforces that.
+  public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms.__all__` for test phantoms);
+  `tests/test_rt_dvh_boundary.py` enforces that. Its docstring lists the rules and the limits (non-literal
+  `import_module` arguments, `getattr(rt_dvh, "x")`, aliasing).
 - `tests/test_rt_dvh_pin_docs.py` fails when a tag named in README.md or CLAUDE.md differs from the pin. Name the tag
   only as `rt_dvh@vX.Y.Z` or the `rt_dvh tag: vX.Y.Z` marker line above.
 - The golden corpus is split: rt_dvh keeps a core-only corpus (its API output); `tests/fixtures/dvh_golden/` here is the
