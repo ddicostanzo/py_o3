@@ -88,3 +88,26 @@ PASS (Opus, group 2: task-03). No BLOCKING, no WARNING.
 - N4 FFF is matched on the unrounded keV, per spec: 6000 keV flagged + 6400 keV unflagged gives `X06, X06FFF`.
   Real nominal energies are discrete, so the pair is unrealistic; reported to the user.
 - N8 `AddOnId` compared as exact `FFF` under the DWH collation; R35 re-check before the first real load covers it.
+
+## task-04
+
+- Seed: brachy plan M (DimPlanID 17, PlanSetupId SYNTHETIC_PLAN_M) in a new course 16 of existing patient C (id 3),
+  `TreatmentType` Brachy, `TreatmentTechnique` PERMANENT, one delivered record (id 40, machine 3, 2024-07-16) and one
+  `FactBrachyTreatment` row `Pd-103 Model 200`. A new course rather than a second plan in C's course 3, so C3's
+  session count and first-record date (course row values) do not move. No new patient: `EXPECTED_MRNS`, `MRNS`,
+  `cohort_size` (7) and the patient / snapshot counts are unchanged. Plan M has no VolumeId, so no target dose row.
+- Container pins moved: LOADED courses 12 -> 13, plans 12 -> 13, brachy details 1 -> 2 (XRT details 11 and target
+  doses 11 unchanged); `PLAN_LETTERS` gains M (plan-name and UID sets); the XRT set excludes C and M.
+- Assertions: the brachy check now selects by plan name (`{name: (technique, energy)}`, set == {C, M}); M is
+  `("INSTIT", "Pd-103")`, ModalityId `LDR-PERM`, DoseDeliveryCategoryId NULL; a new `test_brachy_isotopes_and_techniques_are_all_mapped`
+  reads `report["unmapped"]` of both runs and requires no `brachy_sources` / `brachy_technique` entries (the report
+  already carries the unmapped list; it is not empty cohort-wide, so the check filters on those two map names).
+  Values checked against `rules` / the shipped maps in a scratch run: `Pd-103 Model 200` -> `Pd-103`, PERMANENT ->
+  INSTIT (map name `brachy_technique`).
+- VOCABULARY admits `Pd-103 Model 200` and `PERMANENT`.
+- Docs: spec 2026-12-04 section 5.6 (Energy formatting: add-on source, EnergyMode fallback with keV tokens, brachy
+  isotope resolution, Energy, modality) and section 5.7 source 2 (Deleted ignored, Active first, fall through), plus an
+  "Amended by" header line; README load-aria notes gained FFF source, brachy Energy / modality and the primary
+  diagnosis rule (the Energy sentence no longer says FFF comes from `EnergyMode` alone).
+- Container edits are UNVERIFIED locally: `docker` is not available, so `scripts/mssql_integration.sh` was not run
+  (the integration job on the PR, label `integration`, covers it).

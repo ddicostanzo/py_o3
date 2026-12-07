@@ -153,12 +153,32 @@ Data flow:
    same rows. Only columns whose value changed are updated, so an unchanged row gets no history row.
 
 `RTTreatedPlanDetailsXRT.Energy` is written in the O3 format: photons from 1 MV as `X` plus the whole MV, 2 digits
-(`X06`, `X10FFF` when `EnergyMode` names FFF for that energy; 6.5 MV rounds half up to `X07`), electrons as `E06`,
+(`X06`, `X10FFF`; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
 `<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons (plain before FFF at the same energy), then
 electrons, then protons, each ascending; a text that repeats after rounding is kept once. A machine override
 wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
 missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
+
+The `FFF` suffix comes from the delivered fluence add-on: a photon treatment record of 1 MV or more is FFF when one of
+its `DimActualAddOnID1` to `DimActualAddOnID10` slots points to a `DimAddOn` row with `AddOnType` `PrimaryFluenceMode`
+and `AddOnId` `FFF`. It is matched on the unrounded energy, and FFF wins: a plan that delivered 6 MV both flattened
+and FFF is `X06FFF` only. Planned add-ons are not read. When no add-on flags an energy, `EnergyMode` is the fallback
+(`6X-FFF` or `6000X-FFF` give `X06FFF`; a number of 1000 or more in `EnergyMode` is read as keV). The loader needs the
+`DimAddOn` table and the add-on columns in the DWH; a DWH without them fails with an SQL error on the first batch.
+
+`RTTreatedPlanDetailsBrachytherapy.Energy` is the canonical isotope of the plan's most frequent
+`FactBrachyTreatment.SourceIsotopeName`: `Ir-192`, `I-125`, `Pd-103`, `Co-60` or `Cs-131`. A spelling resolves through
+`src/Resources/aria_maps/brachy_sources.json` (a source model, for example `GammaMed Plus HDR`, to its isotope), else
+by its leading element and mass number (`Ir 192`, `I-125 Model: 2301` and `Pd-103 Model 200` give `Ir-192`, `I-125`
+and `Pd-103`). A spelling that resolves neither way is stored as written, leaves `RTTreatedPlan.Modality` NULL and is
+counted once per plan as `brachy_sources` `<other>` in the report. A new source model is a JSON edit. Modality follows
+the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered pulse); `I-125`, `Pd-103` and `Cs-131`
+give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
+
+The stereotactic site (SRS versus SBRT) comes from the course's `DimDxSite`, else from its primary diagnosis ICD code,
+else from the plan's `VolumeId` keywords. A primary diagnosis whose status is Deleted is ignored, and an Active one
+comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords.
 
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.

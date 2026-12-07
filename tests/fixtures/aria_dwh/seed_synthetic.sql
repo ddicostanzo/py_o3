@@ -26,6 +26,8 @@
 -- Fluence add-on (#182): patient G's plan has two records, 6000 keV with the PrimaryFluenceMode / FFF add-on in
 --   DimActualAddOnID3 (the flag is read from any slot) and 10000 keV carrying an add-on of another type -> Energy
 --   'X06FFF, X10'. DimAddOn also holds a decoy of the right type with another id that nothing references.
+-- Brachy isotope spelling (#166): patient C has a second course (16) with a PERMANENT brachy plan M whose one source row
+--   is 'Pd-103 Model 200' -> Energy 'Pd-103', ModalityId LDR-PERM, TechniqueId INSTIT, nothing unmapped.
 -- Never loaded:
 --   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
 --   9  RO patient flagged IsMOTestPatient
@@ -149,7 +151,8 @@ INSERT INTO DWH.DimCourse (
     (12, 5, 'SYNTHETIC_C12', 1012, 5, 0),
     (13, 5, 'SYNTHETIC_C13', 1013, 5, 0),
     (14, 5, 'SYNTHETIC_C14', 1014, 5, 0),
-    (15, 5, 'SYNTHETIC_C15', 1015, 5, 0);
+    (15, 5, 'SYNTHETIC_C15', 1015, 5, 0),
+    (16, 3, 'SYNTHETIC_C16', 1016, 5, 0);
 SET IDENTITY_INSERT DWH.DimCourse OFF;
 
 SET IDENTITY_INSERT DWH.FactCourseDiagnosis ON;
@@ -189,7 +192,8 @@ INSERT INTO DWH.DimPlan (
     (13, 12, 2013, 'SYNTHETIC_PLAN_I', 'SYNTHETIC_UID_I', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (14, 13, 2014, 'SYNTHETIC_PLAN_J', 'SYNTHETIC_UID_J', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (15, 14, 2015, 'SYNTHETIC_PLAN_K', 'SYNTHETIC_UID_K', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
-    (16, 15, 2016, 'SYNTHETIC_PLAN_L', 'SYNTHETIC_UID_L', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00');
+    (16, 15, 2016, 'SYNTHETIC_PLAN_L', 'SYNTHETIC_UID_L', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
+    (17, 16, 2017, 'SYNTHETIC_PLAN_M', 'SYNTHETIC_UID_M', 'CURATIVE', 'Brachy', 'PERMANENT', NULL, NULL, NULL, 14.5, 1, 1, NULL, '2024-07-01T00:00:00');
 SET IDENTITY_INSERT DWH.DimPlan OFF;
 
 SET IDENTITY_INSERT DWH.DimAddOn ON;
@@ -242,11 +246,13 @@ INSERT INTO DWH.FactTreatmentHistory (
     (36, 15, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
     (37, 16, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
     (38, 16, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
-    (39, 16, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL);
+    (39, 16, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (40, 17, '2024-07-16T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL, NULL);
 SET IDENTITY_INSERT DWH.FactTreatmentHistory OFF;
 
 INSERT INTO DWH.FactBrachyTreatment (DimPlanID, SourceIsotopeName, DeliveredNumberOfPulses) VALUES
-    (4, 'Ir-192', 1);
+    (4, 'Ir-192', 1),
+    (17, 'Pd-103 Model 200', 1);
 
 INSERT INTO DWH.FactActivityBilling (
     DimPatientID, DimProcedureCodeID, FromDateOfService, CreditedDateTime, ObjectStatus) VALUES
