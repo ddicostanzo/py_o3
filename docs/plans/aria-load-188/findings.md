@@ -44,3 +44,22 @@ rounding" (AC13, a later task). `sql.count("DimAddOn")` also matches `ao.DimAddO
 PASS (opus). No BLOCKING or WARNING. NOTEs (deferred): N1 `test_a_900_kev_record_stays_kv_beside_a_1000_kev_x01`
 duplicates a parametrized row; N2 `AddOnId = 'FFF'` follows the DWH collation (unchanged; R35a shows only `FFF`);
 N3 `_fff_for`: an EnergyMode naming one MV twice lets the FFF part win, undocumented.
+
+## task-02
+
+- `resolve_brachy_isotope`: element-plus-mass parse first; letters that are not an `_ELEMENT_MASS` key fall through
+  to the map; a known element with the wrong mass gives None without the map. Separators `[\s _.\-–—]*`,
+  `re.ASCII` kept; source stays ASCII (escapes).
+- `dominant_brachy_isotope` skips rows whose `_iso_key` is empty and counts unresolved spellings on that key.
+- Duplicate-key `MapError` says "case or surrounding whitespace"; `brachy_sources.json` description names
+  `FactBrachyTreatment.SourceIsotopeName` and the element-first order.
+- `brachy_energy` removed; `test_rows.py` untouched (its Energy-column test never called it).
+- Gotcha: a Python heredoc turns ` ` into the literal character; write regex lines from a raw string.
+
+## task-03
+
+- Rows exactly as planned (ids 41-44, course 17, plan 18, diagnoses 12-13 were free). Plan G EnergyMode `15X FFF`
+  (added to `VOCABULARY`).
+- Patient E's only 77373 charge is on 2024-05-07; plan N's records on 05-06/07/08 match plans H-L.
+- Side effect: course C7's NSessionsInCourse goes from 2 to 3 (plan G's new record is a third day); not asserted.
+- Container tests are traced statically; CI runs them with the `integration` label.
