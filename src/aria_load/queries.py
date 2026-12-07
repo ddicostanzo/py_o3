@@ -109,11 +109,15 @@ _BILLING_CODE = "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRI
 
 # One fluence column over the delivered (actual) slots: 2 when a PrimaryFluenceMode add-on is FFF, else 1 when any
 # PrimaryFluenceMode add-on is there (a NULL or blank AddOnId included: it is not FFF), else 0 (no such add-on).
+# Both codes are compared trimmed and upper-cased, so the result does not depend on the DWH collation (a
+# lowercase 'fff' on a case-sensitive DWH is FFF, never 'other'). ISNULL, not COALESCE: SQL Server expands
+# COALESCE(subquery, 0) into a CASE that can run the subquery twice.
 _FLUENCE_STATE = (
-    "COALESCE((SELECT MAX(CASE WHEN LTRIM(RTRIM(ao.AddOnId)) = '" + FLUENCE_ADDON_FFF + "' THEN 2 ELSE 1 END) "
+    "ISNULL((SELECT MAX(CASE WHEN UPPER(LTRIM(RTRIM(ao.AddOnId))) = '" + FLUENCE_ADDON_FFF.upper()
+    + "' THEN 2 ELSE 1 END) "
     "FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN ("
     + ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1))
-    + f") AND LTRIM(RTRIM(ao.AddOnType)) = '{FLUENCE_ADDON_TYPE}'), 0)"
+    + f") AND UPPER(LTRIM(RTRIM(ao.AddOnType))) = '{FLUENCE_ADDON_TYPE.upper()}'), 0)"
 )
 
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
@@ -254,7 +258,8 @@ def treatment_records_query(count: int) -> str:
     """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included).
 
     The last column is the fluence state of the record, read from its ``DimActualAddOnID1``-``10`` only: 2 when one
-    is a ``DimAddOn`` row with (trimmed) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId`` ``FFF`` (FFF), else 1
+    is a ``DimAddOn`` row with (trimmed, case-insensitive) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId``
+    ``FFF`` (FFF), else 1
     when one has ``AddOnType`` ``PrimaryFluenceMode`` with any other ``AddOnId``, a NULL or blank one included
     (another fluence mode), else 0 (no fluence add-on). Never ``DimPlannedAddOnID*``: what was delivered wins over
     what was planned. ``dwh_reader`` maps 2 to ``TreatmentRecord.is_fff`` and ``has_fluence_mode`` True, 1 to

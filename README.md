@@ -162,7 +162,7 @@ missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
 
 The `FFF` suffix is decided per whole MV (the energy rounded half up, so 6000 and 6400 keV are both 6 MV and give one
 text). Each delivered photon treatment record of 1 MV or more has a fluence state from its `DimActualAddOnID1` to
-`DimActualAddOnID10` slots, read through `DimAddOn` rows with `AddOnType` `PrimaryFluenceMode`: FFF (`AddOnId` `FFF`),
+`DimActualAddOnID10` slots, read through `DimAddOn` rows with `AddOnType` `PrimaryFluenceMode` (codes compared trimmed and case-insensitively): FFF (`AddOnId` `FFF`),
 other (a fluence add-on that is not `FFF`, including a blank id) or none. Per MV: any FFF record gives `X06FFF`, so FFF
 wins over a flattened record (a plan that delivered 6 MV both flattened and FFF is `X06FFF` only); otherwise any
 other-fluence record gives plain `X06` and vetoes `EnergyMode`; otherwise `EnergyMode` decides. Planned add-ons are not
@@ -180,7 +180,9 @@ leading element and mass number first: the element symbol or name, a run of sepa
 `src/Resources/aria_maps/brachy_sources.json` is used (a source model, for example `GammaMed Plus HDR`, to its
 isotope). A known element with the wrong mass (`Ir-125`) is unresolved and does not consult the map. An unresolved
 spelling is stored trimmed, leaves `RTTreatedPlan.Modality` NULL and is counted once per plan as `brachy_sources`
-`<other>` in the report; a row whose text has no letter or digit (`-`, `?`) is skipped. A new source model is a JSON edit. Modality follows
+`<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is skipped. A new source model is a JSON edit, except a
+name that starts with a known element symbol or name followed by a number that is not its mass (for example
+`Co0.A86`): the element parse rejects it before the map is read, so it stays unresolved. Modality follows
 the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered pulse); `I-125`, `Pd-103` and `Cs-131`
 give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
 

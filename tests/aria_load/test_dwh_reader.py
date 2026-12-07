@@ -255,13 +255,25 @@ class TestSqlText:
         sql = queries.treatment_records_query(1)
         slots = ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, 11))
         assert "FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN (" + slots + ")" in sql
-        assert "LTRIM(RTRIM(ao.AddOnType)) = 'PrimaryFluenceMode'" in sql
-        assert "LTRIM(RTRIM(ao.AddOnId)) = 'FFF' THEN 2 ELSE 1 END" in sql   # FFF is 2, any other fluence add-on 1
-        assert "ELSE 0 END" not in sql and ", 0)" in sql                    # no add-on at all: 0
+        assert "UPPER(LTRIM(RTRIM(ao.AddOnType))) = 'PRIMARYFLUENCEMODE'" in sql
+        assert "UPPER(LTRIM(RTRIM(ao.AddOnId))) = 'FFF' THEN 2 ELSE 1 END" in sql  # FFF is 2, other fluence 1
+        assert "ISNULL((SELECT MAX(" in sql and ", 0)" in sql                # no add-on at all: 0
+        assert "COALESCE" not in sql and "ELSE 0 END" not in sql
         assert sql.count("DWH.DimAddOn ") == 1 and sql.count("SELECT MAX(") == 1
         assert "DimPlannedAddOnID" not in sql
-        assert sql.count("PrimaryFluenceMode") == 1 and sql.count("'FFF'") == 1
+        assert sql.count("PRIMARYFLUENCEMODE") == 1 and sql.count("'FFF'") == 1
         assert (queries.FLUENCE_ADDON_TYPE, queries.FLUENCE_ADDON_FFF) == ("PrimaryFluenceMode", "FFF")
+
+    def test_every_fluence_code_comparison_is_upper_cased(self):
+        """A code compared as written would follow the DWH collation: a lowercase 'fff' on a case-sensitive DWH
+        would become 'other' and veto an EnergyMode FFF (PR #191 review)."""
+        import re
+        sql = queries.treatment_records_query(1)
+        fluence = sql[sql.index("ISNULL((SELECT MAX("):sql.index("FROM DWH.FactTreatmentHistory")]
+        compared = re.findall(r"(\S+)\s*=\s*'", fluence)
+        assert len(compared) == 2, compared
+        assert all(c.startswith("UPPER(") for c in compared), compared
+        assert all(lit == lit.upper() for lit in re.findall(r"=\s*'([^']*)'", fluence))
 
     def test_dwh_columns_list_the_addon_table_and_slots(self):
         assert queries.DWH_COLUMNS["DimAddOn"] == ("DimAddOnID", "AddOnType", "AddOnId")
