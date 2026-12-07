@@ -139,9 +139,15 @@ tests/                         # One line per group; not every file is listed
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
   test_rt_dvh_boundary.py      # Public-API boundary (AST): imports, first attribute after a name bound to rt_dvh, and
                                #   literal importlib/__import__ targets use only rt_dvh.__all__ and, for
-                               #   rt_dvh.testing.phantoms, phantoms.__all__ (no star or private names); dunders pass
-  test_rt_dvh_pin_docs.py      # Every rt_dvh tag (rt_dvh@v, "rt_dvh tag:", rt_dvh/blob/v, rt_dvh/tree/v) in README.md and
-                               #   CLAUDE.md equals the pin in pyproject.toml
+                               #   rt_dvh.testing.phantoms, phantoms.__all__ (no star or private names). Attribute
+                               #   dunders limited to ALLOWED_DUNDERS (__all__, __version__, __name__, __doc__,
+                               #   __file__); `from rt_dvh import __version__` is rejected. Tracked __import__
+                               #   spellings: bare, importlib./builtins./__builtins__.__import__, from-imports of it.
+                               #   Literal fromlist (list/tuple) and relative import_module(name, package) checked;
+                               #   `from rt_dvh.testing import phantoms` allowed
+  test_rt_dvh_pin_docs.py      # Every rt_dvh tag (rt_dvh@v, "rt_dvh tag:", github.com/ddicostanzo/rt_dvh/blob/v or
+                               #   /tree/v) in README.md and CLAUDE.md equals the pin in pyproject.toml. Links are
+                               #   owner-anchored; the tag is captured whole (v0.1.5-rc1 and v0.1.56 are mismatches)
   dvh_golden.py                # Golden DVH corpus builders (float.hex), adapter level; DVH_GOLDEN_REGEN=1 rewrites the
                                #   JSON. Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest
                                #   exact (golden_equal in dvh_golden_inputs.py); DVH_GOLDEN_EXACT=1 for byte-exact.
@@ -241,15 +247,21 @@ reference, `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z` (with `al
 `uv.lock` records the commit that tag points at. A direct reference rather than a version range plus `[tool.uv.sources]`,
 because uv sources are not in the built wheel and a non-uv install would resolve `rt_dvh` from PyPI.
 
-rt_dvh tag: v0.1.5
+rt_dvh tag: v0.1.6
 
 - `src/dicom_ingest/dvh.py` is the adapter (skip strings, log lines, slot dicts). py_o3 imports rt_dvh only through its
   public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms.__all__` for test phantoms);
-  `tests/test_rt_dvh_boundary.py` enforces that. Its docstring lists the rules and the limits (non-literal
-  `import_module` arguments, `getattr(rt_dvh, "x")`, aliasing).
+  `tests/test_rt_dvh_boundary.py` enforces that. Attribute access allows only the dunders in `ALLOWED_DUNDERS`;
+  `from rt_dvh.testing import phantoms` is allowed. It tracks the `__import__` spellings (bare, `importlib.`,
+  `builtins.`, `__builtins__.`, from-imports) and checks literal `fromlist` and relative `import_module(name,
+  package)` calls. Its docstring lists the rules and the limits (non-literal `import_module` arguments or fromlist,
+  `getattr(rt_dvh, "x")`, aliasing, the return value of a dynamic import).
+- rt_dvh documents its input limits (minimum `sample_mm`, histogram bin cap, plane span, contour extent) in its README,
+  Limits section; py_o3's README links that section at the pinned tag.
 - `tests/test_rt_dvh_pin_docs.py` fails when a tag named in README.md or CLAUDE.md differs from the pin. Name the tag
-  only as `rt_dvh@vX.Y.Z`, the `rt_dvh tag: vX.Y.Z` marker line above, or a GitHub link `rt_dvh/blob/vX.Y.Z/...` or
-  `rt_dvh/tree/vX.Y.Z` (the README Limits link is one).
+  only as `rt_dvh@vX.Y.Z`, the `rt_dvh tag: vX.Y.Z` marker line above, or an owner-anchored GitHub link
+  `github.com/ddicostanzo/rt_dvh/blob/vX.Y.Z/...` or `.../rt_dvh/tree/vX.Y.Z` (the README Limits link is one). The tag
+  is captured whole, so `v0.1.5-rc1` or `v0.1.56` is a mismatch, not a prefix match; fork links are not references.
 - The golden corpus is split: rt_dvh keeps a core-only corpus (its API output); `tests/fixtures/dvh_golden/` here is the
   adapter-level corpus (curves, skip text, log lines, CLI dry run).
 - **Changing DVH behaviour**: (1) change rt_dvh first and release it (its CHANGELOG, `Numeric changes` section, new tag);
