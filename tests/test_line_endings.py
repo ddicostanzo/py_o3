@@ -106,9 +106,20 @@ class TestEolLineParser:
             eol_violation("w/lf attr/text\tdocs/x.md")
 
     def test_the_parser_tests_carry_no_skip_without_git_marker(self, request):
-        """#194: the parser needs no git, so no skipif may reach it, by module pytestmark or otherwise."""
+        """#194: the parser needs no git, so no skip mark may reach any test of this class.
+
+        Checks this node, the module ``pytestmark``, the class and every ``test*`` method (#199), so a method-level
+        ``@needs_git`` on another parser test fails here even when only this test is selected.
+        """
         assert not list(request.node.iter_markers("skipif"))
         assert not hasattr(sys.modules[__name__], "pytestmark")
+        skip_names = {"skip", "skipif"}
+        assert not [m for m in getattr(TestEolLineParser, "pytestmark", []) if m.name in skip_names]
+        tests = {name: member for name, member in vars(TestEolLineParser).items() if name.startswith("test")}
+        assert len(tests) > 1
+        marked = [name for name, member in tests.items()
+                  if any(m.name in skip_names for m in getattr(member, "pytestmark", []))]
+        assert not marked, f"parser tests with a skip mark: {marked}"
 
 
 @needs_git

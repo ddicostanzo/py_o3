@@ -328,19 +328,42 @@ _ELEMENT_MASS = {
     "cs": ("Cs-131", "131"), "cesium": ("Cs-131", "131"), "caesium": ("Cs-131", "131"),
 }
 
-# element, a run of separators (whitespace, U+00A0, "_", ".", "-", en dash, em dash), the mass number, then a
-# non-digit or the end. Matched on the name after _strip_name, so it needs no leading-whitespace prefix. re.ASCII
-# keeps \s and the letters ASCII; U+00A0 is listed explicitly. A known element with the wrong mass (Co0.A86) falls
-# through to the source-model map (#193).
-_ELEMENT_MASS_TOKEN = re.compile(
-    r"([a-z]+)[\s\u00a0_.\-\u2013\u2014]*(\d+)(?!\d)", re.ASCII | re.IGNORECASE,
+# (element, mass) of real isotopes outside the five canonical ones (#199). A spelling that parses to one stays
+# unresolved and never reads the source-model map, so a broad map key cannot relabel Cs-137 as Cs-131.
+_OTHER_ISOTOPES = frozenset(
+    (element, mass)
+    for elements, mass in (
+        (("cs", "cesium", "caesium"), "137"), (("ra", "radium"), "226"), (("au", "gold"), "198"),
+        (("sr", "strontium"), "90"), (("ru", "ruthenium"), "106"), (("yb", "ytterbium"), "169"),
+        (("se", "selenium"), "75"), (("i", "iodine"), "131"), (("y", "yttrium"), "90"),
+        (("am", "americium"), "241"),
+    )
+    for element in elements
 )
-# surrounding Unicode whitespace (str.isspace), zero-width spaces and byte order marks, removed as one set
-_SURROUNDING_BLANKS = re.compile(r"^[\s\u200b\ufeff]+|[\s\u200b\ufeff]+$")
+
+# Unicode whitespace (str.isspace: no-break and ideographic spaces included), zero-width spaces (U+200B) and byte
+# order marks (U+FEFF): the set stripped from the ends of a name and accepted between element and mass (#199).
+_BLANKS = r"\s\u200b\ufeff"
+# element (ASCII letters), a run of separators (_BLANKS, "_", ".", "-", en dash, em dash), the mass number (ASCII
+# digits), then a non-digit or the end. Matched on the name after _strip_name, so it needs no leading-blank prefix.
+# The letter and digit classes are spelled out (no IGNORECASE, no \d) so they stay ASCII while \s is Unicode.
+# A known element with the wrong mass (Co0.A86) falls through to the source-model map (#193).
+_ELEMENT_MASS_TOKEN = re.compile(rf"([A-Za-z]+)[{_BLANKS}_.\-\u2013\u2014]*([0-9]+)(?![0-9])")
+_SURROUNDING_BLANKS = re.compile(rf"^[{_BLANKS}]+|[{_BLANKS}]+$")
 
 
 def _strip_name(name: str | None) -> str:
+    """Remove surrounding ``_BLANKS`` from ``name``.
+
+    Args:
+        name: A raw ``SourceIsotopeName``, or None.
+
+    Returns:
+        The name without leading or trailing blanks; an empty string for None.
+    """
     return _SURROUNDING_BLANKS.sub("", name or "")
+
+
 _HDR_ISOTOPES = frozenset({"Ir-192", "Co-60"})
 _LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
 
@@ -352,16 +375,21 @@ def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | Non
     zero-width spaces (U+200B) and byte order marks (U+FEFF). Then, in order:
 
     1. A leading element-plus-mass token: an element symbol or name that is a key of ``_ELEMENT_MASS``, a run of
-       whitespace, U+00A0, ``_``, ``.``, ``-``, en dash or em dash, the mass number, then a non-digit or the end
-       (the rest of the text is ignored). The right mass gives the canonical isotope and the map is not read.
-    2. Otherwise (no token, leading letters that are no known element, or a known element with the wrong mass such
+       Unicode whitespace, U+200B, U+FEFF, ``_``, ``.``, ``-``, en dash or em dash, the mass number, then a
+       non-digit or the end (the rest of the text is ignored). The right mass gives the canonical isotope and the
+       map is not read.
+    2. A token naming a real isotope outside the canonical five (``_OTHER_ISOTOPES``: ``Cs-137``, ``Ra-226``,
+       ``Au-198``, ``Sr-90``, ``Ru-106``, ``Yb-169``, ``Se-75``, ``I-131``, ``Y-90``, ``Am-241``, by symbol or
+       name) gives None and the map is not read (#199).
+    3. Otherwise (no token, leading letters that are no known element, or a known element with the wrong mass such
        as ``Ir-125`` or the vendor name ``Co0.A86``) the source-model map (``brachy_sources.json``: a casefolded
        substring, the longest key wins). The map is trusted: its isotope is returned even when it names another
        element than the parsed one (#193).
-    3. Otherwise None.
+    4. Otherwise None.
 
     ``Ir 192``, ``Ir_192``, ``IR-192``, ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve
-    in step 1; ``I-1251``, ``192Ir`` and ``Ir-125`` resolve only through a matching map key.
+    in step 1; ``Cs-137 LDR`` never resolves; ``I-1251``, ``192Ir`` and ``Ir-125`` resolve only through a matching
+    map key.
 
     Parameters
     ----------
@@ -378,9 +406,12 @@ def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | Non
     name = _strip_name(source_name)
     match = _ELEMENT_MASS_TOKEN.match(name)
     if match is not None:
-        known = _ELEMENT_MASS.get(match.group(1).casefold())
-        if known is not None and match.group(2) == known[1]:
+        element, mass = match.group(1).casefold(), match.group(2)
+        known = _ELEMENT_MASS.get(element)
+        if known is not None and mass == known[1]:
             return known[0]
+        if (element, mass) in _OTHER_ISOTOPES:
+            return None
     return maps.brachy_sources.lookup(name)
 
 
