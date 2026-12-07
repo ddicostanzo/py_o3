@@ -26,16 +26,16 @@ from rt_dvh.testing.phantoms import (  # noqa: F401 - re-exported for the dicom_
     BuiltFile,
     ContourSpec,
     RoiSpec,
-    _new_dataset,
-    _save,
     box_contours,
     build_rtdose,
     build_rtstruct,
     field_dose,
+    new_dataset,
     plane_centers,
     polygon_contour,
     rect_xy,
     ring_contours,
+    save_dataset,
     sphere_contours,
 )
 
@@ -89,7 +89,8 @@ def build_rtplan(
     study = study_instance_uid or generate_uid()
     series = series_instance_uid or generate_uid()
     for_uid = frame_of_reference_uid or generate_uid()
-    ds = _new_dataset(path, RTPLAN_CLASS, sop, "RTPLAN", patient_id, study, series)
+    ds = new_dataset(path, sop_class=RTPLAN_CLASS, sop_uid=sop, modality="RTPLAN", patient_id=patient_id,
+                     study_uid=study, series_uid=series)
     ds.FrameOfReferenceUID = for_uid
     ds.RTPlanLabel = label
     ds.RTPlanGeometry = "PATIENT"
@@ -135,7 +136,7 @@ def build_rtplan(
             beams.append(b)
         ds.BeamSequence = beams
 
-    _save(ds, path)
+    save_dataset(ds, path)
     return BuiltFile(path, sop, study, series, for_uid, patient_id, referenced_structure_set_uid)
 
 

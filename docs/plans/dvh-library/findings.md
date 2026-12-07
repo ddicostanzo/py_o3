@@ -191,7 +191,7 @@ Shared notes for tasks 01-07 (append only). Plan: `plan.json` / `plan.md` in thi
   content, renamed imports `dvh_core` -> `rt_dvh`) and released with a new tag; note the py_o3 commit in the
   `rt_dvh` CHANGELOG.
 - Later tags (rt_dvh's CHANGELOG is the full record): `v0.1.1` mirrors #131 (450f0bb), `v0.1.2` mirrors #150
-  (1df6030) and `v0.1.3` mirrors #170 (edd5fe3). `v0.1.3` was current on 2026-12-05 before task-11 (see the entry below; the current tag is the pin in `pyproject.toml`).
+  (1df6030) and `v0.1.3` mirrors #170 (edd5fe3). `v0.1.3` is current as of 2026-12-05.
 - Golden floats: byte-exact comparison is machine-dependent even with the same numpy (CPU-specific SIMD paths;
   the first `rt_dvh` CI run differed on GitHub runners with numpy 2.5.5). `rt_dvh` compares floats within 64 ULP
   by default and byte-exact only with `DVH_GOLDEN_EXACT=1`; py_o3 adopts the same rule in #104.

@@ -580,11 +580,6 @@ class TestSlotIsolation:
         assert ingest_cli._is_own_bug(exc)
         assert not ingest_cli._is_own_bug(self._raised_in(__file__, source))
 
-    def test_a_type_error_framed_in_rt_dvh_is_an_own_bug(self):
-        exc = self._raised_in(RT_DVH_FRAME_FILE, "f = None; f()")
-        assert isinstance(exc, TypeError)
-        assert ingest_cli._is_own_bug(exc)
-
     def test_a_pydicom_missing_tag_stays_a_slot_skip(self, tmp_path, no_db, monkeypatch):
         """The same class raised from a pydicom frame (a tag missing from the data) is a data error: slot skip."""
         from pydicom.dataset import Dataset

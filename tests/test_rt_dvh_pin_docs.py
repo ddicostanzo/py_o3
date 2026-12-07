@@ -1,10 +1,12 @@
 """The rt_dvh tag named in README.md and CLAUDE.md must equal the tag pinned in pyproject.toml.
 
-pyproject.toml pins `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z`. The docs name the current tag in two
+pyproject.toml pins `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z`. The docs name the current tag in four
 forms, and every occurrence must match the pin:
 
 - `rt_dvh@vX.Y.Z` (install line, pin snippet)
 - the marker `rt_dvh tag: vX.Y.Z`
+- a GitHub blob link, `.../rt_dvh/blob/vX.Y.Z/...`
+- a GitHub tree link, `.../rt_dvh/tree/vX.Y.Z...`
 
 At least one reference must exist across the two files, so deleting them all cannot pass silently. Other phrasings of a
 tag (for example a historical "v0.1.3") are not matched, so reword or remove them instead of leaving a stale tag.
@@ -20,6 +22,8 @@ PIN_RE = re.compile(r"""["']rt_dvh\s*@\s*git\+https://github\.com/ddicostanzo/rt
 DOC_REF_RES = (
     re.compile(r"rt_dvh@(v\d+\.\d+\.\d+)"),
     re.compile(r"rt_dvh tag: (v\d+\.\d+\.\d+)"),
+    re.compile(r"rt_dvh/blob/(v\d+\.\d+\.\d+)"),
+    re.compile(r"rt_dvh/tree/(v\d+\.\d+\.\d+)"),
 )
 
 
@@ -102,3 +106,34 @@ def test_fails_when_only_readme_names_no_tag():
     """Review of #176: each doc must name the tag; the CLAUDE.md marker alone does not cover README."""
     docs = {"README.md": "rt_dvh is upstream", "CLAUDE.md": "rt_dvh tag: v0.1.4"}
     assert [p.split(":")[0] for p in tag_problems(PYPROJECT, docs)] == ["README.md"]
+
+
+BLOB = "https://github.com/ddicostanzo/rt_dvh/blob/{tag}/README.md#limits"
+TREE = "https://github.com/ddicostanzo/rt_dvh/tree/{tag}"
+
+
+def test_fails_on_a_stale_blob_link():
+    docs = {"README.md": "see " + BLOB.format(tag="v0.0.1"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    problems = tag_problems(PYPROJECT, docs)
+    assert len(problems) == 1
+    assert problems[0].startswith("README.md:") and "v0.0.1" in problems[0]
+
+
+def test_fails_on_a_stale_tree_link():
+    docs = {"README.md": "see " + TREE.format(tag="v0.0.1"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    problems = tag_problems(PYPROJECT, docs)
+    assert len(problems) == 1
+    assert problems[0].startswith("README.md:") and "v0.0.1" in problems[0]
+
+
+def test_matching_blob_and_tree_links_pass():
+    docs = {
+        "README.md": "see " + BLOB.format(tag="v0.1.4") + " and " + TREE.format(tag="v0.1.4"),
+        "CLAUDE.md": "rt_dvh tag: v0.1.4",
+    }
+    assert tag_problems(PYPROJECT, docs) == []
+
+
+def test_a_matching_blob_link_alone_names_the_tag():
+    docs = {"README.md": BLOB.format(tag="v0.1.4"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    assert tag_problems(PYPROJECT, docs) == []
