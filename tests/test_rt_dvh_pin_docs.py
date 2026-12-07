@@ -19,8 +19,9 @@ All four forms share one tag pattern (TAG):
   is not a reference. The owner and repo in a URL are case-insensitive, as on GitHub, so
   `github.com/DDiCostanzo/RT_DVH/tree/...` is a reference. `/blob/`, `/tree/`, the `@` and the non-URL `rt_dvh` stay
   case-sensitive.
-- github.com boundary. `github.com` must not follow a word character or `-`: `notgithub.com/...` is not a reference,
-  while `https://github.com/...` and `www.github.com/...` (any host ending in `.github.com`) are.
+- github.com boundary. `github.com` must not follow a letter, digit or `-`: `notgithub.com/...` is not a reference,
+  while `https://github.com/...`, `www.github.com/...` (any host ending in `.github.com`) and `_github.com/...`
+  (markdown italics around a link without a scheme) are.
 - Leading boundary. `rt_dvh@...` and `rt_dvh tag: ...` do not match inside a longer name, so `my_rt_dvh@v1.2.3` and
   `x.rt_dvh tag: v1.2.3` are not references. Start of text counts as a boundary.
 - Suffix capture. The tag is captured whole: `v0.1.5-rc1`, `v0.1.5-rc_1`, `v0.1.5.1` and `v0.1.56` are each reported
@@ -33,7 +34,11 @@ All four forms share one tag pattern (TAG):
   only candidates are malformed gets those problems and not "names no rt_dvh tag". That message is kept for a file
   with no strict and no loose candidate.
 - Markdown italics. A `_` directly before `rt_dvh` or directly after the tag (markdown `_italics_`) makes the reference
-  malformed; write it with `*...*` or backticks. A `_` around a whole URL touches neither end and stays valid.
+  malformed; write it with `*...*` or backticks. A `_` around a whole link touches neither end when a path follows
+  the tag (`_github.com/ddicostanzo/rt_dvh/blob/vX.Y.Z/README.md_` is checked as a reference); a link that ends at
+  the tag (tree, `@`) followed by `_` is malformed.
+- Glued text. After a strict match the loose search resumes at the strict match's end, so a candidate glued to a
+  valid tag with no space (`..`, `.-`) is still seen.
 - Prose ranges. A range such as `rt_dvh@v0.1.x` is malformed by the same rule, so name a real tag or reword it. A
   placeholder with no digit after the `v` (`rt_dvh@vX.Y.Z`) is not a candidate.
 - Order. Problems for one file are listed by form (`@`, marker, blob, tree). Within a form, all mismatches in text
@@ -55,9 +60,9 @@ PIN_RE = re.compile(r"""["']rt_dvh\s*@\s*git\+https://github\.com/ddicostanzo/rt
 TAG = r"v\d+(?:\.\d+){2,}(?:[-+][0-9A-Za-z_]+(?:[.-][0-9A-Za-z_]+)*)?(?![\w+-]|\.\w)"
 # The loose tail of a candidate: `v`, a digit, then any run of tag characters. Captured as group 1 like TAG.
 LOOSE_TAG = r"(v\d[0-9A-Za-z_.+-]*)"
-# Owner and repo match case-insensitively; github.com must not follow a word character or `-` (all lookbehinds are
-# fixed width). The `@`, `/blob/` and `/tree/` stay case-sensitive.
-URL = r"(?<![\w-])(?i:github\.com/ddicostanzo/rt_dvh)"
+# Owner and repo match case-insensitively; github.com must not follow a letter, digit or `-`, but may follow `_`
+# (markdown italics). All lookbehinds are fixed width. The `@`, `/blob/` and `/tree/` stay case-sensitive.
+URL = r"(?<![^\W_]|-)(?i:github\.com/ddicostanzo/rt_dvh)"
 BARE = r"(?<![\w./-])rt_dvh"
 # A loose non-URL prefix may start with a `_` run (markdown italics) that is itself at a boundary.
 LOOSE_BARE = r"(?<![\w./-])_*rt_dvh"
@@ -93,13 +98,17 @@ def tag_problems(pyproject_text: str, docs: dict[str, str]) -> list[str]:
         found = 0
         for strict_re, loose_re in zip(DOC_REF_RES, LOOSE_DOC_REF_RES, strict=True):
             strict = list(strict_re.finditer(text))
-            well_formed = {m.start(1) for m in strict}
             found += len(strict)
             problems.extend(
                 f"{name}: {m.group(0)!r} but pyproject.toml pins {pin}" for m in strict if m.group(1) != pin
             )
-            for m in loose_re.finditer(text):
-                if m.start(1) in well_formed:
+            strict_end = {m.start(1): m.end() for m in strict}
+            pos = 0
+            while (m := loose_re.search(text, pos)) is not None:
+                pos = m.end()
+                if m.start(1) in strict_end:
+                    # resume after the strict match, so a loose tail cannot swallow a glued next reference
+                    pos = strict_end[m.start(1)]
                     continue
                 found += 1
                 # The prefix is cut at the tag offset: `rt_dvh` itself contains a `v`.
@@ -392,3 +401,19 @@ def test_module_docstring_documents_the_malformed_rule():
     doc = __doc__ or ""
     for phrase in ("malformed rt_dvh tag reference", "case-insensitive", "_italics_", "rt_dvh@v0.1.x"):
         assert phrase in doc, phrase
+
+
+def test_an_underscore_before_a_schemeless_link_does_not_hide_it():
+    """Wave review: `_` may precede `github.com` (markdown italics), so a stale tag in such a link is still reported."""
+    problems = readme_problems("rt_dvh@v0.1.4 _github.com/ddicostanzo/rt_dvh/blob/v0.1.3/x_")
+    assert problems == ["README.md: 'github.com/ddicostanzo/rt_dvh/blob/v0.1.3' but pyproject.toml pins v0.1.4"]
+    assert readme_problems("_github.com/ddicostanzo/rt_dvh/blob/v0.1.4/x_") == []
+    assert readme_problems("2github.com/ddicostanzo/rt_dvh/blob/v0.1.3/x") == [NO_TAG_MESSAGE.format(name="README.md")]
+
+
+def test_a_candidate_glued_to_a_valid_tag_is_still_seen():
+    """Wave review: the loose search resumes after each strict match, so a glued malformed candidate is reported."""
+    assert readme_problems("rt_dvh@v0.1.4..github.com/ddicostanzo/rt_dvh@v0.1.3_") == [
+        MALFORMED_MESSAGE.format(candidate="github.com/ddicostanzo/rt_dvh@v0.1.3_",
+                                 prefix="github.com/ddicostanzo/rt_dvh@"),
+    ]

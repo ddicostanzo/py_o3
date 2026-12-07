@@ -70,6 +70,8 @@ Limits (an AST scan cannot see these, and they are not checked):
 - a non-literal fromlist (except for the ``rt_dvh.testing`` target), level, or ``import_module`` name or package;
 - a positional argument at or after the first ``*args`` of a dynamic-import call (``__import__('rt_dvh', *a, None,
   None, ['compute'])``): only an explicit keyword or a positional argument before the ``*args`` is read;
+- an argument not given explicitly that ``*args`` or ``**kwargs`` could supply (for example ``level`` inside ``**kw``
+  in ``__import__('rt_dvh.testing', fromlist=['phantoms'], **kw)``, which passes);
 - the non-string entries of a mixed fromlist (``['compute', x]``): they are ignored, only the string entries are checked;
 - the return value of a dynamic import: it is not tracked as a binding, so ``m = __import__("rt_dvh")`` and then
   ``m.compute`` is not seen;
@@ -431,6 +433,7 @@ def test_boundary_check_rejects(snippet):
     "__import__('rt_dvh', fromlist=names)",
     "__import__('rt_dvh', *args)",
     "__import__('rt_dvh', **kw)",
+    "__import__('rt_dvh.testing', fromlist=['phantoms'], **kw)",
     # relative import_module outside rt_dvh, non-literal package (AC5)
     "import importlib\nimportlib.import_module('.phantoms', 'rt_dvh.testing')",
     "import importlib\nimportlib.import_module('.x', 'other_pkg')",

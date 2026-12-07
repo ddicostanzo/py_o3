@@ -54,7 +54,9 @@ sessions that change code or bump the pin.
 P1. **URL prefix (user: owner and repo case-insensitive, no-word boundary).** The three URL forms (`@`, blob, tree)
     start with `URL = (?<![\w-])(?i:github\.com/ddicostanzo/rt_dvh)`. GitHub ignores case in the owner and repo
     segments, so `github.com/DDiCostanzo/RT_DVH/...` is a reference. `github.com` must not follow a word character
-    or `-`, so `notgithub.com/...` is not a reference, while `https://github.com` and `www.github.com` are. `/blob/`,
+    or `-`, so `notgithub.com/...` is not a reference, while `https://github.com` and `www.github.com` are.
+    *Amended after the group 1 wave review (user):* the lookbehind is `(?<![^\W_]|-)`, so a `_` may precede
+    `github.com` and `_github.com/...` (italics around a link without a scheme) is checked instead of hidden. `/blob/`,
     `/tree/` and the `@` stay case-sensitive. The non-URL forms `rt_dvh@` and `rt_dvh tag:` stay case-sensitive.
 
 P2. **Strict references.** The four strict patterns:
@@ -93,7 +95,8 @@ P6. **Docstring.** The "Malformed tails ... skipped silently" paragraph is repla
     anchor paragraph names the case-insensitive owner and repo and the `github.com` boundary (any host ending in
     `github.com`, such as `www.`, counts). It also says that a `_` directly before `rt_dvh` or directly after the tag
     (markdown `_italics_`) makes a reference malformed; use `*...*` or backticks. A `_` around a whole URL does not
-    touch either end and stays valid. It names the prose-range case (`rt_dvh@v0.1.x`).
+    touch either end and stays valid. *Amended:* a link that ends at the tag (tree, `@`) followed by `_` is
+    malformed. After a strict match the loose search resumes at its end, so a glued candidate is still seen (user). It names the prose-range case (`rt_dvh@v0.1.x`).
 
 ### #195 boundary test (`tests/test_rt_dvh_boundary.py`)
 
