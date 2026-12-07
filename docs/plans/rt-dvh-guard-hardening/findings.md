@@ -38,3 +38,24 @@ Append under `## <task-id>` below (append only).
   `complete and entries`.
 - The level check uses `isinstance(..., int)`, so bool counts.
 - A bash heredoc mangled `\n` in Python edit scripts; use the Edit tool for snippets that contain `\n`.
+
+## review-group-1
+
+The wave review (opus) met every task-01 and task-02 criterion. It found 1 BLOCKING, 1 WARNING and 1 NOTE, and all
+three were fixed in 830fab9 with the user's approval:
+- BLOCKING: `_` is a word character, so `(?<![\w-])` hid a schemeless link in italics (`_github.com/...`), a silent
+  stale-tag pass. The URL lookbehind is now `(?<![^\W_]|-)`, and spec P1/P6 are amended.
+- WARNING: a malformed candidate glued to a valid tag (`..`, `.-`) was swallowed by the non-overlapping finditer. The
+  loose search now resumes after each strict match.
+- NOTE: the boundary docstring Limits regained "an argument not given explicitly that *args/**kwargs could supply",
+  with an accept-list snippet.
+
+## task-03
+
+- Squash 065ed27, CLAUDE.md only. The C3 guard grep finds one line (the marker). AC18 uses "case-insensitively", which
+  contains the criterion's "case-insensitive".
+
+## review-group-2
+
+The orchestrator read the 21-line CLAUDE.md diff against C1-C3 and AC17/AC18 instead of dispatching an opus wave
+reviewer, because the diff is docs only and the 2.9 /code-review covers the whole PR. No findings.
