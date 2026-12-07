@@ -70,3 +70,12 @@ PASS (opus). No BLOCKING. Deferred: W1 vendor model names that start with a know
 (`Co0.A86`, `Ir2.A85-2`) parse as wrong mass and return None, so a `brachy_sources.json` entry for them never
 applies (unresolved, never a wrong isotope; a spec decision to revisit). N1 leading `\s*` is ASCII-only, so a
 leading NBSP is not skipped. N2 C7 NSessionsInCourse 2 -> 3 is unasserted. N3 `test_rows.py` untouched (correct).
+
+## review-group-3 / review-integration
+
+PASS (opus). No BLOCKING. Fixed before the PR (0e0804f): W `2026-12-05-aria-load-165.md` had no pointer to the
+#188 rule change (Amended by line added); N `test_rules.py` stale "unrounded energies" comment; N README kV ordering
+wording. Seams checked: docs match `_FLUENCE_STATE`, `dwh_reader`, `TreatmentRecord`, `BrachySources`; plan G
+`X06FFF, X10, X15` and plan N `SBRT` follow from the final code; no `_FFF_FLAG` or `brachy_energy` left.
+Merge gotcha: the squash merge kept the stray CR in `aria-load-166/findings.md` (git saw it as binary, `i/-text`);
+fixed in 551eb39 and now guarded by `tests/test_line_endings.py`.
