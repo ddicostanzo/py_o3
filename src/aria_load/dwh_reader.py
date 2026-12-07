@@ -369,6 +369,7 @@ class DwhReader:
 
     def _record(self, row: Sequence[Any]) -> TreatmentRecord:
         machine = self._machine(row[8])
+        fluence = _int(row[9])  # 2 FFF, 1 another PrimaryFluenceMode add-on, 0 or NULL none
         return TreatmentRecord(
             ctr_plan_setup_ser=int(row[1]),
             record_time=row[2],
@@ -380,7 +381,8 @@ class DwhReader:
             dim_actual_machine_id=_int(row[8]),
             actual_machine_id=machine.machine_id,
             machine_hospital_name=machine.hospital_name,
-            is_fff=bool(row[9]),
+            is_fff=fluence == 2,
+            has_fluence_mode=fluence in (1, 2),
         )
 
     @staticmethod

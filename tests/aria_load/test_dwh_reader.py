@@ -206,8 +206,14 @@ class TestSqlText:
         predicate = "th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')"
         for name in ("cohort", "courses", "plans", "records", "brachy"):
             assert predicate in _all_sql()[name], name
-        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering
-        assert "Active" not in " ".join(sql for name, sql in _all_sql().items() if name != "courses")
+        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering,
+        # so strip exactly that clause from the courses query and Active must be absent from every query
+        active_order = "ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = 'Active' THEN 0 ELSE 1 END"
+        all_sql = _all_sql()
+        assert all_sql["courses"].count(active_order) == 1
+        all_sql["courses"] = all_sql["courses"].replace(active_order, "")
+        for name, sql in all_sql.items():
+            assert "Active" not in sql, name
         assert "th.RecordStatus IN ('Treated', 'Pt. Treated')" in queries.courses_query(1)
 
     def test_brachy_rows_are_of_brachy_plans(self):
@@ -245,15 +251,29 @@ class TestSqlText:
         assert "PostalCode" in queries.patients_query(1) and "fp.DimLocationID" in queries.patients_query(1)
         assert "ClinicalTrial" in queries.patients_query(1) and "PatientLanguage" in queries.patients_query(1)
 
-    def test_the_fff_flag_is_one_exists_over_the_actual_addon_slots(self):
+    def test_the_fluence_column_is_one_subquery_over_the_actual_addon_slots(self):
         sql = queries.treatment_records_query(1)
         slots = ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, 11))
-        assert "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN (" + slots + ")" in sql
-        assert "LTRIM(RTRIM(ao.AddOnType)) = 'PrimaryFluenceMode'" in sql
-        assert "LTRIM(RTRIM(ao.AddOnId)) = 'FFF') THEN 1 ELSE 0 END" in sql
+        assert "FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN (" + slots + ")" in sql
+        assert "UPPER(LTRIM(RTRIM(ao.AddOnType))) = 'PRIMARYFLUENCEMODE'" in sql
+        assert "UPPER(LTRIM(RTRIM(ao.AddOnId))) = 'FFF' THEN 2 ELSE 1 END" in sql  # FFF is 2, other fluence 1
+        assert "ISNULL((SELECT MAX(" in sql and ", 0)" in sql                # no add-on at all: 0
+        assert "COALESCE" not in sql and "ELSE 0 END" not in sql
+        assert sql.count("DWH.DimAddOn ") == 1 and sql.count("SELECT MAX(") == 1
         assert "DimPlannedAddOnID" not in sql
-        assert sql.count("CASE WHEN EXISTS") == 1
+        assert sql.count("PRIMARYFLUENCEMODE") == 1 and sql.count("'FFF'") == 1
         assert (queries.FLUENCE_ADDON_TYPE, queries.FLUENCE_ADDON_FFF) == ("PrimaryFluenceMode", "FFF")
+
+    def test_every_fluence_code_comparison_is_upper_cased(self):
+        """A code compared as written would follow the DWH collation: a lowercase 'fff' on a case-sensitive DWH
+        would become 'other' and veto an EnergyMode FFF (PR #191 review)."""
+        import re
+        sql = queries.treatment_records_query(1)
+        fluence = sql[sql.index("ISNULL((SELECT MAX("):sql.index("FROM DWH.FactTreatmentHistory")]
+        compared = re.findall(r"(\S+)\s*=\s*'", fluence)
+        assert len(compared) == 2, compared
+        assert all(c.startswith("UPPER(") for c in compared), compared
+        assert all(lit == lit.upper() for lit in re.findall(r"=\s*'([^']*)'", fluence))
 
     def test_dwh_columns_list_the_addon_table_and_slots(self):
         assert queries.DWH_COLUMNS["DimAddOn"] == ("DimAddOnID", "AddOnType", "AddOnId")
@@ -512,15 +532,17 @@ class TestBundles:
         assert r1.fraction_number == 1 and r1.record_time == T0
         assert second.treatment_records[0].actual_machine_id is None
 
-    def test_the_fff_flag_is_read_into_is_fff(self):
+    def test_the_fluence_column_is_read_into_is_fff_and_has_fluence_mode(self):
         conn = FakeConnection(
             patients=[patient_row(101)],
-            records=[record_row(101, 9001, T0, fff=1), record_row(101, 9001, T0 + timedelta(days=1), fx=2, fff=0),
-                     record_row(101, 9001, T0 + timedelta(days=2), fx=3, fff=None)],
+            records=[record_row(101, 9001, T0, fff=2), record_row(101, 9001, T0 + timedelta(days=1), fx=2, fff=1),
+                     record_row(101, 9001, T0 + timedelta(days=2), fx=3, fff=0),
+                     record_row(101, 9001, T0 + timedelta(days=3), fx=4, fff=None)],
             machines=MACHINE_ROWS)
         bundle = next(iter(reader_for(conn).read_bundles([101])))
-        assert [r.is_fff for r in bundle.treatment_records] == [True, False, False]
-        assert all(isinstance(r.is_fff, bool) for r in bundle.treatment_records)
+        got = [(r.is_fff, r.has_fluence_mode) for r in bundle.treatment_records]
+        assert got == [(True, True), (False, True), (False, False), (False, False)]
+        assert all(isinstance(v, bool) for pair in got for v in pair)
 
     def test_brachy_fields(self):
         first = next(iter(reader_for(self._conn()).read_bundles([101])))

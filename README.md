@@ -155,24 +155,34 @@ Data flow:
 `RTTreatedPlanDetailsXRT.Energy` is written in the O3 format: photons from 1 MV as `X` plus the whole MV, 2 digits
 (`X06`, `X10FFF`; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
-`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons (plain before FFF at the same energy), then
-electrons, then protons, each ascending; a text that repeats after rounding is kept once. A machine override
+`<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons, then
+electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats after rounding is kept once. A machine override
 wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
 missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
 
-The `FFF` suffix comes from the delivered fluence add-on: a photon treatment record of 1 MV or more is FFF when one of
-its `DimActualAddOnID1` to `DimActualAddOnID10` slots points to a `DimAddOn` row with `AddOnType` `PrimaryFluenceMode`
-and `AddOnId` `FFF`. It is matched on the unrounded energy, and FFF wins: a plan that delivered 6 MV both flattened
-and FFF is `X06FFF` only. Planned add-ons are not read. When no add-on flags an energy, `EnergyMode` is the fallback
-(`6X-FFF` or `6000X-FFF` give `X06FFF`; a number of 1000 or more in `EnergyMode` is read as keV). The loader needs the
-`DimAddOn` table and the add-on columns in the DWH; a DWH without them fails with an SQL error on the first batch.
+The `FFF` suffix is decided per whole MV (the energy rounded half up, so 6000 and 6400 keV are both 6 MV and give one
+text). Each delivered photon treatment record of 1 MV or more has a fluence state from its `DimActualAddOnID1` to
+`DimActualAddOnID10` slots, read through `DimAddOn` rows with `AddOnType` `PrimaryFluenceMode` (codes compared trimmed and case-insensitively): FFF (`AddOnId` `FFF`),
+other (a fluence add-on that is not `FFF`, including a blank id) or none. Per MV: any FFF record gives `X06FFF`, so FFF
+wins over a flattened record (a plan that delivered 6 MV both flattened and FFF is `X06FFF` only); otherwise any
+other-fluence record gives plain `X06` and vetoes `EnergyMode`; otherwise `EnergyMode` decides. Planned add-ons are not
+read. `EnergyMode` names FFF for an MV when the part that has `FFF` names that MV (`6X-FFF`, `6.4X-FFF` and
+`6000X-FFF` give `X06FFF`; a number of 1000 or more is read as keV, below 1000 as MV, and it is rounded half up
+before the comparison); an FFF part with no energy applies to every photon MV, and the single token `6FFF` is not
+matched. The loader needs the `DimAddOn` table and the add-on columns in the DWH; a DWH without them fails with an SQL
+error on the first batch.
 
 `RTTreatedPlanDetailsBrachytherapy.Energy` is the canonical isotope of the plan's most frequent
-`FactBrachyTreatment.SourceIsotopeName`: `Ir-192`, `I-125`, `Pd-103`, `Co-60` or `Cs-131`. A spelling resolves through
-`src/Resources/aria_maps/brachy_sources.json` (a source model, for example `GammaMed Plus HDR`, to its isotope), else
-by its leading element and mass number (`Ir 192`, `I-125 Model: 2301` and `Pd-103 Model 200` give `Ir-192`, `I-125`
-and `Pd-103`). A spelling that resolves neither way is stored as written, leaves `RTTreatedPlan.Modality` NULL and is
-counted once per plan as `brachy_sources` `<other>` in the report. A new source model is a JSON edit. Modality follows
+`FactBrachyTreatment.SourceIsotopeName`: `Ir-192`, `I-125`, `Pd-103`, `Co-60` or `Cs-131`. A spelling resolves by its
+leading element and mass number first: the element symbol or name, a run of separators (whitespace, a no-break space,
+`_`, `.`, `-`, an en or em dash), then the mass (`Ir 192`, `Ir_192`, `Iridium-192`, `I-125 Model: 2301` and
+`Pd-103 Model 200` give `Ir-192`, `I-125` and `Pd-103`). When there is no element-plus-mass token, the source-model map
+`src/Resources/aria_maps/brachy_sources.json` is used (a source model, for example `GammaMed Plus HDR`, to its
+isotope). A known element with the wrong mass (`Ir-125`) is unresolved and does not consult the map. An unresolved
+spelling is stored trimmed, leaves `RTTreatedPlan.Modality` NULL and is counted once per plan as `brachy_sources`
+`<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is skipped. A new source model is a JSON edit, except a
+name that starts with a known element symbol or name followed by a number that is not its mass (for example
+`Co0.A86`): the element parse rejects it before the map is read, so it stays unresolved. Modality follows
 the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered pulse); `I-125`, `Pd-103` and `Cs-131`
 give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
 

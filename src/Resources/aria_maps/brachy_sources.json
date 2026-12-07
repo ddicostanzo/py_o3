@@ -1,5 +1,5 @@
 {
-  "description": "Brachytherapy source model -> canonical isotope (spec 2026-12-07-aria-load-166.md, brachy isotope). A key is a casefolded substring of DimBrachyPlan.SourceIsotopeName; the longest matching key wins. Canonical isotopes: Ir-192, I-125, Pd-103, Co-60, Cs-131. A spelling that starts with an element and mass number (Ir 192, I-125 Model: 2301) needs no entry. A new source model is an edit here.",
+  "description": "Brachytherapy source model -> canonical isotope (spec 2026-12-07-aria-load-166.md, brachy isotope; spec 2026-12-07-aria-load-188.md). A key is a casefolded substring of FactBrachyTreatment.SourceIsotopeName; the longest matching key wins. Canonical isotopes: Ir-192, I-125, Pd-103, Co-60, Cs-131. The element-plus-mass parse runs before this map: a spelling that starts with a known element and its mass number (Ir 192, Ir_192, I-125 Model: 2301) needs no entry, and a known element with the wrong mass (Ir-125) is unresolved without consulting this map. Any other spelling is looked up here. A new source model is an edit here, except a name that starts with a known element followed by a number that is not its mass (Co0.A86): it is unresolved and no entry here can change that.",
   "entries": {
     "gammamed plus hdr": "Ir-192"
   }

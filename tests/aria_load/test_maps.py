@@ -502,6 +502,24 @@ class TestBrachySources:
         assert "brachy_sources.json" in str(exc.value)
         assert "synthetic" not in str(exc.value).casefold().replace("brachy_sources", "")
 
+    @pytest.mark.parametrize("entries", [
+        {"Synthetic": "Ir-192", "synthetic": "I-125"},
+        {"synthetic": "Ir-192", " SYNTHETIC ": "Ir-192"},
+    ])
+    def test_duplicate_keys_say_case_or_surrounding_whitespace(self, tmp_path, entries):
+        directory = TestMalformedMaps()._copy_maps(tmp_path)
+        (directory / "brachy_sources.json").write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        with pytest.raises(MapError) as exc:
+            load_maps(directory)
+        assert "brachy_sources.json" in str(exc.value)
+        assert "case or surrounding whitespace" in str(exc.value)
+
+    def test_shipped_description_names_the_column_and_the_element_first_order(self):
+        description = _raw("brachy_sources")["description"]
+        assert "FactBrachyTreatment.SourceIsotopeName" in description
+        assert "DimBrachyPlan" not in description
+        assert "element" in description and "before" in description
+
     def test_every_canonical_isotope_is_accepted(self, tmp_path):
         directory = TestMalformedMaps()._copy_maps(tmp_path)
         entries = {f"synthetic {i}": v for i, v in enumerate(("Ir-192", "I-125", "Pd-103", "Co-60", "Cs-131"))}

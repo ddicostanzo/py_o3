@@ -242,7 +242,12 @@ class BrachySources:
     """Source model -> canonical isotope (spec 2026-12-07-aria-load-166.md, brachy isotope).
 
     A key is a casefolded substring of the casefolded ``SourceIsotopeName``; of several matching keys the longest
-    wins.
+    wins. Keys are trimmed and casefolded on load.
+
+    Parameters
+    ----------
+    entries : Mapping[str, str]
+        Source model key -> canonical isotope (one of ``BRACHY_ISOTOPES``).
     """
 
     entries: Mapping[str, str]
@@ -253,7 +258,18 @@ class BrachySources:
         object.__setattr__(self, "_by_length", tuple(pairs))
 
     def lookup(self, source_name: str | None) -> str | None:
-        """The canonical isotope of the longest key found in ``source_name``, or None."""
+        """The canonical isotope of the longest key found in ``source_name``, or None.
+
+        Parameters
+        ----------
+        source_name : str or None
+            The raw ``SourceIsotopeName``; matched on its trimmed, casefolded text.
+
+        Returns
+        -------
+        str or None
+            The canonical isotope of the longest matching key, else None.
+        """
         text = _norm(source_name)
         for key, isotope in self._by_length:
             if key in text:
@@ -472,7 +488,7 @@ def _brachy_sources(directory: Path) -> BrachySources:
     if not all(v in BRACHY_ISOTOPES for v in entries.values()):
         raise _fail(name, f"every value must be one of {', '.join(BRACHY_ISOTOPES)}")
     if len({_norm(k) for k in entries}) != len(entries):
-        raise _fail(name, "entries has keys that differ only in case or spacing")
+        raise _fail(name, "entries has keys that differ only in case or surrounding whitespace")
     return BrachySources(entries)
 
 

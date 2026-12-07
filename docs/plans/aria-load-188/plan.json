@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Three-state fluence and rounded-MV FFF (#188)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/queries.py",
+        "src/aria_load/models.py",
+        "src/aria_load/dwh_reader.py",
+        "src/aria_load/rules.py",
+        "tests/aria_load/test_dwh_reader.py",
+        "tests/aria_load/test_rules.py"
+      ],
+      "file_ops": {
+        "src/aria_load/queries.py": "modify",
+        "src/aria_load/models.py": "modify",
+        "src/aria_load/dwh_reader.py": "modify",
+        "src/aria_load/rules.py": "modify",
+        "tests/aria_load/test_dwh_reader.py": "modify",
+        "tests/aria_load/test_rules.py": "modify"
+      },
+      "test_approach": "TDD. test_rules.py: xrt_energy on synthetic TreatmentRecord/PlanRecord values covering every row of the spec FFF rule (FFF / other / none per rounded MV, EnergyMode fallback, FFF part naming no energy, 1000X, 6400 keV rounding, 900 keV kV). test_dwh_reader.py: query text (fluence column CASE 2/1/0, literals PrimaryFluenceMode and FFF, slots DimActualAddOnID1-10 only, no DimPlannedAddOnID) and row mapping of 2/1/0/NULL onto is_fff and has_fluence_mode.",
+      "criteria": [
+        "Spec AC1: 6000 keV FFF + 6000 keV other -> X06FFF; 6000 keV other + EnergyMode FFF for 6 MV -> X06; 6000 keV none + EnergyMode FFF for 6 MV -> X06FFF; an EnergyMode FFF part naming no energy does not override an other record",
+        "Spec AC2: 6000 keV FFF + 6400 keV none -> X06FFF (one text); EnergyMode '6X FFF' with a 6400 keV no-add-on record -> X06FFF; EnergyMode '1000X FFF' with a 1000 keV record -> X01FFF; a 900 keV record stays 900kV beside a 1000 keV X01",
+        "Spec AC3: the treatment-records query returns one fluence column from DimActualAddOnID1-10 only (2 PrimaryFluenceMode/FFF, else 1 any PrimaryFluenceMode add-on including NULL or blank AddOnId, else 0); dwh_reader maps 2 -> is_fff and has_fluence_mode True, 1 -> has_fluence_mode True only, 0 and NULL -> both False; a query-text test pins both literals and that no DimPlannedAddOnID is read",
+        "TreatmentRecord keeps is_fff: bool and gains has_fluence_mode: bool (default False); existing callers and fakes still construct it",
+        "The xrt_energy docstring states the three-state, rounded-MV rule and no longer says 'judged on the energy before rounding' or 'plain text before the FFF text at the same energy'",
+        "SQL stays parameterized; only the fixed literals PrimaryFluenceMode and FFF are inlined, as today",
+        "Fluence state is FFF when is_fff is True, whatever has_fluence_mode is; other when has_fluence_mode and not is_fff; else none. No __post_init__ coercion or validation on TreatmentRecord. The test_rules.py rec() helper gains fluence=False, and rec(fff=True) still means FFF",
+        "The treatment_records_query and TreatmentRecord docstrings describe the 2/1/0 fluence column and has_fluence_mode"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Brachy isotope resolution hardening (#189) and brachy test/docstring tidy-ups (#190)",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/aria_load/rules.py",
+        "src/aria_load/maps.py",
+        "src/Resources/aria_maps/brachy_sources.json",
+        "tests/aria_load/test_rules.py",
+        "tests/aria_load/test_maps.py",
+        "tests/aria_load/test_rows.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rules.py": "modify",
+        "src/aria_load/maps.py": "modify",
+        "src/Resources/aria_maps/brachy_sources.json": "modify",
+        "tests/aria_load/test_rules.py": "modify",
+        "tests/aria_load/test_maps.py": "modify",
+        "tests/aria_load/test_rows.py": "modify"
+      },
+      "test_approach": "TDD. test_rules.py: parametrized resolve_brachy_isotope cases (separators, NBSP, wrong mass, non-element letters falling through to a test map with key 'hdr', element-first over the map, the six R25 spellings) and dominant_brachy_isotope with punctuation-only and non-ASCII-only rows; brachy_energy tests moved onto dominant_brachy_isotope(...).name. test_maps.py: duplicate-key MapError message. Run tests/aria_load in full after removing brachy_energy.",
+      "criteria": [
+        "Spec AC7: Ir_192, 'Ir  192', 'Ir - 192', Ir.192, Ir–192 (en dash), Ir—192 (em dash), Ir192 and Ir<U+00A0>192 resolve to Ir-192; Ir-125, I-1251 and 192Ir give None; with a map key hdr -> Ir-192, 'Co-60 HDR' gives Co-60 and 'SYNTHETIC HDR' and 'SYNTHETIC 2012 HDR' give Ir-192; the six R25 spellings (Ir 192, I-125, Pd-103 Model 200, I-125 Model: 2301, both GammaMed Plus HDR spellings) resolve as before",
+        "Only a known element symbol or name counts as an element-plus-mass match; other leading letters fall through to the source-model map; a known element with the wrong mass gives None without consulting the map",
+        "Spec AC8: dominant_brachy_isotope skips rows whose _iso_key is empty; three '-' rows and one I-125 row give I-125; only punctuation or non-ASCII-only rows give None",
+        "Spec AC4 (amended): two brachy_sources keys equal after trimming and casefolding raise MapError naming the file, with a message saying 'case or surrounding whitespace'",
+        "Spec AC9: rules.brachy_energy no longer exists; rg 'brachy_energy\\(' and rg 'rules\\.brachy_energy' over src/ and tests/ find nothing (test_rows.py test_brachy_energy_is_the_canonical_isotope, which tests the Energy column, stays under its name or a renamed one)",
+        "Spec AC10: brachy_sources.json description names FactBrachyTreatment.SourceIsotopeName, not DimBrachyPlan, and describes the element-first order",
+        "Spec AC12: resolve_brachy_isotope, dominant_brachy_isotope and BrachySources have NumPy Parameters / Returns sections",
+        "Spec AC15: test_brachy_modality_follows_the_canonical_isotope names its pulse-count parameter for what it is (no parameter named isotope carries a pulse count)",
+        "A known element is a key of _ELEMENT_MASS; re.ASCII is kept; the separator class lists U+00A0 explicitly"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Container fixture: decoy fluence record on plan G and Deleted-filter case N (#188, #190)",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/fixtures/aria_dwh/seed_synthetic.sql",
+        "tests/test_aria_load_mssql.py",
+        "tests/aria_load/test_queries_columns.py"
+      ],
+      "file_ops": {
+        "tests/fixtures/aria_dwh/seed_synthetic.sql": "modify",
+        "tests/test_aria_load_mssql.py": "modify",
+        "tests/aria_load/test_queries_columns.py": "modify"
+      },
+      "test_approach": "Container tests run only in CI (integration label; Docker is not installed locally). Locally: run the non-container suite, check the seed with tests/test_gen_dwh_fixture_ddl.py, and hand-check every new row against the seed's column lists and ids and against all existing container assertions (LOADED, PLAN_LETTERS, XRT key set, sidecar count, dates). Also run tests/aria_load/test_queries_columns.py, which checks every seed string against SYNTHETIC_ or its VOCABULARY.",
+      "criteria": [
+        "Spec AC6: plan G gains a 15000 keV TREATMENT record carrying the decoy add-on (DimAddOnID 3, PrimaryFluenceMode / SYNTHETIC_FLUENCE), dated after records 21-22, and plan G's EnergyMode names FFF for 15 MV only; the container test asserts Energy 'X06FFF, X10, X15'; the seed header no longer says the decoy is referenced by no record",
+        "Spec AC5 (extended): a new course of patient E with treated 3-fraction plan SYNTHETIC_PLAN_N on the days of E's 77373 charge, a Deleted C71.9 primary at the lower FactCourseDiagnosisID and a NULL-status C34.9 primary at the higher one; the container test asserts DoseDeliveryCategoryId SBRT",
+        "LOADED becomes (7, 7, 14, 14, 12, 2, 12) and PLAN_LETTERS 'ABCDEFGHIJKLMN'; the seed header lists case N; no other existing container assertion changes value",
+        "Fixture values use SYNTHETIC_ prefixes only",
+        "Plan G EnergyMode is exactly '15X FFF' and is added to VOCABULARY in tests/aria_load/test_queries_columns.py; that test passes",
+        "Seed rows are exactly: FactTreatmentHistory (41, 8, '2024-08-07T13:00:00', 'Treated', 'TREATMENT', 'X', 15000.0, 3, 1, 1, NULL, 3); DimCourse (17, 5, 'SYNTHETIC_C17', 1017, 5, 0); DimPlan (18, 17, 2018, 'SYNTHETIC_PLAN_N', 'SYNTHETIC_UID_N', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'); FactTreatmentHistory rows 42-44 on plan 18 on 2024-05-06/07/08 at 11:00, fractions 1-3, machine 1, DimActualAddOnID3 NULL; FactCourseDiagnosis (12, 17, 1, 1, 7) and (13, 17, 2, 1, NULL) (DiagnosisCode id 1 = C71.9, 2 = C34.9, lookup 7 = Deleted). If an id is already taken, use the next free one and keep the meaning",
+        "The LOADED comment in test_aria_load_mssql.py says 14 courses/plans, cases H to N and 12 EBRT details/doses; the plan G comment describes the 15000 keV decoy veto; test_primary_diagnosis_picks_the_active_non_deleted_code asserts SYNTHETIC_PLAN_N == 'SBRT'"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Docs, predicate test, line-ending guard and R35 SQL (#188, #189, #190)",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "tests/aria_load/test_dwh_reader.py",
+        "tests/test_line_endings.py",
+        "README.md",
+        "docs/specs/2026-12-04-aria-load.md",
+        "docs/plans/aria-load-166/findings.md",
+        "docs/plans/aria-load/validation_queries_r7.sql",
+        "docs/specs/2026-12-07-aria-load-166.md",
+        "docs/plans/aria-load-188/r35.sql"
+      ],
+      "file_ops": {
+        "tests/aria_load/test_dwh_reader.py": "modify",
+        "tests/test_line_endings.py": "modify",
+        "README.md": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "docs/plans/aria-load-166/findings.md": "modify",
+        "docs/plans/aria-load/validation_queries_r7.sql": "modify",
+        "docs/specs/2026-12-07-aria-load-166.md": "modify",
+        "docs/plans/aria-load-188/r35.sql": "modify"
+      },
+      "test_approach": "TDD for the two tests: the docs/** line-ending test must fail on the current findings.md (i/-text) before the CR is stripped, then pass; the predicate test must still fail if 'Active' is added anywhere else in any query. Docs changes checked by tests/test_docs_commands.py and a grep for the removed phrases. The ls-files parser is unit-tested on synthetic lines; the repository-level test is skipped without git.",
+      "criteria": [
+        "Spec AC11: test_delivered_record_predicate strips only the clause \"ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = '<ACTIVE_STATUS>' THEN 0 ELSE 1 END\" from courses_query and then asserts Active is absent from every query",
+        "No Windows user-profile path and no PHI-shaped value in any changed doc",
+        "Spec AC13: README says an unresolved isotope spelling is stored trimmed, describes the element-first isotope order and the three-state rounded-MV FFF rule; README and the whole of docs/specs/2026-12-04-aria-load.md (section 5.6 and its test list) no longer say 'matched on the unrounded energy', 'FFF on the unrounded energy', 'judged on the energy before rounding' or 'plain before FFF at the same energy'; its **Amended by:** line names 2026-12-07-aria-load-188.md",
+        "docs/specs/2026-12-07-aria-load-166.md gains an 'Amended by: 2026-12-07-aria-load-188.md (FFF and brachy isotope rules, AC4)' line; its body is unchanged",
+        "Spec AC14: docs/plans/aria-load-166/findings.md has no CR. The git ls-files --eol line parser is a pure function, unit-tested on synthetic lines (i/-text attr/text=auto -> violation, i/crlf attr/-text -> exempt, i/lf -> ok, i/none -> ok); a file is exempt only when its attr/ field has a -text token; the path is split on the tab. The repository test asserts no violation under docs/ and is skipped without git, as tests/test_repo_hygiene.py does",
+        "Spec AC16: R35a-d from docs/plans/aria-load-188/r35.sql (the exact SQL the user ran; copy it verbatim, do not rewrite) are appended to docs/plans/aria-load/validation_queries_r7.sql under an R35 heading after R30, with a note that R31-R34 text was not saved; r35.sql is then deleted (file_ops modify = delete after copy)"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02",
+      "task-03"
+    ],
+    [
+      "task-04"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-07",
+    "spec": "docs/specs/2026-12-07-aria-load-188.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      188,
+      189,
+      190
+    ],
+    "vault": "no relevant notes",
+    "final_gate": "Spec AC17: uv run --extra dev pytest and uv run --extra dev ruff check . pass; container job passes with the integration label"
+  }
+}
