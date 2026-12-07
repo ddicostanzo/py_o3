@@ -43,8 +43,6 @@ PlanClass = Literal["ebrt", "brachy", "radpharm"]
 
 _CENTI = Decimal("0.01")
 _AGE_PLACES = Decimal("0.0001")
-_HDR_ISOTOPES = frozenset({"ir192", "co60"})
-_LDR_ISOTOPES = frozenset({"i125", "pd103", "cs131"})
 _RADIATION_MODALITY = {"X": "Photon", "E": "Electron", "P": "Proton"}
 
 
@@ -321,35 +319,88 @@ def _iso_key(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", _fold(name))
 
 
-def _dominant_isotope(brachy: Iterable[BrachyRecord]) -> tuple[str, str] | None:
-    """(match key, first spelling) of the most frequent isotope; ties go to the first one seen."""
-    counts: dict[str, int] = {}
-    spelling: dict[str, str] = {}
-    for b in brachy:
-        key = _iso_key(b.source_isotope_name)
-        if key:
-            counts[key] = counts.get(key, 0) + 1
-            spelling.setdefault(key, b.source_isotope_name.strip())
+# element (symbol or name) -> (canonical isotope, mass number); the fixed pairs of the brachy isotope rule
+_ELEMENT_MASS = {
+    "ir": ("Ir-192", "192"), "iridium": ("Ir-192", "192"),
+    "i": ("I-125", "125"), "iodine": ("I-125", "125"),
+    "pd": ("Pd-103", "103"), "palladium": ("Pd-103", "103"),
+    "co": ("Co-60", "60"), "cobalt": ("Co-60", "60"),
+    "cs": ("Cs-131", "131"), "cesium": ("Cs-131", "131"), "caesium": ("Cs-131", "131"),
+}
+_ELEMENT_MASS_TOKEN = re.compile(r"\s*([a-z]+)[ -]?(\d+)(?!\d)", re.ASCII | re.IGNORECASE)
+_HDR_ISOTOPES = frozenset({"Ir-192", "Co-60"})
+_LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
+
+
+def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | None:
+    """The canonical isotope (``Ir-192``, ``I-125``, ``Pd-103``, ``Co-60``, ``Cs-131``) of a ``SourceIsotopeName``.
+
+    Resolved in order: the source-model map (``brachy_sources.json``: a casefolded substring, the longest match
+    wins), then a leading element-plus-mass token (symbol or name, an optional space or hyphen, the mass number,
+    then a non-digit or the end; the rest of the text is ignored), else None. ``Ir 192``, ``IR-192``,
+    ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve; ``Ir-125``, ``I-1251`` and
+    ``192Ir`` do not.
+    """
+    mapped = maps.brachy_sources.lookup(source_name)
+    if mapped is not None:
+        return mapped
+    match = _ELEMENT_MASS_TOKEN.match(source_name or "")
+    if match is None:
+        return None
+    isotope, mass = _ELEMENT_MASS.get(match.group(1).casefold(), (None, None))
+    return isotope if match.group(2) == mass else None
+
+
+@dataclass(frozen=True)
+class DominantIsotope:
+    """The most frequent isotope of a brachy plan: its canonical name (``resolved``) or its raw trimmed spelling."""
+
+    name: str
+    resolved: bool
+
+
+def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> DominantIsotope | None:
+    """The most frequent isotope of ``brachy_records``, or None when no row names one.
+
+    Rows are counted on the canonical isotope; an unresolved spelling is counted on its folded text and is
+    reported as its first raw spelling, trimmed. A tie goes to the first one seen (rows arrive in query order,
+    alphabetical by the raw spelling).
+    """
+    counts: dict[tuple[bool, str], int] = {}
+    names: dict[tuple[bool, str], str] = {}
+    for b in brachy_records:
+        raw = _fold(b.source_isotope_name)
+        if not raw:
+            continue
+        isotope = resolve_brachy_isotope(b.source_isotope_name, maps)
+        key = (True, isotope) if isotope else (False, _iso_key(b.source_isotope_name))
+        counts[key] = counts.get(key, 0) + 1
+        names.setdefault(key, isotope or b.source_isotope_name.strip())
     if not counts:
         return None
     key = max(counts, key=counts.__getitem__)
-    return key, spelling[key]
+    return DominantIsotope(names[key], key[0])
 
 
-def brachy_energy(brachy_records: Iterable[BrachyRecord]) -> str | None:
-    """The plan's most frequent ``SourceIsotopeName`` (the brachytherapy Energy column), or None."""
-    top = _dominant_isotope(brachy_records)
-    return top[1] if top else None
+def brachy_energy(brachy_records: Iterable[BrachyRecord], maps: AriaMaps) -> str | None:
+    """The brachytherapy Energy column: the canonical name of the plan's most frequent isotope, or None.
+
+    ``SourceIsotopeName`` is resolved by ``resolve_brachy_isotope`` and rows are counted on the canonical name
+    (``I-125`` and ``I-125 Model: 2301`` are one isotope). When the most frequent spelling is unresolved, the
+    first raw spelling, trimmed, is returned. None when no row names an isotope.
+    """
+    top = dominant_brachy_isotope(brachy_records, maps)
+    return top.name if top else None
 
 
-def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord]) -> str | None:
-    top = _dominant_isotope(brachy_records)
-    if top is None:
+def _brachy_modality(plan: PlanRecord, brachy_records: Sequence[BrachyRecord], maps: AriaMaps) -> str | None:
+    top = dominant_brachy_isotope(brachy_records, maps)
+    if top is None or not top.resolved:
         return None
-    if top[0] in _HDR_ISOTOPES:
+    if top.name in _HDR_ISOTOPES:
         pulses = max((b.delivered_number_of_pulses or 0 for b in brachy_records), default=0)
         return "PDR" if pulses > 1 else "HDR"
-    if top[0] in _LDR_ISOTOPES:
+    if top.name in _LDR_ISOTOPES:
         return "LDR-PERM" if _fold(plan.treatment_technique) == "permanent" else "LDR-TEMP"
     return None
 
@@ -359,9 +410,10 @@ def plan_modality(
 ) -> str | None:
     """The plan's O3 modality per spec 5.5.
 
-    Order: the treating machine's modality override; for a brachy plan the isotope rule (Ir-192 / Co-60 give HDR,
-    or PDR when any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT
-    technique, else LDR-TEMP; any other isotope gives None); for an EBRT plan the RadiationType of the treatment
+    Order: the treating machine's modality override; for a brachy plan the isotope rule on the canonical isotope
+    of the most frequent ``SourceIsotopeName`` (``resolve_brachy_isotope``: Ir-192 / Co-60 give HDR, or PDR when
+    any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT technique,
+    else LDR-TEMP; an unresolved isotope gives None); for an EBRT plan the RadiationType of the treatment
     records (X Photon, E Electron, P Proton), None when the types are mixed or unknown.
 
     Parameters
@@ -373,7 +425,7 @@ def plan_modality(
     brachy_records : Sequence[BrachyRecord]
         The plan's brachytherapy rows.
     maps : AriaMaps
-        Supplies the machine overrides.
+        Supplies the machine overrides and the source-model map.
 
     Returns
     -------
@@ -385,7 +437,7 @@ def plan_modality(
     if override is not None and override.modality is not None:
         return override.modality
     if _fold(plan.treatment_type) == "brachy":
-        return _brachy_modality(plan, brachy_records)
+        return _brachy_modality(plan, brachy_records, maps)
     types = {_fold(r.radiation_type) for r in treatment_records(records)}
     if len(types) != 1:
         return None

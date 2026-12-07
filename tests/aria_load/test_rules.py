@@ -364,9 +364,9 @@ def test_brachy_modality_uses_most_frequent_isotope_and_any_multi_pulse_record(m
     rows = [BrachyRecord(1, "Ir-192", 1), BrachyRecord(1, "Ir-192", 4), BrachyRecord(1, "I-125", 1),
             BrachyRecord(1, "ir-192", 1)]
     assert rules.plan_modality(p, [rec()], rows, maps) == "PDR"
-    assert rules.brachy_energy(rows) == "Ir-192"
-    assert rules.brachy_energy([]) is None
-    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)]) is None
+    assert rules.brachy_energy(rows, maps) == "Ir-192"
+    assert rules.brachy_energy([], maps) is None
+    assert rules.brachy_energy([BrachyRecord(1, "  ", 1), BrachyRecord(1, None, 1)], maps) is None
 
 
 @pytest.mark.parametrize("types, expected", [
@@ -700,3 +700,73 @@ def test_billing_day_with_a_datetime_service_date_still_matches(maps):
 def test_plan_without_delivered_records_is_never_stereotactic(maps):
     p = plan(no_fractions=1, primary_ref_point_planned=D("18"), rt_treatment_technique="SRS VMAT")
     assert cat(maps, p, c=course(dx_site_label="Brain"), records=[]) != "SRS"
+
+
+# ------------------------------------------------------------------ brachy isotope resolution (#166, spec AC1-AC3)
+
+@pytest.mark.parametrize("spelling, expected", [
+    ("Pd-103 Model 200", "Pd-103"),
+    ("I-125 Model: 2301", "I-125"),
+    ("Ir 192", "Ir-192"),
+    ("IR-192", "Ir-192"),
+    ("Iridium-192", "Ir-192"),
+    ("  iridium 192", "Ir-192"),
+    ("Iodine125", "I-125"),
+    ("Palladium-103 seed", "Pd-103"),
+    ("Co-60", "Co-60"),
+    ("Cobalt 60", "Co-60"),
+    ("Cs 131", "Cs-131"),
+    ("Cesium-131", "Cs-131"),
+    ("Caesium-131", "Cs-131"),
+    ("GammaMed Plus HDR source 0.9 mm", "Ir-192"),
+    ("GammaMed Plus HDR source 0.9mm (2012)", "Ir-192"),
+    ("Ir-125", None),
+    ("I-1251", None),
+    ("192Ir", None),
+    ("SYNTHETIC_SOURCE", None),
+    ("", None),
+    ("  ", None),
+    (None, None),
+])
+def test_resolve_brachy_isotope(maps, spelling, expected):
+    assert rules.resolve_brachy_isotope(spelling, maps) == expected
+
+
+@pytest.mark.parametrize("spelling, isotope, technique, expected", [
+    ("Ir 192", 1, "INTERSTITIAL", "HDR"),
+    ("Iridium-192", 2, "INTERSTITIAL", "PDR"),
+    ("GammaMed Plus HDR source 0.9 mm", 1, "INTERSTITIAL", "HDR"),
+    ("Pd-103 Model 200", 1, "PERMANENT", "LDR-PERM"),
+    ("Pd-103 Model 200", 1, "INTERSTITIAL", "LDR-TEMP"),
+    ("I-125 Model: 2301", 1, "PERMANENT", "LDR-PERM"),
+    ("I-125 Model: 2301", 1, None, "LDR-TEMP"),
+    ("Ir-125", 1, "PERMANENT", None),
+    ("SYNTHETIC_SOURCE", 1, "INTERSTITIAL", None),
+])
+def test_brachy_modality_follows_the_canonical_isotope(maps, spelling, isotope, technique, expected):
+    p = plan(treatment_type="Brachy", treatment_technique=technique)
+    assert rules.plan_modality(p, [rec()], [BrachyRecord(1, spelling, isotope)], maps) == expected
+
+
+def test_dominant_isotope_counts_the_canonical_name(maps):
+    rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "I-125 Model: 2301", 1), BrachyRecord(1, "Pd-103", 1)]
+    assert rules.brachy_energy(rows, maps) == "I-125"
+    p = plan(treatment_type="Brachy", treatment_technique="PERMANENT")
+    assert rules.plan_modality(p, [rec()], rows, maps) == "LDR-PERM"
+
+
+def test_dominant_isotope_tie_goes_to_the_first_row(maps):
+    rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "Pd-103 Model 200", 1)]
+    assert rules.brachy_energy(rows, maps) == "I-125"
+    assert rules.brachy_energy(list(reversed(rows)), maps) == "Pd-103"
+
+
+def test_unresolved_dominant_spelling_is_the_raw_trimmed_text(maps):
+    rows = [BrachyRecord(1, "  SYNTHETIC_SOURCE ", 1), BrachyRecord(1, "synthetic_source", 1),
+            BrachyRecord(1, "I-125", 1)]
+    assert rules.brachy_energy(rows, maps) == "SYNTHETIC_SOURCE"
+    top = rules.dominant_brachy_isotope(rows, maps)
+    assert (top.name, top.resolved) == ("SYNTHETIC_SOURCE", False)
+    top = rules.dominant_brachy_isotope([BrachyRecord(1, "Ir 192", 1)], maps)
+    assert (top.name, top.resolved) == ("Ir-192", True)
+    assert rules.dominant_brachy_isotope([], maps) is None

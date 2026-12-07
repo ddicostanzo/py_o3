@@ -1,0 +1,6 @@
+{
+  "description": "Brachytherapy source model -> canonical isotope (spec 2026-12-07-aria-load-166.md, brachy isotope). A key is a casefolded substring of DimBrachyPlan.SourceIsotopeName; the longest matching key wins. Canonical isotopes: Ir-192, I-125, Pd-103, Co-60, Cs-131. A spelling that starts with an element and mass number (Ir 192, I-125 Model: 2301) needs no entry. A new source model is an edit here.",
+  "entries": {
+    "gammamed plus hdr": "Ir-192"
+  }
+}
