@@ -40,3 +40,36 @@ Shared notes for this run (append only). Spec: `docs/specs/2026-12-07-rt-dvh-har
 - Gotcha: the step name `Golden tests, byte-exact (informational, #181)` must be double-quoted in YAML. Unquoted, ` #181)` starts a comment and the name is truncated to `Golden tests, byte-exact (informational,`. The name string itself is unchanged.
 - The `test` job has no `name:` on other steps, so the new step is the only named step. No job names changed.
 - Full suite: 2886 passed, 60 skipped. ruff clean. uv.lock unchanged.
+
+## review-group-1
+
+- task-01, task-08: no BLOCKING, no WARNING. NOTEs: rt_dvh v0.1.5 metadata belongs to task-03; the rt_dvh merge commit subject must follow `feat: ... (#N); v0.1.5`; the rt_dvh CLAUDE.md phantoms bullet becomes true once task-05/06 land.
+
+## task-02
+
+- rt_dvh `feat/phantoms-public`, tests only (tests/test_golden_split.py, tests/test_golden_core.py); golden JSON and uv.lock untouched.
+- #5: `ci_requested()` (CI stripped, lowercased, in 1/true/yes) is used by `read_tagged` and by the missing-git/tag test for its expectation; the test is parametrized over CI unset/false/0/true/1; table test of the helper added. RED first: CI=false and CI=0 failed (4 tests) instead of skipping.
+- #6: skip-shape test walks `result` and nested `compute.result`; expected count is the number of `skip_reason` keys in the raw v0.1.3 compute_slot.json via read_tagged (5 top-level + 2 nested = 7). The old top-level-only walk gave 5, so it disagreed with 7.
+- #7: `test_default_run_never_writes` removed; module-scoped, non-autouse fixture `corpus_mtimes_unchanged` (st_mtime_ns of every file in GOLDEN_DIR, asserted at teardown, skipped when regen_requested()) is requested only by `test_golden_corpus_is_reproduced_exactly`. The existing `test_regen_flag_is_read_from_the_environment` keeps the regen_requested() False assert. Proven red by a scratch os.utime in the test (teardown ERROR on the last test of the module), reverted.
+- Gotcha: a teardown failure surfaces as an ERROR on the last test in the module, not on the reproduction test.
+- Gotcha: star-importing from tests.test_golden_split skips underscore-prefixed helpers.
+- Verify: ruff clean; pytest -q 456 passed; DVH_GOLDEN_EXACT=1 core+split 40 passed; CI=true split 28 passed.
+
+## review-group-2
+
+- task-02: no BLOCKING. WARNING (deferred): test_golden_core.py:71 mtime fixture re-stats only files present at setup, so a newly created golden file is not detected; re-list GOLDEN_DIR at teardown. NOTE: name the changed files in the assert message.
+
+## task-03
+
+- rt_dvh `feat/phantoms-public`: README Planes row now states the code's rule (new plane when a contour's z is more than `plane_tol_mm` above the plane's first z; no plane spans more than `plane_tol_mm`); new `## Limits` section (anchor #limits) with sample_mm >= 0.05, 1e7 histogram bins, plane span, and the 1000 mm contour extent; `__version__` 0.1.5, README install line @v0.1.5; CHANGELOG 0.1.5 entry with Numeric changes (none; Planes text correction).
+- Values verified by reading constants.py (_MIN_SAMPLE_MM, _MAX_HIST_BINS, PLANE_TOL_MM, _MAX_EXTENT_MM), compute.py (_group_planes, compute_dvh checks) and accumulator.py.
+- uv.lock records no project version (editable source), so it did not change. No change under tests/fixtures/dvh_golden/.
+- Verify: ruff clean; pytest -q 456 passed.
+
+## review-group-3
+
+- task-03: no BLOCKING. Fixed before tagging (docs are immutable at the tag): Limits intro said plane span raises (it is a grouping result), extent row now notes skipped structures, CHANGELOG #7 wording ("opt-in" was wrong). NOTE (not fixed): Histogram row omits the bin_width 1/n cGy and positive max_dose_cgy checks.
+
+## task-04
+
+- rt_dvh PR #8 squash-merged as 21e2215 ("feat: public, pinned phantoms API; README Limits; golden test hardening (#5-#7) (#8); v0.1.5"); annotated tag v0.1.5 -> 21e2215 pushed. CI 6/6 green. Review round: no BLOCKING; spec axis all MET. Deferred filed: rt_dvh #9, #10. rt_dvh #5-#7 closed.
