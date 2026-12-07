@@ -60,6 +60,7 @@ CREATE TABLE DWH.FactCourseDiagnosis (
     DimCourseID int NOT NULL,
     DimDiagnosisCodeID int NOT NULL,
     IsPrimary int NULL,
+    DimLookupID_DiagnosisObjectStatus int NULL,
     CONSTRAINT PK_FactCourseDiagnosis PRIMARY KEY (FactCourseDiagnosisID)
 );
 

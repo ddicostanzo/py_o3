@@ -40,9 +40,11 @@ DWH_SEED_SQL = REPO / "tests" / "fixtures" / "aria_dwh" / "seed_synthetic.sql"
 
 WRITTEN = ("Patient", "PatientInformation", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT",
            "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose")
-# rows the seed's cohort (patients A to G) must produce, per table: 7 patients, 7 snapshots, 7 courses, 7 plans,
-# 6 EBRT/proton details, 1 brachy details, 6 target doses (every EBRT plan has a volume and a dose)
-LOADED = dict(zip(WRITTEN, (7, 7, 7, 7, 6, 1, 6), strict=True))
+# rows the seed's cohort (patients A to G) must produce, per table: 7 patients, 7 snapshots, 12 courses and 12 plans
+# (A to G plus the five primary-diagnosis cases H to L, all on patient E), 11 EBRT/proton details, 1 brachy details,
+# 11 target doses (every EBRT plan has a volume and a dose)
+LOADED = dict(zip(WRITTEN, (7, 7, 12, 12, 11, 1, 11), strict=True))
+PLAN_LETTERS = "ABCDEFGHIJKL"
 MRNS = {f"SYNTHETIC_MRN_{s}" for s in "ABCDEFG"}
 NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST"}
 NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T", "SYNTHETIC_PLAN_U"}
@@ -185,7 +187,7 @@ def test_first_run_loads_the_cohort(runs):
     code, report, _ = runs.first
     assert code == 0 and report["aborted"] is None
     assert report["mode"] == "write" and report["full_run"] is True
-    assert report["cohort_size"] == 7
+    assert report["cohort_size"] == 7  # H to L are courses of patient E, not patients
     assert report["patients"] == {"read": 7, "committed": 7, "refused": 0}
     assert report["refusals"] == {}
     for table, rows in LOADED.items():
@@ -198,14 +200,14 @@ def test_only_the_cohort_is_loaded(o3):
     assert {r[0] for r in o3.execute("SELECT MRN FROM Patient").fetchall()} == MRNS  # not the MO or test patient
     assert not NOT_LOADED_MRNS & MRNS
     names = {r[0] for r in o3.execute("SELECT Name FROM RTTreatedPlan").fetchall()}
-    assert names == {f"SYNTHETIC_PLAN_{s}" for s in "ABCDEFG"}
+    assert names == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS}
     assert not NOT_LOADED_PLANS & names  # QA plan, MO plan, test patient's plan, untreated plan
     assert not o3.execute("SELECT 1 FROM RTCourse WHERE Name = 'SYNTHETIC_C10'").fetchall()  # no treated plan
 
 
 def test_every_plan_has_its_ingest_key(o3):
     uids = {r[0] for r in o3.execute("SELECT DicomPlanUID FROM RTTreatedPlan").fetchall()}
-    assert uids == {f"SYNTHETIC_UID_{s}" for s in "ABCDEFG"}
+    assert uids == {f"SYNTHETIC_UID_{s}" for s in PLAN_LETTERS}
 
 
 def test_dose_delivery_category_per_plan(o3):
@@ -215,6 +217,18 @@ def test_dose_delivery_category_per_plan(o3):
     assert category["SYNTHETIC_PLAN_A"] == "Conventional"  # 60 Gy / 30 fx; the QA plan is not read
     assert category["SYNTHETIC_PLAN_G"] == "Moderately Hypofractionated"  # 3 Gy / fx
     assert category["SYNTHETIC_PLAN_C"] is None  # brachytherapy
+
+
+def test_primary_diagnosis_picks_the_active_non_deleted_code(o3):
+    """#166: every case is a course of patient E with a treated 3-fraction plan, a 77373 charge and no DxSite; the
+    winning primary carries C71.9 (brain -> SRS), the loser C34.9 (other -> SBRT), and a course left with no primary
+    falls through to the plan's VolumeId (no keyword -> unknown site -> no category)."""
+    category = dict(o3.execute("SELECT Name, DoseDeliveryCategoryId FROM RTTreatedPlan").fetchall())
+    assert category["SYNTHETIC_PLAN_H"] == "SRS"  # Deleted C34.9 at the lower id is ignored, Active C71.9 wins
+    assert category["SYNTHETIC_PLAN_I"] == "SRS"  # NULL-status C34.9 at the lower id loses to Active C71.9
+    assert category["SYNTHETIC_PLAN_J"] == "SRS"  # a NULL-status primary alone is kept
+    assert category["SYNTHETIC_PLAN_K"] == "SRS"  # a status id with no DimLookup row is kept
+    assert category["SYNTHETIC_PLAN_L"] is None  # only a Deleted primary: source 3, VolumeId has no keyword
 
 
 def test_course_objective_and_dates(o3):
@@ -237,7 +251,7 @@ def test_modality_energy_and_details(o3):
     xrt = {r[0]: (r[1], r[2]) for r in o3.execute(
         "SELECT p.Name, x.TechniqueId, x.Energy FROM RTTreatedPlanDetailsXRT x "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
-    assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in "ABDEFG"}
+    assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS if s != "C"}
     assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "X06")
     assert xrt["SYNTHETIC_PLAN_B"][1] == "P070-100"
     (brachy,) = o3.execute(

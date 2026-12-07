@@ -27,3 +27,21 @@ path in tracked files (tests/test_repo_hygiene.py). Append your notes under `## 
 - maps: a duplicate key differing only in case/spacing is rejected too; error messages name the file, never a value.
 - Gotcha: a foreground `uv run pytest` over the whole suite takes ~150 s, past the 120 s tool timeout; run it in the
   background or per directory. Full suite: 2939 passed, 60 skipped; ruff clean.
+## task-02
+
+- `courses_query` now LEFT JOINs `DimLookup ds` on `FactCourseDiagnosis.DimLookupID_DiagnosisObjectStatus`, skips a
+  primary whose trimmed `LookupDescriptionENU` is the deleted status, and orders Active first, then
+  `FactCourseDiagnosisID`. `queries.DELETED_STATUS` / `ACTIVE_STATUS` are module constants; the billing query uses
+  `DELETED_STATUS` (its SQL text is unchanged). Alias `ds` is in the alias docstring and `test_dwh_reader.ALIASES`.
+- `DWH_COLUMNS` gained only `FactCourseDiagnosis.DimLookupID_DiagnosisObjectStatus` (`VDT_SERIALNUMBER`, so no new
+  VDT type; `VDT_TABLENAME` belongs to the DimAddOn task). `dwh_schema.sql` was regenerated with the tool.
+- Seed: DimLookup 7 Deleted / 8 Active; five more courses (11-15) with plans H-L, all on existing patient E (id 5), so
+  no new patient, no new billing rows and `EXPECTED_MRNS` / cohort size stay at 7. Each plan is a treated 3-fraction
+  plan dated 2024-05-06..08, the days of E's 77373 charge, with DimDxSiteID 0 ('NA' -> unknown) and VolumeId
+  `SYNTHETIC_PTV` (no brain/spine token). Container pins changed: LOADED courses 12, plans 12, XRT details 11, target
+  doses 11; plan-name and UID sets A-L; XRT set A-L minus C. Patient / snapshot counts unchanged.
+- Expected DoseDeliveryCategoryId, checked against `rules.dose_delivery_category` with the shipped maps in a scratch
+  simulation: C71.9 -> SRS, C34.9 -> SBRT, no code -> None (path `site_unknown`, counted in
+  `stereotactic_unknown_site`, not an error). Before the fix H, I and L would have loaded SBRT, SBRT and SRS.
+- Container edits are UNVERIFIED locally: `docker` is not available on this machine, so
+  `scripts/mssql_integration.sh` was not run (the integration job in CI covers it).

@@ -12,8 +12,8 @@ SQL text against it in both directions (task-09 generates its fixture schema fro
 ``docs/resources/schema_columns.csv``.
 
 The table aliases are fixed across all queries, so a reader of the SQL (and the test) can resolve them:
-``p`` DimPatient, ``fp`` FactPatient, ``loc`` DimLocation, ``gl`` / ``rl`` / ``il`` DimLookup (gender, race,
-course intent), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
+``p`` DimPatient, ``fp`` FactPatient, ``loc`` DimLocation, ``gl`` / ``rl`` / ``il`` / ``ds`` DimLookup (gender, race,
+course intent, diagnosis object status), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
 ``pl`` DimPlan, ``th`` FactTreatmentHistory, ``pm`` / ``m`` DimMachine, ``b`` FactBrachyTreatment,
 ``fab`` FactActivityBilling, ``pc`` DimProcedureCode, ``r`` DimResource, ``rdh`` DimResourceDepartmentHospital,
 ``hd`` DimHospitalDepartment. ``link`` and the derived table ``bd`` are not DWH tables.
@@ -31,6 +31,8 @@ STEREOTACTIC_CODES = ("77371", "77372", "77373", "G0173", "G0251")
 BRACHY_TREATMENT_TYPE = "Brachy"
 RO_INDICATOR = "RO"
 PLACEHOLDER = "NA"
+DELETED_STATUS = "Deleted"  # a reversed or withdrawn row: billing ``ObjectStatus`` and the diagnosis object status
+ACTIVE_STATUS = "Active"
 
 DWH_COLUMNS: dict[str, tuple[str, ...]] = {
     "DimPatient": (
@@ -45,7 +47,9 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "DimCourseID", "DimPatientID", "CourseId", "ctrCourseSer", "DimLookupID_TreatmentIntentType", "DimDxSiteID",
     ),
     "DimDxSite": ("DimDxSiteID", "SiteDescENU"),
-    "FactCourseDiagnosis": ("FactCourseDiagnosisID", "DimCourseID", "DimDiagnosisCodeID", "IsPrimary"),
+    "FactCourseDiagnosis": (
+        "FactCourseDiagnosisID", "DimCourseID", "DimDiagnosisCodeID", "IsPrimary", "DimLookupID_DiagnosisObjectStatus",
+    ),
     "DimDiagnosisCode": ("DimDiagnosisCodeID", "DiagnosisCode", "DiagnosisCodeClsSchemeId"),
     "DimPlan": (
         "DimPlanID", "DimCourseID", "ctrPlanSetupSer", "PlanSetupId", "PlanUID", "PlanIntent", "TreatmentType",
@@ -185,7 +189,15 @@ ORDER BY p.DimPatientID, fp.FactPatientID"""
 
 
 def courses_query(count: int) -> str:
-    """Courses with a treated plan, with intent label, diagnosis site and the primary ICD code and scheme."""
+    """Courses with a treated plan, with intent label, diagnosis site and the primary ICD code and scheme.
+
+    The primary diagnosis is a ``FactCourseDiagnosis`` row with ``IsPrimary = 1`` and a real code (not blank, not the
+    ``NA`` placeholder). A row whose ``DimLookupID_DiagnosisObjectStatus`` resolves, through ``DimLookup``
+    (``LookupDescriptionENU``, trimmed), to the deleted status is ignored; a NULL status, or an id with no
+    ``DimLookup`` row (the column has no foreign key), is kept. Among the remaining rows an Active status comes
+    first, then the lowest ``FactCourseDiagnosisID``. A course with no remaining primary gets no code (NULL), so
+    site resolution moves on to its next source (spec 5.7).
+    """
     return f"""SELECT c.DimPatientID, c.ctrCourseSer, c.CourseId, il.LookupDescriptionENU, s.SiteDescENU,
        dx.DiagnosisCode, dx.DiagnosisCodeClsSchemeId
 FROM DWH.DimCourse c
@@ -194,9 +206,12 @@ LEFT JOIN DWH.DimDxSite s ON s.DimDxSiteID = c.DimDxSiteID
 OUTER APPLY (SELECT TOP 1 dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId
              FROM DWH.FactCourseDiagnosis cd
              JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
+             LEFT JOIN DWH.DimLookup ds ON ds.DimLookupID = cd.DimLookupID_DiagnosisObjectStatus
              WHERE cd.DimCourseID = c.DimCourseID AND cd.IsPrimary = 1
                AND dd.DiagnosisCode IS NOT NULL AND LTRIM(RTRIM(dd.DiagnosisCode)) NOT IN ('', '{PLACEHOLDER}')
-             ORDER BY cd.FactCourseDiagnosisID) dx
+               AND ISNULL(LTRIM(RTRIM(ds.LookupDescriptionENU)), '') <> '{DELETED_STATUS}'
+             ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = '{ACTIVE_STATUS}' THEN 0 ELSE 1 END,
+                      cd.FactCourseDiagnosisID) dx
 WHERE c.DimPatientID IN ({marks(count)})
   AND c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'
   AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})
@@ -252,7 +267,7 @@ FROM (SELECT fab.DimPatientID, CAST(fab.FromDateOfService AS date) AS ServiceDat
       FROM DWH.FactActivityBilling fab
       LEFT JOIN DWH.DimProcedureCode pc ON pc.DimProcedureCodeID = fab.DimProcedureCodeID
       WHERE fab.DimPatientID IN ({marks(count)}) AND fab.FromDateOfService IS NOT NULL
-        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> 'Deleted') bd
+        AND fab.CreditedDateTime IS NULL AND ISNULL(fab.ObjectStatus, '') <> '{DELETED_STATUS}') bd
 GROUP BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode
 ORDER BY bd.DimPatientID, bd.ServiceDate, bd.StereotacticCode"""
 

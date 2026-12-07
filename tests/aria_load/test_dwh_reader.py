@@ -16,7 +16,7 @@ from aria_load.models import BillingDay
 SCHEMA_COLUMNS = Path(__file__).resolve().parents[2] / "docs" / "resources" / "schema_columns.csv"
 ALIASES = {
     "p": "DimPatient", "fp": "FactPatient", "loc": "DimLocation", "gl": "DimLookup", "rl": "DimLookup",
-    "il": "DimLookup", "c": "DimCourse", "s": "DimDxSite", "cd": "FactCourseDiagnosis", "dd": "DimDiagnosisCode",
+    "il": "DimLookup", "ds": "DimLookup", "c": "DimCourse", "s": "DimDxSite", "cd": "FactCourseDiagnosis", "dd": "DimDiagnosisCode",
     "pl": "DimPlan", "th": "FactTreatmentHistory", "pm": "DimMachine", "m": "DimMachine",
     "b": "FactBrachyTreatment", "fab": "FactActivityBilling", "pc": "DimProcedureCode", "r": "DimResource",
     "rdh": "DimResourceDepartmentHospital", "hd": "DimHospitalDepartment",
@@ -205,7 +205,9 @@ class TestSqlText:
         predicate = "th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')"
         for name in ("cohort", "courses", "plans", "records", "brachy"):
             assert predicate in _all_sql()[name], name
-        assert "Active" not in " ".join(_all_sql().values())
+        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering
+        assert "Active" not in " ".join(sql for name, sql in _all_sql().items() if name != "courses")
+        assert "th.RecordStatus IN ('Treated', 'Pt. Treated')" in queries.courses_query(1)
 
     def test_brachy_rows_are_of_brachy_plans(self):
         assert "pl.TreatmentType = 'Brachy'" in queries.brachy_records_query(1)
@@ -563,6 +565,27 @@ class TestReviewFilters:
         sql = queries.courses_query(1)
         assert "dd.DiagnosisCode IS NOT NULL" in sql
         assert "NOT IN ('', 'NA')" in sql
+
+    def test_primary_icd_ignores_a_deleted_diagnosis_and_keeps_unknown_statuses(self):
+        sql = queries.courses_query(1)
+        # the status is looked up with a LEFT JOIN: a NULL status, or an id with no DimLookup row, stays a candidate
+        assert "LEFT JOIN DWH.DimLookup ds ON ds.DimLookupID = cd.DimLookupID_DiagnosisObjectStatus" in sql
+        assert "ISNULL(LTRIM(RTRIM(ds.LookupDescriptionENU)), '') <> 'Deleted'" in sql
+
+    def test_primary_icd_prefers_active_then_the_lowest_diagnosis_id(self):
+        sql = " ".join(queries.courses_query(1).split())
+        assert ("ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = 'Active' THEN 0 ELSE 1 END, "
+                "cd.FactCourseDiagnosisID") in sql
+
+    def test_status_literals_are_module_constants_shared_with_billing(self):
+        assert (queries.DELETED_STATUS, queries.ACTIVE_STATUS) == ("Deleted", "Active")
+        assert f"ISNULL(fab.ObjectStatus, '') <> '{queries.DELETED_STATUS}'" in queries.billing_query(1)
+        assert f"<> '{queries.DELETED_STATUS}'" in queries.courses_query(1)
+        source = Path(queries.__file__).read_text(encoding="utf-8")
+        assert source.count("'Deleted'") == 0 and source.count('"Deleted"') == 1  # the constant's definition only
+
+    def test_dwh_columns_list_the_diagnosis_status(self):
+        assert "DimLookupID_DiagnosisObjectStatus" in queries.DWH_COLUMNS["FactCourseDiagnosis"]
 
     def test_billing_excludes_credited_and_deleted_charges(self):
         sql = queries.billing_query(1)

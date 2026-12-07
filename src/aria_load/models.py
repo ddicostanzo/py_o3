@@ -40,8 +40,10 @@ class PatientRecord:
 class CourseRecord:
     """One ``DimCourse`` row with the course intent, diagnosis site and primary diagnosis code (spec 5.3, 5.4, 5.7).
 
-    ``primary_icd_code`` and ``primary_icd_scheme`` come from the primary ``FactCourseDiagnosis`` row
-    (scheme 19 ICD-9-CM, 20 ICD-10, 60 ICD-10-CM).
+    ``primary_icd_code`` and ``primary_icd_scheme`` come from the course's primary ``FactCourseDiagnosis`` row
+    (scheme 19 ICD-9-CM, 20 ICD-10, 60 ICD-10-CM). A primary whose object status is Deleted is ignored; of the rest
+    an Active one is taken first, then the lowest ``FactCourseDiagnosisID``; a NULL status is kept. With no usable
+    primary both are None and the site falls through to its next source (spec 5.7).
     """
 
     ctr_course_ser: int
