@@ -93,3 +93,7 @@ Shared notes for this run (append only). Spec: `docs/specs/2026-12-07-rt-dvh-har
 - CLAUDE.md: test_rt_dvh_boundary.py tree entry and the adapter paragraph updated to the new rules.
 - RED: 24 new/changed rejects and 3 new helper tests failed against the old check (all accept snippets already passed). GREEN: test_rt_dvh_boundary.py 240 passed.
 - Verify (Python 3.13.4, local-disk venv): ruff clean; full suite 2932 passed, 60 skipped; uv.lock unchanged.
+
+## review-group-6
+
+- task-06: no BLOCKING. Deferred: __import__ fromlist entries unchecked and not listed as a limit; importlib.__import__ attribute form untracked; docstring could say `from rt_dvh import __version__` is rejected (dunder rule covers attributes only).
