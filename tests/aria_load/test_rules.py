@@ -974,6 +974,13 @@ def test_dominant_isotope_is_none_for_punctuation_or_non_ascii_only_rows(maps, n
     assert rules.dominant_brachy_isotope([BrachyRecord(1, n, 1) for n in names], maps) is None
 
 
+def test_an_unresolved_spelling_is_stored_without_zero_width_or_bom_edges(maps):
+    # #193 review: stored trimmed with the same set the parse strips (written with chr() to keep the file ASCII)
+    zwsp, bom = chr(0x200B), chr(0xFEFF)
+    top = rules.dominant_brachy_isotope([BrachyRecord(1, f"{bom} SYNTHETIC SOURCE {zwsp}", 1)], maps)
+    assert (top.name, top.resolved) == ("SYNTHETIC SOURCE", False)
+
+
 def test_dominant_isotope_counts_the_canonical_name(maps):
     rows = [BrachyRecord(1, "I-125", 1), BrachyRecord(1, "I-125 Model: 2301", 1), BrachyRecord(1, "Pd-103", 1)]
     assert rules.dominant_brachy_isotope(rows, maps).name == "I-125"

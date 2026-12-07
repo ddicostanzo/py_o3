@@ -396,8 +396,9 @@ def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMa
     """The most frequent isotope of ``brachy_records``, or None when no row names one.
 
     Rows are counted on the canonical isotope (``I-125`` and ``I-125 Model: 2301`` are one isotope); an
-    unresolved spelling is counted on its folded text and is reported as its first raw spelling, trimmed. A row
-    whose folded key (``_iso_key``: ASCII letters and digits only) is empty, such as ``-`` or ``?``, is skipped.
+    unresolved spelling is counted on its folded text and is reported as its first raw spelling, trimmed of
+    whitespace, U+200B and U+FEFF as for the parse. A row whose folded key (``_iso_key``: ASCII letters and
+    digits only) is empty, such as ``-`` or ``?``, is skipped.
     A tie goes to the first one seen (rows arrive in query order, alphabetical by the raw spelling).
 
     Parameters
@@ -422,7 +423,7 @@ def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMa
         isotope = resolve_brachy_isotope(b.source_isotope_name, maps)
         key = (True, isotope) if isotope else (False, folded)
         counts[key] = counts.get(key, 0) + 1
-        names.setdefault(key, isotope or b.source_isotope_name.strip())
+        names.setdefault(key, isotope or _strip_name(b.source_isotope_name))
     if not counts:
         return None
     key = max(counts, key=counts.__getitem__)
