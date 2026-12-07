@@ -79,7 +79,7 @@ PASS (Opus, group 1: task-01, task-02). No BLOCKING.
 - Container edits are UNVERIFIED locally: `docker` is not available on this machine, so `scripts/mssql_integration.sh`
   was not run (the integration job in CI covers it). `tests/test_gen_dwh_fixture_ddl.py` (checks the committed DDL
   against a fresh build) and `tests/aria_load/test_queries_columns.py` (seed vs DDL) pass locally.
-- Gotcha: Python `Path.write_text` on Windows writes CRLF; write bytes or `sed -i 's/$//'` (tests/test_line_endings).
+- Gotcha: Python `Path.write_text` on Windows writes CRLF; write bytes or `sed -i 's/\r$//'` (tests/test_line_endings).
 
 ## review-2
 
