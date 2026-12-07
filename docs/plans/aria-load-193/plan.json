@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Brachy wrong-mass map fallback and stripped parse (#193)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/rules.py",
+        "tests/aria_load/test_rules.py",
+        "src/Resources/aria_maps/brachy_sources.json",
+        "README.md",
+        "docs/specs/2026-12-04-aria-load.md",
+        "docs/specs/2026-12-07-aria-load-188.md"
+      ],
+      "file_ops": {
+        "src/aria_load/rules.py": "modify",
+        "tests/aria_load/test_rules.py": "modify",
+        "src/Resources/aria_maps/brachy_sources.json": "modify",
+        "README.md": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "docs/specs/2026-12-07-aria-load-188.md": "modify"
+      },
+      "test_approach": "TDD in tests/aria_load/test_rules.py with dataclasses.replace(maps, brachy_sources=BrachySources({...})) maps, as the existing hdr_maps fixture does. RED: Co0.A86 / Ir2.A85-2 / Ir-125 with map keys, the leading U+00A0 / U+3000 / U+200B / U+FEFF / ASCII whitespace cases (written as Python escapes), and the replaced wrong-mass test. GREEN in resolve_brachy_isotope.",
+      "criteria": [
+        "Spec AC1: with map key co0.a86 -> Co-60, Co0.A86 gives Co-60; with ir2.a85 -> Ir-192, Ir2.A85-2 gives Ir-192; without those keys both give None",
+        "Spec AC2: with map key ir-125 -> I-125, Ir-125 gives I-125; without it None; with map key 'ir 192' -> Co-60, 'Ir 192' still gives Ir-192 (right mass never consults the map); test_a_known_element_with_the_wrong_mass_never_consults_the_map is replaced by a test pinning Ir-125 HDR and Co-192 HDR -> Ir-192 under the hdr -> Ir-192 map",
+        "Spec AC3: U+00A0+Ir-192, U+3000+I-125, U+200B+Co-60, U+FEFF+Cs-131 and ' \\t Pd-103 ' resolve to their isotopes; tests write these as Python escapes, never literal invisible characters; the #188 AC7 spellings and the six R25 spellings resolve as before",
+        "The parse strips surrounding str.isspace whitespace, U+200B and U+FEFF as one combined set (a mixed run such as U+200B, space, U+FEFF before Ir-192 is removed; one escape test pins it); the _ELEMENT_MASS_TOKEN leading \\s* is dropped",
+        "Spec AC4: resolve_brachy_isotope docstring (NumPy sections kept), the _ELEMENT_MASS_TOKEN comment, brachy_sources.json description, README brachy Energy paragraph and docs/specs/2026-12-04-aria-load.md brachy isotope list describe the wrong-mass map fallback and stripping; none still says a wrong mass skips the map, that the map is used only when there is no element-plus-mass token, or that a Co0.A86-style name cannot be mapped",
+        "Spec AC4: docs/specs/2026-12-04-aria-load.md Amended by line lists docs/specs/2026-12-07-aria-load-193.md; docs/specs/2026-12-07-aria-load-188.md has a note at its brachy rule and at AC7 that #193 amends the wrong-mass clause; the 188 note also says that the leading whitespace its rule calls optional is now stripped before the parse",
+        "brachy_sources.json stays valid JSON loaded by load_maps (existing map tests pass); no new map entries are shipped",
+        "No tracked file gains a literal U+00A0, U+3000, U+200B or U+FEFF; files keep LF endings",
+        "test_resolve_brachy_isotope_rejects_wrong_mass_and_order is renamed (or its Ir-125/Co-192 cases moved into the new AC2 test) so no test name claims a wrong mass is rejected regardless of the map"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "#191 test and docstring polish (#194)",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/aria_load/test_rules.py",
+        "src/aria_load/rules.py",
+        "tests/test_line_endings.py",
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "tests/aria_load/test_rules.py": "modify",
+        "src/aria_load/rules.py": "modify",
+        "tests/test_line_endings.py": "modify",
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Test-only and docstring changes. For AC7 first add a method inside TestEolLineParser that asserts not list(request.node.iter_markers('skipif')) and that the module has no pytestmark attribute (RED: the module-wide pytestmark is picked up), then move the skip to the repository tests only. Run the parser tests and confirm they are collected and pass. The container assertion is verified by reading (container tests run only in CI with the integration label).",
+      "criteria": [
+        "Spec AC5: test_a_900_kev_record_stays_kv_beside_a_1000_kev_x01 is removed and its case ([('X', 900, False), ('X', 1000, False)], '1000X FFF', '900kV, X01FFF') is a row of the test_xrt_energy_three_state_fluence_and_rounded_mv table with an AC2 comment",
+        "Spec AC6: rules._fff_for has a docstring stating what it returns and that when an EnergyMode names one MV in an FFF part and a plain part (5.8X-FFF, 6X) the FFF part wins; no behaviour change",
+        "Spec AC7: tests/test_line_endings.py has no module-wide pytestmark; the skip-without-git marker is on each repository test (or a class grouping them) only; the eol_violation parser tests run when git or .git is absent; a test proves the parser tests carry no skip marker",
+        "Spec AC8: test_course_objective_and_dates asserts course['SYNTHETIC_C7'].NSessionsInCourse == 3",
+        "Spec AC9: uv run --extra dev pytest and uv run --extra dev ruff check . pass; git ls-files --eol -- docs shows no CR in the index outside -text files"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-07",
+    "spec": "docs/specs/2026-12-07-aria-load-193.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      193,
+      194
+    ],
+    "vault": "[[git-worktree-add-succeeds-but-no-git-linkage]] (worktree linkage verified); [[pre-commit-pytest-picks-system-pytest-without-venv-on-path]] (put the local-disk venv on PATH before committing)",
+    "final_gate": "Spec AC9: uv run --extra dev pytest and uv run --extra dev ruff check . pass; container job passes with the integration label"
+  }
+}

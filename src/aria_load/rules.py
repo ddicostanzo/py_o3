@@ -329,10 +329,18 @@ _ELEMENT_MASS = {
 }
 
 # element, a run of separators (whitespace, U+00A0, "_", ".", "-", en dash, em dash), the mass number, then a
-# non-digit or the end. re.ASCII keeps \s and the letters ASCII; U+00A0 is listed explicitly.
+# non-digit or the end. Matched on the name after _strip_name, so it needs no leading-whitespace prefix. re.ASCII
+# keeps \s and the letters ASCII; U+00A0 is listed explicitly. A known element with the wrong mass (Co0.A86) falls
+# through to the source-model map (#193).
 _ELEMENT_MASS_TOKEN = re.compile(
-    r"\s*([a-z]+)[\s\u00a0_.\-\u2013\u2014]*(\d+)(?!\d)", re.ASCII | re.IGNORECASE,
+    r"([a-z]+)[\s\u00a0_.\-\u2013\u2014]*(\d+)(?!\d)", re.ASCII | re.IGNORECASE,
 )
+# surrounding Unicode whitespace (str.isspace), zero-width spaces and byte order marks, removed as one set
+_SURROUNDING_BLANKS = re.compile(r"^[\s\u200b\ufeff]+|[\s\u200b\ufeff]+$")
+
+
+def _strip_name(name: str | None) -> str:
+    return _SURROUNDING_BLANKS.sub("", name or "")
 _HDR_ISOTOPES = frozenset({"Ir-192", "Co-60"})
 _LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
 
@@ -340,17 +348,20 @@ _LDR_ISOTOPES = frozenset({"I-125", "Pd-103", "Cs-131"})
 def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | None:
     """The canonical isotope of a ``FactBrachyTreatment.SourceIsotopeName``, or None when it is unknown.
 
-    Resolved in order:
+    The name is first stripped of surrounding Unicode whitespace (no-break and ideographic spaces included),
+    zero-width spaces (U+200B) and byte order marks (U+FEFF). Then, in order:
 
     1. A leading element-plus-mass token: an element symbol or name that is a key of ``_ELEMENT_MASS``, a run of
        whitespace, U+00A0, ``_``, ``.``, ``-``, en dash or em dash, the mass number, then a non-digit or the end
-       (the rest of the text is ignored). The right mass gives the canonical isotope; a known element with the
-       wrong mass (``Ir-125``) gives None without consulting the source-model map. Leading letters that are no
-       known element are not a match and go on to step 2.
-    2. The source-model map (``brachy_sources.json``: a casefolded substring, the longest key wins).
+       (the rest of the text is ignored). The right mass gives the canonical isotope and the map is not read.
+    2. Otherwise (no token, leading letters that are no known element, or a known element with the wrong mass such
+       as ``Ir-125`` or the vendor name ``Co0.A86``) the source-model map (``brachy_sources.json``: a casefolded
+       substring, the longest key wins). The map is trusted: its isotope is returned even when it names another
+       element than the parsed one (#193).
+    3. Otherwise None.
 
     ``Ir 192``, ``Ir_192``, ``IR-192``, ``Iridium-192``, ``I-125 Model: 2301`` and ``Pd-103 Model 200`` resolve
-    in step 1; ``I-1251`` and ``192Ir`` do not.
+    in step 1; ``I-1251``, ``192Ir`` and ``Ir-125`` resolve only through a matching map key.
 
     Parameters
     ----------
@@ -364,13 +375,13 @@ def resolve_brachy_isotope(source_name: str | None, maps: AriaMaps) -> str | Non
     str or None
         One of ``Ir-192``, ``I-125``, ``Pd-103``, ``Co-60``, ``Cs-131``, else None.
     """
-    match = _ELEMENT_MASS_TOKEN.match(source_name or "")
+    name = _strip_name(source_name)
+    match = _ELEMENT_MASS_TOKEN.match(name)
     if match is not None:
         known = _ELEMENT_MASS.get(match.group(1).casefold())
-        if known is not None:
-            isotope, mass = known
-            return isotope if match.group(2) == mass else None
-    return maps.brachy_sources.lookup(source_name)
+        if known is not None and match.group(2) == known[1]:
+            return known[0]
+    return maps.brachy_sources.lookup(name)
 
 
 @dataclass(frozen=True)
@@ -385,8 +396,9 @@ def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMa
     """The most frequent isotope of ``brachy_records``, or None when no row names one.
 
     Rows are counted on the canonical isotope (``I-125`` and ``I-125 Model: 2301`` are one isotope); an
-    unresolved spelling is counted on its folded text and is reported as its first raw spelling, trimmed. A row
-    whose folded key (``_iso_key``: ASCII letters and digits only) is empty, such as ``-`` or ``?``, is skipped.
+    unresolved spelling is counted on its folded text and is reported as its first raw spelling, trimmed of
+    whitespace, U+200B and U+FEFF as for the parse. A row whose folded key (``_iso_key``: ASCII letters and
+    digits only) is empty, such as ``-`` or ``?``, is skipped.
     A tie goes to the first one seen (rows arrive in query order, alphabetical by the raw spelling).
 
     Parameters
@@ -411,7 +423,7 @@ def dominant_brachy_isotope(brachy_records: Iterable[BrachyRecord], maps: AriaMa
         isotope = resolve_brachy_isotope(b.source_isotope_name, maps)
         key = (True, isotope) if isotope else (False, folded)
         counts[key] = counts.get(key, 0) + 1
-        names.setdefault(key, isotope or b.source_isotope_name.strip())
+        names.setdefault(key, isotope or _strip_name(b.source_isotope_name))
     if not counts:
         return None
     key = max(counts, key=counts.__getitem__)
@@ -505,6 +517,13 @@ def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[int]]]:
 
 
 def _fff_for(segments: list[tuple[bool, set[int]]], whole_mev: int) -> bool:
+    """Whether the ``EnergyMode`` segments make a rounded whole MV FFF.
+
+    Returns True when any segment has the FFF token and either names ``whole_mev`` or names no energy at all (an
+    FFF part without an energy applies to every photon MV). When ``EnergyMode`` names one MV in an FFF part and in
+    a plain part (``5.8X-FFF, 6X``, both 6 MV) the FFF part wins: the plain part never vetoes it. The rows of
+    ``test_xrt_energy_three_state_fluence_and_rounded_mv`` pin that case (``X06FFF`` for either record order).
+    """
     return any(fff and (not named or whole_mev in named) for fff, named in segments)
 
 

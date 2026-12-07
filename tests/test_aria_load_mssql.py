@@ -243,6 +243,7 @@ def test_course_objective_and_dates(o3):
     ).fetchall()}
     assert course["SYNTHETIC_C7"].ObjectiveId == "Palliative"  # intent NA, plan 10 x 30 Gy: the schedule rule
     assert course["SYNTHETIC_C1"].ObjectiveId == "Definitive"
+    assert course["SYNTHETIC_C7"].NSessionsInCourse == 3  # plan G's #188 decoy record adds the third session
     assert course["SYNTHETIC_C4"].NSessionsInCourse == 4  # BID: two sessions on each of two days
     assert course["SYNTHETIC_C4"].Facility == "OSUCCC - James"  # the placeholder machine's record is skipped
     assert course["SYNTHETIC_C4"].FacilityPostalCode == "43210"

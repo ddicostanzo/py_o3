@@ -174,15 +174,17 @@ error on the first batch.
 
 `RTTreatedPlanDetailsBrachytherapy.Energy` is the canonical isotope of the plan's most frequent
 `FactBrachyTreatment.SourceIsotopeName`: `Ir-192`, `I-125`, `Pd-103`, `Co-60` or `Cs-131`. A spelling resolves by its
-leading element and mass number first: the element symbol or name, a run of separators (whitespace, a no-break space,
+leading element and mass number first, on the spelling with surrounding whitespace, zero-width spaces and byte order
+marks removed: the element symbol or name, a run of separators (whitespace, a no-break space,
 `_`, `.`, `-`, an en or em dash), then the mass (`Ir 192`, `Ir_192`, `Iridium-192`, `I-125 Model: 2301` and
-`Pd-103 Model 200` give `Ir-192`, `I-125` and `Pd-103`). When there is no element-plus-mass token, the source-model map
-`src/Resources/aria_maps/brachy_sources.json` is used (a source model, for example `GammaMed Plus HDR`, to its
-isotope). A known element with the wrong mass (`Ir-125`) is unresolved and does not consult the map. An unresolved
+`Pd-103 Model 200` give `Ir-192`, `I-125` and `Pd-103`). Every other spelling, including a known element with the
+wrong mass (`Ir-125`, `Co0.A86`), goes to the source-model map
+`src/Resources/aria_maps/brachy_sources.json` (a source model, for example `GammaMed Plus HDR`, to its
+isotope); a right-mass spelling never reads the map. The map is trusted: the isotope a matching key names is returned,
+even when it is another element than the one parsed, so keep keys specific. An unresolved
 spelling is stored trimmed, leaves `RTTreatedPlan.Modality` NULL and is counted once per plan as `brachy_sources`
-`<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is skipped. A new source model is a JSON edit, except a
-name that starts with a known element symbol or name followed by a number that is not its mass (for example
-`Co0.A86`): the element parse rejects it before the map is read, so it stays unresolved. Modality follows
+`<other>` in the report; a row whose text has no ASCII letter or digit (`-`, `?`) is skipped. A new source model, or a
+vendor name such as `Co0.A86` (a known element followed by a number that is not its mass), is a JSON edit. Modality follows
 the isotope: `Ir-192` and `Co-60` give HDR (PDR with more than one delivered pulse); `I-125`, `Pd-103` and `Cs-131`
 give LDR-PERM for a PERMANENT technique, else LDR-TEMP.
 
