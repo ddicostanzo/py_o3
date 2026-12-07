@@ -80,3 +80,11 @@ PASS (Opus, group 1: task-01, task-02). No BLOCKING.
   was not run (the integration job in CI covers it). `tests/test_gen_dwh_fixture_ddl.py` (checks the committed DDL
   against a fresh build) and `tests/aria_load/test_queries_columns.py` (seed vs DDL) pass locally.
 - Gotcha: Python `Path.write_text` on Windows writes CRLF; write bytes or `sed -i 's/$//'` (tests/test_line_endings).
+
+## review-2
+
+PASS (Opus, group 2: task-03). No BLOCKING, no WARNING.
+- N3 `1000X` in EnergyMode now reads as 1 MV (was 1000 MV, never matched). Optional extra fallback test.
+- N4 FFF is matched on the unrounded keV, per spec: 6000 keV flagged + 6400 keV unflagged gives `X06, X06FFF`.
+  Real nominal energies are discrete, so the pair is unrealistic; reported to the user.
+- N8 `AddOnId` compared as exact `FFF` under the DWH collation; R35 re-check before the first real load covers it.
