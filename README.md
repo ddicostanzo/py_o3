@@ -156,7 +156,7 @@ Data flow:
 (`X06`, `X10FFF`; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
 `<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons, then
-electrons, then protons, each ascending on the rounded energy; a text that repeats after rounding is kept once. A machine override
+electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats after rounding is kept once. A machine override
 wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
 missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
 

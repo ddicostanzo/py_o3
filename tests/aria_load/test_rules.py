@@ -473,7 +473,7 @@ def _fff_plan_energy(maps, rows, mode=None):
     ([("P", 150000, True)], "P150"),
     ([("X", 6000, False), ("E", 6000, True), ("X", None, True)], "X06, E06"),
     ([("X", 6500, True)], "X07FFF"),                                          # rounding comes after the flag
-    ([("X", 6500, True), ("X", 6400, False)], "X06, X07FFF"),                 # unrounded energies are separate
+    ([("X", 6500, True), ("X", 6400, False)], "X06, X07FFF"),                 # different whole MVs stay separate
     ([("X", 1000, True)], "X01FFF"),
 ])
 def test_xrt_energy_fff_from_the_addon_flag(maps, rows, expected):
