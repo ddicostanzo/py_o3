@@ -38,3 +38,9 @@ Decisions:
 Gotchas: README and spec 5.6 still say "plain before FFF at the same energy" / "judged on the energy before
 rounding" (AC13, a later task). `sql.count("DimAddOn")` also matches `ao.DimAddOnID`; the query test counts
 `"DWH.DimAddOn "`.
+
+## review-group-1
+
+PASS (opus). No BLOCKING or WARNING. NOTEs (deferred): N1 `test_a_900_kev_record_stays_kv_beside_a_1000_kev_x01`
+duplicates a parametrized row; N2 `AddOnId = 'FFF'` follows the DWH collation (unchanged; R35a shows only `FFF`);
+N3 `_fff_for`: an EnergyMode naming one MV twice lets the FFF part win, undocumented.
