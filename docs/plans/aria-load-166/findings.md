@@ -111,3 +111,13 @@ PASS (Opus, group 2: task-03). No BLOCKING, no WARNING.
   diagnosis rule (the Energy sentence no longer says FFF comes from `EnergyMode` alone).
 - Container edits are UNVERIFIED locally: `docker` is not available, so `scripts/mssql_integration.sh` was not run
   (the integration job on the PR, label `integration`, covers it).
+
+## review-3 and review-integration
+
+PASS (Opus, group 3 task-04 plus cross-task seams over b3c13fa..8c47f9f). No BLOCKING.
+- W1 (review-1, still open) test_delivered_record_predicate exempts the whole courses_query. Deferred.
+- N brachy_sources.json description names DimBrachyPlan; the code reads FactBrachyTreatment.SourceIsotopeName.
+- N rules.brachy_energy is now called only from tests (rows uses dominant_brachy_isotope).
+- N README says an unresolved spelling is "stored as written"; the code trims it.
+- N1 (review-1, still open) punctuation-only spellings collapse to one unresolved key.
+- Container edits of task-02/03/04 unverified locally (no Docker); the integration CI job verifies them.
