@@ -91,8 +91,12 @@ class TreatmentRecord:
     definitions. ``dim_actual_machine_id`` is ``DimActualMachineID``, ``actual_machine_id`` the machine's
     ``MachineId`` (equipment name) and ``machine_hospital_name`` its hospital. ``nominal_energy`` is in keV.
     ``is_fff`` is True when the delivered fluence add-on of the record (``DimAddOn`` ``AddOnType``
-    ``PrimaryFluenceMode``, ``AddOnId`` ``FFF``, in any of ``DimActualAddOnID1``-``10``) says FFF; the planned add-on
-    slots are not read. ``rules.xrt_energy`` uses it for photon treatment records of 1000 keV or more.
+    ``PrimaryFluenceMode``, ``AddOnId`` ``FFF``, in any of ``DimActualAddOnID1``-``10``) says FFF.
+    ``has_fluence_mode`` is True when the record has any ``PrimaryFluenceMode`` add-on there, FFF or not (the
+    treatment-records query's fluence column: 2 sets both flags, 1 sets this one only, 0 or NULL neither); the
+    planned add-on slots are not read. The record's fluence state is FFF when ``is_fff`` (whatever
+    ``has_fluence_mode`` is), other when ``has_fluence_mode`` and not ``is_fff``, else none; nothing coerces the two
+    flags. ``rules.xrt_energy`` uses the state for photon treatment records of 1000 keV or more.
     """
 
     ctr_plan_setup_ser: int
@@ -106,6 +110,7 @@ class TreatmentRecord:
     actual_machine_id: str | None = None
     machine_hospital_name: str | None = None
     is_fff: bool = False
+    has_fluence_mode: bool = False
 
 
 @dataclass(frozen=True)

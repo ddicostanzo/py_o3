@@ -107,11 +107,13 @@ TREATED_PLAN = (
 _REAL_MACHINE = f"pm.MachineId IS NOT NULL AND LTRIM(RTRIM(pm.MachineId)) NOT IN ('', '{PLACEHOLDER}')"
 _BILLING_CODE = "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRIM(pc.ProcedureBillingCode)))"
 
-_FFF_FLAG = (
-    "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN ("
+# One fluence column over the delivered (actual) slots: 2 when a PrimaryFluenceMode add-on is FFF, else 1 when any
+# PrimaryFluenceMode add-on is there (a NULL or blank AddOnId included: it is not FFF), else 0 (no such add-on).
+_FLUENCE_STATE = (
+    "COALESCE((SELECT MAX(CASE WHEN LTRIM(RTRIM(ao.AddOnId)) = '" + FLUENCE_ADDON_FFF + "' THEN 2 ELSE 1 END) "
+    "FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN ("
     + ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1))
-    + f") AND LTRIM(RTRIM(ao.AddOnType)) = '{FLUENCE_ADDON_TYPE}' AND LTRIM(RTRIM(ao.AddOnId)) = '{FLUENCE_ADDON_FFF}')"
-    " THEN 1 ELSE 0 END"
+    + f") AND LTRIM(RTRIM(ao.AddOnType)) = '{FLUENCE_ADDON_TYPE}'), 0)"
 )
 
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
@@ -251,14 +253,17 @@ ORDER BY c.DimPatientID, pl.ctrPlanSetupSer"""
 def treatment_records_query(count: int) -> str:
     """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included).
 
-    The last column is the FFF flag, 1 when any of the record's ``DimActualAddOnID1``-``10`` is a ``DimAddOn`` row
-    with (trimmed) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId`` ``FFF``, else 0. Only the delivered
-    (actual) add-on slots are read, never ``DimPlannedAddOnID*``: what was delivered wins over what was planned.
-    ``rules.xrt_energy`` turns the flag into the ``FFF`` suffix of a photon energy.
+    The last column is the fluence state of the record, read from its ``DimActualAddOnID1``-``10`` only: 2 when one
+    is a ``DimAddOn`` row with (trimmed) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId`` ``FFF`` (FFF), else 1
+    when one has ``AddOnType`` ``PrimaryFluenceMode`` with any other ``AddOnId``, a NULL or blank one included
+    (another fluence mode), else 0 (no fluence add-on). Never ``DimPlannedAddOnID*``: what was delivered wins over
+    what was planned. ``dwh_reader`` maps 2 to ``TreatmentRecord.is_fff`` and ``has_fluence_mode`` True, 1 to
+    ``has_fluence_mode`` only, 0 or NULL to neither; ``rules.xrt_energy`` turns the state into the ``FFF`` suffix
+    of a photon energy.
     """
     return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.RecordStatus,
        th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID,
-       {_FFF_FLAG}
+       {_FLUENCE_STATE}
 FROM DWH.FactTreatmentHistory th
 JOIN DWH.DimPlan pl ON pl.DimPlanID = th.DimPlanID
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID

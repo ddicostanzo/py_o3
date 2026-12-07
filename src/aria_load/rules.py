@@ -458,54 +458,65 @@ def _token_mev(number: Decimal) -> Decimal:
     return number / 1000 if number >= 1000 else number
 
 
-def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[Decimal]]]:
-    """(has the FFF token, energies named in MV) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
-    out = []
-    for part in re.split(r"[,;/|]", energy_mode or ""):
-        tokens = re.findall(r"[a-z0-9.]+", part.casefold())
-        named = {_token_mev(Decimal(m.group(1))) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
-        out.append(("fff" in tokens, named))
-    return out
-
-
-def _fff_for(segments: list[tuple[bool, set[Decimal]]], mev: Decimal) -> bool:
-    return any(fff and (not named or mev in named) for fff, named in segments)
-
-
 def _whole_mev(kev: Decimal) -> int:
     """keV to whole MeV, rounded half up."""
     return int((kev / 1000).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
+def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[int]]]:
+    """(has the FFF token, whole MV energies named) per comma/semicolon/slash/pipe-separated part of EnergyMode.
+
+    An energy token is read in MV (1000 or more is keV) and rounded half up to a whole MV, the way a record's
+    ``NominalEnergy`` is, so ``6.4X`` and ``6400X`` both name 6 MV.
+    """
+    out = []
+    for part in re.split(r"[,;/|]", energy_mode or ""):
+        tokens = re.findall(r"[a-z0-9.]+", part.casefold())
+        named = {
+            _whole_mev(_token_mev(Decimal(m.group(1))) * 1000) for t in tokens if (m := _ENERGY_TOKEN.match(t))
+        }
+        out.append(("fff" in tokens, named))
+    return out
+
+
+def _fff_for(segments: list[tuple[bool, set[int]]], whole_mev: int) -> bool:
+    return any(fff and (not named or whole_mev in named) for fff, named in segments)
+
+
 def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> str | None:
-    """The EBRT Energy text in the O3 format (spec 5.6 as amended by #165).
+    """The EBRT Energy text in the O3 format (spec 5.6 as amended by #165 and #188).
 
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
-    stay ``<n>kV`` (``120kV``); from 1000 keV they are ``X`` plus the MV energy rounded half up to a whole number
-    and zero-padded to 2 digits (``X06``, ``X15``; 100 or more keeps every digit, ``X100``), with ``FFF``
-    appended in two cases, both judged on the energy before rounding (so 6500 keV with ``6X-FFF`` is ``X07``):
+    stay ``<n>kV`` (``120kV``) and never join an MV energy. From 1000 keV they are ``X`` plus the MV energy rounded
+    half up to a whole number and zero-padded to 2 digits (``X06``, ``X15``; 100 or more keeps every digit,
+    ``X100``). ``FFF`` is decided per rounded whole MV, over all photon treatment records (TREATMENT /
+    CONTINUATION, 1000 keV or more) that round to it, so one MV gives one text (6000 and 6400 keV are both 6 MV).
+    Each record has a fluence state: FFF (``TreatmentRecord.is_fff``, the ``DimAddOn`` ``PrimaryFluenceMode`` /
+    ``FFF`` add-on), other (``has_fluence_mode`` without ``is_fff``: a fluence add-on that is not FFF) or none.
+    Per MV:
 
-    - the delivered fluence add-on: any photon treatment record (TREATMENT / CONTINUATION, 1000 keV or more) at that
-      ``NominalEnergy`` has ``TreatmentRecord.is_fff`` (the ``DimAddOn`` ``PrimaryFluenceMode`` / ``FFF`` add-on).
-      FFF wins: a plan delivering 6000 keV both flagged and unflagged is ``X06FFF`` only. The flag is ignored on
-      kV photons, electrons, protons and records with NULL or zero energy;
-    - otherwise ``EnergyMode`` names FFF for the energy (matched by whole token; an FFF part naming no energy
-      applies to every photon energy). An energy token of 1000 or more is keV (``6000X`` names 6 MV), below 1000
-      it is MV (``6X``, ``6MV``); the single token ``6FFF`` is not matched.
+    1. any record FFF gives ``FFF`` (FFF wins over none and over other);
+    2. else any record other gives plain text (another delivered fluence mode vetoes ``EnergyMode``);
+    3. else ``EnergyMode`` names FFF for the MV (matched by whole token; an FFF part naming no energy applies to
+       every photon MV). An energy token of 1000 or more is keV (``6000X`` names 6 MV), below 1000 it is MV
+       (``6X``, ``6MV``); it is rounded half up to a whole MV before it is compared (``6.4X`` names 6 MV,
+       ``6.5X`` 7 MV); the single token ``6FFF`` is not matched;
+    4. else plain text.
+
+    The fluence state is ignored on kV photons, electrons, protons and records with NULL or zero energy.
 
     Electrons are ``E``
     plus the whole MeV, 2 digits (``E06``). Protons are ``P`` plus 3-digit whole MeV: ``P<min>-<max>``
     (``P070-226``), or ``P<n>`` (``P150``) when both ends round to the same number. Values are ordered numerically
-    on the rounded energy (kV, then MV with the plain text before the FFF text at the same energy, then
-    electrons, then protons), joined with ``", "``, and a text that repeats after rounding appears once. A
-    machine energy override (Gamma Knife: ``Co-60``) wins.
+    on the rounded energy (kV, then MV, then electrons, then protons), joined with ``", "``, and a text that
+    repeats after rounding appears once. A machine energy override (Gamma Knife: ``Co-60``) wins.
 
     Parameters
     ----------
     plan : PlanRecord
         The plan; ``energy_mode`` is read.
     records : Iterable[TreatmentRecord]
-        The plan's treatment-history rows; ``is_fff`` is read.
+        The plan's treatment-history rows; ``is_fff`` and ``has_fluence_mode`` are read.
     maps : AriaMaps
         Supplies the machine overrides.
 
@@ -518,34 +529,39 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     override = _override(treating_machine(records), maps)
     if override is not None and override.energy is not None:
         return override.energy
-    photons: set[Decimal] = set()
-    flagged: set[Decimal] = set()  # photon energies (keV) with a treatment record carrying the fluence add-on
+    kv_photons: set[Decimal] = set()
+    mv_photons: dict[int, tuple[bool, bool]] = {}  # whole MV -> (a record is FFF, a record is other)
     electrons: set[Decimal] = set()
     protons: set[Decimal] = set()
-    buckets = {"X": photons, "E": electrons, "P": protons}
     for r in treatment_records(records):
         kev = _dec(r.nominal_energy)
-        bucket = buckets.get((r.radiation_type or "").strip().upper())
-        if bucket is not None and kev is not None and kev > 0:
-            bucket.add(kev)
-            if bucket is photons and kev >= 1000 and r.is_fff:
-                flagged.add(kev)
-    segments = _fff_segments(plan.energy_mode)
-    # (group, rounded energy, FFF flag, text): sorting on the tuple orders numerically, never on the text
-    keyed: list[tuple[int, Decimal, bool, str]] = []
-    for kev in photons:
-        if kev < 1000:
-            keyed.append((0, kev, False, f"{_plain(kev)}kV"))
-        else:
+        radiation = (r.radiation_type or "").strip().upper()
+        if kev is None or kev <= 0:
+            continue
+        if radiation == "X" and kev < 1000:
+            kv_photons.add(kev)
+        elif radiation == "X":
             whole = _whole_mev(kev)
-            fff = kev in flagged or _fff_for(segments, kev / 1000)
-            keyed.append((1, Decimal(whole), fff, f"X{whole:02d}" + ("FFF" if fff else "")))
+            fff, other = mv_photons.get(whole, (False, False))
+            mv_photons[whole] = (fff or r.is_fff, other or (r.has_fluence_mode and not r.is_fff))
+        elif radiation == "E":
+            electrons.add(kev)
+        elif radiation == "P":
+            protons.add(kev)
+    segments = _fff_segments(plan.energy_mode)
+    # (group, rounded energy, text): sorting on the tuple orders numerically, never on the text
+    keyed: list[tuple[int, Decimal, str]] = []
+    for kev in kv_photons:
+        keyed.append((0, kev, f"{_plain(kev)}kV"))
+    for whole, (fff, other) in mv_photons.items():
+        fff = fff or (not other and _fff_for(segments, whole))
+        keyed.append((1, Decimal(whole), f"X{whole:02d}" + ("FFF" if fff else "")))
     for kev in electrons:
         whole = _whole_mev(kev)
-        keyed.append((2, Decimal(whole), False, f"E{whole:02d}"))
+        keyed.append((2, Decimal(whole), f"E{whole:02d}"))
     if protons:
         lo, hi = _whole_mev(min(protons)), _whole_mev(max(protons))
-        keyed.append((3, Decimal(lo), False, f"P{lo:03d}" if lo == hi else f"P{lo:03d}-{hi:03d}"))
+        keyed.append((3, Decimal(lo), f"P{lo:03d}" if lo == hi else f"P{lo:03d}-{hi:03d}"))
     texts = dict.fromkeys(text for *_, text in sorted(keyed))
     return ", ".join(texts) if texts else None
 

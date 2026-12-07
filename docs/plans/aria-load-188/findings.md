@@ -10,9 +10,31 @@ docs, docs/** LF guard, R35 SQL saved (#190, #188).
 Order: task-01 -> (task-02 || task-03) -> task-04.
 
 Environment notes:
-- Set `UV_PROJECT_ENVIRONMENT=C:/Users/dico01/.venvs/py_o3-aria188-<task>` (local disk; the U: share breaks numpy).
+- Set `UV_PROJECT_ENVIRONMENT=<a local-disk venv dir>/py_o3-aria188-<task>` (local disk; the U: share breaks numpy).
 - Docker is not installed locally: container tests (`tests/test_aria_load_mssql.py`) skip; CI runs them with the
   `integration` label.
 - LF endings; open text files with `encoding="utf-8"`. Synthetic `SYNTHETIC_` values only.
 
 Append-only sections below: `## <task-id>`, `## review-<group>`, `## review-integration`, `## review-loop-pass-<n>`.
+
+## task-01
+
+Files: `src/aria_load/queries.py`, `models.py`, `dwh_reader.py`, `rules.py`; `tests/aria_load/test_rules.py`,
+`tests/aria_load/test_dwh_reader.py`.
+
+Decisions:
+- `_FFF_FLAG` became `_FLUENCE_STATE`: one `COALESCE((SELECT MAX(CASE WHEN AddOnId = 'FFF' THEN 2 ELSE 1 END) ...
+  AddOnType = 'PrimaryFluenceMode'), 0)` subquery over `DimActualAddOnID1-10`. A NULL or blank `AddOnId` is not
+  `'FFF'`, so it gives 1. One subquery instead of two EXISTS keeps one scan of `DimAddOn` per record.
+- `dwh_reader._record` reads the column with `_int` (NULL -> None -> both flags False): `is_fff = (v == 2)`,
+  `has_fluence_mode = v in (1, 2)`. `TreatmentRecord` has no `__post_init__`.
+- `xrt_energy` buckets photons >= 1000 keV by rounded whole MV as `(any FFF, any other)`; `_fff_segments` now holds
+  whole-MV ints (token rounded half up after the keV/MV reading), `_fff_for` takes a whole MV. kV photons are a
+  separate keV set and never join an MV.
+- Old tests that pinned unrounded behaviour were updated, not removed: `5.8X-FFF, 6X` with 5800 and 6000 keV is now
+  `X06FFF` (one MV, one text); `test_a_record_flag_is_per_unrounded_energy` became `..._per_rounded_mv` (`X06FFF`).
+  The query-text test for the old 1/0 flag became the 2/1/0 fluence-column test.
+
+Gotchas: README and spec 5.6 still say "plain before FFF at the same energy" / "judged on the energy before
+rounding" (AC13, a later task). `sql.count("DimAddOn")` also matches `ao.DimAddOnID`; the query test counts
+`"DWH.DimAddOn "`.
