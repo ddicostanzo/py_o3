@@ -422,15 +422,12 @@ pydicom, never logs, writes files or opens a connection, and its messages carry 
 py_o3 pins it as a direct reference in `pyproject.toml`, `rt_dvh@v0.1.5`. `src/dicom_ingest/dvh.py` is the adapter the
 ingest uses, and `tests/test_rt_dvh_boundary.py` checks that py_o3 imports rt_dvh only through its public API.
 
-Limits (#131):
-
-- Contours are grouped into planes against the first z of each plane: a contour more than `plane_tol_mm`
-  (default 0.05 mm) above it starts a new plane, so a plane's span is bounded.
-- `compute_dvh` requires `sample_mm >= 0.05` mm.
-- `DoseAccumulator` refuses a histogram of more than 1e7 bins (bins per cGy times the maximum dose).
+The input limits (minimum `sample_mm`, histogram bin cap, plane span, contour extent) are documented in
+[rt_dvh's README, Limits](https://github.com/ddicostanzo/rt_dvh/blob/v0.1.5/README.md#limits).
 
 `rt_dvh` is the source of truth for the DVH code; py_o3 contains no copy of it. To change DVH behaviour: change and
-tag `rt_dvh` first, then bump the tag in `pyproject.toml` (and in this README), run `uv lock`, and run the golden tests
+tag `rt_dvh` first, then bump the tag in `pyproject.toml`, in this README (`rt_dvh@vX.Y.Z` and the Limits link above)
+and in the `rt_dvh tag:` marker in `CLAUDE.md`, run `uv lock` (the lock stays at revision 2), and run the golden tests
 (`tests/test_dvh_golden.py`, also with `DVH_GOLDEN_EXACT=1`). `tests/test_rt_dvh_pin_docs.py` fails when a tag named
 here differs from the pin. Installing py_o3 needs git and network access to GitHub, because the pin is a git
 reference. See `docs/plans/dvh-library/findings.md` for the history.

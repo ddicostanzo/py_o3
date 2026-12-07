@@ -97,3 +97,11 @@ Shared notes for this run (append only). Spec: `docs/specs/2026-12-07-rt-dvh-har
 ## review-group-6
 
 - task-06: no BLOCKING. Deferred: __import__ fromlist entries unchecked and not listed as a limit; importlib.__import__ attribute form untracked; docstring could say `from rt_dvh import __version__` is rejected (dunder rule covers attributes only).
+
+## task-07
+
+- tests/test_rt_dvh_pin_docs.py: DOC_REF_RES gained `rt_dvh/blob/(vX.Y.Z)` and `rt_dvh/tree/(vX.Y.Z)`; module docstring lists the four accepted forms. Four new unit tests (stale blob, stale tree, matching blob and tree, blob link alone names the tag); red before the patterns (4 failed), green after (12 passed in the file).
+- README "Limits (#131)" bullets replaced by one sentence linking rt_dvh's README at v0.1.5 (`#limits`); bump steps now name pyproject.toml, README (`rt_dvh@vX.Y.Z` and the Limits link), the CLAUDE.md `rt_dvh tag:` marker, `uv lock` (revision 2).
+- CLAUDE.md: test-tree entry, the pin-guard paragraph and bump step (2)/(3) list the blob/tree forms and the revision.
+- Verification: ruff clean; full suite 2936 passed, 60 skipped; test_rt_dvh_pin_docs.py and test_repo_hygiene.py pass; uv.lock untouched.
+- Note: the spec's `Limits (#131)` mentions remain only in docs/specs and docs/plans, which the pin guard does not scan.

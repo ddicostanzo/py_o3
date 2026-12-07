@@ -140,7 +140,8 @@ tests/                         # One line per group; not every file is listed
   test_rt_dvh_boundary.py      # Public-API boundary (AST): imports, first attribute after a name bound to rt_dvh, and
                                #   literal importlib/__import__ targets use only rt_dvh.__all__ and, for
                                #   rt_dvh.testing.phantoms, phantoms.__all__ (no star or private names); dunders pass
-  test_rt_dvh_pin_docs.py      # Every rt_dvh tag named in README.md and CLAUDE.md equals the pin in pyproject.toml
+  test_rt_dvh_pin_docs.py      # Every rt_dvh tag (rt_dvh@v, "rt_dvh tag:", rt_dvh/blob/v, rt_dvh/tree/v) in README.md and
+                               #   CLAUDE.md equals the pin in pyproject.toml
   dvh_golden.py                # Golden DVH corpus builders (float.hex), adapter level; DVH_GOLDEN_REGEN=1 rewrites the
                                #   JSON. Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest
                                #   exact (golden_equal in dvh_golden_inputs.py); DVH_GOLDEN_EXACT=1 for byte-exact.
@@ -247,12 +248,14 @@ rt_dvh tag: v0.1.5
   `tests/test_rt_dvh_boundary.py` enforces that. Its docstring lists the rules and the limits (non-literal
   `import_module` arguments, `getattr(rt_dvh, "x")`, aliasing).
 - `tests/test_rt_dvh_pin_docs.py` fails when a tag named in README.md or CLAUDE.md differs from the pin. Name the tag
-  only as `rt_dvh@vX.Y.Z` or the `rt_dvh tag: vX.Y.Z` marker line above.
+  only as `rt_dvh@vX.Y.Z`, the `rt_dvh tag: vX.Y.Z` marker line above, or a GitHub link `rt_dvh/blob/vX.Y.Z/...` or
+  `rt_dvh/tree/vX.Y.Z` (the README Limits link is one).
 - The golden corpus is split: rt_dvh keeps a core-only corpus (its API output); `tests/fixtures/dvh_golden/` here is the
   adapter-level corpus (curves, skip text, log lines, CLI dry run).
 - **Changing DVH behaviour**: (1) change rt_dvh first and release it (its CHANGELOG, `Numeric changes` section, new tag);
-  (2) bump the tag in `pyproject.toml` and in the places named in the pin guard (README.md, the marker line above);
-  (3) `uv lock`, and check the diff touches only the rt_dvh entries; (4) run the golden tests,
+  (2) bump the tag in `pyproject.toml` and in the places named in the pin guard (README.md: `rt_dvh@vX.Y.Z` and the
+  Limits link; the marker line above);
+  (3) `uv lock` (keep `revision = 2`), and check the diff touches only the rt_dvh entries; (4) run the golden tests,
   `uv run --extra dev pytest tests/test_dvh_golden.py`, then again with `DVH_GOLDEN_EXACT=1`. Golden files here change
   only when the rt_dvh release notes say numbers change, and then through `DVH_GOLDEN_REGEN=1`, never by hand.
 - Never move or re-point an rt_dvh tag: the wheel resolves `@vX.Y.Z` at install time.
