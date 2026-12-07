@@ -15,17 +15,20 @@
 --   F  6  stereotactic: 3 fractions, charge code only in ProcedureBillingCode (blank ProcedureCode), site from the
 --      primary ICD code C71.9 -> brain -> SRS
 --   G  7  palliative 10 x 30 Gy, course intent 'NA', PlanIntent NULL -> Palliative by schedule
---   Primary-diagnosis cases (#166), five more courses of patient E (id 5), each with a treated 3-fraction plan on the
---   days of E's 77373 charge, no DxSite, VolumeId without a brain keyword. The winning primary is C71.9 (brain -> SRS),
---   the loser C34.9 (other -> SBRT); the expected DoseDeliveryCategoryId is in the second column:
+--   Primary-diagnosis cases (#166, #190), six more courses of patient E (id 5), each with a treated 3-fraction plan on
+--   the days of E's 77373 charge, no DxSite, VolumeId without a brain keyword. The winning primary is C71.9 (brain ->
+--   SRS) except in N, the loser C34.9 (other -> SBRT); the expected DoseDeliveryCategoryId is in the second column:
 --   H  course 11  Deleted C34.9 (lower id) + Active C71.9                  -> SRS
 --   I  course 12  NULL-status C34.9 (lower id) + Active C71.9              -> SRS
 --   J  course 13  NULL-status C71.9 alone                                  -> SRS
 --   K  course 14  C71.9 with a status id that has no DimLookup row (99)    -> SRS
 --   L  course 15  only a Deleted C71.9: no primary left, VolumeId has no keyword -> site unknown -> NULL
--- Fluence add-on (#182): patient G's plan has two records, 6000 keV with the PrimaryFluenceMode / FFF add-on in
---   DimActualAddOnID3 (the flag is read from any slot) and 10000 keV carrying an add-on of another type -> Energy
---   'X06FFF, X10'. DimAddOn also holds a decoy of the right type with another id that nothing references.
+--   N  course 17  Deleted C71.9 (lower id) + NULL-status C34.9 (higher id)  -> SBRT (the Deleted filter alone: the
+--                 lowest id would otherwise pick C71.9 -> SRS)
+-- Fluence add-on (#182, #188): patient G's plan has three records, 6000 keV with the PrimaryFluenceMode / FFF add-on in
+--   DimActualAddOnID3 (the flag is read from any slot), 10000 keV carrying an add-on of another type, and 15000 keV
+--   carrying the decoy PrimaryFluenceMode / SYNTHETIC_FLUENCE add-on (another delivered fluence mode). The plan's
+--   EnergyMode '15X FFF' names FFF for 15 MV only, and the decoy record vetoes it -> Energy 'X06FFF, X10, X15'.
 -- Brachy isotope spelling (#166): patient C has a second course (16) with a PERMANENT brachy plan M whose one source row
 --   is 'Pd-103 Model 200' -> Energy 'Pd-103', ModalityId LDR-PERM, TechniqueId INSTIT, nothing unmapped.
 -- Never loaded:
@@ -152,7 +155,8 @@ INSERT INTO DWH.DimCourse (
     (13, 5, 'SYNTHETIC_C13', 1013, 5, 0),
     (14, 5, 'SYNTHETIC_C14', 1014, 5, 0),
     (15, 5, 'SYNTHETIC_C15', 1015, 5, 0),
-    (16, 3, 'SYNTHETIC_C16', 1016, 5, 0);
+    (16, 3, 'SYNTHETIC_C16', 1016, 5, 0),
+    (17, 5, 'SYNTHETIC_C17', 1017, 5, 0);
 SET IDENTITY_INSERT DWH.DimCourse OFF;
 
 SET IDENTITY_INSERT DWH.FactCourseDiagnosis ON;
@@ -168,7 +172,9 @@ INSERT INTO DWH.FactCourseDiagnosis (
     (8, 12, 1, 1, 8),
     (9, 13, 1, 1, NULL),
     (10, 14, 1, 1, 99),
-    (11, 15, 1, 1, 7);
+    (11, 15, 1, 1, 7),
+    (12, 17, 1, 1, 7),
+    (13, 17, 2, 1, NULL);
 SET IDENTITY_INSERT DWH.FactCourseDiagnosis OFF;
 
 SET IDENTITY_INSERT DWH.DimPlan ON;
@@ -184,7 +190,7 @@ INSERT INTO DWH.DimPlan (
     (5, 4, 2005, 'SYNTHETIC_PLAN_D', 'SYNTHETIC_UID_D', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 45.0, 30, NULL, 'HFS', '2024-04-01T00:00:00'),
     (6, 5, 2006, 'SYNTHETIC_PLAN_E', 'SYNTHETIC_UID_E', 'CURATIVE', 'Linac', NULL, 'ARC VMAT', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (7, 6, 2007, 'SYNTHETIC_PLAN_F', 'SYNTHETIC_UID_F', 'CURATIVE', 'Linac', NULL, 'SRS STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-06-01T00:00:00'),
-    (8, 7, 2008, 'SYNTHETIC_PLAN_G', 'SYNTHETIC_UID_G', NULL, 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 30.0, 10, 10, 'HFS', '2024-08-01T00:00:00'),
+    (8, 7, 2008, 'SYNTHETIC_PLAN_G', 'SYNTHETIC_UID_G', NULL, 'Linac', NULL, 'STATIC', '15X FFF', 'SYNTHETIC_PTV', 30.0, 10, 10, 'HFS', '2024-08-01T00:00:00'),
     (9, 8, 2009, 'SYNTHETIC_PLAN_MO', 'SYNTHETIC_UID_MO', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 10, 'HFS', '2024-03-01T00:00:00'),
     (10, 9, 2010, 'SYNTHETIC_PLAN_T', 'SYNTHETIC_UID_T', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 10, 'HFS', '2024-03-01T00:00:00'),
     (11, 10, 2011, 'SYNTHETIC_PLAN_U', 'SYNTHETIC_UID_U', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 0, 'HFS', '2024-03-01T00:00:00'),
@@ -193,7 +199,8 @@ INSERT INTO DWH.DimPlan (
     (14, 13, 2014, 'SYNTHETIC_PLAN_J', 'SYNTHETIC_UID_J', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (15, 14, 2015, 'SYNTHETIC_PLAN_K', 'SYNTHETIC_UID_K', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (16, 15, 2016, 'SYNTHETIC_PLAN_L', 'SYNTHETIC_UID_L', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
-    (17, 16, 2017, 'SYNTHETIC_PLAN_M', 'SYNTHETIC_UID_M', 'CURATIVE', 'Brachy', 'PERMANENT', NULL, NULL, NULL, 14.5, 1, 1, NULL, '2024-07-01T00:00:00');
+    (17, 16, 2017, 'SYNTHETIC_PLAN_M', 'SYNTHETIC_UID_M', 'CURATIVE', 'Brachy', 'PERMANENT', NULL, NULL, NULL, 14.5, 1, 1, NULL, '2024-07-01T00:00:00'),
+    (18, 17, 2018, 'SYNTHETIC_PLAN_N', 'SYNTHETIC_UID_N', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00');
 SET IDENTITY_INSERT DWH.DimPlan OFF;
 
 SET IDENTITY_INSERT DWH.DimAddOn ON;
@@ -247,7 +254,11 @@ INSERT INTO DWH.FactTreatmentHistory (
     (37, 16, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
     (38, 16, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
     (39, 16, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
-    (40, 17, '2024-07-16T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL, NULL);
+    (40, 17, '2024-07-16T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL, NULL),
+    (41, 8, '2024-08-07T13:00:00', 'Treated', 'TREATMENT', 'X', 15000.0, 3, 1, 1, NULL, 3),
+    (42, 18, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (43, 18, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (44, 18, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL);
 SET IDENTITY_INSERT DWH.FactTreatmentHistory OFF;
 
 INSERT INTO DWH.FactBrachyTreatment (DimPlanID, SourceIsotopeName, DeliveredNumberOfPulses) VALUES
