@@ -1,6 +1,7 @@
 """Guards for #41: SHA-pinned and byte-compared files must check out as their committed bytes on every OS."""
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,14 +18,16 @@ PINNED = [
     "docs/plans/dicom-dvh-ingest/reference/RegexRuleTests.cs",
 ]
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(),
-                                reason="needs a git checkout")
+# Only the repository tests (the ones that call _git) carry this; the eol_violation parser tests need no git (#194).
+needs_git = pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(),
+                               reason="needs a git checkout")
 
 
 def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
+@needs_git
 def test_sha_pinned_files_are_marked_binary_for_eol():
     lines = _git("check-attr", "text", "--", *PINNED).splitlines()
     assert lines == [f"{p}: text: unset" for p in PINNED]
@@ -36,6 +39,7 @@ def _head_blobs(paths: list[str]) -> dict[str, str]:
     return {line.split("\t")[1]: line.split()[2] for line in out}
 
 
+@needs_git
 def test_pinned_working_tree_bytes_equal_head_blobs():
     committed = _head_blobs(PINNED)
     assert set(committed) == set(PINNED)
@@ -101,8 +105,13 @@ class TestEolLineParser:
         with pytest.raises(ValueError):
             eol_violation("w/lf attr/text\tdocs/x.md")
 
+    def test_the_parser_tests_carry_no_skip_without_git_marker(self, request):
+        """#194: the parser needs no git, so no skipif may reach it, by module pytestmark or otherwise."""
+        assert not list(request.node.iter_markers("skipif"))
+        assert not hasattr(sys.modules[__name__], "pytestmark")
 
-@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+
+@needs_git
 def test_no_tracked_doc_has_a_cr_unless_marked_text_unset():
     out = _git("ls-files", "--eol", "--", "docs")
     assert out.strip(), "git ls-files --eol listed nothing under docs/"

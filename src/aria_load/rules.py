@@ -516,6 +516,13 @@ def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[int]]]:
 
 
 def _fff_for(segments: list[tuple[bool, set[int]]], whole_mev: int) -> bool:
+    """Whether the ``EnergyMode`` segments make a rounded whole MV FFF.
+
+    Returns True when any segment has the FFF token and either names ``whole_mev`` or names no energy at all (an
+    FFF part without an energy applies to every photon MV). When ``EnergyMode`` names one MV in an FFF part and in
+    a plain part (``5.8X-FFF, 6X``, both 6 MV) the FFF part wins: the plain part never vetoes it. The rows of
+    ``test_xrt_energy_three_state_fluence_and_rounded_mv`` pin that case (``X06FFF`` for either record order).
+    """
     return any(fff and (not named or whole_mev in named) for fff, named in segments)
 
 

@@ -547,6 +547,7 @@ def test_rec_helper_fff_still_means_fff():
     ([("X", 6400, "other"), ("X", 6000, True)], None, "X06FFF"),
     ([("X", 900, False), ("X", 1000, False)], None, "900kV, X01"),
     ([("X", 900, True), ("X", 1000, False)], "1000X FFF", "900kV, X01FFF"),    # a kV record never joins X01
+    ([("X", 900, False), ("X", 1000, False)], "1000X FFF", "900kV, X01FFF"),   # AC2 pin: a kV record never joins X01
     ([("X", 900, "other"), ("X", 1000, False)], "1000X FFF", "900kV, X01FFF"),
     ([("X", 6000, True), ("X", 10000, "other")], "10X FFF", "X06FFF, X10"),
     # non-photons and kV ignore the other state
@@ -556,10 +557,6 @@ def test_rec_helper_fff_still_means_fff():
 ])
 def test_xrt_energy_three_state_fluence_and_rounded_mv(maps, rows, mode, expected):
     assert _fff_plan_energy(maps, rows, mode) == expected
-
-
-def test_a_900_kev_record_stays_kv_beside_a_1000_kev_x01(maps):
-    assert _fff_plan_energy(maps, [("X", 900, False), ("X", 1000, False)], "1000X FFF") == "900kV, X01FFF"
 
 
 def test_fluence_state_follows_is_fff_whatever_has_fluence_mode_is(maps):

@@ -19,3 +19,13 @@ Spec: `docs/specs/2026-12-07-aria-load-193.md`. Plan: `docs/plans/aria-load-193/
   replace, the backslash built with `chr(92)`).
 - Gotcha: the permission classifier blocked a subagent's Edit adding these escape tests; the user approved writing
   them from the main session.
+
+## task-02
+
+- Files: `tests/aria_load/test_rules.py` (900 keV case is now a row of the three-state table, AC2 comment; named
+  test removed), `src/aria_load/rules.py` (`_fff_for` docstring only), `tests/test_line_endings.py` (`needs_git`
+  marker on the three repository tests, no module `pytestmark`, new test in `TestEolLineParser` proving no skipif
+  reaches the parser tests; RED first), `tests/test_aria_load_mssql.py` (`SYNTHETIC_C7` `NSessionsInCourse == 3`).
+- Decision: the marker is a named module constant `needs_git` applied per test function, not a class, because the
+  repository tests are module-level functions.
+- Gotcha: the container assertion cannot run locally (skipped); verified by reading.
