@@ -253,6 +253,9 @@ def test_modality_energy_and_details(o3):
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
     assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS if s != "C"}
     assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "X06")
+    # plan G: a 6000 keV record with the FFF fluence add-on (DimActualAddOnID3) and a 10000 keV record with an add-on
+    # of another type (#182): FFF only on the flagged energy
+    assert xrt["SYNTHETIC_PLAN_G"][1] == "X06FFF, X10"
     assert xrt["SYNTHETIC_PLAN_B"][1] == "P070-100"
     (brachy,) = o3.execute(
         "SELECT p.Name, b.TechniqueId, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "

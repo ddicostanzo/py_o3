@@ -20,6 +20,7 @@ ALIASES = {
     "pl": "DimPlan", "th": "FactTreatmentHistory", "pm": "DimMachine", "m": "DimMachine",
     "b": "FactBrachyTreatment", "fab": "FactActivityBilling", "pc": "DimProcedureCode", "r": "DimResource",
     "rdh": "DimResourceDepartmentHospital", "hd": "DimHospitalDepartment",
+    "ao": "DimAddOn",
 }
 DERIVED_ALIASES = {"link", "bd", "dx"}
 T0 = datetime(2026, 3, 2, 8, 0)
@@ -108,8 +109,8 @@ def plan_row(pid=101, ser=9001, course=7001, **kw):
 
 
 def record_row(pid=101, plan=9001, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000.0, fx=1,
-               mach=301):
-    return (pid, plan, t, status, dtype, rtype, energy, fx, mach)
+               mach=301, fff=0):
+    return (pid, plan, t, status, dtype, rtype, energy, fx, mach, fff)
 
 
 MACHINE_ROWS = [(301, "TB_SD_2022", "SYNTHETIC_HOSPITAL"), (302, "NA", None)]
@@ -243,6 +244,21 @@ class TestSqlText:
             assert column in records, column
         assert "PostalCode" in queries.patients_query(1) and "fp.DimLocationID" in queries.patients_query(1)
         assert "ClinicalTrial" in queries.patients_query(1) and "PatientLanguage" in queries.patients_query(1)
+
+    def test_the_fff_flag_is_one_exists_over_the_actual_addon_slots(self):
+        sql = queries.treatment_records_query(1)
+        slots = ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, 11))
+        assert "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN (" + slots + ")" in sql
+        assert "LTRIM(RTRIM(ao.AddOnType)) = 'PrimaryFluenceMode'" in sql
+        assert "LTRIM(RTRIM(ao.AddOnId)) = 'FFF') THEN 1 ELSE 0 END" in sql
+        assert "DimPlannedAddOnID" not in sql
+        assert sql.count("CASE WHEN EXISTS") == 1
+        assert (queries.FLUENCE_ADDON_TYPE, queries.FLUENCE_ADDON_FFF) == ("PrimaryFluenceMode", "FFF")
+
+    def test_dwh_columns_list_the_addon_table_and_slots(self):
+        assert queries.DWH_COLUMNS["DimAddOn"] == ("DimAddOnID", "AddOnType", "AddOnId")
+        slots = [f"DimActualAddOnID{n}" for n in range(1, 11)]
+        assert set(slots) <= set(queries.DWH_COLUMNS["FactTreatmentHistory"])
 
     def test_markers_match_parameter_counts(self):
         sql, params = queries.cohort_query(limit=3, ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
@@ -495,6 +511,16 @@ class TestBundles:
             "Pt. Treated", "PORTFILM", None, None)
         assert r1.fraction_number == 1 and r1.record_time == T0
         assert second.treatment_records[0].actual_machine_id is None
+
+    def test_the_fff_flag_is_read_into_is_fff(self):
+        conn = FakeConnection(
+            patients=[patient_row(101)],
+            records=[record_row(101, 9001, T0, fff=1), record_row(101, 9001, T0 + timedelta(days=1), fx=2, fff=0),
+                     record_row(101, 9001, T0 + timedelta(days=2), fx=3, fff=None)],
+            machines=MACHINE_ROWS)
+        bundle = next(iter(reader_for(conn).read_bundles([101])))
+        assert [r.is_fff for r in bundle.treatment_records] == [True, False, False]
+        assert all(isinstance(r.is_fff, bool) for r in bundle.treatment_records)
 
     def test_brachy_fields(self):
         first = next(iter(reader_for(self._conn()).read_bundles([101])))

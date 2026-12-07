@@ -453,12 +453,17 @@ def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _token_mev(number: Decimal) -> Decimal:
+    """The MV energy an EnergyMode token names: 1000 or more is keV (``6000X`` is 6 MV), below 1000 is MV (``6X``)."""
+    return number / 1000 if number >= 1000 else number
+
+
 def _fff_segments(energy_mode: str | None) -> list[tuple[bool, set[Decimal]]]:
-    """(has the FFF token, energies named) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
+    """(has the FFF token, energies named in MV) per comma/semicolon/slash/pipe-separated part of EnergyMode."""
     out = []
     for part in re.split(r"[,;/|]", energy_mode or ""):
         tokens = re.findall(r"[a-z0-9.]+", part.casefold())
-        named = {Decimal(m.group(1)) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
+        named = {_token_mev(Decimal(m.group(1))) for t in tokens if (m := _ENERGY_TOKEN.match(t))}
         out.append(("fff" in tokens, named))
     return out
 
@@ -478,8 +483,17 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
     stay ``<n>kV`` (``120kV``); from 1000 keV they are ``X`` plus the MV energy rounded half up to a whole number
     and zero-padded to 2 digits (``X06``, ``X15``; 100 or more keeps every digit, ``X100``), with ``FFF``
-    appended when ``EnergyMode`` names FFF for the energy before rounding (matched by whole token; an FFF part
-    naming no energy applies to every photon energy), so 6500 keV with ``6X-FFF`` is ``X07``. Electrons are ``E``
+    appended in two cases, both judged on the energy before rounding (so 6500 keV with ``6X-FFF`` is ``X07``):
+
+    - the delivered fluence add-on: any photon treatment record (TREATMENT / CONTINUATION, 1000 keV or more) at that
+      ``NominalEnergy`` has ``TreatmentRecord.is_fff`` (the ``DimAddOn`` ``PrimaryFluenceMode`` / ``FFF`` add-on).
+      FFF wins: a plan delivering 6000 keV both flagged and unflagged is ``X06FFF`` only. The flag is ignored on
+      kV photons, electrons, protons and records with NULL or zero energy;
+    - otherwise ``EnergyMode`` names FFF for the energy (matched by whole token; an FFF part naming no energy
+      applies to every photon energy). An energy token of 1000 or more is keV (``6000X`` names 6 MV), below 1000
+      it is MV (``6X``, ``6MV``); the single token ``6FFF`` is not matched.
+
+    Electrons are ``E``
     plus the whole MeV, 2 digits (``E06``). Protons are ``P`` plus 3-digit whole MeV: ``P<min>-<max>``
     (``P070-226``), or ``P<n>`` (``P150``) when both ends round to the same number. Values are ordered numerically
     on the rounded energy (kV, then MV with the plain text before the FFF text at the same energy, then
@@ -491,7 +505,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     plan : PlanRecord
         The plan; ``energy_mode`` is read.
     records : Iterable[TreatmentRecord]
-        The plan's treatment-history rows.
+        The plan's treatment-history rows; ``is_fff`` is read.
     maps : AriaMaps
         Supplies the machine overrides.
 
@@ -505,6 +519,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     if override is not None and override.energy is not None:
         return override.energy
     photons: set[Decimal] = set()
+    flagged: set[Decimal] = set()  # photon energies (keV) with a treatment record carrying the fluence add-on
     electrons: set[Decimal] = set()
     protons: set[Decimal] = set()
     buckets = {"X": photons, "E": electrons, "P": protons}
@@ -513,6 +528,8 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
         bucket = buckets.get((r.radiation_type or "").strip().upper())
         if bucket is not None and kev is not None and kev > 0:
             bucket.add(kev)
+            if bucket is photons and kev >= 1000 and r.is_fff:
+                flagged.add(kev)
     segments = _fff_segments(plan.energy_mode)
     # (group, rounded energy, FFF flag, text): sorting on the tuple orders numerically, never on the text
     keyed: list[tuple[int, Decimal, bool, str]] = []
@@ -521,7 +538,7 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
             keyed.append((0, kev, False, f"{_plain(kev)}kV"))
         else:
             whole = _whole_mev(kev)
-            fff = _fff_for(segments, kev / 1000)
+            fff = kev in flagged or _fff_for(segments, kev / 1000)
             keyed.append((1, Decimal(whole), fff, f"X{whole:02d}" + ("FFF" if fff else "")))
     for kev in electrons:
         whole = _whole_mev(kev)

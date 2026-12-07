@@ -16,7 +16,8 @@ The table aliases are fixed across all queries, so a reader of the SQL (and the 
 course intent, diagnosis object status), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
 ``pl`` DimPlan, ``th`` FactTreatmentHistory, ``pm`` / ``m`` DimMachine, ``b`` FactBrachyTreatment,
 ``fab`` FactActivityBilling, ``pc`` DimProcedureCode, ``r`` DimResource, ``rdh`` DimResourceDepartmentHospital,
-``hd`` DimHospitalDepartment. ``link`` and the derived table ``bd`` are not DWH tables.
+``hd`` DimHospitalDepartment, ``ao`` DimAddOn (the delivered fluence add-on of a treatment record).
+``link`` and the derived table ``bd`` are not DWH tables.
 """
 from __future__ import annotations
 
@@ -33,6 +34,9 @@ RO_INDICATOR = "RO"
 PLACEHOLDER = "NA"
 DELETED_STATUS = "Deleted"  # a reversed or withdrawn row: billing ``ObjectStatus`` and the diagnosis object status
 ACTIVE_STATUS = "Active"
+FLUENCE_ADDON_TYPE = "PrimaryFluenceMode"  # DimAddOn.AddOnType of the fluence mode add-on
+FLUENCE_ADDON_FFF = "FFF"  # DimAddOn.AddOnId of the flattening-filter-free fluence mode
+FLUENCE_ADDON_SLOTS = 10  # FactTreatmentHistory.DimActualAddOnID1 .. DimActualAddOnID10
 
 DWH_COLUMNS: dict[str, tuple[str, ...]] = {
     "DimPatient": (
@@ -60,7 +64,9 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "FactTreatmentHistoryID", "DimPlanID", "TreatmentRecordDateTime", "RecordStatus", "TreatmentDeliveryType",
         "RadiationType", "NominalEnergy", "FractionNumber", "DimActualMachineID", "DimPlanMachineID",
         "ctrPrescriptionSer",
+        *(f"DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1)),
     ),
+    "DimAddOn": ("DimAddOnID", "AddOnType", "AddOnId"),
     "FactBrachyTreatment": ("DimPlanID", "SourceIsotopeName", "DeliveredNumberOfPulses"),
     "FactActivityBilling": (
         "DimPatientID", "DimProcedureCodeID", "FromDateOfService", "CreditedDateTime", "ObjectStatus",
@@ -100,6 +106,13 @@ TREATED_PLAN = (
 )
 _REAL_MACHINE = f"pm.MachineId IS NOT NULL AND LTRIM(RTRIM(pm.MachineId)) NOT IN ('', '{PLACEHOLDER}')"
 _BILLING_CODE = "COALESCE(NULLIF(LTRIM(RTRIM(pc.ProcedureCode)), ''), LTRIM(RTRIM(pc.ProcedureBillingCode)))"
+
+_FFF_FLAG = (
+    "CASE WHEN EXISTS (SELECT 1 FROM DWH.DimAddOn ao WHERE ao.DimAddOnID IN ("
+    + ", ".join(f"th.DimActualAddOnID{n}" for n in range(1, FLUENCE_ADDON_SLOTS + 1))
+    + f") AND LTRIM(RTRIM(ao.AddOnType)) = '{FLUENCE_ADDON_TYPE}' AND LTRIM(RTRIM(ao.AddOnId)) = '{FLUENCE_ADDON_FFF}')"
+    " THEN 1 ELSE 0 END"
+)
 
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
 
@@ -236,9 +249,16 @@ ORDER BY c.DimPatientID, pl.ctrPlanSetupSer"""
 
 
 def treatment_records_query(count: int) -> str:
-    """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included)."""
+    """Delivered ``FactTreatmentHistory`` rows of the treated plans (port-film and setup rows included).
+
+    The last column is the FFF flag, 1 when any of the record's ``DimActualAddOnID1``-``10`` is a ``DimAddOn`` row
+    with (trimmed) ``AddOnType`` ``PrimaryFluenceMode`` and ``AddOnId`` ``FFF``, else 0. Only the delivered
+    (actual) add-on slots are read, never ``DimPlannedAddOnID*``: what was delivered wins over what was planned.
+    ``rules.xrt_energy`` turns the flag into the ``FFF`` suffix of a photon energy.
+    """
     return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.RecordStatus,
-       th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID
+       th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID,
+       {_FFF_FLAG}
 FROM DWH.FactTreatmentHistory th
 JOIN DWH.DimPlan pl ON pl.DimPlanID = th.DimPlanID
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID

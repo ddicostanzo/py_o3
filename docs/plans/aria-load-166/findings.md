@@ -53,3 +53,30 @@ PASS (Opus, group 1: task-01, task-02). No BLOCKING.
   exempt only the one Active status use. Deferred.
 - N1 a punctuation-only SourceIsotopeName now counts as an unresolved isotope and can win (rules.py:370). Deferred.
 - N2 `Ir192` / `Iodine125` resolve (spec allows no separator). Note only.
+
+## task-03
+
+- Files: the task `files` list exactly; no extras. `queries.py` gains `FLUENCE_ADDON_TYPE` / `FLUENCE_ADDON_FFF` /
+  `FLUENCE_ADDON_SLOTS` and `_FFF_FLAG` (the CASE WHEN EXISTS, last column of `treatment_records_query`, row[9]).
+  `DWH_COLUMNS` gained `DimAddOn` and `FactTreatmentHistory.DimActualAddOnID1-10`; alias `ao` is in the alias docstring
+  and `ALIASES`. `TreatmentRecord.is_fff` (default False); the reader does `bool(row[9])`, so NULL reads as False.
+- `rules.xrt_energy`: `flagged` collects the unrounded keV of X treatment records (TREATMENT / CONTINUATION, delivered)
+  of 1000 keV or more with `is_fff`; an energy is FFF when it is in `flagged` or the EnergyMode fallback names it.
+  `_token_mev` reads an EnergyMode number of 1000 or more as keV, below as MV. Per-energy, unrounded: 6000 flagged does not
+  flag 6400 (both round to X06, listed as `X06, X06FFF`).
+- `VDT_TABLENAME` is `nvarchar(64)`: `schema_columns.csv` gives no length for it (and none for the other semantic VDT
+  types, which the generator maps to 16). 16 would truncate `PrimaryFluenceMode` (18 chars), so 64 was chosen. The
+  fixture DDL is only a stand-in for the real DWH, so the length is a fixture choice, not a claim about Aria.
+- Seed: `DimAddOn` rows (1 PrimaryFluenceMode/FFF, 2 a decoy type with id FFF, 3 PrimaryFluenceMode with a decoy id);
+  plan G (existing, DimPlanID 8) record 21 gets `DimActualAddOnID3 = 1` (6000 keV, flagged, third slot), record 22 becomes
+  10000 keV with `DimActualAddOnID3 = 2` (an add-on of another type, so unflagged). No new patient, plan or record, so
+  cohort size, LOADED, MRNS, plan-name, UID and XRT sets are unchanged. Only new pin: `xrt["SYNTHETIC_PLAN_G"][1] ==
+  "X06FFF, X10"` in `test_modality_energy_and_details`. Plan G's other loaded values do not read NominalEnergy
+  (fractions, sessions, dose come from plan / record counts and times), so no other pin moves. Seed VOCABULARY admits
+  `PrimaryFluenceMode` and `FFF`.
+- Tests: test_rules (add-on flag table, EnergyMode fallback with keV tokens, per-energy flag, default False),
+  test_dwh_reader (query text, `is_fff` mapping, DWH_COLUMNS), existing `record_row` helper gained a flag column.
+- Container edits are UNVERIFIED locally: `docker` is not available on this machine, so `scripts/mssql_integration.sh`
+  was not run (the integration job in CI covers it). `tests/test_gen_dwh_fixture_ddl.py` (checks the committed DDL
+  against a fresh build) and `tests/aria_load/test_queries_columns.py` (seed vs DDL) pass locally.
+- Gotcha: Python `Path.write_text` on Windows writes CRLF; write bytes or `sed -i 's/$//'` (tests/test_line_endings).

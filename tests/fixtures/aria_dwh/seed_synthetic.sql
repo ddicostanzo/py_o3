@@ -23,6 +23,9 @@
 --   J  course 13  NULL-status C71.9 alone                                  -> SRS
 --   K  course 14  C71.9 with a status id that has no DimLookup row (99)    -> SRS
 --   L  course 15  only a Deleted C71.9: no primary left, VolumeId has no keyword -> site unknown -> NULL
+-- Fluence add-on (#182): patient G's plan has two records, 6000 keV with the PrimaryFluenceMode / FFF add-on in
+--   DimActualAddOnID3 (the flag is read from any slot) and 10000 keV carrying an add-on of another type -> Energy
+--   'X06FFF, X10'. DimAddOn also holds a decoy of the right type with another id that nothing references.
 -- Never loaded:
 --   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
 --   9  RO patient flagged IsMOTestPatient
@@ -189,49 +192,57 @@ INSERT INTO DWH.DimPlan (
     (16, 15, 2016, 'SYNTHETIC_PLAN_L', 'SYNTHETIC_UID_L', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00');
 SET IDENTITY_INSERT DWH.DimPlan OFF;
 
+SET IDENTITY_INSERT DWH.DimAddOn ON;
+INSERT INTO DWH.DimAddOn (DimAddOnID, AddOnType, AddOnId) VALUES
+    (1, 'PrimaryFluenceMode', 'FFF'),
+    (2, 'SYNTHETIC_ADDON_TYPE', 'FFF'),
+    (3, 'PrimaryFluenceMode', 'SYNTHETIC_FLUENCE');
+SET IDENTITY_INSERT DWH.DimAddOn OFF;
+
 SET IDENTITY_INSERT DWH.FactTreatmentHistory ON;
 INSERT INTO DWH.FactTreatmentHistory (
     FactTreatmentHistoryID, DimPlanID, TreatmentRecordDateTime, RecordStatus, TreatmentDeliveryType, RadiationType,
-    NominalEnergy, FractionNumber, DimActualMachineID, DimPlanMachineID, ctrPrescriptionSer) VALUES
-    (1, 0, '2020-01-01T00:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL),
-    (2, 0, NULL, 'NA', NULL, NULL, NULL, NULL, 0, 0, NULL),
-    (3, 1, '2024-03-04T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (4, 1, '2024-03-05T08:00:00', 'Pt. Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (5, 1, '2024-03-06T08:00:00', 'Active', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (6, 2, '2024-03-01T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (7, 3, '2024-04-08T10:00:00', 'Treated', 'TREATMENT', 'P', 70000.0, 1, 2, 2, NULL),
-    (8, 3, '2024-04-09T10:00:00', 'Treated', 'TREATMENT', 'P', 100000.0, 2, 2, 2, NULL),
-    (9, 4, '2024-07-15T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL),
-    (10, 5, '2024-04-01T07:30:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL),
-    (11, 5, '2024-04-01T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (12, 5, '2024-04-01T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (13, 5, '2024-04-02T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (14, 5, '2024-04-02T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 4, 1, 1, NULL),
-    (15, 6, '2024-05-06T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (16, 6, '2024-05-07T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (17, 6, '2024-05-08T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (18, 7, '2024-06-03T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (19, 7, '2024-06-04T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (20, 7, '2024-06-05T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (21, 8, '2024-08-05T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (22, 8, '2024-08-06T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (23, 9, '2024-03-04T14:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (24, 10, '2024-03-04T15:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (25, 12, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (26, 12, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (27, 12, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (28, 13, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (29, 13, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (30, 13, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (31, 14, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (32, 14, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (33, 14, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (34, 15, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (35, 15, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (36, 15, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL),
-    (37, 16, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL),
-    (38, 16, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL),
-    (39, 16, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL);
+    NominalEnergy, FractionNumber, DimActualMachineID, DimPlanMachineID, ctrPrescriptionSer,
+    DimActualAddOnID3) VALUES
+    (1, 0, '2020-01-01T00:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL, NULL),
+    (2, 0, NULL, 'NA', NULL, NULL, NULL, NULL, 0, 0, NULL, NULL),
+    (3, 1, '2024-03-04T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (4, 1, '2024-03-05T08:00:00', 'Pt. Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (5, 1, '2024-03-06T08:00:00', 'Active', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (6, 2, '2024-03-01T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (7, 3, '2024-04-08T10:00:00', 'Treated', 'TREATMENT', 'P', 70000.0, 1, 2, 2, NULL, NULL),
+    (8, 3, '2024-04-09T10:00:00', 'Treated', 'TREATMENT', 'P', 100000.0, 2, 2, 2, NULL, NULL),
+    (9, 4, '2024-07-15T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL, NULL),
+    (10, 5, '2024-04-01T07:30:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL, NULL),
+    (11, 5, '2024-04-01T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (12, 5, '2024-04-01T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (13, 5, '2024-04-02T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (14, 5, '2024-04-02T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 4, 1, 1, NULL, NULL),
+    (15, 6, '2024-05-06T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (16, 6, '2024-05-07T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (17, 6, '2024-05-08T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (18, 7, '2024-06-03T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (19, 7, '2024-06-04T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (20, 7, '2024-06-05T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (21, 8, '2024-08-05T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, 1),
+    (22, 8, '2024-08-06T13:00:00', 'Treated', 'TREATMENT', 'X', 10000.0, 2, 1, 1, NULL, 2),
+    (23, 9, '2024-03-04T14:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (24, 10, '2024-03-04T15:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (25, 12, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (26, 12, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (27, 12, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (28, 13, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (29, 13, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (30, 13, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (31, 14, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (32, 14, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (33, 14, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (34, 15, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (35, 15, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (36, 15, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (37, 16, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
+    (38, 16, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
+    (39, 16, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL);
 SET IDENTITY_INSERT DWH.FactTreatmentHistory OFF;
 
 INSERT INTO DWH.FactBrachyTreatment (DimPlanID, SourceIsotopeName, DeliveredNumberOfPulses) VALUES
