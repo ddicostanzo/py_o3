@@ -144,10 +144,13 @@ tests/                         # One line per group; not every file is listed
                                #   __file__); `from rt_dvh import __version__` is rejected. Tracked __import__
                                #   spellings: bare, importlib./builtins./__builtins__.__import__, from-imports of it.
                                #   Literal fromlist (list/tuple) and relative import_module(name, package) checked;
+                               #   explicit arguments next to `*args`/`**kwargs` are checked too;
                                #   `from rt_dvh.testing import phantoms` allowed
   test_rt_dvh_pin_docs.py      # Every rt_dvh tag (rt_dvh@v, "rt_dvh tag:", github.com/ddicostanzo/rt_dvh/blob/v or
                                #   /tree/v) in README.md and CLAUDE.md equals the pin in pyproject.toml. Links are
-                               #   owner-anchored; the tag is captured whole (v0.1.5-rc1 and v0.1.56 are mismatches)
+                               #   owner-anchored (owner and repo match case-insensitively); the tag is captured whole
+                               #   (v0.1.5-rc1 and v0.1.56 are mismatches). A malformed reference (a `_` touching it,
+                               #   or a malformed tail) is reported
   dvh_golden.py                # Golden DVH corpus builders (float.hex), adapter level; DVH_GOLDEN_REGEN=1 rewrites the
                                #   JSON. Floats compared within 64 ULP (numpy version and CPU SIMD paths differ), rest
                                #   exact (golden_equal in dvh_golden_inputs.py); DVH_GOLDEN_EXACT=1 for byte-exact.
@@ -251,17 +254,19 @@ rt_dvh tag: v0.1.6
 
 - `src/dicom_ingest/dvh.py` is the adapter (skip strings, log lines, slot dicts). py_o3 imports rt_dvh only through its
   public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms.__all__` for test phantoms);
-  `tests/test_rt_dvh_boundary.py` enforces that. Attribute access allows only the dunders in `ALLOWED_DUNDERS`;
-  `from rt_dvh.testing import phantoms` is allowed. It tracks the `__import__` spellings (bare, `importlib.`,
-  `builtins.`, `__builtins__.`, from-imports) and checks literal `fromlist` and relative `import_module(name,
-  package)` calls. Its docstring lists the rules and the limits (non-literal `import_module` arguments or fromlist,
-  `getattr(rt_dvh, "x")`, aliasing, the return value of a dynamic import).
-- rt_dvh documents its input limits (minimum `sample_mm`, histogram bin cap, plane span, contour extent) in its README,
-  Limits section; py_o3's README links that section at the pinned tag.
+  `tests/test_rt_dvh_boundary.py` enforces that. Of the dunders, attribute access allows only those in
+  `ALLOWED_DUNDERS`; `from rt_dvh.testing import phantoms` is allowed. It tracks the `__import__` spellings (bare,
+  `importlib.`, `builtins.`, `__builtins__.`, from-imports) and checks literal `fromlist` and relative
+  `import_module(name, package)` calls; explicit arguments next to `*args`/`**kwargs` are checked. Its docstring lists
+  the rules and the limits (non-literal `import_module` arguments or fromlist, `getattr(rt_dvh, "x")`, aliasing, the
+  return value of a dynamic import).
+- py_o3's README links rt_dvh's README Limits section at the pinned tag.
 - `tests/test_rt_dvh_pin_docs.py` fails when a tag named in README.md or CLAUDE.md differs from the pin. Name the tag
   only as `rt_dvh@vX.Y.Z`, the `rt_dvh tag: vX.Y.Z` marker line above, or an owner-anchored GitHub link
   `github.com/ddicostanzo/rt_dvh/blob/vX.Y.Z/...` or `.../rt_dvh/tree/vX.Y.Z` (the README Limits link is one). The tag
   is captured whole, so `v0.1.5-rc1` or `v0.1.56` is a mismatch, not a prefix match; fork links are not references.
+  Owner and repo in links match case-insensitively. A malformed reference (a `_` touching it, or a malformed tail) is
+  reported, not skipped.
 - The golden corpus is split: rt_dvh keeps a core-only corpus (its API output); `tests/fixtures/dvh_golden/` here is the
   adapter-level corpus (curves, skip text, log lines, CLI dry run).
 - **Changing DVH behaviour**: (1) change rt_dvh first and release it (its CHANGELOG, `Numeric changes` section, new tag);

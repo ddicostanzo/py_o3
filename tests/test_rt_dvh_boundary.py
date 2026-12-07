@@ -37,28 +37,42 @@ __import__ [as x]``. (``importlib.__import__`` is a different object from ``buil
 same way.)
 
 - A string-literal target that is ``rt_dvh`` or starts with ``rt_dvh.`` must be ``rt_dvh`` or
-  ``rt_dvh.testing.phantoms``. Literals for other packages are ignored. A literal target is still checked when the call
-  has ``*args`` or ``**kwargs``.
+  ``rt_dvh.testing.phantoms``. Literals for other packages are ignored. The target is read by the explicit-argument
+  rule below, so ``__import__(*a, name='rt_dvh.compute')`` is rejected and a starred first argument is never read as
+  the target.
+- Explicit arguments next to ``*args`` or ``**kwargs``: an argument is read from the call when it is given as an
+  explicit keyword (``name=``, ``fromlist=``, ``level=``, ``package=``; Python rejects a second value for it, so it is
+  authoritative), or else when it is a positional argument that comes before the first ``*args``. ``**kwargs`` never
+  hides a positional argument or an explicit keyword, so ``__import__('rt_dvh', None, None, ['compute'], **kw)`` is
+  rejected. An argument at or after the first ``*args`` could be anything and is not read.
 - fromlist: for ``__import__``, the ``fromlist=`` keyword or the 4th positional argument. When it is a list or tuple
-  literal of strings, each entry is checked like ``from <target> import <entry>``, but only when the target is allowed.
-  Target ``rt_dvh``: the entry must be in ``rt_dvh.__all__``. Target ``rt_dvh.testing.phantoms``: in the phantoms'
-  ``__all__``. Target ``rt_dvh.testing``: the entry must be ``phantoms``; with no fromlist, an empty one or a
-  non-literal one the target is rejected. A rejected target (``rt_dvh.compute``) gives one message and its fromlist is
-  not checked. ``*`` and private names are never in ``__all__``.
-- level: the ``level=`` keyword or the 5th positional argument. A literal level above 0 makes the call a relative
-  import. It is rejected as ``relative import of rt_dvh`` when the target is ``rt_dvh`` or starts with ``rt_dvh.``, or
-  when the target is ``''`` and the literal fromlist contains ``rt_dvh``. That call gets only that one message.
+  literal, each string-constant entry is checked like ``from <target> import <entry>``, but only when the target is
+  allowed. Entries that are not string constants (names, bytes, calls, ``*x``) are ignored. A fromlist is complete when
+  every entry is a string constant. Target ``rt_dvh``: the entry must be in ``rt_dvh.__all__``. Target
+  ``rt_dvh.testing.phantoms``: in the phantoms' ``__all__``. Target ``rt_dvh.testing``: allowed only by a complete,
+  non-empty fromlist whose entries are all ``phantoms``; with no fromlist, an empty one, a non-literal one or an
+  incomplete one (``['phantoms', x]``) the target is rejected and its entries are not checked, and a complete one with
+  another entry reports that entry. A rejected target (``rt_dvh.compute``) gives one message and its fromlist is not
+  checked. ``*`` and private names are never in ``__all__``.
+- level: the ``level=`` keyword or the 5th positional argument. A literal int level above 0 makes the call a relative
+  import (``True`` is an int, so ``level=True`` counts and ``level=False`` does not). It is rejected as ``relative
+  import of rt_dvh`` when the target is ``rt_dvh`` or starts with ``rt_dvh.``, or when the target is ``''`` and
+  ``rt_dvh`` is among the string entries of the fromlist. That call gets only that one message.
 - ``import_module(name, package)`` (``package`` positional or by keyword) with a literal name that starts with ``.``
   and a literal package is resolved with ``importlib.util.resolve_name``; the resolved name is then checked like an
   absolute target. A pair that cannot be resolved (``ImportError``) is ignored.
 - ``__import__('rt_dvh.testing', fromlist=['phantoms'])`` is allowed; the return value of a dynamic import is not
   tracked as a binding.
-- With ``*args`` or ``**kwargs`` in the call, the fromlist and level count as non-literal.
+- ``__import__('rt_dvh', *args)`` and ``__import__('rt_dvh', **kw)`` pass: the fromlist and level are then not read.
 
 Limits (an AST scan cannot see these, and they are not checked):
 
 - a non-literal fromlist (except for the ``rt_dvh.testing`` target), level, or ``import_module`` name or package;
-- ``*args`` or ``**kwargs`` in a dynamic-import call (the fromlist and level are then treated as non-literal);
+- a positional argument at or after the first ``*args`` of a dynamic-import call (``__import__('rt_dvh', *a, None,
+  None, ['compute'])``): only an explicit keyword or a positional argument before the ``*args`` is read;
+- an argument not given explicitly that ``*args`` or ``**kwargs`` could supply (for example ``level`` inside ``**kw``
+  in ``__import__('rt_dvh.testing', fromlist=['phantoms'], **kw)``, which passes);
+- the non-string entries of a mixed fromlist (``['compute', x]``): they are ignored, only the string entries are checked;
 - the return value of a dynamic import: it is not tracked as a binding, so ``m = __import__("rt_dvh")`` and then
   ``m.compute`` is not seen;
 - ``__import__`` or ``import_module`` reached under a name the scan does not track (``f = __import__``,
@@ -69,7 +83,9 @@ Limits (an AST scan cannot see these, and they are not checked):
 - other loaders: ``runpy.run_module``, ``importlib.util.find_spec``, ``pkgutil``;
 - aliasing a bound module to another name (``m = rt_dvh``, then ``m.compute``), and names bound by assignment.
 
-Bindings are collected per file, not per scope. src/rt_dvh must not exist, so a ``sys.path`` insert of src/ can
+Bindings are collected per file, not per scope. After ``from rt_dvh.testing import phantoms``, an unrelated
+``phantoms`` in the same file (a parameter, an assignment) is checked as the phantoms module: a false positive. Use
+``import rt_dvh.testing.phantoms as ph`` to avoid it. src/rt_dvh must not exist, so a ``sys.path`` insert of src/ can
 never shadow the installed package.
 """
 import ast
@@ -149,23 +165,33 @@ def _str_literal(node: ast.expr | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
+def _call_arg(call: ast.Call, index: int, name: str) -> ast.expr | None:
+    """The explicit ``name=`` keyword, else positional ``index`` if it comes before any ``*args``, else None.
+
+    An explicit keyword is authoritative (Python rejects a second value for it), so ``**kwargs`` never hides it or a
+    positional argument; a positional argument at or after the first ``*args`` could be anything and is not read.
+    """
+    keyword = next((k.value for k in call.keywords if k.arg == name), None)
+    if keyword is not None:
+        return keyword
+    first_star = next((i for i, a in enumerate(call.args) if isinstance(a, ast.Starred)), len(call.args))
+    return call.args[index] if index < first_star else None
+
+
 def _literal_target(call: ast.Call) -> str | None:
     """The string literal naming the module in ``call``'s first argument (or ``name=``), if there is one."""
-    return _str_literal(call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "name"), None))
+    return _str_literal(_call_arg(call, 0, "name"))
 
 
-def _call_arg(call: ast.Call, index: int, name: str) -> ast.expr | None:
-    """Positional argument ``index`` or keyword ``name``; None if absent or if ``*``/``**`` arguments hide it."""
-    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
-        return None
-    return call.args[index] if index < len(call.args) else next((k.value for k in call.keywords if k.arg == name), None)
+def _fromlist(node: ast.expr | None) -> tuple[list[str], bool]:
+    """The string-constant entries of a list or tuple literal, and whether every entry is one (complete).
 
-
-def _literal_fromlist(node: ast.expr | None) -> list[str] | None:
-    """The entries of a list or tuple literal made only of strings, else None."""
-    if isinstance(node, (ast.List, ast.Tuple)) and all(_str_literal(e) is not None for e in node.elts):
-        return [e.value for e in node.elts]
-    return None
+    Other entries (names, bytes, calls, ``*x``) are ignored. A non-literal fromlist has no entries and is incomplete.
+    """
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return [], False
+    entries = [e for e in map(_str_literal, node.elts) if e is not None]
+    return entries, len(entries) == len(node.elts)
 
 
 def _resolve_relative(name: str, package: str | None) -> str | None:
@@ -186,20 +212,20 @@ def _dynamic_import_problems(call: ast.Call, import_call: bool, allowed: frozens
         if target is not None and target.startswith("."):
             target = _resolve_relative(target, _str_literal(_call_arg(call, 1, "package")))
         return [f"import of {target}"] if _is_rt_dvh(target) and target not in (PACKAGE, PHANTOMS) else []
-    fromlist = _literal_fromlist(_call_arg(call, 3, "fromlist"))
+    fromlist, complete = _fromlist(_call_arg(call, 3, "fromlist"))
     level = _call_arg(call, 4, "level")
-    if isinstance(level, ast.Constant) and type(level.value) is int and level.value > 0:
-        relative = _is_rt_dvh(target) or (target == "" and PACKAGE in (fromlist or ()))
+    if isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value > 0:
+        relative = _is_rt_dvh(target) or (target == "" and PACKAGE in fromlist)
         return [f"relative import of {PACKAGE}"] if relative else []
     if target == PACKAGE:
         names = allowed
     elif target == PHANTOMS:
         names = allowed_phantoms
-    elif target == TESTING and fromlist:
+    elif target == TESTING and complete and fromlist:
         names = frozenset({"phantoms"})
     else:
         return [f"import of {target}"] if _is_rt_dvh(target) else []
-    return [f"import of {target}, fromlist {entry}" for entry in fromlist or () if entry not in names]
+    return [f"import of {target}, fromlist {entry}" for entry in fromlist if entry not in names]
 
 
 def boundary_violations(source: str, public: frozenset[str] | None = None,
@@ -349,6 +375,19 @@ def boundary_violations(source: str, public: frozenset[str] | None = None,
     "__import__('rt_dvh.testing', fromlist=names)",
     # from rt_dvh import __version__ (AC9)
     "from rt_dvh import __version__",
+    # explicit arguments next to *args/**kwargs, the target by the same rule, a bool level, a mixed fromlist
+    "__import__('rt_dvh', fromlist=['compute'], **kw)",
+    "__import__('rt_dvh', *a, fromlist=['compute'])",
+    "import importlib\nimportlib.import_module('.compute', 'rt_dvh', *a)",
+    "__import__('rt_dvh', *a, level=1)",
+    "__import__(*a, name='rt_dvh.compute')",
+    "__import__('rt_dvh', None, None, ['compute'], **kw)",
+    "__import__('rt_dvh', None, None, None, 1, **kw)",
+    "__import__('rt_dvh', level=True)",
+    "__import__('rt_dvh', fromlist=['compute', x])",
+    "__import__('rt_dvh.testing', fromlist=['phantoms', x])",
+    "__import__('rt_dvh.testing', fromlist=['other', x])",
+    "__import__('', globals(), None, ['rt_dvh', x], 1)",
 ])
 def test_boundary_check_rejects(snippet):
     assert boundary_violations(snippet), snippet
@@ -394,6 +433,7 @@ def test_boundary_check_rejects(snippet):
     "__import__('rt_dvh', fromlist=names)",
     "__import__('rt_dvh', *args)",
     "__import__('rt_dvh', **kw)",
+    "__import__('rt_dvh.testing', fromlist=['phantoms'], **kw)",
     # relative import_module outside rt_dvh, non-literal package (AC5)
     "import importlib\nimportlib.import_module('.phantoms', 'rt_dvh.testing')",
     "import importlib\nimportlib.import_module('.x', 'other_pkg')",
@@ -409,6 +449,10 @@ def test_boundary_check_rejects(snippet):
     "__import__('rt_dvh.testing', fromlist=['phantoms'])",
     # an unrelated target through a tracked spelling
     "import importlib\nimportlib.__import__('hashlib')",
+    # *args/**kwargs hiding a positional argument stays a Limit; a bool False level; a bytes fromlist entry
+    "__import__('rt_dvh', *a, None, None, ['compute'])",
+    "__import__('rt_dvh', level=False)",
+    "__import__('rt_dvh', fromlist=[b'compute'])",
 ])
 def test_boundary_check_accepts(snippet):
     assert boundary_violations(snippet) == [], snippet
@@ -479,9 +523,24 @@ def test_each_allowed_dunder_passes_after_rt_dvh_the_testing_chain_and_the_phant
                                                                  "line 2: p._save"]),
     ("from rt_dvh.testing import *", ["line 1: from rt_dvh.testing import ..."]),
     ("import rt_dvh\nrt_dvh.__dict__", ["line 2: rt_dvh.__dict__"]),
+    # explicit arguments next to *args/**kwargs (**kwargs never hides a positional argument)
+    ("__import__('rt_dvh', fromlist=['compute'], **kw)", ["line 1: import of rt_dvh, fromlist compute"]),
+    ("__import__('rt_dvh', *a, fromlist=['compute'])", ["line 1: import of rt_dvh, fromlist compute"]),
+    ("import importlib\nimportlib.import_module('.compute', 'rt_dvh', *a)", ["line 2: import of rt_dvh.compute"]),
+    ("__import__('rt_dvh', *a, level=1)", ["line 1: relative import of rt_dvh"]),
+    ("__import__(*a, name='rt_dvh.compute')", ["line 1: import of rt_dvh.compute"]),
+    ("__import__('rt_dvh', None, None, ['compute'], **kw)", ["line 1: import of rt_dvh, fromlist compute"]),
+    ("__import__('rt_dvh', None, None, None, 1, **kw)", ["line 1: relative import of rt_dvh"]),
+    # a bool level counts as an int
+    ("__import__('rt_dvh', level=True)", ["line 1: relative import of rt_dvh"]),
+    # a mixed fromlist: string entries are checked, other entries are ignored
+    ("__import__('rt_dvh', fromlist=['compute', x])", ["line 1: import of rt_dvh, fromlist compute"]),
+    ("__import__('rt_dvh.testing', fromlist=['phantoms', x])", ["line 1: import of rt_dvh.testing"]),
+    ("__import__('', globals(), None, ['rt_dvh', x], 1)", ["line 1: relative import of rt_dvh"]),
+    ("__import__('rt_dvh.testing', fromlist=['other', x])", ["line 1: import of rt_dvh.testing"]),
 ])
 def test_boundary_check_exact_messages(snippet, expected):
-    assert sorted(boundary_violations(snippet)) == sorted(expected), snippet
+    assert boundary_violations(snippet) == expected, snippet
 
 
 def test_a_phantoms_alias_in_a_rejected_testing_import_still_binds():
@@ -499,7 +558,8 @@ def test_a_relative_import_module_that_cannot_resolve_is_ignored():
 
 def test_module_docstring_documents_the_rules_and_limits():
     doc = __doc__
-    for phrase in ("fromlist", "__builtins__", "vars(", "sys.modules", "runpy", "from rt_dvh import __version__"):
+    for phrase in ("fromlist", "__builtins__", "vars(", "sys.modules", "runpy", "from rt_dvh import __version__",
+                   "false positive", "non-string entries", "explicit keyword"):
         assert phrase in doc, phrase
 
 

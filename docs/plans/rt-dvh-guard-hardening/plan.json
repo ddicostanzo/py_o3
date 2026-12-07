@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Pin-docs test: malformed candidates, case-insensitive owner and repo, github.com boundary, stronger AC17 (#196)",
+      "depends_on": [],
+      "files": [
+        "tests/test_rt_dvh_pin_docs.py"
+      ],
+      "file_ops": {
+        "tests/test_rt_dvh_pin_docs.py": "modify"
+      },
+      "test_approach": "TDD in the same file: add the spec's AC1-AC9 cases first (red), replace #192's AC16 test (test_a_malformed_tail_alone_names_no_tag), then change the URL prefix, the four strict patterns, add the loose twins and the malformed pass in tag_problems until they pass; test_docs_name_the_pinned_rt_dvh_tag stays green on the real README.md and CLAUDE.md.",
+      "criteria": [
+        "Implements decisions P1-P6 of docs/specs/2026-12-07-rt-dvh-guard-hardening.md as written; AC1-AC9 are the minimum test set, not the whole contract",
+        "AC1: `_rt_dvh@v0.1.3_`, `_rt_dvh tag: v0.1.3_`, `https://github.com/ddicostanzo/rt_dvh/blob/v0.1.3_old/x`, `rt_dvh@v0.1.4.x`, `rt_dvh@v0.1.4-` and `rt_dvh@v1`, each after `\"rt_dvh@v0.1.4 \"`, give exactly one problem, the P3 malformed message quoting the full candidate. Exact asserts: readme_problems('rt_dvh@v0.1.4 _rt_dvh@v0.1.3_') == [\"README.md: '_rt_dvh@v0.1.3_' is a malformed rt_dvh tag reference; write rt_dvh@v0.1.4 with no _ or other tag character touching it\"]; readme_problems('rt_dvh@v0.1.4 https://github.com/ddicostanzo/rt_dvh/blob/v0.1.3_old/x') == [\"README.md: 'github.com/ddicostanzo/rt_dvh/blob/v0.1.3_old' is a malformed rt_dvh tag reference; write github.com/ddicostanzo/rt_dvh/blob/v0.1.4 with no _ or other tag character touching it\"]; readme_problems('rt_dvh@v0.1.4 _rt_dvh tag: v0.1.3_') == [\"README.md: '_rt_dvh tag: v0.1.3_' is a malformed rt_dvh tag reference; write rt_dvh tag: v0.1.4 with no _ or other tag character touching it\"]. The loose tail is `v\\d[0-9A-Za-z_.+-]*` captured as group 1, and prefix = text[m.start():m.start(1)].lstrip('_') (never candidate.index('v'): `rt_dvh` contains a v)",
+        "AC2: each AC1 candidate alone in README gives exactly its malformed message and no 'names no rt_dvh tag'; this replaces test_a_malformed_tail_alone_names_no_tag",
+        "AC3: `github.com/DDiCostanzo/rt_dvh/blob/v0.1.3/x` and `https://github.com/ddicostanzo/RT_DVH/tree/v0.1.3` are each one mismatch naming v0.1.3; `github.com/DDiCostanzo/rt_dvh/blob/v0.1.4/x` alone passes",
+        "AC4: `notgithub.com/ddicostanzo/rt_dvh/blob/v0.1.3/x` alone gives only the 'names no rt_dvh tag' message; `www.github.com/ddicostanzo/rt_dvh/blob/v0.1.3/x` is a mismatch",
+        "AC5: `my_rt_dvh@v0.0.1`, `x.rt_dvh tag: v0.0.1` and the three fork forms still give only 'names no rt_dvh tag'",
+        "AC6: bare `rt_dvh@v0.1.4.` at the start of the text passes; the existing AC15 and AC17 cases still pass",
+        "AC7: `rt_dvh@vX.Y.Z` is not a candidate, and test_docs_name_the_pinned_rt_dvh_tag passes on the real README.md and CLAUDE.md",
+        "AC8: exact ordered list asserts: `\"_rt_dvh@v0.1.3_ rt_dvh@v0.1.2\"` gives [mismatch 'rt_dvh@v0.1.2', malformed '_rt_dvh@v0.1.3_'] and `\"rt_dvh tag: v0.1.2 rt_dvh@v1\"` gives [malformed 'rt_dvh@v1', mismatch 'rt_dvh tag: v0.1.2']",
+        "AC9: the module docstring states the P3/P4 rule, the case-insensitive owner and repo, the github.com boundary, the italics note and the prose-range note; a test asserts the phrases 'malformed rt_dvh tag reference', 'case-insensitive', '_italics_' and 'rt_dvh@v0.1.x' are in it",
+        "Lookbehinds are fixed width and only stdlib re is used (vault [[dotnet-regex-in-python-needs-regex-package-and-z-rewrite]]); PIN_RE is unchanged",
+        "No file outside tests/test_rt_dvh_pin_docs.py changes; ruff passes on it",
+        "Every uv command runs with UV_LINK_MODE=copy and UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_rt_dvh_hardening_venv_task-01 (on local disk, one venv per parallel task); `git diff --stat uv.lock` is empty before commit; no venv or user-profile path appears in a committed file",
+        "uv run --extra dev pytest -q tests/test_line_endings.py tests/test_repo_hygiene.py passes",
+        "AC2 extra: `github.com/DDiCostanzo/rt_dvh@v0.1.3_` alone gives exactly one malformed message whose prefix keeps the reader's casing (`write github.com/DDiCostanzo/rt_dvh@v0.1.4 ...`)"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Boundary test: explicit args next to *args/**kwargs, target by the same rule, bool level, mixed fromlist, per-file phantoms Limit, ordered exact messages (#195)",
+      "depends_on": [],
+      "files": [
+        "tests/test_rt_dvh_boundary.py"
+      ],
+      "file_ops": {
+        "tests/test_rt_dvh_boundary.py": "modify"
+      },
+      "test_approach": "TDD in the same file: add the spec's AC10-AC13 snippets to the reject/accept lists and the exact-message test, drop sorted() there (red), then change _call_arg, _literal_target, _literal_fromlist and _dynamic_import_problems until they pass; the repo scan tests stay green.",
+      "criteria": [
+        "Implements decisions B1-B6 of docs/specs/2026-12-07-rt-dvh-guard-hardening.md as written; AC10-AC16 are the minimum test set, not the whole contract",
+        "AC10: exact messages: `__import__('rt_dvh', fromlist=['compute'], **kw)` and `__import__('rt_dvh', *a, fromlist=['compute'])` give ['line 1: import of rt_dvh, fromlist compute']; `import importlib\\nimportlib.import_module('.compute', 'rt_dvh', *a)` gives ['line 2: import of rt_dvh.compute']; `__import__('rt_dvh', *a, level=1)` gives ['line 1: relative import of rt_dvh']; `__import__(*a, name='rt_dvh.compute')` gives ['line 1: import of rt_dvh.compute']; `__import__('rt_dvh', None, None, ['compute'], **kw)` gives ['line 1: import of rt_dvh, fromlist compute'] and `__import__('rt_dvh', None, None, None, 1, **kw)` gives ['line 1: relative import of rt_dvh'] (**kwargs never hides a positional argument)",
+        "AC11: `__import__('rt_dvh', *args)`, `__import__('rt_dvh', **kw)` and `__import__('rt_dvh', *a, None, None, ['compute'])` are accepted",
+        "AC12: `__import__('rt_dvh', level=True)` gives ['line 1: relative import of rt_dvh']; `__import__('rt_dvh', level=False)` is accepted",
+        "AC13: `__import__('rt_dvh', fromlist=['compute', x])` gives ['line 1: import of rt_dvh, fromlist compute']; `__import__('rt_dvh', fromlist=[b'compute'])` is accepted; `__import__('rt_dvh.testing', fromlist=['phantoms', x])` gives ['line 1: import of rt_dvh.testing']; `__import__('', globals(), None, ['rt_dvh', x], 1)` gives ['line 1: relative import of rt_dvh']; `__import__('rt_dvh.testing', fromlist=['other', x])` gives ['line 1: import of rt_dvh.testing'] (an incomplete fromlist rejects the testing target and its entries are not checked); the existing `__import__('rt_dvh.testing', fromlist=['phantoms', 'other'])` gives ['line 1: import of rt_dvh.testing, fromlist other'] unchanged; both are in test_boundary_check_exact_messages",
+        "AC14: test_boundary_check_exact_messages asserts boundary_violations(snippet) == expected with no sorted(), and includes the AC10, AC12 and AC13 cases",
+        "AC15: the module docstring states the B1 explicit-argument rule (including the target), the B3 mixed-fromlist rule and the B4 per-file phantoms Limit recommending `import rt_dvh.testing.phantoms as ph`; test_module_docstring_documents_the_rules_and_limits asserts 'false positive', 'non-string entries' and 'explicit keyword' are in it",
+        "AC16: every snippet in today's reject and accept lists keeps its verdict; test_file_imports_rt_dvh_only_through_its_public_api and test_the_scan_is_not_vacuous pass",
+        "Per vault [[regex-source-scanner-guard-review-cascade]]: no scope-aware binding analysis and no shapes beyond B1-B4; anything else found goes to the docstring Limits",
+        "No file outside tests/test_rt_dvh_boundary.py changes; ruff passes on it",
+        "Every uv command runs with UV_LINK_MODE=copy and UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_rt_dvh_hardening_venv_task-02 (on local disk, one venv per parallel task); `git diff --stat uv.lock` is empty before commit; no venv or user-profile path appears in a committed file",
+        "uv run --extra dev pytest -q tests/test_line_endings.py tests/test_repo_hygiene.py passes"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "CLAUDE.md: drop duplicate Limits list, fix ALLOWED_DUNDERS wording, describe the new guard rules (#197)",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "Docs edit, verified by the pin guard itself (test_docs_name_the_pinned_rt_dvh_tag from task-01 runs on CLAUDE.md) and by grep for the AC17/AC18 phrases.",
+      "criteria": [
+        "Implements decisions C1-C3 of docs/specs/2026-12-07-rt-dvh-guard-hardening.md as written",
+        "AC17: grep finds no 'sample_mm', 'histogram bin cap', 'plane span' or 'contour extent' in CLAUDE.md; the bullet reads 'py_o3's README links rt_dvh's README Limits section at the pinned tag.'; CLAUDE.md contains 'Of the dunders, attribute access allows only those in `ALLOWED_DUNDERS`'",
+        "AC18: the test_rt_dvh_pin_docs.py tree comment and the pin-docs bullet in '### rt_dvh (DVH library)' each contain 'malformed' and 'case-insensitive'; the test_rt_dvh_boundary.py tree comment and the boundary bullet each contain 'explicit' (checked per location, not whole-file)",
+        "C3 guard: the new wording adds no candidate of any form: no `rt_dvh@v<digit>` or `rt_dvh tag: v<digit>` (with or without a leading _), and no `github.com/<owner>/rt_dvh` in any letter case followed by `@v<digit>`, `/blob/v<digit>` or `/tree/v<digit>`. Examples use the vX.Y.Z placeholder or words. `grep -nEi 'rt_dvh(@| tag: |/blob/|/tree/)v[0-9]' CLAUDE.md` gives exactly one line, the existing `rt_dvh tag: v0.1.6` marker; test_docs_name_the_pinned_rt_dvh_tag passes",
+        "The full suite (uv run --extra dev pytest -q) and ruff check . pass",
+        "No file outside CLAUDE.md changes",
+        "Every uv command runs with UV_LINK_MODE=copy and UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_rt_dvh_hardening_venv (on local disk); `git diff --stat uv.lock` is empty before commit; no venv or user-profile path appears in a committed file"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-07",
+    "spec": "docs/specs/2026-12-07-rt-dvh-guard-hardening.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      196,
+      195,
+      197
+    ],
+    "vault": [
+      "regex-source-scanner-guard-review-cascade",
+      "dotnet-regex-in-python-needs-regex-package-and-z-rewrite"
+    ]
+  }
+}
