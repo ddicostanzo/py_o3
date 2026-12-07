@@ -105,3 +105,11 @@ Shared notes for this run (append only). Spec: `docs/specs/2026-12-07-rt-dvh-har
 - CLAUDE.md: test-tree entry, the pin-guard paragraph and bump step (2)/(3) list the blob/tree forms and the revision.
 - Verification: ruff clean; full suite 2936 passed, 60 skipped; test_rt_dvh_pin_docs.py and test_repo_hygiene.py pass; uv.lock untouched.
 - Note: the spec's `Limits (#131)` mentions remain only in docs/specs and docs/plans, which the pin guard does not scan.
+
+## review-group-7
+
+- task-07: no BLOCKING, no WARNING. NOTEs: blob/tree patterns not owner-anchored and no boundary after the version (v0.1.5-rc1 would match v0.1.5); the "names no rt_dvh tag" message lists only the two old forms.
+
+## verify
+
+- Integration branch: ruff clean; full suite 2936 passed, 60 skipped; DVH_GOLDEN_EXACT=1 golden 17 passed; PY_O3_PACKAGING_TEST=1 10 passed; uv sync --locked OK.
