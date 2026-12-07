@@ -48,6 +48,14 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --extra dev
       - run: uv run --locked --extra dev pytest -q --tb=short -rs
+      # Byte-exactness is machine-dependent on runners, so the 64-ULP default above stays the gate; this step is
+      # informational only and never fails the job.
+      - name: "Golden tests, byte-exact (informational, #181)"
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'
+        continue-on-error: true
+        run: uv run --locked --extra dev pytest -q tests/test_dvh_golden.py
+        env:
+          DVH_GOLDEN_EXACT: "1"
 
   # Builds the wheel, installs it into a clean venv and runs the installed py-o3 console script from a temp cwd (#7).
   package:

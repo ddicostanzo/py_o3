@@ -31,10 +31,8 @@ import json
 import math
 import re
 import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from rt_dvh import (  # noqa: E402
+from rt_dvh import (
     DoseAccumulator,
     EclipseStructure,
     ExportError,
