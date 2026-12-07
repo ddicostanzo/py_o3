@@ -239,7 +239,7 @@ reference, `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z` (with `al
 `uv.lock` records the commit that tag points at. A direct reference rather than a version range plus `[tool.uv.sources]`,
 because uv sources are not in the built wheel and a non-uv install would resolve `rt_dvh` from PyPI.
 
-rt_dvh tag: v0.1.4
+rt_dvh tag: v0.1.5
 
 - `src/dicom_ingest/dvh.py` is the adapter (skip strings, log lines, slot dicts). py_o3 imports rt_dvh only through its
   public API (`rt_dvh.__all__`, plus `rt_dvh.testing.phantoms` for test phantoms); `tests/test_rt_dvh_boundary.py`

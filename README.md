@@ -419,7 +419,7 @@ Eclipse cross-check details (#150):
 The [rt_dvh](https://github.com/ddicostanzo/rt_dvh) library (public) computes the DVHs: it reads the RTDOSE grid and
 RTSTRUCT contours, builds the dose histogram and evaluates metrics. It depends only on the standard library, numpy and
 pydicom, never logs, writes files or opens a connection, and its messages carry no patient value, UID or ROI name.
-py_o3 pins it as a direct reference in `pyproject.toml`, `rt_dvh@v0.1.4`. `src/dicom_ingest/dvh.py` is the adapter the
+py_o3 pins it as a direct reference in `pyproject.toml`, `rt_dvh@v0.1.5`. `src/dicom_ingest/dvh.py` is the adapter the
 ingest uses, and `tests/test_rt_dvh_boundary.py` checks that py_o3 imports rt_dvh only through its public API.
 
 Limits (#131):

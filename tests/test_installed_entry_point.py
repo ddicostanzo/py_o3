@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_rt_dvh_pin_docs import pinned_tag
+
 REPO = Path(os.environ.get("PY_O3_REPO", Path(__file__).resolve().parents[1]))
 
 pytestmark = pytest.mark.skipif(os.environ.get("PY_O3_PACKAGING_TEST") != "1",
@@ -52,14 +54,15 @@ def _run(exe: Path, *args: str, cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run([str(exe), *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
-def test_installed_venv_has_rt_dvh_v0_1_4(installed, tmp_path):
+def test_installed_venv_has_the_pinned_rt_dvh(installed, tmp_path):
     """The wheel depends on rt_dvh (a pinned git tag), so it is installed next to py-o3, not vendored in the wheel."""
     python = installed.parent / ("python.exe" if os.name == "nt" else "python")
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
     r = subprocess.run([str(python), "-c", "import rt_dvh; print(rt_dvh.__version__)"], cwd=tmp_path, env=env,
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "0.1.4"
+    pinned = pinned_tag((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    assert r.stdout.strip() == pinned.removeprefix("v")
 
 
 @pytest.mark.parametrize("sub", [[], ["ingest-dicom"], ["migrate"], ["migration-draft"], ["load-aria"]])

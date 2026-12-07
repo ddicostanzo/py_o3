@@ -4,8 +4,8 @@ Every import of rt_dvh under src/, scripts/ and tests/ must be one of:
 
 - ``import rt_dvh`` (optionally ``as x``);
 - ``from rt_dvh import X`` where X is in ``rt_dvh.__all__`` (no star imports);
-- ``import rt_dvh.testing.phantoms`` or ``from rt_dvh.testing.phantoms import ...`` (private names allowed:
-  the phantoms are test support, and tests/dicom_ingest_fixtures.py uses ``_new_dataset`` and ``_save``).
+- ``import rt_dvh.testing.phantoms`` or ``from rt_dvh.testing.phantoms import ...`` (the phantoms are test support;
+  tests/dicom_ingest_fixtures.py uses only their public names, ``new_dataset`` and ``save_dataset`` among them).
 
 Any other ``rt_dvh.<submodule>`` import is rejected, as is a name outside ``__all__`` (including private names).
 Imports inside functions count. Attribute access such as ``rt_dvh.compute.x`` is out of the AST scan's reach.
@@ -135,10 +135,13 @@ def test_the_scan_is_not_vacuous():
     assert {d for d in SCAN_DIRS} == {p.relative_to(ROOT).parts[0] for p in SCANNED}
 
 
-def test_the_private_phantom_imports_are_what_makes_phantoms_special():
-    """tests/dicom_ingest_fixtures.py imports private phantom names; the same names from rt_dvh itself are rejected."""
+def test_fixtures_import_no_private_phantom_names():
+    """tests/dicom_ingest_fixtures.py imports only public names from the phantoms; private names stay rejected from rt_dvh."""
     fixtures = (ROOT / "tests" / "dicom_ingest_fixtures.py").read_text(encoding="utf-8")
-    assert "_new_dataset" in fixtures and "_save" in fixtures
+    from_phantoms = [a.name for n in ast.walk(ast.parse(fixtures))
+                     if isinstance(n, ast.ImportFrom) and n.module == PHANTOMS for a in n.names]
+    assert {"new_dataset", "save_dataset"} <= set(from_phantoms)
+    assert [name for name in from_phantoms if name.startswith("_")] == []
     assert boundary_violations(fixtures) == []
     assert boundary_violations("from rt_dvh import _new_dataset, _save") != []
 
