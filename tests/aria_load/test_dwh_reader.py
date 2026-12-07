@@ -206,8 +206,14 @@ class TestSqlText:
         predicate = "th.TreatmentRecordDateTime IS NOT NULL AND th.RecordStatus IN ('Treated', 'Pt. Treated')"
         for name in ("cohort", "courses", "plans", "records", "brachy"):
             assert predicate in _all_sql()[name], name
-        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering
-        assert "Active" not in " ".join(sql for name, sql in _all_sql().items() if name != "courses")
+        # an Active status is never a delivered one; the only use of the word is the diagnosis status ordering,
+        # so strip exactly that clause from the courses query and Active must be absent from every query
+        active_order = "ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = 'Active' THEN 0 ELSE 1 END"
+        all_sql = _all_sql()
+        assert all_sql["courses"].count(active_order) == 1
+        all_sql["courses"] = all_sql["courses"].replace(active_order, "")
+        for name, sql in all_sql.items():
+            assert "Active" not in sql, name
         assert "th.RecordStatus IN ('Treated', 'Pt. Treated')" in queries.courses_query(1)
 
     def test_brachy_rows_are_of_brachy_plans(self):

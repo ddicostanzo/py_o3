@@ -42,3 +42,69 @@ def test_pinned_working_tree_bytes_equal_head_blobs():
     actual = dict(zip(PINNED, _git("hash-object", "--no-filters", "--", *PINNED).split(), strict=True))
     mismatched = [p for p in PINNED if committed[p] != actual[p]]
     assert not mismatched, f"line endings differ from HEAD; re-checkout these files (see README): {mismatched}"
+
+
+# AC14 (#190): under docs/, no tracked file may hold a CR in the index unless .gitattributes marks it -text.
+# A lone CR makes git report ``i/-text`` and the text=auto rule then leaves the file alone, so it would stay unnoticed.
+_EOL_VIOLATIONS = {"crlf", "mixed", "-text"}
+
+
+def eol_violation(line: str) -> str | None:
+    """The path of a ``git ls-files --eol`` line whose index content has a CR and is not exempt, else None.
+
+    The line is ``i/<eol> w/<eol> attr/<attributes>`` and a tab before the path. Only the ``i/`` column counts
+    (``w/`` depends on the checkout) and a file is exempt only when its ``attr/`` field has a ``-text`` token.
+    """
+    meta, _, path = line.rstrip("\r\n").partition("\t")
+    fields = meta.split()
+    if not fields or not fields[0].startswith("i/"):
+        raise ValueError(f"not a git ls-files --eol line: {line!r}")
+    if fields[0][2:] not in _EOL_VIOLATIONS:
+        return None
+    attr_tokens: list[str] = []
+    for field in fields[1:]:
+        if field.startswith("attr/"):
+            attr_tokens.append(field[len("attr/"):])
+        elif attr_tokens:
+            attr_tokens.append(field)
+    return None if "-text" in attr_tokens else path
+
+
+class TestEolLineParser:
+    def test_binary_looking_file_with_text_auto_is_a_violation(self):
+        line = "i/-text w/-text attr/text=auto eol=lf \tdocs/a.md"
+        assert eol_violation(line) == "docs/a.md"
+
+    def test_crlf_file_with_text_unset_is_exempt(self):
+        assert eol_violation("i/crlf  w/crlf  attr/-text            \tdocs/reference/x.cs") is None
+
+    def test_crlf_file_that_is_not_exempt_is_a_violation(self):
+        assert eol_violation("i/crlf  w/crlf  attr/text=auto eol=lf \tdocs/b.md") == "docs/b.md"
+        assert eol_violation("i/mixed w/mixed attr/text=auto eol=lf \tdocs/c.md") == "docs/c.md"
+
+    def test_lf_and_none_are_ok(self):
+        assert eol_violation("i/lf    w/lf    attr/text=auto eol=lf \tdocs/d.md") is None
+        assert eol_violation("i/none  w/none  attr/text=auto eol=lf \tdocs/empty.txt") is None
+
+    def test_only_the_index_column_counts(self):
+        assert eol_violation("i/lf    w/crlf  attr/text=auto eol=lf \tdocs/e.md") is None
+
+    def test_a_text_attribute_is_not_a_minus_text_token(self):
+        assert eol_violation("i/-text w/-text attr/text           \tdocs/f.md") == "docs/f.md"
+        assert eol_violation("i/-text w/-text attr/-text eol=lf    \tdocs/g.md") is None
+
+    def test_the_path_is_split_on_the_tab(self):
+        line = "i/-text w/-text attr/text=auto eol=lf \tdocs/a b attr/-text.md"
+        assert eol_violation(line) == "docs/a b attr/-text.md"
+
+    def test_a_line_without_an_index_column_is_rejected(self):
+        with pytest.raises(ValueError):
+            eol_violation("w/lf attr/text\tdocs/x.md")
+
+
+@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+def test_no_tracked_doc_has_a_cr_unless_marked_text_unset():
+    out = _git("ls-files", "--eol", "--", "docs")
+    assert out.strip(), "git ls-files --eol listed nothing under docs/"
+    bad = [path for line in out.splitlines() if (path := eol_violation(line)) is not None]
+    assert not bad, f"CR in the index of docs files not marked -text: {bad}"
