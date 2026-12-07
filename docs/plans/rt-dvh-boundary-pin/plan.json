@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Boundary test: __import__ spellings, literal fromlist and level, literal relative import_module, dunder allowlist, from rt_dvh.testing import phantoms (#186)",
+      "depends_on": [],
+      "files": [
+        "tests/test_rt_dvh_boundary.py"
+      ],
+      "file_ops": {
+        "tests/test_rt_dvh_boundary.py": "modify"
+      },
+      "test_approach": "TDD in the same file: add the spec's AC1-AC10 snippets to the reject/accept parametrize lists and the exact-message tests first (red), then change _bound_names / boundary_violations until they pass; the repo scan tests stay green.",
+      "criteria": [
+        "Implements decisions 1-9 of the spec as written; AC1-AC13 are the minimum test set, not the whole contract",
+        "AC1-AC9 of docs/specs/2026-12-07-rt-dvh-boundary-pin.md: every listed snippet is in test_boundary_check_rejects or test_boundary_check_accepts with the stated verdict, and the tests pass",
+        "AC10: a test asserts each exact message list in the spec (fromlist entry, rt_dvh.testing mixed fromlist, rejected target with fromlist, both relative __import__ forms, literal relative import_module)",
+        "AC11: every snippet that was in today's reject and accept lists keeps its verdict, except 'from rt_dvh.testing import phantoms', which moves to the accept list",
+        "AC12: test_file_imports_rt_dvh_only_through_its_public_api and test_the_scan_is_not_vacuous pass on the repo",
+        "AC13: the module docstring states the rules of spec decisions 1-7 (including that 'from rt_dvh import __version__' is rejected and rt_dvh.__version__ is the way) and every Limit in decision 8; a test asserts the phrases fromlist, __builtins__, vars(, sys.modules, runpy and 'from rt_dvh import __version__' appear in it",
+        "ALLOWED_DUNDERS is exactly {'__all__', '__version__', '__name__', '__doc__', '__file__'} and applies to the first attribute after rt_dvh, the rt_dvh.testing chain and the phantoms",
+        "Only importlib.util.resolve_name's ImportError is caught when resolving a literal relative import_module",
+        "No file outside tests/test_rt_dvh_boundary.py changes; ruff passes on it",
+        "Extra snippets: rejects `__import__('rt_dvh.compute', **kw)` (literal target still checked) and `import builtins as b\nb.__import__('rt_dvh.compute')` and `from builtins import __import__ as x\nx('rt_dvh.compute')`; accepts `import rt_dvh\nrt_dvh.testing.__name__` and `__import__('rt_dvh', **kw)`",
+        "A rejected `from rt_dvh.testing import ...` keeps today's single message per statement, `line N: from rt_dvh.testing import ...`, whenever any name is not `phantoms` (star included); a `phantoms` alias in that statement still binds as the phantoms module. Exact-message test: `from rt_dvh.testing import phantoms, other` -> [\"line 1: from rt_dvh.testing import ...\"]",
+        "Dunder rejections keep today's `line N: <ast.unparse(attribute)>` shape; exact-message test: `import rt_dvh\nrt_dvh.__dict__` -> [\"line 2: rt_dvh.__dict__\"]",
+        "Run tests with UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_venv, UV_LINK_MODE=copy and `uv run --frozen --no-sync --extra dev pytest ...` (task-01 and task-02 run in parallel against the shared venv; neither may sync it); afterwards `git status --short` shows no change to uv.lock or pyproject.toml"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Pin-docs test: shared tag pattern with suffix capture, owner anchor and leading boundary, four-form message (#187)",
+      "depends_on": [],
+      "files": [
+        "tests/test_rt_dvh_pin_docs.py"
+      ],
+      "file_ops": {
+        "tests/test_rt_dvh_pin_docs.py": "modify"
+      },
+      "test_approach": "TDD in the same file: add tests for AC14-AC18 first (red), then change DOC_REF_RES and the 'names no rt_dvh tag' message until they pass; update test_fails_when_no_doc_names_a_tag to the new message text.",
+      "criteria": [
+        "The four doc patterns are exactly: `(?:(?<=github\\.com/ddicostanzo/)|(?<![\\w./-]))rt_dvh@(TAG)`, `(?<![\\w./-])rt_dvh tag: (TAG)`, `github\\.com/ddicostanzo/rt_dvh/blob/(TAG)`, `github\\.com/ddicostanzo/rt_dvh/tree/(TAG)` with TAG = `v\\d+(?:\\.\\d+){2,}(?:[-+][0-9A-Za-z_]+(?:[.-][0-9A-Za-z_]+)*)?(?![\\w+-]|\\.\\w)` (the lookahead sits inside or right after the group; group 1 is the full tag); PIN_RE is unchanged",
+        "AC14: each non-reference in the spec (someone/ blob, someone/ tree, someone/ @, my_rt_dvh@, x.rt_dvh tag:) alone in README makes README report 'names no rt_dvh tag'",
+        "AC15: each suffixed or longer tag in the spec, alone in README, gives exactly one README problem containing the full captured tag",
+        "AC16: rt_dvh@v0.1.4.x and rt_dvh@v0.1.4- alone in README make README report 'names no rt_dvh tag'",
+        "AC17: rt_dvh@v0.1.4., `rt_dvh@v0.1.4`., git+https://github.com/ddicostanzo/rt_dvh@v0.1.4 and (rt_dvh@v0.1.4) pass against pin v0.1.4",
+        "AC18: the 'names no rt_dvh tag' problem is exactly f\"{name}: names no rt_dvh tag; add `rt_dvh@{pin}`, `rt_dvh tag: {pin}`, a `github.com/ddicostanzo/rt_dvh/blob/{pin}/...` link or a `github.com/ddicostanzo/rt_dvh/tree/{pin}` link\", and test_fails_when_no_doc_names_a_tag asserts that text",
+        "The module docstring describes the owner anchor, the leading boundary, the suffix capture and that a malformed tag next to a valid reference in the same file is not detected",
+        "All existing tests in the file still pass (test_docs_name_the_pinned_rt_dvh_tag against the current repo docs included); ruff passes",
+        "Run tests with UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_venv, UV_LINK_MODE=copy and `uv run --frozen --no-sync --extra dev pytest ...` (task-01 and task-02 run in parallel against the shared venv; neither may sync it); afterwards `git status --short` shows no change to uv.lock or pyproject.toml"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Bump the rt_dvh pin to v0.1.6 and update README/CLAUDE.md",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "uv.lock": "modify",
+        "README.md": "modify",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "Edit the pin and the doc references, run uv lock with UV_PROJECT_ENVIRONMENT=$LOCALAPPDATA/py_o3_venv and UV_LINK_MODE=copy, sync, then run the full suite, the golden tests plain and with DVH_GOLDEN_EXACT=1, and the packaging test with PY_O3_PACKAGING_TEST=1.",
+      "criteria": [
+        "AC20: pyproject.toml pins rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.1.6; uv.lock keeps 'revision = 2' and its diff changes exactly three rt-dvh lines: the requires-dist `rev=v0.1.5` line, the package `version = \"0.1.5\"` line (now 0.1.6) and the package source line, the source line ending `#50077ee4e5b6cf36a7bebd817aaca8313b778aae` (vault: [[uv-old-binary-downgrades-lockfile-revision]])",
+        "README names rt_dvh@v0.1.6 and links rt_dvh/blob/v0.1.6/README.md#limits; CLAUDE.md has the marker line 'rt_dvh tag: v0.1.6'",
+        "CLAUDE.md's tests/ tree comments for test_rt_dvh_boundary.py and test_rt_dvh_pin_docs.py and its 'rt_dvh (DVH library)' bullets describe the dunder allowlist, the tracked __import__ spellings, literal fromlist and relative import_module checks, the allowed 'from rt_dvh.testing import phantoms', and owner-anchored references with suffix capture",
+        "AC19: test_docs_name_the_pinned_rt_dvh_tag passes on the repo",
+        "AC21: the full suite passes; tests/test_dvh_golden.py passes plain and with DVH_GOLDEN_EXACT=1; the packaging test passes with PY_O3_PACKAGING_TEST=1; ruff check passes",
+        "AC22: no file under src/ and no golden fixture changes; no venv or user-profile path is written to any committed file",
+        "Before committing, the staged diff contains only this task's files (vault: [[scope-guard-staged-diff-inflated-by-autostaged-lockfile]])"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-07",
+    "spec": "docs/specs/2026-12-07-rt-dvh-boundary-pin.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      186,
+      187
+    ],
+    "merge": "auto after one clean /code-review round (user's choice)"
+  }
+}
