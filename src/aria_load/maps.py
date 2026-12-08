@@ -258,6 +258,9 @@ class IcdSiteMap:
 TARGET_GROUP_LISTS = (
     "tokens", "token_sequences", "qualified_tokens", "context_tokens", "exclude_tokens", "exclude_sequences")
 _TARGET_SEQUENCE_LISTS = ("token_sequences", "exclude_sequences")
+# The only group names of the target-site map, in the order the loader requires (spec
+# 2026-12-08-aria-load-site-groups.md, section 3); the first group with a trigger and no veto wins.
+TARGET_GROUP_NAMES = ("brain", "spine", "bone", "lung")
 
 
 @dataclass(frozen=True)
@@ -280,13 +283,17 @@ class GroupMatch:
 class TargetSiteKeywords:
     """Keywords of the plan-volume-name site fallback (spec 5.7, source 3; heuristic, #157).
 
+    The shipped map has four groups, ``brain``, ``spine``, ``bone`` and ``lung``, in that order: brain wins over
+    spine, spine over bone, bone over lung (spec 2026-12-08-aria-load-site-groups.md).
+
     Parameters
     ----------
     groups : Mapping[str, Mapping[str, tuple]]
         Group name (file order) -> its lists: ``tokens``, ``token_sequences``, ``qualified_tokens``,
         ``context_tokens``, ``exclude_tokens``, ``exclude_sequences`` (spec 2026-12-08-aria-load-157-spine-context.md,
         section 3). ``load_target_site_keywords`` always fills all six; a missing list counts as empty. Only the
-        loader checks the entries and the group names and order; direct construction checks only the list names.
+        loader checks the entries and the group names (brain, spine, bone, lung) and their order; direct
+        construction checks only the list names.
 
     Raises
     ------
@@ -358,8 +365,8 @@ class TargetSiteKeywords:
     def classify(self, volume_name: str | None) -> str | None:
         """The site group of a plan volume name, or None (unknown).
 
-        Groups are tried in file order, so the first group (brain) wins over later ones (spine). A group matches
-        when ``explain`` gives it at least one trigger and no veto.
+        Groups are tried in file order, so the first group wins over later ones: brain over spine, spine over bone,
+        bone over lung. A group matches when ``explain`` gives it at least one trigger and no veto.
 
         Parameters
         ----------
@@ -675,17 +682,19 @@ def load_target_site_keywords(directory: Path | str | None = None) -> TargetSite
     MapError
         The file is missing, is not valid JSON, or breaks a rule of spec 2026-12-08-aria-load-157-spine-context.md
         section 3 (group names, list shapes, one-token entries, no trailing digit on context and exclude entries,
-        qualified and context tokens together, at least one trigger list, no duplicate entry or sequence, brain
-        before spine). The message names the file and the rule, never an entry.
+        qualified and context tokens together, at least one trigger list, no duplicate entry or sequence) or of
+        spec 2026-12-08-aria-load-site-groups.md section 3 (group names are brain, spine, bone, lung, and the groups
+        present keep that relative order). The name check runs first. The message names the file and the rule,
+        never an entry.
     """
     name = "target_site_keywords"
     groups = _read(Path(directory) if directory is not None else MAPS_DIR, name).get("groups")
     if not isinstance(groups, dict) or not groups:
         raise _fail(name, "groups must be a non-empty object")
-    if set(groups) - {"brain", "spine"}:
-        raise _fail(name, "a group name is not brain or spine")
-    if list(groups) == ["spine", "brain"]:
-        raise _fail(name, "brain must come before spine (the first matching group wins)")
+    if set(groups) - set(TARGET_GROUP_NAMES):
+        raise _fail(name, "a group name is not brain, spine, bone or lung")
+    if list(groups) != [g for g in TARGET_GROUP_NAMES if g in groups]:
+        raise _fail(name, "groups must appear in the order brain, spine, bone, lung (the first matching group wins)")
     return TargetSiteKeywords({group: _target_group(name, spec) for group, spec in groups.items()})
 
 

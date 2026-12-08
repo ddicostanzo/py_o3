@@ -143,7 +143,7 @@ class TestOutputsAreO3Values:
         assert maps.dx_site.default == "other"
         assert set(maps.icd_site.groups) == {"brain", "bone"}
         assert maps.icd_site.default == "other"
-        assert set(maps.target_site_keywords.groups) == {"brain", "spine"}
+        assert set(maps.target_site_keywords.groups) == {"brain", "spine", "bone", "lung"}
 
     def test_dose_delivery_categories_used_by_the_spec_exist(self, o3_values):
         for value in ("Conventional", "Moderately Hypofractionated", "Ultrahypofractionated", "SBRT", "SRS", "IORT"):
@@ -380,7 +380,17 @@ class TestSiteMaps:
         ("PTV_C2_opt", None), ("PTV1", None), ("GTV2", None), ("GTVmet1", None), ("C8", None),
         ("PTV", None), ("PTV_T12_T2_C", None), ("", None), (None, None),
         ("met", None), ("brainstem", None), ("T13", None), ("L6", None), ("S2", None), ("body", None),
-        ("PTV_T12_c", "spine"), ("PTV_L2_post", None), ("PTV_T3_lung", None), ("SYNTHETIC_PTV_T3_Kidneys", None),
+        ("PTV_T12_c", "spine"), ("PTV_L2_post", None), ("PTV_T3_lung", "lung"), ("SYNTHETIC_PTV_T3_Kidneys", None),
+        # spec 2026-12-08-aria-load-site-groups.md section 5: brain lobes, S2-S4, bone, lung, and the order
+        ("PTV_Frontal", "brain"), ("AVM", "brain"), ("cerebellum_GTV", "brain"), ("frontal_ring", None),
+        ("PTV_frontal_avoid", None), ("PTV_S3", "spine"), ("S3", None), ("GTV_liver_S4", None),
+        ("R hip", "bone"), ("PTV_rib_6", "bone"), ("PTV_Femur_L", "bone"), ("PTV_rib_post", "bone"),
+        ("PTV_RUL", "lung"), ("LLL_GTV", "lung"), ("Lungs", "lung"), ("PTV_RLL_T10", "lung"),
+        ("PTV_rib_LUL", "lung"), ("PTV_T12_rib", "spine"), ("PTV_frontal_skull", "brain"), ("Lung_ring", None),
+        ("hip_avoid", None), ("PTV_rib_breast", None), ("Brain_ring", None), ("cav_opt", None),
+        # code review of PR #220: direction words are not brain, liver and skull base veto bone
+        ("PTV_rib_front", "bone"), ("PTV_fron", None), ("PTV_Liver_rib", None), ("PTV_skull_base", None),
+        ("PTV_skull", "bone"),
     ])
     def test_target_keywords(self, maps, name, expected):
         assert maps.target_site_keywords.classify(name) == expected
@@ -397,7 +407,7 @@ def _keywords(**over: dict) -> TargetSiteKeywords:
 class TestExplain:
     def test_records_hold_triggers_and_vetoes_in_file_order(self, maps):
         got = maps.target_site_keywords.explain("PTV T12")
-        assert list(got) == ["brain", "spine"]
+        assert list(got) == ["brain", "spine", "bone", "lung"]
         assert got["brain"].triggers == () and got["brain"].vetoes == ()
         assert got["spine"].triggers == ("T12",) and got["spine"].vetoes == ()
 
@@ -428,7 +438,7 @@ class TestExplain:
     @pytest.mark.parametrize("name", ["", "  ", None, "_-+"])
     def test_blank_name_gives_empty_records(self, maps, name):
         got = maps.target_site_keywords.explain(name)
-        assert list(got) == ["brain", "spine"]
+        assert list(got) == ["brain", "spine", "bone", "lung"]
         assert all(rec.triggers == () and rec.vetoes == () for rec in got.values())
 
     @pytest.mark.parametrize(("records", "expected"), [
@@ -499,14 +509,45 @@ class TestShippedTargetKeywords:
         assert spine["tokens"] == ["spine", "vb", "vert", "vertebra", "vertebral", "sacrum"]
         assert spine["qualified_tokens"] == (
             [f"C{i}" for i in range(1, 8)] + [f"T{i}" for i in range(1, 13)] + [f"L{i}" for i in range(1, 6)]
-            + ["S1"])
+            + ["S1", "S2", "S3", "S4"])
         assert spine["context_tokens"] == ["ptv", "gtv", "ctv", "itv", "sbrt", "pptv", "pgtv"]
         assert spine["exclude_tokens"] == [
             "breast", "bowel", "bronch", "bronchus", "brachial", "plexus", "lung", "lungs", "kidney", "kidneys",
-            "post", "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid"]
+            "post", "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid",
+            "lul", "lll", "rul", "rml", "rll", "liver", "seg", "segment"]
         assert "rib" not in spine["exclude_tokens"]
         assert spine["exclude_sequences"] == [["t1", "c"], ["t2", "c"]]
         assert spine["token_sequences"] == []
+
+    def test_groups_are_brain_spine_bone_lung_in_that_order(self):
+        assert list(_raw("target_site_keywords")["groups"]) == ["brain", "spine", "bone", "lung"]
+
+    def test_brain_vocabulary(self):
+        brain = _raw("target_site_keywords")["groups"]["brain"]
+        assert brain["tokens"] == [
+            "brain", "cav", "gtvmet", "gtvmets", "frontal", "parietal", "occipital", "temporal",
+            "cereb", "cere", "cerebell", "cerebellum", "avm"]
+        assert brain["exclude_tokens"] == ["ring", "opt", "avoid"]
+
+    def test_bone_vocabulary(self):
+        bone = _raw("target_site_keywords")["groups"]["bone"]
+        assert bone["tokens"] == [
+            "hip", "femur", "rib", "ribs", "pelvis", "pelv", "iliac", "ilium", "ischium", "humerus", "shoulder",
+            "scapula", "sternum", "skull", "calvarium"]
+        assert "qualified_tokens" not in bone and "context_tokens" not in bone
+        spine_exclude = _raw("target_site_keywords")["groups"]["spine"]["exclude_tokens"]
+        assert bone["exclude_tokens"] == [
+            "breast", "bowel", "bronch", "bronchus", "brachial", "plexus", "lung", "lungs", "kidney", "kidneys",
+            "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid", "lul", "lll", "rul", "rml", "rll",
+            "liver", "base"]
+        assert "post" in spine_exclude and "post" not in bone["exclude_tokens"]
+        assert bone["exclude_sequences"] == [["t1", "c"], ["t2", "c"]]
+
+    def test_lung_vocabulary(self):
+        lung = _raw("target_site_keywords")["groups"]["lung"]
+        assert lung["tokens"] == ["lung", "lungs", "lul", "lll", "rul", "rml", "rll"]
+        assert lung["exclude_tokens"] == ["ring", "opt", "avoid"]
+        assert "qualified_tokens" not in lung and "context_tokens" not in lung
 
     def test_brain_gains_the_gtv_mets_sequence(self):
         brain = _raw("target_site_keywords")["groups"]["brain"]
@@ -518,8 +559,9 @@ class TestShippedTargetKeywords:
             "qualified_tokens, which count only when the name also holds a context_tokens entry",
             "Vetoes: exclude_tokens and exclude_sequences",
             "Context and exclude tokens are compared with the name token's trailing digits removed",
-            "a token equal to a qualified token is not stripped",
-            "A group matches when it has at least one trigger and no veto; brain wins over spine",
+            "a token equal to one of the group's own qualified tokens is not stripped (only within that group)",
+            "A group matches when it has at least one trigger and no veto; brain wins over spine, spine over bone, "
+            "bone over lung",
         ):
             assert sentence in text
 
@@ -571,8 +613,12 @@ class TestTargetKeywordValidation:
     def test_groups_must_be_a_non_empty_object_of_objects(self, tmp_path, groups):
         _rejected(tmp_path, {"groups": groups})
 
-    def test_group_name_other_than_brain_or_spine(self, tmp_path):
-        _rejected(tmp_path, {"groups": {"SYNTHETICXGROUP": _spine()}})
+    def test_group_name_other_than_the_four(self, tmp_path):
+        _rejected(tmp_path, {"groups": {"SYNTHETICXGROUP": _spine()}},
+                  rule="a group name is not brain, spine, bone or lung")
+        groups = _raw("target_site_keywords")["groups"]
+        _rejected(tmp_path, {"groups": {"brain": groups["brain"], "liver": groups["lung"]}},
+                  marker="liver", rule="a group name is not brain, spine, bone or lung")
 
     def test_unknown_group_key(self, tmp_path):
         _rejected(tmp_path, {"groups": {"spine": _spine(SYNTHETICXKEY=["a"])}})
@@ -651,10 +697,31 @@ class TestTargetKeywordValidation:
         (tmp_path / "target_site_keywords.json").write_text(json.dumps({"groups": {"spine": spine}}), encoding="utf-8")
         assert load_target_site_keywords(tmp_path).groups["spine"]["exclude_sequences"] == (("b", "a"),)
 
-    def test_spine_before_brain_is_rejected(self, tmp_path):
+    @pytest.mark.parametrize("order", [
+        ["spine", "brain"], ["bone", "spine"], ["lung", "bone"], ["bone", "brain"], ["lung", "brain"],
+        ["lung", "spine"], ["brain", "bone", "spine"], ["lung", "brain", "spine", "bone"],
+        ["spine", "brain", "bone", "lung"],
+    ])
+    def test_groups_out_of_order_are_rejected(self, tmp_path, order):
         groups = _raw("target_site_keywords")["groups"]
-        _rejected(tmp_path, {"groups": {"spine": groups["spine"], "brain": groups["brain"]}},
-                  rule="brain must come before spine")
+        # the marker is a real entry of a group in the map, so the "never quotes an entry" check is not vacuous
+        marker = "frontal" if "brain" in order else "hip" if "bone" in order else "lul"
+        _rejected(tmp_path, {"groups": {name: groups[name] for name in order}}, marker=marker,
+                  rule="groups must appear in the order brain, spine, bone, lung (the first matching group wins)")
+
+    def test_an_unknown_name_is_reported_before_the_order(self, tmp_path):
+        groups = _raw("target_site_keywords")["groups"]
+        _rejected(tmp_path, {"groups": {"lung": groups["lung"], "brain": groups["brain"], "liver": groups["bone"]}},
+                  marker="liver", rule="a group name is not brain, spine, bone or lung")
+
+    @pytest.mark.parametrize("order", [
+        ["bone"], ["spine", "lung"], ["brain", "bone"], ["brain", "spine", "bone", "lung"], ["brain", "lung"],
+    ])
+    def test_a_subset_in_order_loads(self, tmp_path, order):
+        groups = _raw("target_site_keywords")["groups"]
+        (tmp_path / "target_site_keywords.json").write_text(
+            json.dumps({"groups": {name: groups[name] for name in order}}), encoding="utf-8")
+        assert list(load_target_site_keywords(tmp_path).groups) == order
 
     def test_a_single_group_needs_no_order(self, tmp_path):
         data = {"groups": {"spine": _spine()}}
