@@ -6,8 +6,9 @@ print the header (target O3 server and database names, mode, full or partial run
 terminal unless ``--yes``, run, print the summary and write the reports.
 
 Exit codes: 0 the run completed (refusals are counted, not failures); 1 a fatal error mid-run (lost O3 connection,
-DWH read failure, interrupt), an unexpected error, or every patient read refused as an internal error (at least one
-patient read; the reports are still written); 2 usage, preflight or confirmation failure (nothing written).
+DWH read failure, interrupt), an unexpected error, or a run in which no patient was committed and every patient read
+was refused with an internal or a database error (at least one patient read; the reports are still written); 2 usage,
+preflight or confirmation failure (nothing written).
 
 stdout, stderr and the ``--report`` file carry only counts, fixed reasons, table and column names and allowed-input
 labels. MRNs appear only in the owner-only ``--private-report`` and in the ``--mrn-file`` input. An unexpected
@@ -38,7 +39,8 @@ EXIT_USAGE = 2
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INVALID_ARGUMENTS = "Error: invalid arguments (see --help)"
 SAME_FILE = "Error: {a} and {b} must be different files"
-ALL_INTERNAL = "Error: every patient was refused with an internal error"
+NOT_A_PATH = "Error: {flag} is not a valid file path"
+ALL_FAILED = "Error: every patient was refused with an internal or database error"
 PRIVATE_REFUSAL = ("Error: cannot make the --private-report file readable by its owner only; "
                    "nothing was written to it")
 
@@ -109,7 +111,7 @@ def _read_mrn_file(path: str) -> list[str] | None:
 def _resolved(path: str) -> str:
     try:
         return os.path.normcase(str(Path(path).resolve()))
-    except (OSError, RuntimeError):  # an unresolvable path (a symlink loop) still compares by its absolute spelling
+    except (OSError, RuntimeError, ValueError):  # a symlink loop or an embedded NUL compares by its absolute spelling
         return os.path.normcase(os.path.abspath(path))
 
 
@@ -117,18 +119,27 @@ def _inode(path: str) -> int:
     return os.stat(path).st_ino
 
 
-def _same_file(first: str, second: str) -> bool:
-    """True when both paths name the same file: equal resolved forms, or both exist and ``samefile`` says so.
+def _fingerprint(path: str) -> tuple[int, int, int, int]:
+    st = os.stat(path)
+    return st.st_dev, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
-    ``samefile`` is trusted only when both inode numbers are not 0 (an SMB share can report 0 for every file). An
-    ``OSError`` while comparing falls back to the resolved compare.
+
+def _same_file(first: str, second: str) -> bool:
+    """True when both paths name the same file: equal resolved forms, or both exist and are one file on disk.
+
+    ``samefile`` is trusted only when both inode numbers are not 0. An SMB share can report inode 0 for every file;
+    there two existing files count as one when device, size, modification and change times all match, so a hard link
+    is still caught (a false match only refuses the run). An ``OSError`` or ``ValueError`` while comparing falls back
+    to the resolved compare.
     """
     if _resolved(first) == _resolved(second):
         return True
     try:
-        if os.path.exists(first) and os.path.exists(second) and _inode(first) != 0 and _inode(second) != 0:
-            return os.path.samefile(first, second)
-    except OSError:
+        if os.path.exists(first) and os.path.exists(second):
+            if _inode(first) != 0 and _inode(second) != 0:
+                return os.path.samefile(first, second)
+            return _fingerprint(first) == _fingerprint(second)
+    except (OSError, ValueError):
         pass
     return False
 
@@ -179,6 +190,11 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
     for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
         if value is not None and not value.strip():
             print(f"Error: {flag} needs a file path", file=sys.stderr)
+            return EXIT_USAGE
+    for flag, value in (("--report", args.report), ("--private-report", args.private_report),
+                        ("--mrn-file", args.mrn_file)):
+        if value is not None and "\x00" in value:  # the path is not echoed: it may hold an MRN
+            print(NOT_A_PATH.format(flag=flag), file=sys.stderr)
             return EXIT_USAGE
     collision = _first_collision(args)  # before the MRN file is read and before the private report is claimed
     if collision is not None:
@@ -234,8 +250,9 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         print(line)
 
     code = EXIT_FATAL if report.aborted else EXIT_OK
-    if report.patients_read and report.internal_errors == report.patients_read:
-        print(ALL_INTERNAL, file=sys.stderr)  # the reports below are still written
+    if (report.patients_read and not report.patients_committed
+            and report.internal_errors + report.database_errors == report.patients_read):
+        print(ALL_FAILED, file=sys.stderr)  # the reports below are still written
         code = EXIT_FATAL
     if args.report:
         try:
@@ -265,8 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     Returns
     -------
     int
-        0 the run completed, 1 a fatal error or every patient read refused as an internal error (the reports are
-        still written), 2 usage or preflight failure.
+        0 the run completed, 1 a fatal error or no patient committed with every refusal an internal or database error
+        (the reports are still written), 2 usage or preflight failure.
     """
     args = build_parser().parse_args(argv)
     try:

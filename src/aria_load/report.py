@@ -52,8 +52,11 @@ class LoadReport:
     patients_read, patients_committed, patients_refused : int
         Bundles read, patients committed (possibly with entity skips) and patients rolled back.
     internal_errors : int
-        Patients refused with an ``internal error: <ClassName>`` reason (a subset of ``patients_refused``). The CLI
-        exits 1 when at least one patient was read and every patient read was refused this way.
+        Patients refused with an ``internal error: <ClassName>`` reason (a subset of ``patients_refused``).
+    database_errors : int
+        Patients refused with a ``database error: <ClassName>`` reason (a subset of ``patients_refused``). The CLI
+        exits 1 when at least one patient was read, none was committed and every refusal was an internal or a
+        database error.
     tables : dict[str, TableCounts]
         Per written table: inserted, adopted, updated, unchanged, skipped, refused.
     refusals : dict[str, int]
@@ -80,6 +83,7 @@ class LoadReport:
     patients_committed: int = 0
     patients_refused: int = 0
     internal_errors: int = 0
+    database_errors: int = 0
     tables: dict[str, TableCounts] = field(default_factory=_empty_tables)
     refusals: dict[str, int] = field(default_factory=dict)
     unmapped: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -100,6 +104,7 @@ class LoadReport:
             "cohort_size": self.cohort_size,
             "unknown_mrns": self.unknown_mrns,
             "internal_errors": self.internal_errors,
+            "database_errors": self.database_errors,
             "patients": {"read": self.patients_read, "committed": self.patients_committed,
                          "refused": self.patients_refused},
             "tables": {table: dataclasses.asdict(counts) for table, counts in self.tables.items()},
@@ -118,11 +123,11 @@ class LoadReport:
     def summary_lines(self) -> list[str]:
         """The console summary: counts, fixed reasons, table and column names and allowed-input labels only."""
         would = " (would-insert)" if self.mode == "dry-run" else ""
-        n = self.internal_errors
-        internal = f", {n} internal error{'' if n == 1 else 's'}" if n else ""
+        errors = "".join(f", {n} {kind} error{'' if n == 1 else 's'}"
+                         for kind, n in (("internal", self.internal_errors), ("database", self.database_errors)) if n)
         lines = [f"Run {'aborted: ' + self.aborted if self.aborted else 'completed'} ({self.mode})",
                  f"patients: {self.patients_read} read of {self.cohort_size} selected, "
-                 f"{self.patients_committed} committed, {self.patients_refused} refused{internal}"]
+                 f"{self.patients_committed} committed, {self.patients_refused} refused{errors}"]
         if self.unknown_mrns:
             lines.append(f"MRNs from --mrn-file not in the cohort: {self.unknown_mrns}")
         lines.append(f"per table{would}: inserted / adopted / updated / unchanged / skipped / refused")

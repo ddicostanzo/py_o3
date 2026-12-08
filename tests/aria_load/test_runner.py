@@ -282,6 +282,23 @@ class TestInternalErrors:
         assert r.patients_committed == 0 and r.aborted is None
 
 
+class TestDatabaseErrors:
+    """#206: refusals with a ``database error: <ClassName>`` reason are counted in ``database_errors``."""
+
+    def test_database_error_refusals_are_counted_apart_from_internal_errors(self, maps, schema):
+        db = PatientResult(False, "database error: ProgrammingError", PATIENT, ())
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": db, "SYNTHETIC_MRN_2": ValueError(LEAK)})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
+        r = result.report
+        assert r.database_errors == 1 and r.internal_errors == 1 and r.patients_refused == 2
+        assert r.to_dict()["database_errors"] == 1
+
+    def test_ordinary_refusals_do_not_count(self, maps, schema):
+        refusal = PatientResult(False, "plan belongs to another patient", PLAN, ())
+        result, *_ = run(maps, schema, [bundle(1)], writer=FakeWriter(results={"SYNTHETIC_MRN_1": refusal}))
+        assert result.report.patients_refused == 1 and result.report.database_errors == 0
+
+
 class TestObjectivesAndSites:
     def test_objective_counts_by_intent_schedule_and_none(self, maps, schema):
         by_intent = bundle(1, course_kw={"intent_label": "Curative"})
@@ -453,6 +470,7 @@ class TestReport:
         assert set(d["patients"]) == {"read", "committed", "refused"}
         assert d["schema_version"] == 1
         assert self.make().to_dict()["internal_errors"] == 0
+        assert self.make().to_dict()["database_errors"] == 0
 
     def test_summary_patients_line_shows_internal_errors_only_when_nonzero(self):
         report = self.make()
@@ -462,6 +480,12 @@ class TestReport:
         report.internal_errors = 2
         line = next(x for x in report.summary_lines() if x.startswith("patients:"))
         assert line == "patients: 3 read of 3 selected, 1 committed, 2 refused, 2 internal errors"
+        report.internal_errors, report.database_errors = 1, 1
+        line = next(x for x in report.summary_lines() if x.startswith("patients:"))
+        assert line == "patients: 3 read of 3 selected, 1 committed, 2 refused, 1 internal error, 1 database error"
+        report.internal_errors = 0
+        line = next(x for x in report.summary_lines() if x.startswith("patients:"))
+        assert line == "patients: 3 read of 3 selected, 1 committed, 2 refused, 1 database error"
 
     def test_summary_lines_mention_every_section(self):
         text = "\n".join(self.make().summary_lines())

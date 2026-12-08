@@ -4,10 +4,11 @@
 ``run_load`` takes a reader (``DwhReader``) and a writer (``O3Writer`` or ``DryRunWriter``), runs every patient
 through ``build_bundle_rows`` and ``write_patient``, and returns a ``RunResult``: the ``LoadReport`` plus the refused
 patients (MRN and reason) for the private report. A refusal is counted, not a failure; refusals with an
-``internal error: ...`` reason are also counted in ``report.internal_errors``. A lost O3 connection, a failed DWH
+``internal error: ...`` reason are also counted in ``report.internal_errors``, those with a ``database error: ...``
+reason in ``report.database_errors``. A lost O3 connection, a failed DWH
 read, an unexpected error outside the read (fact aggregation, the progress ``emit``) or an interrupt stops the run
-(``report.aborted``) after the counts so far. The CLI also exits 1 when at least one patient was read and every
-patient read was an internal error.
+(``report.aborted``) after the counts so far. The CLI also exits 1 when at least one patient was read, none was
+committed and every refusal was an internal or a database error.
 
 PHI: nothing here logs or prints a value. Only the exception *class name* of an unexpected error is kept (a
 ``ValueError`` message can carry a value, a pyodbc message carries data). Facts and unmapped labels of a patient
@@ -25,7 +26,7 @@ from typing import Any
 from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import AriaMaps
 from aria_load.models import PatientBundle
-from aria_load.o3_writer import SIDECAR_TABLE, O3ConnectionLost, PatientResult, TableCounts
+from aria_load.o3_writer import REFUSAL_DATABASE, SIDECAR_TABLE, O3ConnectionLost, PatientResult, TableCounts
 from aria_load.report import LoadReport, RefusedPatient
 from aria_load.rows import (
     PLAN,
@@ -39,6 +40,7 @@ from aria_load.rows import (
 PROGRESS_EVERY = 500
 REFUSAL_INTERNAL = "internal error: {error_class}"
 _INTERNAL_PREFIX = REFUSAL_INTERNAL.split("{", 1)[0]
+_DATABASE_PREFIX = REFUSAL_DATABASE.split("{", 1)[0]
 ABORT_INTERRUPTED = "interrupted"
 ABORT_READ = "DWH read failed ({error_class})"
 ABORT_INTERNAL = "run failed ({error_class})"
@@ -226,8 +228,8 @@ def run_load(
     -------
     RunResult
         The report and the refused patients. ``report.aborted`` is set when the run stopped early (the caller
-        exits 1); the counts so far are still complete. The caller also exits 1 when ``report.internal_errors``
-        equals ``report.patients_read`` and is not zero.
+        exits 1); the counts so far are still complete. The caller also exits 1 when at least one patient was read,
+        none was committed and ``report.internal_errors + report.database_errors`` equals ``report.patients_read``.
     """
     report = LoadReport(mode="dry-run" if dry_run else "write", full_run=full_run,
                         cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
@@ -242,6 +244,8 @@ def run_load(
         refused_patients.add(str(bundle.patient.ctr_patient_ser))
         if reason.startswith(_INTERNAL_PREFIX):
             report.internal_errors += 1
+        elif reason.startswith(_DATABASE_PREFIX):
+            report.database_errors += 1
 
     in_reader = True  # False while this loop's own code runs: an error there is not a DWH read failure
     try:

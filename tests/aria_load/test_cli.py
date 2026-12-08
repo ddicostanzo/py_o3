@@ -321,6 +321,54 @@ class TestPathCollisions:
         assert code == 0 and world.written == 1
 
 
+    def test_a_hard_link_to_the_mrn_file_collides_when_the_inode_is_zero(self, spies, monkeypatch, capsys,
+                                                                          tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        link = tmp_path / "link.json"
+        if not _hard_link(mrn, link):
+            pytest.skip("hard links are not available here")
+        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)  # #207: an SMB share that reports inode 0
+        argv = ["--yes", "--report", str(link), "--mrn-file", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
+
+    def test_distinct_files_of_equal_size_are_not_a_collision_when_the_inode_is_zero(self, monkeypatch, capsys,
+                                                                                     tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        first, second = tmp_path / "r.json", tmp_path / "p.csv"
+        first.write_text("{}", encoding="utf-8")
+        second.write_text("{}", encoding="utf-8")
+        os.utime(first, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(second, ns=(2_000_000_000, 2_000_000_000))
+        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)
+        code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
+        assert code == 0 and "must be different files" not in err and world.written == 1
+
+    def test_a_symlinked_report_to_the_mrn_file_collides(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        link = tmp_path / "link.json"
+        try:
+            os.symlink(mrn, link)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        argv = ["--yes", "--report", str(link), "--mrn-file", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
+
+    @pytest.mark.parametrize("flag", ["--report", "--private-report", "--mrn-file"])
+    def test_an_embedded_nul_exits_2_without_echoing_the_path(self, spies, capsys, tmp_path, flag):
+        world, claimed, read = spies
+        bad = str(tmp_path / "a") + chr(0) + "SYNTHETIC_MRN_1"
+        code, out, err = run(["--yes", flag, bad], capsys)
+        assert code == 2 and err == f"Error: {flag} is not a valid file path\n"
+        assert world.requested == [] and world.written == 0 and claimed == [] and read == []
+        assert out == "" and "SYNTHETIC_MRN" not in err
+
+    def test_resolved_tolerates_a_value_error(self, monkeypatch):
+        def bad(self, strict=False):
+            raise ValueError("synthetic")
+        monkeypatch.setattr(load_cli.Path, "resolve", bad)
+        assert load_cli._resolved("x") == os.path.normcase(os.path.abspath("x"))
+
+
 class TestIntersection:
     def test_mrn_file_limit_and_since_combine(self, monkeypatch, capsys, tmp_path):
         world = World(monkeypatch, [bundle(1)])
@@ -533,9 +581,9 @@ class TestExitCodes:
 
 
 class TestInternalErrorExit:
-    """#168-4: exit 1 when at least one patient was read and every one was refused as an internal error."""
+    """#168-4, #206: exit 1 when patients were read, none committed and every refusal was internal or database."""
 
-    MESSAGE = "Error: every patient was refused with an internal error"
+    MESSAGE = "Error: every patient was refused with an internal or database error"
 
     def all_internal(self, monkeypatch, n=2, **kw):
         results = {f"SYNTHETIC_MRN_{i}": ValueError(LEAK) for i in range(1, n + 1)}
@@ -572,6 +620,43 @@ class TestInternalErrorExit:
         World(monkeypatch, [])
         code, out, err = run(["--yes"], capsys)
         assert code == 0 and self.MESSAGE not in err and "internal errors" not in out
+
+    @staticmethod
+    def db_error(table="Patient"):
+        return PatientResult(False, "database error: ProgrammingError", table, ())
+
+    def test_every_patient_a_database_error_exits_1_and_still_writes_both_reports(self, monkeypatch, capsys,
+                                                                                   tmp_path):
+        World(monkeypatch, [bundle(1), bundle(2)],
+              writer_results={"SYNTHETIC_MRN_1": self.db_error(), "SYNTHETIC_MRN_2": self.db_error()})
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 1 and self.MESSAGE in err and "run aborted" not in err
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["database_errors"] == data["patients"]["read"] == 2 and data["internal_errors"] == 0
+        assert len(list(csv.reader(private.read_text(encoding="utf-8").splitlines()))) == 3
+        assert "patients: 2 read of 2 selected, 0 committed, 2 refused, 2 database errors" in out
+
+    def test_internal_and_database_errors_with_no_commit_exit_1(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1), bundle(2)],
+              writer_results={"SYNTHETIC_MRN_1": ValueError(LEAK), "SYNTHETIC_MRN_2": self.db_error()})
+        code, out, err = run(["--yes"], capsys)
+        assert code == 1 and self.MESSAGE in err and LEAK not in out + err
+        assert "0 committed, 2 refused, 1 internal error, 1 database error" in out
+
+    def test_database_error_beside_an_ordinary_refusal_exits_0(self, monkeypatch, capsys):
+        ordinary = PatientResult(False, "plan belongs to another patient", "RTTreatedPlan", ())
+        World(monkeypatch, [bundle(1), bundle(2)],
+              writer_results={"SYNTHETIC_MRN_1": self.db_error(), "SYNTHETIC_MRN_2": ordinary})
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and self.MESSAGE not in err
+        assert "0 committed, 2 refused, 1 database error" in out
+
+    def test_database_error_beside_a_commit_exits_0(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1), bundle(2)], writer_results={"SYNTHETIC_MRN_1": self.db_error()})
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and self.MESSAGE not in err
+        assert "1 committed, 1 refused, 1 database error" in out
 
     def test_ordinary_refusals_only_exit_0(self, monkeypatch, capsys):
         results = {"SYNTHETIC_MRN_1": PatientResult(False, "plan belongs to another patient", "RTTreatedPlan", ())}
