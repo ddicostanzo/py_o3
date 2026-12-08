@@ -375,7 +375,7 @@ deleted.
 ## Ingest DICOM metadata and DVHs
 
 ```bash
-uv run py-o3 ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json]
+uv run py-o3 ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [--report plans.csv] [--json-out dvh.json] [--target NAME]
 ```
 
 Reads the RTPLAN, RTSTRUCT and RTDOSE files in a DICOM_Transport or rt-dataprep folder, pairs them by UID, and
@@ -396,6 +396,16 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   writer's pre-connection checks, for the same reason, except one writer-only refusal: a plan with a slot that
   came from `--target` is refused only by the writer (`a DVH slot came from --target (dry run only)`), so a dry
   run with `--target` is not refused.
+- `--target NAME` (repeatable, `--dry-run` only: without it the run exits 2 before any DICOM is read, and so does
+  an empty name) names a target ROI for plans whose RTPLAN dose references give no target slot (for example an
+  Eclipse Rx not linked to a structure, `Rx dose reference has no ROI`). It applies per plan, only when the dose
+  references produced no target slot for any reason; a plan with an Rx target ignores it (INFO line). Names match
+  ROI names ignoring case and surrounding whitespace, and a repeated name counts once. The ROI must be typed PTV,
+  CTV or GTV (`RTROIInterpretedType`, which also picks the template's target objectives) and have contours.
+  Problems are warnings that give the flag's 1-based command-line position, never the name, e.g.
+  `plan #1: --target #2 matched no ROI (no target metrics)`. A name that collides with another slot becomes
+  `<ROI name> (target)`. Such slots carry `"target_source": "cli"` in `--json-out` and are never written to the
+  database.
 - A structure slot whose contours or DVH fail on the data is skipped (`DVH computation failed (<class>)`) and the
   other slots still compute; when every slot of a plan fails that way, the plan is refused
   (`every DVH slot failed`). The same error classes raised by py_o3's own code are treated as bugs and refuse the
@@ -460,10 +470,12 @@ and an existing file is left unchanged.
                        "stdev_dose": float, "median_dose": float,      # cGy
                        "in_grid_fraction": float, "total_volume_cc": float, "volume_cc": float,
                        "curve": "dose,volume%;...", "metrics": {objective: float | null},
-                       "skip_reason": str | null}]}]}
+                       "skip_reason": str | null,
+                       "target_source": "rx" | "cli" | null}]}]}
 ```
 
-A skipped slot has `skip_reason` set and null numbers. When a plan's `dvh_status` is `skipped` (no dose, or a
+`target_source` is `"rx"` for a target from the RTPLAN dose references, `"cli"` for one from `--target`, and
+null for a template group slot. A skipped slot has `skip_reason` set and null numbers. When a plan's `dvh_status` is `skipped` (no dose, or a
 rejected dose grid), its slots carry no values and `skip_reason` is null. Plans refused by the consistency gate or by an exception have an empty `slots`
 list; a plan the writer refuses (patient or plan not matched, DB error) keeps its computed slots.
 
@@ -487,6 +499,9 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
    larger of it and the percent tolerance is used for structure volumes and V[cc] metrics. Keep it at 0.05. A larger
    floor hides real small-structure differences (on a 0.5 cc optic nerve, 0.15 cc is a 30 % allowance), and a PASS
    under the floor means "consistent with Eclipse's printed precision", not "the same volume".
+   If the ingest log says `Rx dose reference has no ROI` (or another reason no target slot was made), re-run
+   step 1 with `--target <ROI name>` for each target to compare (for example `--target PTV_High --target
+   PTV_Low`). Those slots have `"target_source": "cli"`; the real run (step 3) takes targets only from the Rx.
 3. Run without `--dry-run` once the comparison agrees.
 
 To record export-format and contour facts without sharing the files (#148, #129), run
