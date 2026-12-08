@@ -110,7 +110,7 @@ class PlanFacts:
 
 @dataclass
 class SlotResult:
-    """One DVH slot (a template group member or an Rx target) and its computed values.
+    """One DVH slot (a template group member, an Rx target or a ``--target`` target) and its computed values.
 
     Doses are in cGy, volumes in cc. When ``skip_reason`` is set the numeric fields stay None
     and nothing is written for the slot.
@@ -118,13 +118,14 @@ class SlotResult:
     Parameters
     ----------
     slot_name : str
-        Slot name (``<group>``, ``<group> #2``, or the Rx target's ROI name, so never log it).
+        Slot name (``<group>``, ``<group> #2``, or a target's ROI name, so never log it). A target named like
+        an existing slot gets ``(Rx)`` (Rx target) or ``(target)`` (``--target`` target) appended.
     roi_name : str
         ROIName of the structure filling the slot (free text; never log it).
     roi_number : int
         ROINumber of that structure.
     group_name : str
-        Template group name, or the Rx type (``"PTV"``/``"CTV"``/``"GTV"``) for an Rx target.
+        Template group name, or the ROI type (``"PTV"``/``"CTV"``/``"GTV"``) for an Rx or ``--target`` target.
     objectives : list[str]
         Objective strings to evaluate, e.g. ``"D95%[cGy]"``.
     min_dose, max_dose, mean_dose, stdev_dose, median_dose : float | None
@@ -141,6 +142,9 @@ class SlotResult:
         Objective string -> value; None when it has no value (e.g. Dxcc larger than the volume).
     skip_reason : str | None
         Why the slot was skipped, else None.
+    target_source : str | None
+        Where a target slot came from: ``"rx"`` (the RTPLAN dose reference named the ROI), ``"cli"`` (a
+        ``--target`` ROI name, dry run only; the writer refuses such plans) or None for a template group slot.
     """
 
     slot_name: str
@@ -159,6 +163,7 @@ class SlotResult:
     curve: str | None = None
     metrics: dict[str, float | None] = field(default_factory=dict)
     skip_reason: str | None = None
+    target_source: str | None = None
 
 
 @dataclass

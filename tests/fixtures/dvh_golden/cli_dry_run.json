@@ -55,7 +55,8 @@
        "V7400cGy[%]": "0x0.0p+0",
        "V7500cGy[%]": "0x0.0p+0"
       },
-      "skip_reason": null
+      "skip_reason": null,
+      "target_source": null
      },
      {
       "slot_name": "Bladder",
@@ -91,7 +92,8 @@
        "V7900cGy[%]": "0x0.0p+0",
        "V8000cGy[%]": "0x0.0p+0"
       },
-      "skip_reason": null
+      "skip_reason": null,
+      "target_source": null
      },
      {
       "slot_name": "PenileBulb",
@@ -114,7 +116,8 @@
       "volume_cc": null,
       "curve": null,
       "metrics": {},
-      "skip_reason": "structure encloses no 0.5 mm sample"
+      "skip_reason": "structure encloses no 0.5 mm sample",
+      "target_source": null
      },
      {
       "slot_name": "SYNTHETIC_PTV_ROI",
@@ -154,7 +157,8 @@
        "D80%[cGy]": "0x1.29971f6171f61p+8",
        "D50%[cGy]": "0x1.4a0cccccccccdp+8"
       },
-      "skip_reason": null
+      "skip_reason": null,
+      "target_source": "rx"
      }
     ]
    }
