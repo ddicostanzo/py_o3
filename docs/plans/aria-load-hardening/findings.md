@@ -69,3 +69,19 @@ Shared gotchas (read before starting):
 
 ## final-verification
 - Full suite on ea63f7f: 3431 passed, 63 skipped; ruff clean.
+
+## review-integration
+- No BLOCKING. WARNING: spec §7.5 lacked the `DWH read failed` / `run failed` abort rows (fixed in the review-loop
+  commit). The container run passed with the integration label.
+
+## review-loop-pass-1
+- /code-review (high): no correctness bug in the new code. Deferred: exit 0 when every patient is a database error
+  (pre-existing, #206); GTV_mets / GTV mets miss while GTVmets matches (#157 comment). Fixed: age_at_death docstring,
+  singular "1 internal error", run_script rollback masking.
+- Spec axis: 33/35 MET; task-05 #1 PARTIAL (emit-line PHI absence check passed on an empty stream). BLOCKING (PHI
+  test): fixed by progress_every=1 plus a non-empty assertion in both runner tests that use the pattern (the
+  pre-existing FakeWriter test had the same defect).
+- Filed: #205 (#168 2a/3), #206 (database-error exit), #207 (collision gaps incl. inode-0 hard link), #208 (polish).
+
+## review-loop-pass-1-verify
+- Opus verification of 4e64569: all five fixes PASS; 1215 passed in tests/aria_load + docs.
