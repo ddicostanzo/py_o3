@@ -251,7 +251,75 @@ class TestPatientInformationRow:
 
 # ------------------------------------------------------------------ RTCourse 5.3, 5.4
 
+
+class TestPatientRowEdges:
+    def test_race_with_no_ethnicity_leaves_no_ethnicity_count(self, maps, schema):
+        for race in ("SYNTHETIC_RACE", "Other", "White", None):
+            row = rows.build_patient_row(PatientBundle(make_patient(race=race)), maps, schema)
+            assert not any(name == "ethnicity" for name, _, _ in row.unmapped), race
+
+    def test_age_at_death_is_null_when_death_precedes_the_date_of_birth(self, maps, schema):
+        p = make_patient(date_of_birth=date(2000, 1, 2), death_date=datetime(2000, 1, 1, 9, 0))
+        row = rows.build_patient_row(PatientBundle(p), maps, schema)
+        assert row.owned["AgeAtDeath"] is None and row.unmapped == ()
+        same = make_patient(date_of_birth=date(2000, 1, 1), death_date=datetime(2000, 1, 1, 9, 0))
+        assert rows.build_patient_row(PatientBundle(same), maps, schema).owned["AgeAtDeath"] == D("0.0000")
+
+
+class TestPatientInformationAgeBeforeBirth:
+    def test_age_at_record_is_null_before_the_date_of_birth(self, maps, schema):
+        p = make_patient(date_of_birth=date(2026, 3, 2), hstry_datetime=datetime(2026, 3, 1, 12, 30))
+        row = rows.build_patient_information_row(PatientBundle(p), maps, schema)
+        assert row.owned["AgeAtRecord"] is None and row.unmapped == ()
+        same = make_patient(date_of_birth=date(2026, 3, 1), hstry_datetime=datetime(2026, 3, 1, 12, 30))
+        assert rows.build_patient_information_row(PatientBundle(same), maps, schema).owned["AgeAtRecord"] == D("0.0000")
+
+
 class TestCourseRow:
+    def test_age_at_record_is_null_before_the_date_of_birth(self, maps, schema):
+        b = dataclasses.replace(ebrt_bundle(), patient=make_patient(date_of_birth=date(2026, 3, 3)))
+        row = rows.build_course_row(b, b.courses[0], maps, schema)
+        assert row.owned["DateOfRecord"] == date(2026, 3, 2)
+        assert row.owned["AgeAtRecord"] is None and row.unmapped == ()
+        same = dataclasses.replace(ebrt_bundle(), patient=make_patient(date_of_birth=date(2026, 3, 2)))
+        assert rows.build_course_row(same, same.courses[0], maps, schema).owned["AgeAtRecord"] == D("0.0000")
+
+    def test_intent_filled_by_the_schedule_fallback_is_not_counted(self, maps, schema):
+        b = PatientBundle(make_patient(), (make_course(intent_label="NA"),),
+                          (make_plan(no_fractions=10, primary_ref_point_planned=D("30")),), (rec(),))
+        row = rows.build_course_row(b, b.courses[0], maps, schema)
+        assert row.owned["ObjectiveId"] == "Palliative" and row.facts.objective_source == "schedule"
+        assert not any(name == "course_intent" for name, _, _ in row.unmapped)
+
+    def test_intent_still_counted_when_the_objective_ends_null(self, maps, schema):
+        b = PatientBundle(make_patient(), (make_course(intent_label="NA"),),
+                          (make_plan(no_fractions=7, primary_ref_point_planned=D("31")),), (rec(),))
+        row = rows.build_course_row(b, b.courses[0], maps, schema)
+        assert row.owned["ObjectiveId"] is None
+        assert row.unmapped == (("course_intent", "NA", 1),)
+
+    def test_unknown_facility_is_counted_once_as_other(self, maps, schema):
+        b = dataclasses.replace(ebrt_bundle(), treatment_records=(
+            rec(hosp="SYNTHETIC_HOSPITAL"), rec(t=datetime(2026, 3, 3, 8, 0), hosp="SYNTHETIC_HOSPITAL")))
+        row = rows.build_course_row(b, b.courses[0], maps, schema)
+        assert row.owned["Facility"] == "SYNTHETIC_HOSPITAL"
+        assert row.unmapped == (("facilities", "<other>", 1),)
+        assert not any("SYNTHETIC" in label for _, label, _ in row.unmapped)
+
+    def test_unknown_planned_machine_facility_is_counted(self, maps, schema):
+        plan = make_plan(planned_machine_id="TB_SD_2022", planned_machine_hospital_name="SYNTHETIC_HOSPITAL")
+        b = PatientBundle(make_patient(), (make_course(),), (plan,), (rec(machine="NA", hosp=None),))
+        row = rows.build_course_row(b, b.courses[0], maps, schema)
+        assert row.facts.facility_source == "plan"
+        assert row.unmapped == (("facilities", "<other>", 1),)
+
+    def test_known_or_missing_facility_is_not_counted(self, maps, schema):
+        b = ebrt_bundle()
+        assert not rows.build_course_row(b, b.courses[0], maps, schema).unmapped
+        none = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="NA", hosp=None),))
+        row = rows.build_course_row(none, none.courses[0], maps, schema)
+        assert row.owned["Facility"] is None and not row.unmapped
+
     def test_columns_of_spec_5_3(self, maps, schema):
         b = ebrt_bundle()
         row = rows.build_course_row(b, b.courses[0], maps, schema)
@@ -468,6 +536,55 @@ class TestDetailsRows:
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.owned["TechniqueId"] is None
         assert ("xrt_technique", "TOTAL", 1) in row.unmapped
+
+    def test_mobetron_technique_override_is_not_counted_as_unmapped(self, maps, schema):
+        b = PatientBundle(make_patient(), (make_course(),), (make_plan(rt_treatment_technique="TOTAL"),),
+                          (rec(machine="Mobetron"),))
+        row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
+        assert row.owned["TechniqueId"] == "IORT"
+        assert not any(name == "xrt_technique" for name, _, _ in row.unmapped)
+
+    def test_unmapped_technique_still_counts_on_a_machine_without_an_override(self, maps, schema):
+        b = PatientBundle(make_patient(), (make_course(),), (make_plan(rt_treatment_technique="TOTAL"),), (rec(),))
+        row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
+        assert row.owned["TechniqueId"] is None
+        assert ("xrt_technique", "TOTAL", 1) in row.unmapped
+
+    @staticmethod
+    def _energy_row(maps, schema, records, **plan_kw):
+        b = PatientBundle(make_patient(), (make_course(),), (make_plan(**plan_kw),), tuple(records))
+        return rows.build_plan_details_row(b, b.plans[0], maps, schema)
+
+    def test_sub_500_kev_electron_gives_null_energy_and_one_count(self, maps, schema):
+        row = self._energy_row(maps, schema, [rec(rtype="E", energy=300)])
+        assert row.owned["Energy"] is None
+        assert [u for u in row.unmapped if u[0] == "xrt_energy"] == [("xrt_energy", "<other>", 1)]
+
+    def test_two_dropped_records_count_once_per_plan(self, maps, schema):
+        row = self._energy_row(maps, schema, [rec(rtype="E", energy=300), rec(rtype="P", energy=200, fx=2)])
+        assert row.owned["Energy"] is None
+        assert [u for u in row.unmapped if u[0] == "xrt_energy"] == [("xrt_energy", "<other>", 1)]
+
+    @pytest.mark.parametrize(("records", "energy"), [
+        ([("E", 300), ("E", 6000)], "E06"),
+        ([("P", 200), ("P", 226000)], "P226"),
+        ([("E", 300), ("X", 6000)], "X06"),
+        ([("E", 500)], "E01"),
+    ])
+    def test_partial_drop_is_not_counted(self, maps, schema, records, energy):
+        row = self._energy_row(maps, schema, [rec(rtype=r, energy=e, fx=i + 1) for i, (r, e) in enumerate(records)])
+        assert row.owned["Energy"] == energy
+        assert not any(name == "xrt_energy" for name, _, _ in row.unmapped)
+
+    def test_plan_with_no_energy_at_all_is_not_counted(self, maps, schema):
+        row = self._energy_row(maps, schema, [rec(rtype="X", energy=None)])
+        assert row.owned["Energy"] is None
+        assert not any(name == "xrt_energy" for name, _, _ in row.unmapped)
+
+    def test_machine_energy_override_suppresses_the_count(self, maps, schema):
+        row = self._energy_row(maps, schema, [rec(rtype="E", energy=300, machine="Gamma Knife")])
+        assert row.owned["Energy"] == "Co-60"
+        assert not any(name == "xrt_energy" for name, _, _ in row.unmapped)
 
     def test_brachy_details(self, maps, schema):
         plan = make_plan(treatment_type="Brachy", treatment_technique="INTERSTITIAL")

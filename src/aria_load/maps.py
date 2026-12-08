@@ -152,11 +152,9 @@ class FacilityMap:
 
     facilities: Mapping[str, Facility]
     _by_key: dict[str, Facility] = field(init=False, repr=False, compare=False)
-    _label: dict[str, str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_by_key", {_norm(k): v for k, v in self.facilities.items()})
-        object.__setattr__(self, "_label", {_norm(k): k for k in self.facilities})
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -166,14 +164,6 @@ class FacilityMap:
     def lookup(self, hospital_name: str | None) -> Facility | None:
         """The facility of ``hospital_name``, or None when unmapped."""
         return self._by_key.get(_norm(hospital_name))
-
-    def is_known(self, hospital_name: str | None) -> bool:
-        """True when the name is on the map."""
-        return _norm(hospital_name) in self._by_key
-
-    def report_label(self, hospital_name: str | None) -> str:
-        """The name as the map spells it when on the map, else ``<other>``."""
-        return self._label.get(_norm(hospital_name), OTHER_LABEL)
 
 
 @dataclass(frozen=True)

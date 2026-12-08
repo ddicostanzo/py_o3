@@ -45,7 +45,9 @@ Row data contract for the writer (``o3_writer``)
   serial and are told apart by ``table`` (the sidecar unique key includes the O3 table).
 * ``facts`` and ``unmapped`` are for the report only and contain no value other than fixed labels. ``unmapped`` is
   ``(map name, label, count)`` triples (labels as ``UnmappedCounter`` reports them, ``<other>`` off a map's allowed
-  list); the caller adds them to the run counters only for a patient it commits.
+  list); the caller adds them to the run counters only for a patient it commits. A label is counted only when the
+  column it feeds ends NULL (a course intent whose objective the schedule fills, or a technique a machine override
+  fills, is not "unmapped"; #167).
 
 Column names are never typed here: ``RowSchema`` resolves them from the ``O3DataModel`` with the DDL's own naming
 (``column_name_for``, ``ChildRelationshipToColumn``, the table generator's identity column), and the builders refer
@@ -506,7 +508,8 @@ def build_patient_information_row(bundle: PatientBundle, maps: AriaMaps, schema:
     """The ``PatientInformation`` snapshot row (spec 5.2): the patient's only row, a child of ``Patient``.
 
     ``DateOfRecord`` is the date of ``DimPatient.HstryDateTime``. ``AgeAtRecord`` is the age at ``DateOfRecord``
-    (``rules.age_years``, 4 places), NULL when the DOB or ``DateOfRecord`` is NULL. The other columns come from the
+    (``rules.age_years``, 4 places), NULL when the date of birth or ``DateOfRecord`` is NULL or ``DateOfRecord`` is
+    before the date of birth. The other columns come from the
     DWH patient (vital status, clinical trial, postal code, language); the rest are not set.
 
     Parameters
@@ -561,12 +564,12 @@ def build_course_row(bundle: PatientBundle, course: CourseRecord, maps: AriaMaps
     Returns
     -------
     O3Row
-        The row; ``facts`` carry the objective and facility sources, ``unmapped`` a course intent that maps to NULL.
+        The row; ``facts`` carry the objective and facility sources, ``unmapped`` a course intent that leaves the
+        objective NULL and (once, as ``<other>``) a hospital name that is not on the facility map.
     """
     plans = bundle.plans_of(course)
     records = [r for plan in plans for r in bundle.records_of(plan)]
     counter = UnmappedCounter()
-    counter.record(maps.course_intent, course.intent_label)
     first = rules.first_delivered(records)
     record_date = None if first is None else first.record_time.date()
     age = None if record_date is None else rules.age_years(record_date, bundle.patient.date_of_birth)
@@ -574,6 +577,10 @@ def build_course_row(bundle: PatientBundle, course: CourseRecord, maps: AriaMaps
     address = facility.facility
     ebrt_plans = [p for p in plans if _plan_class(bundle, p, maps) == "ebrt"]
     objective = rules.course_objective(course.intent_label, ebrt_plans, maps)
+    if objective.value is None:  # an intent label the schedule fallback made up for is not unmapped
+        counter.record(maps.course_intent, course.intent_label)
+    if facility.hospital_name is not None and address is None:
+        _record_other(counter, "facilities")
     values = {
         "RTCourse_Name": _text(course.course_id),
         "RTCourse_DateOfRecord": record_date,
@@ -651,7 +658,9 @@ def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMa
 
     The XRT ``DeliveryDeviceId`` is the shared column: ``delivery_device_map.json`` by the treating machine's
     ``MachineId`` (NULL when there is no real machine or it is unmapped). The brachytherapy delivery device is NULL.
-    Natural key: the plan's only details row (empty ``natural_key``, scope ``parent``).
+    Natural key: the plan's only details row (empty ``natural_key``, scope ``parent``). ``unmapped`` counts an
+    ``RTTreatmentTechnique`` that leaves the technique NULL, and ``xrt_energy`` (``<other>``, once per plan) when
+    the energy ends NULL and ``rules.has_dropped_energy`` (an electron or proton record below 500 keV).
 
     Parameters
     ----------
@@ -688,15 +697,20 @@ def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMa
         }
         return _make_row(schema, BRACHY_DETAILS, values, bundle=bundle, source_table="DimPlan",
                          source_key=plan.ctr_plan_setup_ser, parent=parent, facts=facts, counter=counter)
-    counter.record(maps.xrt_technique, plan.rt_treatment_technique)
+    technique = rules.xrt_technique(plan, records, maps)
+    if technique is None:
+        counter.record(maps.xrt_technique, plan.rt_treatment_technique)
+    energy = rules.xrt_energy(plan, records, maps)
+    if energy is None and rules.has_dropped_energy(records):
+        _record_other(counter, "xrt_energy")
     machine = rules.treating_machine(records)
     device = None if machine is None else delivery_device_for(maps.delivery_devices, machine.machine_id)
     if machine is not None and device is None:
         _record_other(counter, "delivery_device")
     values = {
-        "RTTreatedPlanDetailsXRT_Technique": rules.xrt_technique(plan, records, maps),
+        "RTTreatedPlanDetailsXRT_Technique": technique,
         "RTTreatedPlanDetailsXRT_IMRTLeafMotion": None,
-        "RTTreatedPlanDetailsXRT_Energy": rules.xrt_energy(plan, records, maps),
+        "RTTreatedPlanDetailsXRT_Energy": energy,
         "RTTreatedPlanDetailsXRT_DeliveryDevice": device,
     }
     return _make_row(schema, XRT_DETAILS, values, bundle=bundle, source_table="DimPlan",

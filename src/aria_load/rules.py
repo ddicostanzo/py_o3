@@ -14,7 +14,7 @@ Where a caller needs to know which path produced a value, the function returns a
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -71,7 +71,7 @@ def _ordered(records: Iterable[TreatmentRecord]) -> list[TreatmentRecord]:
 # ------------------------------------------------------------------ ages (5.1, 5.3)
 
 def age_years(on: date | datetime, date_of_birth: date | datetime | None) -> Decimal | None:
-    """Age in years at ``on``: (date - DOB) days / 365.25, rounded half up to 4 places.
+    """Age in years at ``on``: (date - date of birth) days / 365.25, rounded half up to 4 places.
 
     Parameters
     ----------
@@ -83,12 +83,15 @@ def age_years(on: date | datetime, date_of_birth: date | datetime | None) -> Dec
     Returns
     -------
     Decimal | None
-        The age with exponent -4, or None when ``date_of_birth`` is None.
+        The age with exponent -4, or None when ``date_of_birth`` is None or ``on`` is before it (a record dated
+        before the date of birth is a data error: it gives NULL, never 0 or a negative age; the same day gives 0).
     """
     dob = _to_date(date_of_birth)
     if dob is None:
         return None
     days = (_to_date(on) - dob).days
+    if days < 0:
+        return None
     return (Decimal(days) / DAYS_PER_YEAR).quantize(_AGE_PLACES, rounding=ROUND_HALF_UP)
 
 
@@ -482,7 +485,8 @@ def plan_modality(
     of the most frequent ``SourceIsotopeName`` (``resolve_brachy_isotope``: Ir-192 / Co-60 give HDR, or PDR when
     any row has more than one delivered pulse; I-125 / Pd-103 / Cs-131 give LDR-PERM for a PERMANENT technique,
     else LDR-TEMP; an unresolved isotope gives None); for an EBRT plan the RadiationType of the treatment
-    records (X Photon, E Electron, P Proton), None when the types are mixed or unknown.
+    records (X Photon, E Electron, P Proton; NULL or blank values are ignored, as in ``xrt_energy``), None when the
+    types are mixed, unknown or all blank.
 
     Parameters
     ----------
@@ -506,7 +510,7 @@ def plan_modality(
         return override.modality
     if _fold(plan.treatment_type) == "brachy":
         return _brachy_modality(plan, brachy_records, maps)
-    types = {_fold(r.radiation_type) for r in treatment_records(records)}
+    types = {_fold(r.radiation_type) for r in treatment_records(records) if _fold(r.radiation_type)}
     if len(types) != 1:
         return None
     return _RADIATION_MODALITY.get(next(iter(types)).upper())
@@ -558,8 +562,31 @@ def _fff_for(segments: list[tuple[bool, set[int]]], whole_mev: int) -> bool:
     return any(fff and (not named or whole_mev in named) for fff, named in segments)
 
 
+def _is_dropped_energy(radiation: str, kev: Decimal) -> bool:
+    """An electron or proton record whose energy rounds to 0 whole MeV (below 500 keV) is dropped (#174)."""
+    return radiation in ("E", "P") and _whole_mev(kev) == 0
+
+
+def _energy_records(records: Iterable[TreatmentRecord]) -> Iterator[tuple[TreatmentRecord, str, Decimal]]:
+    """The treatment records that carry an energy: (record, stripped upper-cased RadiationType, keV > 0)."""
+    for r in treatment_records(records):
+        kev = _dec(r.nominal_energy)
+        if kev is not None and kev > 0:
+            yield r, (r.radiation_type or "").strip().upper(), kev
+
+
+def has_dropped_energy(records: Iterable[TreatmentRecord]) -> bool:
+    """Whether ``xrt_energy`` drops an electron or proton record of ``records`` (energy below 500 keV).
+
+    Reads the records and filters ``xrt_energy`` reads (treatment records, stripped upper-cased ``RadiationType``,
+    ``NominalEnergy`` above 0), so a partial drop (``E 300 keV`` beside ``E 6 MeV``) is True too; ``rows.py`` counts
+    it only when the energy column ends NULL.
+    """
+    return any(_is_dropped_energy(radiation, kev) for _, radiation, kev in _energy_records(records))
+
+
 def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaMaps) -> str | None:
-    """The EBRT Energy text in the O3 format (spec 5.6 as amended by #165 and #188).
+    """The EBRT Energy text in the O3 format (spec 5.6 as amended by #165, #188 and #174).
 
     Takes the distinct ``NominalEnergy`` (keV) of the treatment records by radiation type. Photons below 1000 keV
     stay ``<n>kV`` (``120kV``) and never join an MV energy. From 1000 keV they are ``X`` plus the MV energy rounded
@@ -584,7 +611,9 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     plus the whole MeV, 2 digits (``E06``). Protons are ``P`` plus 3-digit whole MeV: ``P<min>-<max>``
     (``P070-226``), or ``P<n>`` (``P150``) when both ends round to the same number. Values are ordered numerically
     on the rounded energy (kV, then MV, then electrons, then protons), joined with ``", "``, and a text that
-    repeats after rounding appears once. A machine energy override (Gamma Knife: ``Co-60``) wins.
+    repeats after rounding appears once. An electron or proton record below 500 keV rounds to 0 whole MeV and is
+    dropped (no ``E00`` or ``P000``, and it does not pull a proton range down; ``has_dropped_energy`` tells
+    ``rows.py``). A machine energy override (Gamma Knife: ``Co-60``) wins.
 
     Parameters
     ----------
@@ -608,10 +637,8 @@ def xrt_energy(plan: PlanRecord, records: Iterable[TreatmentRecord], maps: AriaM
     mv_photons: dict[int, tuple[bool, bool]] = {}  # whole MV -> (a record is FFF, a record is other)
     electrons: set[Decimal] = set()
     protons: set[Decimal] = set()
-    for r in treatment_records(records):
-        kev = _dec(r.nominal_energy)
-        radiation = (r.radiation_type or "").strip().upper()
-        if kev is None or kev <= 0:
+    for r, radiation, kev in _energy_records(records):
+        if _is_dropped_energy(radiation, kev):
             continue
         if radiation == "X" and kev < 1000:
             kv_photons.add(kev)
