@@ -252,6 +252,9 @@ class IcdSiteMap:
         return self.default
 
 
+# The six lists of a target-keyword group, in the order the loader fills them (spec
+# 2026-12-08-aria-load-157-spine-context.md, section 3). Public: the only keys a group passed to TargetSiteKeywords
+# may hold.
 TARGET_GROUP_LISTS = (
     "tokens", "token_sequences", "qualified_tokens", "context_tokens", "exclude_tokens", "exclude_sequences")
 _TARGET_SEQUENCE_LISTS = ("token_sequences", "exclude_sequences")
@@ -263,9 +266,9 @@ class GroupMatch:
 
     Attributes
     ----------
-    triggers:
+    triggers : tuple of (str or tuple of str)
         The map entries that fired, as written in the file (a str for a token, a tuple of str for a sequence).
-    vetoes:
+    vetoes : tuple of (str or tuple of str)
         The exclude entries that fired, as written in the file; listed even when ``triggers`` is empty.
     """
 
@@ -282,13 +285,23 @@ class TargetSiteKeywords:
     groups : Mapping[str, Mapping[str, tuple]]
         Group name (file order) -> its lists: ``tokens``, ``token_sequences``, ``qualified_tokens``,
         ``context_tokens``, ``exclude_tokens``, ``exclude_sequences`` (spec 2026-12-08-aria-load-157-spine-context.md,
-        section 3). ``load_target_site_keywords`` always fills all six; a missing list counts as empty.
+        section 3). ``load_target_site_keywords`` always fills all six; a missing list counts as empty. Only the
+        loader checks the entries and the group names and order; direct construction checks only the list names.
+
+    Raises
+    ------
+    ValueError
+        A group holds a key that is not one of the six lists (the message names the group, never an entry).
     """
 
     groups: Mapping[str, Mapping[str, tuple]]
     _norm_groups: dict[str, dict[str, tuple]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        for group, spec in self.groups.items():
+            if set(spec) - set(TARGET_GROUP_LISTS):
+                raise ValueError(f"target site keywords group {group} holds a key that is not one of its six lists")
+
         def single(spec: Mapping[str, tuple], key: str) -> tuple[tuple[str, str], ...]:
             return tuple((entry, _norm(entry)) for entry in spec.get(key, ()))
 
@@ -638,6 +651,9 @@ def _target_group(name: str, spec: Any) -> dict[str, tuple]:
     keys = [_norm(e) for k in ("tokens", "qualified_tokens", "context_tokens", "exclude_tokens") for e in out[k]]
     if len(set(keys)) != len(keys):
         raise _fail(name, "an entry is listed twice across tokens, qualified_tokens, context_tokens, exclude_tokens")
+    runs = [tuple(_norm(t) for t in run) for k in _TARGET_SEQUENCE_LISTS for run in out[k]]
+    if len(set(runs)) != len(runs):
+        raise _fail(name, "a sequence is listed twice across token_sequences, exclude_sequences")
     return out
 
 
@@ -659,8 +675,8 @@ def load_target_site_keywords(directory: Path | str | None = None) -> TargetSite
     MapError
         The file is missing, is not valid JSON, or breaks a rule of spec 2026-12-08-aria-load-157-spine-context.md
         section 3 (group names, list shapes, one-token entries, no trailing digit on context and exclude entries,
-        qualified and context tokens together, at least one trigger list, no duplicate entry). The message names
-        the file and the rule, never an entry.
+        qualified and context tokens together, at least one trigger list, no duplicate entry or sequence, brain
+        before spine). The message names the file and the rule, never an entry.
     """
     name = "target_site_keywords"
     groups = _read(Path(directory) if directory is not None else MAPS_DIR, name).get("groups")
@@ -668,6 +684,8 @@ def load_target_site_keywords(directory: Path | str | None = None) -> TargetSite
         raise _fail(name, "groups must be a non-empty object")
     if set(groups) - {"brain", "spine"}:
         raise _fail(name, "a group name is not brain or spine")
+    if list(groups) == ["spine", "brain"]:
+        raise _fail(name, "brain must come before spine (the first matching group wins)")
     return TargetSiteKeywords({group: _target_group(name, spec) for group, spec in groups.items()})
 
 
