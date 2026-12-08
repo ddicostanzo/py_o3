@@ -54,7 +54,8 @@ Tokens of `DimPlan.VolumeId` split on non-alphanumerics (and `_`), matched case-
   is not stripped. Brain wins over spine. No match, or a vetoed spine match, is unknown.
 - Evidence (counts only, no name): a local StructureId export of 212,992 distinct names (all structures, an upper
   bound for plan targets). The old rule matched 8,515 names as spine; the new map matches 5,512 as spine and 1,348 as
-  brain. Strongest vetoes among otherwise-matching names: `ring` 40, `avoid` 24, `t1`+`c` 18, `mri` 13, `breast` 12,
+  brain (counted with `scripts/site_keyword_counts.py` and the shipped map). Strongest vetoes among names that had a
+  spine trigger (the script's `vetoed` column): `ring` 40, `avoid` 24, `t1`+`c` 18, `mri` 13, `breast` 12,
   `flair` 11. The `gtv`+`mets` sequence matched 3. Check a map edit with `scripts/site_keyword_counts.py`; the DWH
   view of the plan tokens is R36 in `validation_queries_r8.sql`.
 

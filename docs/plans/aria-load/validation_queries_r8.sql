@@ -3,15 +3,16 @@
 -- VolumeId nor a patient key is output, and HAVING COUNT(DISTINCT DimPatientID) >= 10 keeps a token that belongs to a
 -- few patients (a name fragment) out of the result. Run by the user; review the output before sharing it.
 -- Needs database compatibility level 130 or later (STRING_SPLIT) and TRANSLATE (SQL Server 2017+).
+-- Assumes the DWH's default case-insensitive collation (the loader casefolds labels and codes).
 -- "Stereotactic candidate" is the R16 definition (validation_queries_r5.sql): a treated EBRT plan with <= 5 fractions
 -- and either an SRS technique, Gamma Knife, or >= 5 Gy per fraction.
 -- Tokens: VolumeId with _-+.,/()[]#: turned into spaces, split on space, lower-cased, empty values dropped. This
 -- approximates the loader's tokenizer (every run of non-alphanumerics and underscores is a separator), so a name with
 -- another punctuation mark is not split on it here.
 
--- R36a. Tokens of candidate plans whose site reaches source 3 (spec 5.7): no usable course Dx site (none, NULL, NA or
--- Other Sites) and no primary diagnosis, as src/aria_load/queries.py reads it (IsPrimary = 1, a code that is not
--- blank or NA, a status other than Deleted).
+-- R36a. Tokens of candidate plans whose site reaches source 3 (spec 5.7): no usable course Dx site (none, NULL,
+-- blank, NA or Other Sites) and no primary diagnosis, as src/aria_load/queries.py reads it (IsPrimary = 1, a code
+-- that is not blank or NA, a status other than Deleted).
 WITH treated AS (
     SELECT th.DimPlanID, MAX(th.DimActualMachineID) AS machine_id
     FROM DWH.FactTreatmentHistory th
@@ -27,14 +28,15 @@ WITH treated AS (
     LEFT JOIN DWH.DimMachine m ON m.DimMachineID = t.machine_id
     WHERE p.NoFractions BETWEEN 1 AND 5
       AND (p.RTTreatmentTechnique LIKE 'SRS%' OR m.MachineId = 'Gamma Knife'
-           OR p.PrimaryRefPointPlanned / p.NoFractions >= 5)
+           OR p.PrimaryRefPointPlanned / NULLIF(p.NoFractions, 0) >= 5)
 ), src3 AS (
     SELECT c.DimPlanID, co.DimPatientID, c.VolumeId
     FROM cand c
     JOIN DWH.DimCourse co ON co.DimCourseID = c.DimCourseID
     LEFT JOIN DWH.DimDxSite s ON s.DimDxSiteID = co.DimDxSiteID
     WHERE c.VolumeId IS NOT NULL
-      AND (co.DimDxSiteID IS NULL OR s.SiteDescENU IS NULL OR s.SiteDescENU IN ('NA', 'Other Sites'))
+      AND (co.DimDxSiteID IS NULL OR s.SiteDescENU IS NULL
+           OR LTRIM(RTRIM(s.SiteDescENU)) IN ('', 'NA', 'Other Sites'))
       AND NOT EXISTS (SELECT 1
                       FROM DWH.FactCourseDiagnosis cd
                       JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
@@ -70,7 +72,7 @@ WITH treated AS (
     LEFT JOIN DWH.DimMachine m ON m.DimMachineID = t.machine_id
     WHERE p.NoFractions BETWEEN 1 AND 5
       AND (p.RTTreatmentTechnique LIKE 'SRS%' OR m.MachineId = 'Gamma Knife'
-           OR p.PrimaryRefPointPlanned / p.NoFractions >= 5)
+           OR p.PrimaryRefPointPlanned / NULLIF(p.NoFractions, 0) >= 5)
 ), bone AS (
     SELECT c.DimPlanID, co.DimPatientID, c.VolumeId
     FROM cand c
@@ -87,7 +89,8 @@ WITH treated AS (
                           cd.FactCourseDiagnosisID) dx
     WHERE c.VolumeId IS NOT NULL
       AND (s.SiteDescENU IN ('Bone', 'Bone - Spine', 'Bone - Pelvis')
-           OR ((co.DimDxSiteID IS NULL OR s.SiteDescENU IS NULL OR s.SiteDescENU IN ('NA', 'Other Sites'))
+           OR ((co.DimDxSiteID IS NULL OR s.SiteDescENU IS NULL
+                OR LTRIM(RTRIM(s.SiteDescENU)) IN ('', 'NA', 'Other Sites'))
                AND (dx.code LIKE 'C412%' OR dx.code LIKE 'C795%' OR dx.code LIKE '1702%' OR dx.code LIKE '1985%')))
 )
 SELECT LOWER(tk.value) AS token, COUNT(DISTINCT x.DimPlanID) AS n_plans, COUNT(DISTINCT x.DimPatientID) AS n_patients

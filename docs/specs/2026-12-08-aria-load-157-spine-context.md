@@ -16,10 +16,11 @@ Real names misfire: organ laterality and numbering suffixes (`_L1`, `_L2` on bre
 MRI sequence labels (`T1+C`, `T2`), helper contours (rings, avoidance and optimization structures). Genuine vertebral
 targets (`PTV T12`, `GTV_T5`, numbered `PTV1_T12`) are common, so the level tokens stay but need context.
 
-Evidence (aggregate only; the export stays out of the repository). A local StructureId export of 212,993 distinct
+Evidence (aggregate only; the export stays out of the repository). A local StructureId export of 212,992 distinct
 names (all structures, not only plan targets, so an upper bound): the current rule calls 8,515 names spine; a first
-version of the rule below called about 5,160 spine. Commonest co-tokens of the new matches: `ptv` 2,438, `ctv` 1,168,
-`gtv` 856, `spine` 599, `eval` 574, `sacrum` 448, `vb` 189. Old matches the exclusions veto include `ring` 197,
+version of the rule below called about 5,160 spine (a prototype check; the shipped map, counted with
+`scripts/site_keyword_counts.py`, gives 5,512 spine and 1,348 brain). Commonest co-tokens of the new matches: `ptv`
+2,438, `ctv` 1,168, `gtv` 856, `spine` 599, `eval` 574, `sacrum` 448, `vb` 189. Old matches the exclusions veto include `ring` 197,
 `avoid` 172, `flair` 46, `mri` 36, `post` 35, `breast` 22, `lung` 15. Old matches dropped for lack of a context token
 include organs at risk (`cord`, `root`, `nrv`, `spinalcord`, `prv`) and `x`/`z`-prefixed structures, which at this
 clinic are optimization or trainee structures, not clinical targets. 50 names hold `c` and `spine` (C-spine targets,
