@@ -393,7 +393,9 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   names (and DICOM patient position codes) match case-insensitively, ignoring surrounding whitespace, so a map
   whose keys differ only that way (`"TrueBeam1"` and `"TRUEBEAM1"`) also aborts.
 - `--dry-run` computes everything and never constructs a DB connection. It refuses the same plans as the
-  writer's pre-connection checks, for the same reason.
+  writer's pre-connection checks, for the same reason, except one writer-only refusal: a plan with a slot that
+  came from `--target` is refused only by the writer (`a DVH slot came from --target (dry run only)`), so a dry
+  run with `--target` is not refused.
 - A structure slot whose contours or DVH fail on the data is skipped (`DVH computation failed (<class>)`) and the
   other slots still compute; when every slot of a plan fails that way, the plan is refused
   (`every DVH slot failed`). The same error classes raised by py_o3's own code are treated as bugs and refuse the
@@ -414,6 +416,7 @@ Every reason is fixed text: it never carries a patient value, UID, path or ROI n
 | Refused at discovery | `FrameOfReferenceUID missing or differs between RTSTRUCT and RTDOSE` | An eligible dose is not in the structure set's frame of reference. Nothing is computed or written. |
 | Refused before the DB (same in `--dry-run`) | `every DVH slot failed` | The plan has slots and every one raised on its data. |
 | Refused before the DB (same in `--dry-run`) | `slot result incomplete` | A slot to write lacks a value its `NOT NULL` column needs. |
+| Refused before the DB (writer only, never in `--dry-run`) | `a DVH slot came from --target (dry run only)` | A target slot was named on the command line with `--target` rather than by the Rx. Such slots exist only in a dry run, so the writer refuses the plan before it connects. |
 | Refused by the writer | `patient not matched` | Not exactly one O3 `Patient` row has the DICOM PatientID as its `MRN`. |
 | Refused by the writer | `plan not matched` | Not exactly one `RTTreatedPlan` row, joined to its `RTCourse`, has the RTPLAN SOP Instance UID as its `DicomPlanUID`. |
 | Refused by the writer | `plan belongs to another patient` | The matched plan's `RTCourse` belongs to a different `Patient` row. |
