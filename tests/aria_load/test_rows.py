@@ -576,6 +576,11 @@ class TestDetailsRows:
         assert row.owned["Energy"] == energy
         assert not any(name == "xrt_energy" for name, _, _ in row.unmapped)
 
+    def test_dropped_record_beside_an_unknown_type_is_counted(self, maps, schema):
+        row = self._energy_row(maps, schema, [rec(rtype="E", energy=300), rec(rtype="Z", energy=6000, fx=2)])
+        assert row.owned["Energy"] is None
+        assert [u for u in row.unmapped if u[0] == "xrt_energy"] == [("xrt_energy", "<other>", 1)]
+
     def test_plan_with_no_energy_at_all_is_not_counted(self, maps, schema):
         row = self._energy_row(maps, schema, [rec(rtype="X", energy=None)])
         assert row.owned["Energy"] is None

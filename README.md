@@ -156,10 +156,12 @@ Data flow:
 (`X06`, `X10FFF`; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
 `<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons, then
-electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats after rounding is kept once. An electron or proton record below 500 keV (0 whole MeV) is dropped;
-a plan whose every energy is dropped gets a NULL energy and one `xrt_energy` `<other>` count in the report. A machine override
-wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
-missing or the record date is before the date of birth), to 4 decimal places as for `RTCourse.AgeAtRecord`.
+electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats
+after rounding is kept once. An electron or proton record below 500 keV (0 whole MeV) is dropped; a plan left with no
+energy text after a drop gets a NULL energy and one `xrt_energy` `<other>` count in the report. A machine override
+wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth
+(NULL when either is missing or the record date is before the date of birth), to 4 decimal places as for
+`RTCourse.AgeAtRecord`.
 
 The `FFF` suffix is decided per whole MV (the energy rounded half up, so 6000 and 6400 keV are both 6 MV and give one
 text). Each delivered photon treatment record of 1 MV or more has a fluence state from its `DimActualAddOnID1` to
@@ -204,9 +206,11 @@ The target O3 database must be built with `--phi-allowed`. The loader stores the
 birth, date of death, cause of death and postal code. Run it only against a database where PHI is allowed.
 
 Logs, errors, console output and `--report` carry counts, fixed reasons, table and column names and coded labels
-from the maps' allowed input lists. Any other value is counted as `<other>`. A label is counted only when the column
-it feeds ends NULL (a course intent the schedule fallback covers, or a technique a machine override sets, is not counted). MRNs appear only in `--private-report`
-and in the `--mrn-file` you supply. A database error is reported by its class name, never its message.
+from the maps' allowed input lists. Any other value is counted as `<other>`. A label is counted only when the coded
+column it feeds ends NULL (a course intent the schedule fallback covers, or a technique a machine override sets, is
+not counted). A hospital not on `facilities.json` keeps its name in `RTCourse.Facility`, gets a NULL address and postal
+code, and is counted once as `facilities` `<other>`. MRNs appear only in `--private-report` and in the `--mrn-file`
+you supply. A database error is reported by its class name, never its message.
 
 ### Preflight
 

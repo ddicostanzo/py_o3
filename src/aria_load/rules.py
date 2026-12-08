@@ -581,6 +581,16 @@ def has_dropped_energy(records: Iterable[TreatmentRecord]) -> bool:
     Reads the records and filters ``xrt_energy`` reads (treatment records, stripped upper-cased ``RadiationType``,
     ``NominalEnergy`` above 0), so a partial drop (``E 300 keV`` beside ``E 6 MeV``) is True too; ``rows.py`` counts
     it only when the energy column ends NULL.
+
+    Parameters
+    ----------
+    records : Iterable[TreatmentRecord]
+        The plan's treatment-history records.
+
+    Returns
+    -------
+    bool
+        True when at least one electron or proton record rounds to 0 whole MeV.
     """
     return any(_is_dropped_energy(radiation, kev) for _, radiation, kev in _energy_records(records))
 
