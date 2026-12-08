@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "metadata": {
+    "title": "load-aria: bone and lung groups in the target-name site fallback (R36 review)",
+    "spec": "docs/specs/2026-12-08-aria-load-site-groups.md",
+    "profile": "project-profile.yml",
+    "branch": "feat/aria-site-groups",
+    "target": "master",
+    "created": "2026-12-08",
+    "out_of_scope": "Spec section 6: trailing digits on trigger tokens, per-name before/after counts on a real export, more site groups, a new DWH round",
+    "guardrails": [
+      "No PHI: tests and fixtures use synthetic plan volume names only (SYNTHETIC_/FAKE_ for any identifier); DWH evidence in docs is aggregate counts only, never a name",
+      "MapError messages name the file and the rule, never an entry",
+      "No Windows user-profile or venv path in tracked files",
+      "Edit Python string literals with the Edit tool, not shell heredocs; diffs hold no NUL, CR or non-ASCII bytes beyond what the file already has",
+      "Run tests with UV_PROJECT_ENVIRONMENT pointing at the local-disk venv (the network-share .venv fails to load pyodbc)",
+      "Vault: no relevant notes"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Four fixed site groups: loader names and order, resolve_site mapping, shipped map, tests",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/maps.py",
+        "src/aria_load/rules.py",
+        "src/Resources/aria_maps/target_site_keywords.json",
+        "tests/aria_load/test_maps.py",
+        "tests/aria_load/test_rules.py"
+      ],
+      "file_ops": {
+        "src/aria_load/maps.py": "modify",
+        "src/aria_load/rules.py": "modify",
+        "src/Resources/aria_maps/target_site_keywords.json": "modify",
+        "tests/aria_load/test_maps.py": "modify",
+        "tests/aria_load/test_rules.py": "modify"
+      },
+      "test_approach": "TDD: extend the shipped-map classify parametrization in tests/aria_load/test_maps.py with every spec section 5 'New' classification case; add loader tests writing modified maps into tmp_path (unknown name, each out-of-order pair, unknown name plus wrong order, in-order subsets); extend tests/aria_load/test_rules.py resolve_site and dose_delivery_category cases per spec section 5; update the 'Changed expectations' tests listed in spec section 5, plus test_maps.py ~146 (the shipped group-name set). New loader-rejection tests go through the existing _rejected helper with rule=.",
+      "criteria": [
+        "load_target_site_keywords accepts any non-empty subset of brain, spine, bone, lung in that relative order, and raises MapError with 'a group name is not brain, spine, bone or lung' for any other name and 'groups must appear in the order brain, spine, bone, lung (the first matching group wins)' for an out-of-order map; the name check runs first",
+        "The shipped target_site_keywords.json holds groups brain, spine, bone, lung in that order with exactly the lists of spec section 2 decisions 3-6 (brain: 11 new tokens and exclude_tokens ring, opt, avoid; spine: qualified S2, S3, S4 and exclude lul, lll, rul, rml, rll, liver, seg, segment; bone: 15 tokens, the 19 exclude tokens plus 5 lobes, exclude sequences t1+c and t2+c; lung: 7 tokens, exclude ring, opt, avoid), and it loads without error",
+        "classify on the shipped map returns exactly the spec section 5 result for every listed name",
+        "resolve_site source 3 returns (brain, target), (bone, target) for spine and bone, (other, target) for lung, and (unknown, None) for any other group name from a hand-built TargetSiteKeywords",
+        "No fall-through: with a hand-built TargetSiteKeywords whose first group is an unlisted name (e.g. liver) followed by brain, a name triggering both gives resolve_site (unknown, None); that hand-built map, and one with the four names out of order, construct without error (direct construction checks list keys only)",
+        "The new MapError messages name only the file and the rule, never an entry (checked through _rejected)",
+        "dose_delivery_category: a stereotactic plan with no Dx site or ICD code and VolumeId PTV_RUL is SBRT; R hip is SRS at 1 fraction and SBRT at 3 fractions",
+        "The map description names the four groups and their order with the wording 'brain wins over spine, spine over bone, bone over lung' and still states the context rule; test_description_states_the_context_rule and test_vocabulary pin the new text and lists",
+        "Docstrings of TargetSiteKeywords, classify, load_target_site_keywords and resolve_site name the four groups and the order",
+        "The full test suite and ruff check pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Counting script headline test and documentation of the four groups",
+      "depends_on": ["task-01"],
+      "files": [
+        "tests/test_site_keyword_counts.py",
+        "README.md",
+        "docs/specs/2026-12-04-aria-load.md",
+        "docs/specs/2026-12-08-aria-load-157-spine-context.md",
+        "docs/plans/aria-load/findings.md"
+      ],
+      "file_ops": {
+        "tests/test_site_keyword_counts.py": "modify",
+        "README.md": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "docs/specs/2026-12-08-aria-load-157-spine-context.md": "modify",
+        "docs/plans/aria-load/findings.md": "modify"
+      },
+      "test_approach": "Add a test in tests/test_site_keyword_counts.py running the script on synthetic names that hit each of the four groups and asserting the bone and lung headline counts; docs are checked by reading and by tests/test_docs_commands.py staying green.",
+      "criteria": [
+        "scripts/site_keyword_counts.py on the shipped map prints bone and lung headline lines with the expected counts for synthetic names (test added); the script's code is unchanged",
+        "README's site-fallback paragraph lists the four groups, their tokens and vetoes as in spec section 2, and the order brain > spine > bone > lung; lung resolves to other (SBRT), spine and bone to bone",
+        "README's counting-script paragraph names the groups the headline prints (brain, spine, bone, lung, unknown)",
+        "Parent spec 5.7 source 3 describes the four groups and states that qualified tokens are left unstripped only within their own group",
+        "The 157 spine-context spec header points to docs/specs/2026-12-08-aria-load-site-groups.md as an amendment",
+        "docs/plans/aria-load/findings.md records the R36 outcome with aggregate counts only (no names) and the map changes made",
+        "The full test suite and ruff check pass"
+      ]
+    }
+  ],
+  "groups": [["task-01"], ["task-02"]]
+}
