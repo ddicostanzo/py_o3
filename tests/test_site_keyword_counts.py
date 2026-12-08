@@ -258,6 +258,27 @@ def test_invalid_utf8_exits_2_without_the_bytes(tmp_path):
     _no_leak(r.stderr, str(path), path.name)
 
 
+@pytest.mark.parametrize("extra", [
+    ["SYNTHETIC_QZX_EXTRA"], ["--mapz=SYNTHETIC_QZX_DIR"], ["--maps"],
+])
+def test_bad_arguments_exit_2_without_echoing_them(tmp_path, extra):
+    path = tmp_path / "SYNTHETIC_args.txt"
+    _write(path, ["PTV_T12"])
+    r = _run(path, *extra)
+    assert r.returncode == 2 and not r.stdout
+    assert r.stderr.strip() == "Error: bad arguments (see --help)"
+    _no_leak(r.stderr, str(path), path.name, "QZX")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32"])
+def test_text_with_nul_after_decoding_exits_2(tmp_path, encoding):
+    path = tmp_path / "nobom.txt"
+    path.write_bytes("SYNTHETIC_QZX PTV T12\n".encode(encoding))
+    r = _run(path)
+    assert r.returncode == 2 and r.stderr.strip() == "Error: cannot decode the names file (UnicodeDecodeError)"
+    _no_leak(r.stderr, "QZX")
+
+
 def test_utf16_with_a_truncated_code_unit_exits_2(tmp_path):
     path = tmp_path / "bad16.txt"
     path.write_bytes(codecs.BOM_UTF16_LE + "Spine".encode("utf-16-le") + b"\x00")

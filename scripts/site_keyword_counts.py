@@ -47,13 +47,31 @@ class BadHeader(Exception):
     """A ``.rpt`` file without a header line followed by a dash rule."""
 
 
+class BadArguments(Exception):
+    """A command line argparse rejected; its message is never printed (it can quote a path or a name)."""
+
+
+class _QuietParser(argparse.ArgumentParser):
+    """An argument parser whose errors raise ``BadArguments`` instead of echoing the offending argument."""
+
+    def error(self, message: str):
+        raise BadArguments
+
+
 def _decode(data: bytes) -> str:
-    """Decode by byte order mark: UTF-8 with BOM, UTF-16 (either order) with BOM, else strict UTF-8."""
+    """Decode by byte order mark: UTF-8 with BOM, UTF-16 (either order) with BOM, else strict UTF-8.
+
+    A NUL in the decoded text (UTF-16 without a BOM, or UTF-32) is a decode error rather than garbage names.
+    """
     if data.startswith(codecs.BOM_UTF8):
-        return data.decode("utf-8-sig")
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data.decode("utf-16")
-    return data.decode("utf-8")
+        text = data.decode("utf-8-sig")
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16")
+    else:
+        text = data.decode("utf-8")
+    if "\x00" in text:
+        raise UnicodeDecodeError("utf-8", b"\x00", 0, 1, "NUL in decoded text")
+    return text
 
 
 def read_names(path: Path) -> list[str]:
@@ -145,7 +163,7 @@ def count_names(names: list[str], keywords) -> list[str]:
     return out
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run the script: read the names file, count under the map, print the aggregate report.
 
     Parameters
@@ -158,11 +176,15 @@ def main(argv=None) -> int:
     int
         0 when counted; 2 on bad input or any other error (fixed text on stderr naming only the exception class).
     """
-    p = argparse.ArgumentParser(description="Aggregate counts of the load-aria site fallback over a local name list.")
+    p = _QuietParser(description="Aggregate counts of the load-aria site fallback over a local name list.")
     p.add_argument("names_file", help="one plan volume name per line (UTF-8 or UTF-16 with BOM; .rpt framing skipped)")
     p.add_argument("--maps", metavar="DIR", default=None,
                    help="folder holding target_site_keywords.json (default: the shipped aria_maps)")
-    args = p.parse_args(argv)
+    try:
+        args = p.parse_args(argv)
+    except BadArguments:
+        print("Error: bad arguments (see --help)", file=sys.stderr)
+        return 2
     try:
         keywords = load_target_site_keywords(args.maps)
     except MapError:
