@@ -163,6 +163,7 @@ tools/
                                #   from docs/resources/schema_*.csv; seed_synthetic.sql holds SYNTHETIC_ rows
 scripts/
   compare_eclipse_dvh.py       # Compares ingest --json-out DVH metrics with an Eclipse DVH text export
+  probe_real_exports.py        # PHI-free facts about a real Eclipse export or RTSTRUCT (#148, #129)
   mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer, migration and
                                #   load-aria (synthetic DWH subset) tests
 .env.example                   # Template for the O3_* / AURA_* connection keys (see Database Connectivity)

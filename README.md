@@ -463,6 +463,12 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
    and `Max Dose` lines against the JSON. The export may be UTF-8 or UTF-16 with a byte-order mark.
 3. Run without `--dry-run` once the comparison agrees.
 
+To record export-format and contour facts without sharing the files (#148, #129), run
+`uv run python scripts/probe_real_exports.py export <export.txt>` and
+`uv run python scripts/probe_real_exports.py rtstruct <rtstruct>`. They print the encoding, block labels, table
+columns and per-ROI slice statistics, never a patient value, structure name, ROI number, UID or path. Review the
+output before sharing it.
+
 Eclipse cross-check details (#150):
 
 - DVH table columns are found by name, in any order: `Dose [cGy]` or `Dose [Gy]`, `Ratio of Total Structure Volume [%]`
