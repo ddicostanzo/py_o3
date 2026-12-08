@@ -123,12 +123,13 @@ class TestRefusals:
     def test_patids_refusal_is_counted_and_the_mrn_reaches_only_the_private_report(self, maps, schema):
         reason = o3_writer.REFUSAL_PATIDS
         writer = FakeWriter(results={"SYNTHETIC_MRN_2": self.refusal(reason, PATIENT)})
-        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer, progress_every=1)
         r = result.report
         assert (r.patients_committed, r.patients_refused) == (1, 1)
         assert r.refusals == {reason: 1}
         assert r.tables[PATIENT].refused == 1
         assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", reason)]
+        assert len(lines) == 2  # one progress line per patient: the emit stream is checked, not empty
         public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
         assert reason in public and "SYNTHETIC_MRN_2" not in public
         private = io.StringIO()
@@ -147,7 +148,8 @@ class TestRefusals:
         db.when(PATIENT_ADOPT, lambda p: [(77, None)] if p[1] == "SYNTHETIC_MRN_2" else [])
         db.when(f"FROM {PATIENT} WHERE", lambda p: [stored] if p == (77,) else [])
         conn = WriterFakeConnection(db)
-        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=O3Writer(conn, schema, RUN_START))
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=O3Writer(conn, schema, RUN_START),
+                                   progress_every=1)
         r = result.report
         assert (r.patients_read, r.patients_committed, r.patients_refused) == (2, 1, 1)
         assert r.refusals == {reason: 1}
@@ -156,6 +158,7 @@ class TestRefusals:
         assert (conn.commits, conn.rollbacks) == (1, 1)
         assert not db.sql("UPDATE Patient SET")  # the refused Patient is never updated
         assert [p for s, p in db.sql("INSERT INTO Patient ")][0].count("SYNTHETIC_MRN_1") == 1
+        assert len(lines) == 2  # one progress line per patient: the emit stream is checked, not empty
         public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
         assert reason in public and "SYNTHETIC_MRN_2" not in public
 

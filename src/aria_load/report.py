@@ -118,7 +118,8 @@ class LoadReport:
     def summary_lines(self) -> list[str]:
         """The console summary: counts, fixed reasons, table and column names and allowed-input labels only."""
         would = " (would-insert)" if self.mode == "dry-run" else ""
-        internal = f", {self.internal_errors} internal errors" if self.internal_errors else ""
+        n = self.internal_errors
+        internal = f", {n} internal error{'' if n == 1 else 's'}" if n else ""
         lines = [f"Run {'aborted: ' + self.aborted if self.aborted else 'completed'} ({self.mode})",
                  f"patients: {self.patients_read} read of {self.cohort_size} selected, "
                  f"{self.patients_committed} committed, {self.patients_refused} refused{internal}"]

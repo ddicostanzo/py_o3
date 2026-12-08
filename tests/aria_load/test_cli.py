@@ -566,7 +566,7 @@ class TestInternalErrorExit:
         World(monkeypatch, [bundle(1), bundle(2)], writer_results={"SYNTHETIC_MRN_1": ValueError(LEAK)})
         code, out, err = run(["--yes"], capsys)
         assert code == 0 and self.MESSAGE not in err
-        assert "patients: 2 read of 2 selected, 1 committed, 1 refused, 1 internal errors" in out
+        assert "patients: 2 read of 2 selected, 1 committed, 1 refused, 1 internal error" in out
 
     def test_zero_patients_read_exits_0(self, monkeypatch, capsys):
         World(monkeypatch, [])
@@ -584,7 +584,7 @@ class TestInternalErrorExit:
         World(monkeypatch, [bundle(1), bundle(2)], writer_results={"SYNTHETIC_MRN_1": ValueError(LEAK)},
               reader_kw=dict(fail_after=1, error=error))
         code, out, err = run(["--yes"], capsys)
-        assert code == 1 and "patients: 1 read of 2 selected, 0 committed, 1 refused, 1 internal errors" in out
+        assert code == 1 and "patients: 1 read of 2 selected, 0 committed, 1 refused, 1 internal error" in out
         assert 0 <= err.index(self.MESSAGE) < err.index("Error: run aborted:")
 
 

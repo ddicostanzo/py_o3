@@ -101,7 +101,8 @@ def date_of_death(patient: PatientRecord) -> date | None:
 
 
 def age_at_death(patient: PatientRecord) -> Decimal | None:
-    """Age at death (``age_years``); None unless both the death date and the date of birth exist."""
+    """Age at death (``age_years``); None unless both the death date and the date of birth exist, and None when the
+    death date is before the date of birth."""
     died = date_of_death(patient)
     return None if died is None else age_years(died, patient.date_of_birth)
 

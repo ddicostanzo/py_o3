@@ -6,6 +6,7 @@ unit test), so the default test job can check it. The caller opens and closes th
 """
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 PREAMBLE = "SET NOCOUNT ON; SET XACT_ABORT ON;\n"
@@ -32,8 +33,12 @@ def run_script(connection: Any, sql: str) -> None:
             pass
         connection.commit()
     except BaseException:
-        connection.rollback()
+        with contextlib.suppress(Exception):  # a failed rollback must not replace the script's own error
+            connection.rollback()
         raise
+    finally:
+        with contextlib.suppress(Exception):
+            cursor.close()
 
 
 if __name__ == "__main__":

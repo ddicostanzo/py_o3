@@ -47,6 +47,8 @@ class FakeConnection:
 
     def rollback(self) -> None:
         self.events.append("rollback")
+        if getattr(self, "rollback_fails", False):
+            raise RuntimeError("FAKE_rollback failed")
 
 
 class TestRunScript:
@@ -89,6 +91,13 @@ class TestRunScript:
             run_script(conn, "SELECT 1;")
         assert conn.events == ["execute", "nextset", "rollback"]
         assert "commit" not in conn.events
+
+    def test_a_failed_rollback_does_not_replace_the_script_error(self):
+        conn = FakeConnection(fail=ValueError("FAKE_script error"))
+        conn.rollback_fails = True
+        with pytest.raises(ValueError, match="FAKE_script error"):
+            run_script(conn, "SELECT 1;")
+        assert conn.events == ["execute", "rollback"]
 
 
 if __name__ == "__main__":
