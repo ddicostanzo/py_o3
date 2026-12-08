@@ -45,7 +45,8 @@ NULLABLE_RELAXATIONS = [
     ("Patient", "Patient_AgeAtDeath", "Age At Date of Death",
      "applies only to deceased patients and needs both a birth and a death date"),
     ("Patient", "Patient_SexAtBirth", "Sex at Birth",
-     "the DWH records current gender, not sex at birth; the loader maps it through sex.json when known"),
+     "the DWH records current gender, not sex at birth; the loader maps it through sex.json when known, and a "
+     "label that sex.json maps to NULL stays empty"),
     ("PatientInformation", "PatientInformation_VitalStatus", "Vital Status",
      "the DWH has no reliable vital status for every patient"),
     ("RTCourse", "RTCourse_Facility", "Radiation Therapy Course Facility",

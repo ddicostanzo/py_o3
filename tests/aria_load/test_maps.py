@@ -11,6 +11,7 @@ import pytest
 from api.data_model import O3DataModel
 from aria_load.maps import (
     AriaMaps,
+    CodedMap,
     MapError,
     UnmappedCounter,
     load_maps,
@@ -83,6 +84,19 @@ class TestMapFiles:
             assert machine.upper() in maps.delivery_devices
         for machine in ("PB360_TR1", "PB360_TR2", "H64A067", "H651517", "Y-90", "NA"):
             assert machine.upper() not in maps.delivery_devices
+
+
+class TestBlankKeys:
+    """#208: ``is_known`` is False for a blank value because no map can hold a blank key."""
+
+    @pytest.mark.parametrize("key", ["", "   "])
+    def test_a_coded_map_rejects_a_blank_key(self, key):
+        with pytest.raises(ValueError, match="blank key"):
+            CodedMap("synthetic", None, {key: "X", "FAKE_LABEL": "Y"})
+
+    def test_is_known_is_false_for_blank_and_none(self):
+        m = CodedMap("synthetic", None, {"FAKE_LABEL": None})
+        assert m.is_known(" fake_label ") and not m.is_known("") and not m.is_known("  ") and not m.is_known(None)
 
 
 class TestOutputsAreO3Values:

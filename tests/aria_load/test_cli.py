@@ -598,7 +598,8 @@ class TestInternalErrorExit:
         assert data["internal_errors"] == data["patients"]["read"] == 2
         assert data["schema_version"] == 1 and set(data["patients"]) == {"read", "committed", "refused"}
         assert list(csv.reader(private.read_text(encoding="utf-8").splitlines()))[1:] == [
-            ["SYNTHETIC_MRN_1", "internal error: ValueError"], ["SYNTHETIC_MRN_2", "internal error: ValueError"]]
+            ["SYNTHETIC_MRN_1", "internal error: ValueError", "", "", ""],
+            ["SYNTHETIC_MRN_2", "internal error: ValueError", "", "", ""]]
         assert "patients: 2 read of 2 selected, 0 committed, 2 refused, 2 internal errors" in out
         assert LEAK not in out + err
 
@@ -718,8 +719,22 @@ class TestReports:
         code, out, err = run(["--yes", "--private-report", str(private)], capsys)
         assert code == 0 and calls == [{"truncate": False}]
         rows = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
-        assert rows == [["mrn", "reason"], ["SYNTHETIC_MRN_2", "ambiguous existing row: RTCourse"]]
+        assert rows == [["mrn", "reason", "table", "source_table", "source_key"],
+                        ["SYNTHETIC_MRN_2", "ambiguous existing row: RTCourse", "", "", ""]]
         assert "SYNTHETIC_MRN_2" not in out + err
+
+    def test_private_report_lists_skipped_entities_and_the_report_counts_them(self, monkeypatch, capsys, tmp_path):
+        xrt = "RTTreatedPlanDetailsXRT"
+        skipped = PatientResult(True, None, None, ((xrt, "details type conflict"),), ((xrt, "DimPlan", "7001"),))
+        World(monkeypatch, [bundle(1)], writer_results={"SYNTHETIC_MRN_1": skipped})
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 0
+        rows = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
+        assert rows[1:] == [["SYNTHETIC_MRN_1", "details type conflict", xrt, "DimPlan", "7001"]]
+        assert json.loads(report.read_text(encoding="utf-8"))["skips"] == {"details type conflict": 1}
+        assert "entity skips (left for a manual fix; listed in --private-report): details type conflict: 1" in out
+        assert "SYNTHETIC_MRN_1" not in out + err + report.read_text(encoding="utf-8")
 
     def test_private_report_is_claimed_before_preflight(self, monkeypatch, capsys, tmp_path):
         world = World(monkeypatch, [bundle(1)])

@@ -149,6 +149,8 @@ def _dwh_checks(connection: Any) -> None:
         if cursor is not None:
             with contextlib.suppress(Exception):
                 cursor.close()
+        with contextlib.suppress(Exception):
+            connection.rollback()  # ends the read transaction (autocommit is off), as in _o3_checks
     # raised outside the except block: neither __cause__ nor __context__ holds the driver error
     if label is not None:
         raise PreflightError(MSG_DWH_READ.format(error_class=label))

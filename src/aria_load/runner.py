@@ -27,7 +27,7 @@ from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import AriaMaps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import REFUSAL_DATABASE, SIDECAR_TABLE, O3ConnectionLost, PatientResult, TableCounts
-from aria_load.report import LoadReport, RefusedPatient
+from aria_load.report import LoadReport, RefusedPatient, SkippedEntity
 from aria_load.rows import (
     PLAN,
     WRITTEN_TABLES,
@@ -104,10 +104,13 @@ class RunResult:
         Counts and labels only.
     refused : list[RefusedPatient]
         Refused patients with MRN (PHI), for the owner-only private report only.
+    skipped : list[SkippedEntity]
+        Entity skips of committed patients with MRN (PHI) and Aria source key, for the private report only.
     """
 
     report: LoadReport
     refused: list[RefusedPatient] = field(default_factory=list)
+    skipped: list[SkippedEntity] = field(default_factory=list)
 
 
 def count_orphans(connection: Any, run_start: datetime, refused_patients: set[str],
@@ -234,6 +237,7 @@ def run_load(
     report = LoadReport(mode="dry-run" if dry_run else "write", full_run=full_run,
                         cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
     refused: list[RefusedPatient] = []
+    skipped: list[SkippedEntity] = []
     refused_patients: set[str] = set()
     skipped_entities: set[tuple[str, str, str]] = set()
 
@@ -264,6 +268,10 @@ def run_load(
                     report.patients_committed += 1
                     _add_facts(report, rows)
                     skipped_entities.update(result.skipped_keys)
+                    for (_, reason), (table, source_table, source_key) in zip(result.skips, result.skipped_keys, strict=True):
+                        report.skips[reason] = report.skips.get(reason, 0) + 1
+                        skipped.append(SkippedEntity(bundle.patient.patient_id, reason, table, source_table,
+                                                     source_key))
                 else:
                     refuse(bundle, result.reason or "refused")
             if emit is not None and progress_every > 0 and report.patients_read % progress_every == 0:
@@ -288,7 +296,7 @@ def run_load(
             report.aborted = ABORT_INTERRUPTED  # the reports are still written
         except Exception as exc:  # noqa: BLE001 - class name only
             report.aborted = ABORT_ORPHANS.format(error_class=type(exc).__name__)
-    return RunResult(report, refused)
+    return RunResult(report, refused, skipped)
 
 
 if __name__ == "__main__":

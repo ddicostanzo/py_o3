@@ -249,7 +249,9 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
   `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no
   such column). Map-file edits and DWH load lag are not detected, so run a periodic full load as well.
 - `--report PATH`: the run report as JSON. The folder must exist.
-- `--private-report PATH`: an owner-only CSV (`mrn,reason`), one line per refused patient. See
+- `--private-report PATH`: an owner-only CSV (`mrn,reason,table,source_table,source_key`): one line per refused
+  patient (MRN and reason; the other columns empty), then one line per entity skip of a committed patient (MRN, reason,
+  O3 table, Aria source table and key), so a skipped row can be found and fixed by hand. See
   [PHI output files](#phi-output-files) for how the file is protected; the run stops with exit 2 before any write if it
   cannot be.
 - `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`. It is set when a Patient is inserted and never
@@ -315,10 +317,10 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
 | Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
-| Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy). |
+| Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy), for example after its class changed between EBRT and brachytherapy in Aria. The loader never deletes, so the skip repeats on every run until the old details row is removed by hand; each one is listed in `--private-report`. |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
 | Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |
-| Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. |
+| Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. The current patient may already be committed. |
 
 ### Report contents
 
@@ -326,13 +328,15 @@ back and counted under its reason; the rest of the run continues. An entity skip
 `patients` (read, committed, refused), `internal_errors` and `database_errors` (refused patients whose reason is
 `internal error: ...` or `database error: ...`; the console shows each on the `patients:` line when it is not zero),
 `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
-`refusals` (reason to count), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
+`refusals` (reason to count), `skips` (entity skip reason to count; the console prints an `entity skips` line when
+there are any), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
 `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
 text, or null). A dry run counts every row as `inserted`.
 
 An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
-was not refused, and it is not the row of an entity this run skipped (a details type conflict). Orphans are counted per table after a completed full write run only (not after an abort, in a dry run
-or in a partial run). They are never deleted.
+was not refused, and it is not the row of an entity this run skipped (a details type conflict). Orphans are counted
+per table after a completed full write run only (not after an abort, in a dry run or in a partial run). They are never
+deleted.
 
 ### Mapping notes
 

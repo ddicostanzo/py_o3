@@ -4,7 +4,7 @@
 unmapped ``(map, label)`` counts (labels are on a map's allowed input list, else ``<other>``), the course-objective
 counts, the unknown-site stereotactic count and the orphan counts. Nothing in it is a DWH value: no MRN, name, UID,
 Aria serial, course or plan id, target name or free text. MRNs appear only in the owner-only private report
-(``write_private_report``).
+(``write_private_report``), which also lists every entity skip with its Aria source key so it can be fixed by hand.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from aria_load.rows import WRITTEN_TABLES
 
 REPORT_SCHEMA_VERSION = 1
 OBJECTIVE_SOURCES = ("intent", "schedule", "none")
-PRIVATE_REPORT_HEADER = ("mrn", "reason")
+PRIVATE_REPORT_HEADER = ("mrn", "reason", "table", "source_table", "source_key")
 
 
 class RefusedPatient(NamedTuple):
@@ -29,6 +29,20 @@ class RefusedPatient(NamedTuple):
 
     mrn: str
     reason: str
+
+
+class SkippedEntity(NamedTuple):
+    """An entity skip of a committed patient for the private report (#205).
+
+    The MRN (PHI), the fixed skip reason, the O3 table and the Aria source table and key of the skipped row. The
+    loader never deletes, so a skip repeats on every run until the row is fixed by hand.
+    """
+
+    mrn: str
+    reason: str
+    table: str
+    source_table: str
+    source_key: str
 
 
 def _empty_tables() -> dict[str, TableCounts]:
@@ -61,6 +75,9 @@ class LoadReport:
         Per written table: inserted, adopted, updated, unchanged, skipped, refused.
     refusals : dict[str, int]
         Refused patients by fixed reason.
+    skips : dict[str, int]
+        Entity skips of committed patients by fixed reason (``details type conflict``); each is listed in the
+        private report.
     unmapped : dict[tuple[str, str], int]
         NULL outcomes of coded lookups by ``(map name, label)``; only committed patients.
     objectives : dict[str, int]
@@ -86,6 +103,7 @@ class LoadReport:
     database_errors: int = 0
     tables: dict[str, TableCounts] = field(default_factory=_empty_tables)
     refusals: dict[str, int] = field(default_factory=dict)
+    skips: dict[str, int] = field(default_factory=dict)
     unmapped: dict[tuple[str, str], int] = field(default_factory=dict)
     objectives: dict[str, int] = field(default_factory=lambda: dict.fromkeys(OBJECTIVE_SOURCES, 0))
     stereotactic_unknown_site: int = 0
@@ -109,6 +127,7 @@ class LoadReport:
                          "refused": self.patients_refused},
             "tables": {table: dataclasses.asdict(counts) for table, counts in self.tables.items()},
             "refusals": dict(sorted(self.refusals.items())),
+            "skips": dict(sorted(self.skips.items())),
             "unmapped": [{"map": name, "label": label, "count": n}
                          for (name, label), n in sorted(self.unmapped.items())],
             "objectives": dict(self.objectives),
@@ -138,6 +157,9 @@ class LoadReport:
         if self.refusals:
             lines.append("refusals by reason:")
             lines.extend(f"  {reason}: {n}" for reason, n in sorted(self.refusals.items()))
+        if self.skips:
+            lines.append("entity skips (left for a manual fix; listed in --private-report): "
+                         + ", ".join(f"{reason}: {n}" for reason, n in sorted(self.skips.items())))
         if self.unmapped:
             lines.append("unmapped values (map, label):")
             lines.extend(f"  {name} {label}: {n}" for (name, label), n in sorted(self.unmapped.items()))
@@ -170,8 +192,12 @@ def write_report(path: str | Path, report: LoadReport) -> None:
         handle.write("\n")
 
 
-def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient]) -> None:
-    """Write the refused patients (MRN and fixed reason) as CSV to an owner-only handle.
+def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
+                         skipped: Iterable[SkippedEntity] = ()) -> None:
+    """Write the refused patients, then the skipped entities, as CSV to an owner-only handle.
+
+    A refused patient's row carries the MRN and the fixed reason, with ``table``, ``source_table`` and
+    ``source_key`` empty. A skipped entity's row carries all five columns.
 
     Parameters
     ----------
@@ -179,12 +205,16 @@ def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient]) -> N
         A handle from ``dicom_ingest.private_output.open_private``, opened with ``truncate=False``.
     refused : Iterable[RefusedPatient]
         The refused patients in processing order.
+    skipped : Iterable[SkippedEntity], optional
+        The entity skips of committed patients in processing order.
     """
     handle.truncate(0)
     writer = csv.writer(handle, lineterminator="\n")
     writer.writerow(PRIVATE_REPORT_HEADER)
     for patient in refused:
-        writer.writerow([patient.mrn, patient.reason])
+        writer.writerow([patient.mrn, patient.reason, "", "", ""])
+    for entity in skipped:
+        writer.writerow(list(entity))
 
 
 if __name__ == "__main__":

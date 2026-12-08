@@ -19,7 +19,7 @@ from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
-from aria_load.report import LoadReport, RefusedPatient, write_private_report
+from aria_load.report import LoadReport, RefusedPatient, SkippedEntity, write_private_report
 from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
@@ -134,7 +134,7 @@ class TestRefusals:
         assert reason in public and "SYNTHETIC_MRN_2" not in public
         private = io.StringIO()
         write_private_report(private, result.refused)
-        assert private.getvalue() == f"mrn,reason\nSYNTHETIC_MRN_2,{reason}\n"
+        assert private.getvalue() == f"mrn,reason,table,source_table,source_key\nSYNTHETIC_MRN_2,{reason},,,\n"
 
     def test_a_real_writer_refuses_the_patient_whose_o3_patids_differs_and_commits_the_other(self, maps, schema):
         # the runner drives a real O3Writer on the shared writer fake database; only the second patient's O3 row
@@ -297,6 +297,49 @@ class TestDatabaseErrors:
         refusal = PatientResult(False, "plan belongs to another patient", PLAN, ())
         result, *_ = run(maps, schema, [bundle(1)], writer=FakeWriter(results={"SYNTHETIC_MRN_1": refusal}))
         assert result.report.patients_refused == 1 and result.report.database_errors == 0
+
+
+class TestEntitySkips:
+    """#205: entity skips of committed patients are counted by reason and listed for the private report."""
+
+    XRT = "RTTreatedPlanDetailsXRT"
+    REASON = o3_writer.SKIP_DETAILS_CONFLICT
+
+    def skip(self, key="7001"):
+        return PatientResult(True, None, None, ((self.XRT, self.REASON),), ((self.XRT, "DimPlan", key),))
+
+    def test_skips_are_counted_and_listed_with_the_mrn_and_source_key(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.skip("7001"), "SYNTHETIC_MRN_3": self.skip("7003")})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
+        r = result.report
+        assert r.skips == {self.REASON: 2} and r.to_dict()["skips"] == {self.REASON: 2}
+        assert r.patients_committed == 3 and result.refused == []
+        assert result.skipped == [SkippedEntity("SYNTHETIC_MRN_1", self.REASON, self.XRT, "DimPlan", "7001"),
+                                  SkippedEntity("SYNTHETIC_MRN_3", self.REASON, self.XRT, "DimPlan", "7003")]
+        public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines())
+        assert self.REASON in public and "SYNTHETIC_MRN" not in public and "7001" not in public
+
+    def test_a_refused_patient_lists_no_skips(self, maps, schema):
+        refusal = PatientResult(False, "plan belongs to another patient", PLAN, ())
+        result, *_ = run(maps, schema, [bundle(1)], writer=FakeWriter(results={"SYNTHETIC_MRN_1": refusal}))
+        assert result.skipped == [] and result.report.skips == {}
+
+    def test_summary_line_only_when_there_are_skips(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)])
+        lines = result.report.summary_lines()
+        assert lines and not any(x.startswith("entity skips") for x in lines)
+        result, *_ = run(maps, schema, [bundle(1)], writer=FakeWriter(results={"SYNTHETIC_MRN_1": self.skip()}))
+        assert (f"entity skips (left for a manual fix; listed in --private-report): {self.REASON}: 1"
+                in result.report.summary_lines())
+
+    def test_private_report_lists_refused_patients_then_skipped_entities(self):
+        private = io.StringIO()
+        write_private_report(private, [RefusedPatient("SYNTHETIC_MRN_2", "plan belongs to another patient")],
+                             [SkippedEntity("SYNTHETIC_MRN_1", self.REASON, self.XRT, "DimPlan", "7001")])
+        assert private.getvalue() == (
+            "mrn,reason,table,source_table,source_key\n"
+            "SYNTHETIC_MRN_2,plan belongs to another patient,,,\n"
+            f"SYNTHETIC_MRN_1,{self.REASON},{self.XRT},DimPlan,7001\n")
 
 
 class TestObjectivesAndSites:
@@ -470,6 +513,7 @@ class TestReport:
         assert set(d["patients"]) == {"read", "committed", "refused"}
         assert d["schema_version"] == 1
         assert self.make().to_dict()["internal_errors"] == 0
+        assert self.make().to_dict()["skips"] == {}
         assert self.make().to_dict()["database_errors"] == 0
 
     def test_summary_patients_line_shows_internal_errors_only_when_nonzero(self):
