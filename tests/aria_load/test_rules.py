@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from aria_load import rules
-from aria_load.maps import BrachySources, MachineMap, MachineOverride, load_maps
+from aria_load.maps import AriaMaps, BrachySources, MachineMap, MachineOverride, TargetSiteKeywords, load_maps
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
@@ -681,12 +681,47 @@ def test_brachy_technique_map(maps, technique, expected):
     ("NA", None, "T1+C", ("unknown", None)),
     (None, None, "C1", ("unknown", None)),                        # a level alone is not spine
     (None, None, "Spine_avoid", ("unknown", None)),
-    ("NA", None, "PTV_Lung", ("unknown", None)),
+    ("NA", None, "PTV_Lung", ("other", "target")),                # lung is a known site, not bone
+    ("NA", None, "PTV_RUL", ("other", "target")),
+    (None, None, "R hip", ("bone", "target")),                    # bone group is bone
+    (None, None, "PTV_Femur_L", ("bone", "target")),
+    (None, None, "PTV_Frontal", ("brain", "target")),
+    (None, None, "PTV_S3", ("bone", "target")),
+    (None, None, "PTV_rib_LUL", ("other", "target")),             # lobe vetoes bone, lung wins
+    (None, None, "Lung_ring", ("unknown", None)),
+    ("Lung", None, "R hip", ("other", "dx_site")),                # earlier sources still win
     (None, None, None, ("unknown", None)),
 ])
 def test_resolve_site(maps, dx, icd, vol, expected):
     got = rules.resolve_site(course(dx_site_label=dx, primary_icd_code=icd), plan(volume_id=vol), maps)
     assert (got.site_class, got.source) == expected
+
+
+def _only_groups(*names: str) -> AriaMaps:
+    kw = TargetSiteKeywords({n: {"tokens": (n,)} for n in names})
+    return dataclasses.replace(load_maps(), target_site_keywords=kw)
+
+
+def test_resolve_site_maps_each_group_name():
+    m = _only_groups("brain", "spine", "bone", "lung")
+    got = {n: rules.resolve_site(course(), plan(volume_id=n), m) for n in ("brain", "spine", "bone", "lung")}
+    assert {n: (r.site_class, r.source) for n, r in got.items()} == {
+        "brain": ("brain", "target"), "spine": ("bone", "target"), "bone": ("bone", "target"),
+        "lung": ("other", "target")}
+
+
+def test_resolve_site_unlisted_group_is_unknown_without_fall_through():
+    m = _only_groups("liver")
+    assert rules.resolve_site(course(), plan(volume_id="liver"), m) == rules.SiteResult("unknown", None)
+    # a hand-built map whose first group is unlisted: a name triggering both gives unknown, not brain
+    m = _only_groups("liver", "brain")
+    assert rules.resolve_site(course(), plan(volume_id="liver_brain"), m) == rules.SiteResult("unknown", None)
+    assert rules.resolve_site(course(), plan(volume_id="brain"), m) == rules.SiteResult("brain", "target")
+
+
+def test_hand_built_maps_with_unlisted_or_unordered_groups_construct():
+    TargetSiteKeywords({"liver": {"tokens": ("liver",)}, "brain": {"tokens": ("brain",)}})
+    TargetSiteKeywords({n: {"tokens": (n,)} for n in ("lung", "bone", "spine", "brain")})
 
 
 # ---------------------------------------------------------------- dose delivery category
@@ -793,6 +828,18 @@ def test_stereotactic_site_sources_in_order(maps):
                c=course(dx_site_label="NA"), billing=b) == "SRS"                                         # brain kw
     assert cat(maps, plan(no_fractions=3, primary_ref_point_planned=D("24"), volume_id="PTV_L3"),
                c=course(dx_site_label="NA"), billing=b) == "SBRT"                                        # bone, 3 fx
+
+
+def test_stereotactic_plan_with_a_lung_or_bone_volume_name(maps):
+    b = [bill("77373")]
+    c = course(dx_site_label="NA")
+
+    def stx(fx, vol):
+        return cat(maps, plan(no_fractions=fx, primary_ref_point_planned=D("24"), volume_id=vol), c=c, billing=b)
+    assert stx(3, "PTV_RUL") == "SBRT"                  # lung is a known other site
+    assert stx(1, "PTV_RUL") == "SBRT"
+    assert stx(1, "R hip") == "SRS"                     # bone at one fraction
+    assert stx(3, "R hip") == "SBRT"
 
 
 def test_billing_must_fall_on_a_delivered_day(maps):

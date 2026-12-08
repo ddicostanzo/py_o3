@@ -697,6 +697,11 @@ def brachy_technique(plan: PlanRecord, maps: AriaMaps) -> str | None:
 
 # ------------------------------------------------------------------ site, dose delivery category (5.7)
 
+# Source 3: target-site group -> site class (spec 2026-12-08-aria-load-site-groups.md, decision 1). Any other group
+# name (only a hand-built TargetSiteKeywords has one) is unknown.
+_TARGET_SITE_CLASS = {"brain": "brain", "spine": "bone", "bone": "bone", "lung": "other"}
+
+
 @dataclass(frozen=True)
 class SiteResult:
     """A resolved site class (``brain``, ``bone``, ``other`` or ``unknown``) and its source: ``dx_site``, ``icd``,
@@ -711,7 +716,9 @@ def resolve_site(course: CourseRecord, plan: PlanRecord, maps: AriaMaps) -> Site
 
     1. The course ``DimDxSite`` label through ``dx_site.json`` (a blank or ``unknown`` class tries the next).
     2. The primary ICD code through ``icd_site.json`` (any non-blank code resolves; the code scheme is not used).
-    3. ``DimPlan.VolumeId`` tokens through ``target_site_keywords.json`` (a ``spine`` match is ``bone``; heuristic).
+    3. ``DimPlan.VolumeId`` tokens through ``target_site_keywords.json``, whose groups are tried in the order brain,
+       spine, bone, lung (heuristic): a ``brain`` match is ``brain``, ``spine`` and ``bone`` are ``bone``, ``lung`` is
+       ``other``; any other group name is ``unknown`` (the later groups are not tried).
 
     Parameters
     ----------
@@ -735,7 +742,8 @@ def resolve_site(course: CourseRecord, plan: PlanRecord, maps: AriaMaps) -> Site
         return SiteResult(icd, "icd")
     target = maps.target_site_keywords.classify(plan.volume_id)
     if target is not None:
-        return SiteResult("bone" if target == "spine" else target, "target")
+        site_class = _TARGET_SITE_CLASS.get(target)
+        return SiteResult(site_class, "target") if site_class else SiteResult("unknown", None)
     return SiteResult("unknown", None)
 
 
