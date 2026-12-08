@@ -175,3 +175,16 @@ def test_rtstruct_refuses_other_modalities(tmp_path):
 def test_export_missing_file_is_fixed_text(tmp_path):
     r = _run("export", tmp_path / "missing.txt")
     assert r.returncode == 2 and r.stderr.strip() == "Error: cannot read the export file"
+
+
+@pytest.mark.parametrize("kind, target", [("rtstruct", "probe_rtstruct"), ("export", "probe_export")])
+def test_any_error_after_reading_is_reduced_to_its_class_name(tmp_path, monkeypatch, capsys, kind, target):
+    """Lazy DICOM conversion or a malformed file can raise with raw values in the message; none of it is printed."""
+    def boom(*_args):
+        raise ValueError("SYNTHETIC_RAW_VALUE")
+
+    path = _rtstruct(tmp_path)[0].path if kind == "rtstruct" else FIXTURE
+    monkeypatch.setattr(probe, target, boom)
+    assert probe.main([kind, str(path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == "Error: probe failed (ValueError)\n"

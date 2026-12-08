@@ -18,7 +18,8 @@ ROI numbers, UIDs, file paths and exception messages. Library diagnostics are si
 value lazily, on first access, and its warning or log record would quote it on stderr (``_quiet``). A label or column name that contains a digit or an
 unexpected character is withheld and counted instead. Review the output before sharing it anyway.
 
-Reads one file and writes nothing. Exit 0: probed. 2: bad input (fixed text on stderr).
+Reads one file and writes nothing. Exit 0: probed. 2: bad input or any other error (fixed text on stderr: an
+exception is reduced to its class name, never its message or traceback).
 """
 
 import argparse
@@ -244,6 +245,9 @@ def main(argv=None) -> int:
             lines = probe_rtstruct(ds, args.slice_gap_mm)
     except BadInput as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - lazy DICOM access or a malformed file; the message could quote values
+        print(f"Error: probe failed ({type(exc).__name__})", file=sys.stderr)
         return 2
     print("\n".join(lines))
     return 0
