@@ -749,6 +749,12 @@ class TestMissingRequiredValues:
 # ------------------------------------------------------------------ rows.py hard-codes no column name
 
 def _string_constants(path: Path) -> set[str]:
+    """Every exact string literal in the module at ``path``.
+
+    The column-name scan built on this sees exact string literals only: a name assembled in an f-string or by
+    concatenation is not checked, because the scan reads the metadata (the literals), not the data flow (the
+    invariant-test-sees-metadata-not-dataflow limit).
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
 

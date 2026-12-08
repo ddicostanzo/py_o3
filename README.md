@@ -228,7 +228,7 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
 
 Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
-There is no migration or adopt script for either.
+There is no migration or adopt script for either (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
 
