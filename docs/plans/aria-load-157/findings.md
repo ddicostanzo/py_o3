@@ -36,3 +36,25 @@ Decisions:
 Gotchas: the `dict` value of `groups` is a `Mapping` of tuples, so two `TargetSiteKeywords` compare equal when
 their six lists are equal (used by the loader test). Writing the file with `json.dumps(indent=2) + "\n"` and
 `newline="\n"` keeps LF and the trailing newline.
+
+## task-02
+
+Files changed: `scripts/site_keyword_counts.py`, `tests/test_site_keyword_counts.py` (as planned; no divergence).
+
+Decisions:
+- Output is `lines read: N`, `distinct names: N`, one `<group>: N` line per map group (file order) and `unknown: N`,
+  then a `group kind entry triggered vetoed` header and one row per entry. Context tokens get no row.
+- `triggered` and `vetoed` follow the plan criteria literally: a token-kind entry (tokens, sequences, qualified) can
+  only have a triggered count, an exclude entry only a vetoed count (an entry is in triggers or in vetoes, never
+  both, because the loader rejects duplicates). A trigger that a veto cancelled shows in the veto row's count.
+- Triggered counts use every group's own explain() result (a name won by brain still counts its spine triggers).
+- Input is split on `\r\n|\r|\n` (not `str.splitlines`, which also splits on form feed and Unicode separators);
+  a final empty piece is dropped so `Name\r\n` is one line. The `.rpt` check runs on raw lines before blank
+  skipping: line 2 stripped must match `[- ]*-[- ]*`.
+- Errors: missing/unreadable file `Error: cannot read the names file (<OSError subclass>)`, decode error,
+  bad `.rpt` header, `MapError` (`cannot load the keyword map (MapError)`), anything else
+  `counting failed (<class>)`; all exit 2, none quote the path, a name or a map entry. The map loads before the
+  names file is read.
+
+Gotchas: the first full run takes about two minutes (`tests/aria_load` plus 39 script tests, most of which start a
+subprocess). Run the script with the package installed (uv run); it makes no sys.path changes.
