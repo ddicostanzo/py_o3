@@ -14,7 +14,8 @@ each physical slice. A slice is a run of contours whose mean z values are within
 from rt_dvh's own defaults (``compute_dvh(plane_tol_mm=...)`` and ``read_contours(planar_tol_mm=...)``).
 
 What is never printed: the export's patient header, any value from a ``Label: value`` line, structure or ROI names,
-ROI numbers, UIDs, file paths and exception messages. A label or column name that contains a digit or an
+ROI numbers, UIDs, file paths and exception messages. Library diagnostics are silenced too: pydicom validates a
+value lazily, on first access, and its warning or log record would quote it on stderr (``_quiet``). A label or column name that contains a digit or an
 unexpected character is withheld and counted instead. Review the output before sharing it anyway.
 
 Reads one file and writes nothing. Exit 0: probed. 2: bad input (fixed text on stderr).
@@ -23,20 +24,26 @@ Reads one file and writes nothing. Exit 0: probed. 2: bad input (fixed text on s
 import argparse
 import codecs
 import inspect
+import logging
 import re
 import statistics
 import sys
+import unicodedata
+import warnings
 from collections import Counter
 
 import numpy as np
 import pydicom
 import rt_dvh
 
+from dicom_ingest.run_log import configure_pydicom
+
 PLANE_TOL_MM = inspect.signature(rt_dvh.compute_dvh).parameters["plane_tol_mm"].default
 PLANAR_TOL_MM = inspect.signature(rt_dvh.read_contours).parameters["planar_tol_mm"].default
 
 # Label and column text that is safe to print: letters, spaces and unit punctuation, no digits (no IDs or dates).
-_SAFE = re.compile(r"[A-Za-z][A-Za-z .\[\]%³/()-]{0,47}")
+_SAFE_CHAR = r"[A-Za-z .\[\]%³/()-]"
+_SAFE = re.compile(r"[A-Za-z]" + _SAFE_CHAR + "{0,47}")
 _TABLE_START = ("Dose [", "Relative dose [", "Ratio of Total Structure Volume [")
 
 
@@ -47,6 +54,22 @@ class BadInput(Exception):
 def _safe(text: str) -> str | None:
     text = text.strip()
     return text if _SAFE.fullmatch(text) else None
+
+
+def _why_withheld(text: str) -> str:
+    """Why ``text`` is not safe to print, without quoting it: a digit, its length, or each unexpected character by
+    code point and Unicode name (a character outside the safe set says nothing about a patient)."""
+    text = text.strip()
+    why = []
+    if len(text) > 48:
+        why.append("longer than 48 characters")
+    if text and not re.fullmatch("[A-Za-z]", text[0]):
+        why.append("does not start with a letter")
+    if any(c.isdigit() for c in text):
+        why.append("digit")
+    odd = sorted({c for c in text if not c.isdigit() and not re.fullmatch(_SAFE_CHAR, c)})
+    why += [f"U+{ord(c):04X} {unicodedata.name(c, 'unnamed')}" for c in odd]
+    return "; ".join(why) or "empty"
 
 
 def _decode(data: bytes) -> tuple[str, str]:
@@ -84,26 +107,29 @@ def probe_export(data: bytes) -> list[str]:
     out.append(f"structure blocks: {len(starts)}")
     labels: Counter = Counter()
     headers: Counter = Counter()
-    withheld = 0
+    withheld: Counter = Counter()
     for s, e in zip(starts, [*starts[1:], len(lines)], strict=True):
         for ln in lines[s:e]:
             if ln.strip().startswith(_TABLE_START):
                 sep, cols = _split_header(ln)
                 shown = [_safe(c) for c in cols]
-                withheld += shown.count(None)
+                for n, (c, ok) in enumerate(zip(cols, shown, strict=True), start=1):
+                    if ok is None:
+                        withheld[f"table column {n}: {_why_withheld(c)}"] += 1
                 headers[(sep, " | ".join(c if c else "<withheld>" for c in shown))] += 1
                 break
             if ":" in ln:
                 label = _safe(ln.split(":", 1)[0])
                 if label is None:
-                    withheld += 1
+                    withheld[f"block label: {_why_withheld(ln.split(':', 1)[0])}"] += 1
                 else:
                     labels[label] += 1
     out.append("block labels (label: blocks), values withheld:")
     out += [f"  {k}: {v}" for k, v in labels.items()]
     out.append("table headers ([blocks] separator: columns):")
     out += [f"  [{v}] {sep}: {cols}" for (sep, cols), v in headers.items()]
-    out.append(f"withheld labels or columns (digit or unexpected character): {withheld}")
+    out.append(f"withheld labels or columns: {sum(withheld.values())} (where: why [blocks]; text never shown)")
+    out += [f"  {k} [{v}]" for k, v in withheld.items()]
     try:
         structures = rt_dvh.parse_eclipse_export(text)
     except rt_dvh.ExportError as exc:
@@ -181,6 +207,13 @@ def probe_rtstruct(ds, slice_gap_mm: float) -> list[str]:
     return out
 
 
+def _quiet() -> None:
+    """Keep library diagnostics, which can quote input values, off stdout and stderr for the whole run."""
+    configure_pydicom()
+    warnings.simplefilter("ignore")
+    logging.disable(logging.CRITICAL)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="PHI-free facts about a real Eclipse export or RTSTRUCT.")
     sub = p.add_subparsers(dest="kind", required=True)
@@ -190,6 +223,7 @@ def main(argv=None) -> int:
     r.add_argument("--slice-gap-mm", type=float, default=0.2,
                    help="contours whose mean z values are within this of the previous one form one slice")
     args = p.parse_args(argv)
+    _quiet()
     try:
         if args.kind == "export":
             try:

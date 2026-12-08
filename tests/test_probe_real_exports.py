@@ -4,11 +4,13 @@ import codecs
 import importlib.util
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pydicom
 import pytest
+from pydicom import config as pydicom_config
 from rt_dvh.testing import phantoms
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,9 +73,21 @@ def test_export_withholds_labels_and_columns_with_digits_and_reports_a_parse_fai
     ).replace("Dose [Gy]    Ratio", "Dose [Gy]    Volume [cm³]    Col 7    Ratio")
     out = "\n".join(probe.probe_export(text.encode("utf-8")))
     assert "Dose [Gy] | Volume [cm³] | <withheld> | Ratio of Total Structure Volume [%]" in out
-    assert "withheld labels or columns (digit or unexpected character): 2" in out
+    assert "withheld labels or columns: 2 (where: why [blocks]; text never shown)" in out
+    assert "  block label: digit [1]" in out
+    assert "  table column 3: digit [1]" in out
     assert "rt_dvh parse: FAILED at block 2: unsupported column header" in out
     _assert_no_identifiers(out, "12345", "Field", "Col 7")
+
+
+def test_export_names_unexpected_characters_by_code_point_only():
+    nbsp = chr(0xA0)
+    text = FIXTURE.read_text(encoding="utf-8").replace("Ratio of Total", "Ratio" + nbsp + "of Total")
+    out = "\n".join(probe.probe_export(text.encode("utf-8")))
+    assert "table column 3: U+00A0 NO-BREAK SPACE [1]" in out
+    assert "table column 2: U+00A0 NO-BREAK SPACE [2]" in out
+    assert "Ratio" + nbsp not in out
+    assert "rt_dvh parse: FAILED at block 1: unsupported column header" in out  # rt_dvh needs plain spaces
 
 
 # --- rtstruct ----------------------------------------------------------------------------------------------------
@@ -114,6 +128,27 @@ def test_rtstruct_cli_prints_no_identifiers(tmp_path):
     r = _run("rtstruct", built.path)
     assert r.returncode == 0, r.stderr
     _assert_no_identifiers(r.stdout + r.stderr, built.sop_instance_uid, built.patient_id, str(tmp_path), "probe_input_file")
+
+
+def test_rtstruct_cli_keeps_pydicom_diagnostics_off_stderr(tmp_path):
+    """pydicom warns on lazy access, quoting the value (here an unknown SpecificCharacterSet); none of it leaks."""
+    built, ds = _rtstruct(tmp_path)
+    ds.SpecificCharacterSet = "SYNTHETIC_BOGUS"
+    previous = pydicom_config.settings.writing_validation_mode
+    pydicom_config.settings.writing_validation_mode = pydicom_config.IGNORE
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # building the bad file is not under test
+            ds.save_as(built.path, enforce_file_format=True)
+    finally:
+        pydicom_config.settings.writing_validation_mode = previous
+    code = ("import sys, pydicom; d = pydicom.dcmread(sys.argv[1]); "
+            "c = d.ROIContourSequence[0].ContourSequence[0]; c.ContourGeometricType; c.ContourData")
+    control = subprocess.run([sys.executable, "-c", code, str(built.path)], capture_output=True, text=True)
+    assert "SYNTHETIC_BOGUS" in control.stderr  # the file really is noisy: the warning quotes the value
+    r = _run("rtstruct", built.path)
+    assert r.returncode == 0 and r.stderr == ""
+    _assert_no_identifiers(r.stdout)
 
 
 def test_export_cli_runs_on_the_fixture():
