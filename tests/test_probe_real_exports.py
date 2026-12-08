@@ -90,6 +90,32 @@ def test_export_names_unexpected_characters_by_code_point_only():
     assert "rt_dvh parse: FAILED at block 1: unsupported column header" in out  # rt_dvh needs plain spaces
 
 
+def test_export_splits_single_space_separated_known_columns():
+    text = FIXTURE.read_text(encoding="utf-8").replace("]    ", "] ")
+    out = "\n".join(probe.probe_export(text.encode("utf-8")))
+    assert "[1] spaces (runs of 1-1): Relative dose [%] | Dose [cGy] | Ratio of Total Structure Volume [%]" in out
+    assert "[1] spaces (runs of 1-1): Dose [Gy] | Ratio of Total Structure Volume [%]" in out
+    assert "withheld labels or columns: 0" in out
+    assert "rt_dvh parse: ok, 3 structures" in out
+
+
+@pytest.mark.parametrize("line, sep, cols", [
+    ("Dose [cGy] Ratio of Total Structure Volume [%]", "spaces (runs of 1-1)",
+     ["Dose [cGy]", "Ratio of Total Structure Volume [%]"]),
+    ("Dose [cGy]  Volume [cm³]   Ratio of Total Structure Volume [%]",
+     "spaces (runs of 2-3), other text split on 2+ spaces only (ambiguous)",
+     ["Dose [cGy]", "Volume [cm³]", "Ratio of Total Structure Volume [%]"]),
+    ("Dose [cGy] Col A  Col B", "spaces (runs of 1-2), other text split on 2+ spaces only (ambiguous)",
+     ["Dose [cGy]", "Col A", "Col B"]),
+    ("Dose [cGy]Ratio of Total Structure Volume [%]", "spaces (runs of 0-0)",
+     ["Dose [cGy]", "Ratio of Total Structure Volume [%]"]),
+    ("Dose [cGy]", "none (one column)", ["Dose [cGy]"]),
+    ("Dose [cGy]\tRatio of Total Structure Volume [%]", "tab", ["Dose [cGy]", "Ratio of Total Structure Volume [%]"]),
+])
+def test_split_header_uses_rt_dvh_column_names(line, sep, cols):
+    assert probe._split_header(line) == (sep, cols)
+
+
 # --- rtstruct ----------------------------------------------------------------------------------------------------
 
 def _rtstruct(tmp_path):
