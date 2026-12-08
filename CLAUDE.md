@@ -276,7 +276,9 @@ rt_dvh tag: v0.1.6
   Limits link; the marker line above);
   (3) `uv lock` (keep `revision = 2`), and check the diff touches only the rt_dvh entries; (4) run the golden tests,
   `uv run --extra dev pytest tests/test_dvh_golden.py`, then again with `DVH_GOLDEN_EXACT=1`. Golden files here change
-  only when the rt_dvh release notes say numbers change, and then through `DVH_GOLDEN_REGEN=1`, never by hand.
+  only when the rt_dvh release notes say numbers change, or when py_o3 adds an additive JSON key of its own (for
+  example `target_source` on each slot) and the diff is limited to that key; either way through
+  `DVH_GOLDEN_REGEN=1`, never by hand.
 - Never move or re-point an rt_dvh tag: the wheel resolves `@vX.Y.Z` at install time.
 - Installing py_o3 needs git and network access to GitHub.
 

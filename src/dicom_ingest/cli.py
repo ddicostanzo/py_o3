@@ -12,6 +12,7 @@ import dataclasses
 import json
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import rt_dvh
@@ -54,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--template", required=True,
                    help="DVH template file stem (case-insensitive), e.g. 'Pelvis - Prostate'.")
     p.add_argument("--dry-run", action="store_true", help="Compute everything; never open a DB connection.")
+    p.add_argument("--target", metavar="NAME", action="append", default=[],
+                   help="Dry run only. Repeatable. ROI name (case and surrounding spaces ignored) to use as a "
+                        "target when a plan's Rx dose references give no PTV/CTV/GTV target slot; the ROI must be "
+                        "typed PTV, CTV or GTV. Never written to the database.")
     p.add_argument("--report", metavar="PATH", help="CSV of plan ordinal, RTPLAN directory, outcome, reason (PHI file).")
     p.add_argument("--json-out", metavar="PATH", help="Computed slots, statistics and metrics per plan (PHI file).")
     return p
@@ -108,7 +113,7 @@ def _compute_one(rtstruct, slot, grid, ref: str) -> dict:
         return {"skip_reason": reason}
 
 
-def _compute(dp, template: templates.Template) -> list:
+def _compute(dp, template: templates.Template, cli_targets: Sequence[str] = ()) -> list:
     """Dose grid and DVH for one discovered plan. Mutates ``dp.facts``; returns the slots.
 
     A slot whose contour read or DVH raises on its data is skipped with ``slot_failure_reason`` so the other
@@ -116,7 +121,7 @@ def _compute(dp, template: templates.Template) -> list:
     every slot failed that way (``pre_db_refusal``).
     """
     facts = dp.facts
-    slots = assign_slots(template, facts, dp.dose_reference_rois, dp.nonempty_roi_numbers)
+    slots = assign_slots(template, facts, dp.dose_reference_rois, dp.nonempty_roi_numbers, cli_targets=cli_targets)
     grid = None
     if facts.rtdose_path is not None:
         res = read_dose_grid(facts.rtdose_path)
@@ -170,6 +175,12 @@ def _run(args: argparse.Namespace) -> int:
 
 def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
     run_log.configure_pydicom()
+    if args.target and not args.dry_run:
+        print("Error: --target requires --dry-run", file=sys.stderr)
+        return EXIT_ABORT
+    if any(not t.strip() for t in args.target):
+        print("Error: --target needs a non-empty ROI name", file=sys.stderr)
+        return EXIT_ABORT
     try:
         template = _validate_template(args.template)
         machine_map = coded_values.load_delivery_device_map()
@@ -215,7 +226,7 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
     for dp in found.plans:
         facts, slots = dp.facts, []
         try:
-            slots = _compute(dp, template)
+            slots = _compute(dp, template, args.target)
             if writer is None:
                 outcome = _dry_outcome(facts, slots)
                 label = f"dry-run {outcome.status.value}"

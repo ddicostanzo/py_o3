@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "SlotResult.target_source and assign_slots cli_targets fallback; golden key regeneration",
+      "depends_on": [],
+      "files": [
+        "src/dicom_ingest/models.py",
+        "src/dicom_ingest/slots.py",
+        "tests/test_dicom_slots.py",
+        "tests/fixtures/dvh_golden/cli_dry_run.json",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/models.py": "modify",
+        "src/dicom_ingest/slots.py": "modify",
+        "tests/test_dicom_slots.py": "modify",
+        "tests/fixtures/dvh_golden/cli_dry_run.json": "modify",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "Unit tests on assign_slots with synthetic PlanFacts/RoiFacts (SYNTHETIC_ names) and caplog; RED first for each criterion. Amend CLAUDE.md golden rule first, then regenerate cli_dry_run.json with DVH_GOLDEN_REGEN=1 as CLAUDE.md describes and inspect git diff.",
+      "criteria": [
+        "SlotResult has a last field target_source: str | None = None; its docstring and the slot_name/group_name entries describe Rx and --target targets",
+        "assign_slots has a keyword-only parameter cli_targets: Sequence[str] = (); without it every existing test passes unchanged, Rx target slots have target_source == 'rx' and group slots have target_source None",
+        "When the dose references produce zero target slots for any reason (no dose references, None ROI number, missing ROI, untyped ROI, ROI without contours, name collision), each cli_targets name matching (ignoring case and surrounding whitespace) exactly one contoured ROI typed PTV/CTV/GTV adds one slot after the group slots: slot name = ROI name, group_name = the stripped upper-cased RTROIInterpretedType, objectives = template.target_objectives(type), target_source == 'cli'",
+        "When the Rx produced at least one target slot and cli_targets is non-empty, no CLI slot is added and one INFO record 'plan #N: Rx gave target slots; --target ignored' is logged; with empty cli_targets no new record is logged",
+        "When CLI slots are added, one INFO record 'plan #N: K target slot(s) from --target' is logged",
+        "Fixed WARNING texts with K = 1-based raw position in cli_targets: 'plan #N: --target #K matched no ROI (no target metrics)', 'plan #N: --target #K matched M ROIs (no target metrics)', 'plan #N: --target #K ROI R is not typed PTV, CTV or GTV (no target metrics)', 'plan #N: --target #K ROI R has no contours (no target metrics)', 'plan #N: --target #K ROI R skipped: slot name already in use'; each creates no slot",
+        "A later cli_targets value equal to an earlier one ignoring case and surrounding whitespace is dropped silently without renumbering (in ['A','a','B'] a warning about B says #3); two values resolving to the same ROI produce one slot",
+        "A CLI target whose ROI name collides (ignoring case) with an existing slot gets slot name '<ROI name> (target)'; if that is taken too it is skipped with the slot-name warning",
+        "No log record from assign_slots contains a SYNTHETIC_ ROI name or cli_targets value (asserted in every failure-case test)",
+        "slots.py module and assign_slots docstrings describe cli_targets and keep the no-ROI-name logging rule",
+        "py_o3 CLAUDE.md golden rule is amended (before regenerating): a py_o3-owned additive JSON key may regenerate the adapter golden files through DVH_GOLDEN_REGEN=1, with the diff limited to that key",
+        "tests/fixtures/dvh_golden/cli_dry_run.json is regenerated only through DVH_GOLDEN_REGEN=1, and its git diff only adds a \"target_source\" key (last in key order) to each slot: no other key, value or float changes",
+        "tests/test_dvh_golden.py passes both normally and with DVH_GOLDEN_EXACT=1; the full suite passes at the end of the task"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "ingest-dicom --target flag, argument guards and end-to-end JSON",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/dicom_ingest/cli.py",
+        "tests/test_dicom_ingest_cli.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/cli.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify"
+      },
+      "test_approach": "CLI tests through ingest_cli.main with synthetic fixtures from tests/dicom_ingest_fixtures.py (DoseRef(roi_number=None), RoiSpec interpreted_type='PTV'), capsys and caplog.",
+      "criteria": [
+        "ingest-dicom accepts a repeatable --target NAME (argparse action append, default empty); _compute gains a parameter and passes the values to assign_slots as cli_targets for every plan (tested with two plans in one run)",
+        "--target without --dry-run exits 2 printing exactly 'Error: --target requires --dry-run' to stderr, checked at the top of _run_with_outputs, before the template check, open_private and discovery (no DICOM read, no output file created)",
+        "An empty or whitespace-only --target exits 2 printing exactly 'Error: --target needs a non-empty ROI name' to stderr, before the template check, open_private and discovery",
+        "Neither argument-error message nor any stdout/stderr/log output of a --target run contains the --target value (asserted with a SYNTHETIC_ name)",
+        "End to end: a synthetic plan with DoseRef(roi_number=None) and an ROI typed PTV, run with --dry-run --json-out --target <that ROI name in different case>, writes JSON whose target slot has target_source 'cli', group_name 'PTV' and non-null metrics for the template PTV objectives",
+        "A bare --target with no value exits 2 with the existing generic 'Error: invalid arguments (see --help)' message"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "O3Writer.write_plan refuses CLI target slots before connecting",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "tests/test_dicom_o3_writer.py",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "Writer unit test with a connection factory that records calls; a slot with target_source='cli' must refuse without calling it.",
+      "criteria": [
+        "O3Writer.write_plan refuses a plan containing any slot with target_source == 'cli' with a fixed PHI-free REASON_* constant, before calling the connection factory: the test asserts the factory is never called, the outcome status is REFUSED with exactly that constant, and the run_log.log_plan line carries it",
+        "pre_db_refusal is unchanged, so a dry run with CLI target slots is not refused (test asserts pre_db_refusal returns None for such slots)",
+        "A plan whose slots have target_source 'rx' or None is written exactly as before (existing writer tests pass unchanged)",
+        "README refusal-reason table gains a row for the new reason (refused before the DB, not in --dry-run, a slot came from --target) so tests/test_docs_commands.py::test_readme_lists_every_ingest_reason passes, and the README sentence saying --dry-run refuses the same plans as the writer's pre-connection checks names this writer-only exception"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "README --target documentation",
+      "depends_on": [
+        "task-02",
+        "task-03"
+      ],
+      "files": [
+        "README.md"
+      ],
+      "file_ops": {
+        "README.md": "modify"
+      },
+      "test_approach": "Docs tests (tests/test_docs_commands.py) and the full suite plus ruff.",
+      "criteria": [
+        "README ingest-dicom usage line includes [--target NAME]",
+        "README ingest-dicom flag list documents --target: repeatable, dry-run only (exit 2 otherwise), applies per plan only when the Rx produced no target slot, case-insensitive matching, type from RTROIInterpretedType, warnings name the --target position never the ROI name, '(target)' collision suffix",
+        "README --json-out schema block lists \"target_source\": \"rx\" | \"cli\" | null after skip_reason",
+        "README Validation workflow has a step for plans whose Rx names no structure, using --target with --dry-run",
+        "Full suite (uv run --extra dev pytest -q) and ruff pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02",
+      "task-03"
+    ],
+    [
+      "task-04"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-08",
+    "spec": "docs/specs/2026-12-08-ingest-target-override.md",
+    "profile": "project-profile.yml",
+    "merge": "auto-merge after one clean /code-review round (user authorized)"
+  }
+}

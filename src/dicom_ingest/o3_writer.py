@@ -73,6 +73,7 @@ _REQUIRED_SLOT_FIELDS = (
 
 REASON_SLOT_INCOMPLETE = "slot result incomplete"
 REASON_EVERY_SLOT_FAILED = "every DVH slot failed"
+REASON_CLI_TARGET_SLOT = "a DVH slot came from --target (dry run only)"
 _SLOT_FAILURE_PREFIX = "DVH computation failed ("
 
 
@@ -85,7 +86,8 @@ def slot_failure_reason(exc: BaseException) -> str:
 def pre_db_refusal(facts: PlanFacts, slots: list[SlotResult]) -> str | None:
     """The fixed reason ``write_plan`` refuses a plan for before it connects, or None.
 
-    The dry run calls this too, so both modes refuse the same plans for the same reason.
+    The dry run calls this too, so both modes refuse the same plans for the same reason. The one writer-only
+    refusal is ``REASON_CLI_TARGET_SLOT`` (``write_plan`` checks it itself): a dry run with ``--target`` must pass.
 
     Args:
         facts: Discovery facts for the plan.
@@ -140,11 +142,13 @@ class O3Writer:
 
         Returns:
             WRITTEN, PARTIAL (something was skipped with a reason) or REFUSED (nothing written; this includes
-            ``pre_db_refusal``, checked before connecting).
+            ``pre_db_refusal`` and any slot with ``target_source == "cli"``, checked before connecting).
         """
         n = facts.plan_ordinal
         conn = None
         try:
+            if any(s.target_source == "cli" for s in slots):
+                raise _Refused(REASON_CLI_TARGET_SLOT)
             refusal = pre_db_refusal(facts, slots)
             if refusal is not None:
                 raise _Refused(refusal)

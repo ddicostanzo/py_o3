@@ -448,6 +448,112 @@ class TestArguments:
         assert "invalid arguments" in out and "SYNTHETIC" not in out and str(tmp_path) not in out
 
 
+def _target_plan(root, number=1, dose_refs=None):
+    """A plan whose dose references name no ROI, with a PTV-typed ROI that has contours."""
+    refs = [DoseRef(roi_number=None)] if dose_refs is None else dose_refs
+    return build_plan_set(root, layout="dataprep", plan_number=number, rois=_rois(), dose=_dose(),
+                          plan_kwargs={"dose_references": refs})
+
+
+class TestTargetOption:
+    """--target NAME: dry-run-only argument checks, and the values reach assign_slots for every plan."""
+
+    def test_parses_repeatable_with_empty_default(self):
+        parser = ingest_cli.build_parser()
+        assert parser.parse_args(["f", "--template", "t"]).target == []
+        assert parser.parse_args(["f", "--template", "t", "--target", "a", "--target", "b"]).target == ["a", "b"]
+
+    def test_bare_target_is_the_generic_argument_error(self, tmp_path, no_db, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _run(tmp_path, "--template", "Default", "--dry-run", "--target")
+        assert exc.value.code == 2
+        assert capsys.readouterr().err == "Error: invalid arguments (see --help)\n"
+
+    @pytest.mark.parametrize(("extra", "message"), [
+        (["--target", ROI_PTV.lower()], "Error: --target requires --dry-run"),
+        (["--dry-run", "--target", ""], "Error: --target needs a non-empty ROI name"),
+        (["--dry-run", "--target", " \t "], "Error: --target needs a non-empty ROI name"),
+        (["--dry-run", "--target", ROI_PTV, "--target", "  "], "Error: --target needs a non-empty ROI name"),
+    ])
+    def test_argument_errors_exit_2_before_everything(self, tmp_path, no_db, monkeypatch, capsys, extra, message):
+        # A bad template would abort first if the template check ran before the --target checks.
+        monkeypatch.setattr(ingest_cli, "discover", lambda *_: pytest.fail("discover ran"))
+        monkeypatch.setattr(ingest_cli, "open_private", lambda *a, **k: pytest.fail("open_private ran"))
+        js = tmp_path / "o.json"
+        rep = tmp_path / "r.csv"
+        assert _run(tmp_path / "in", "--template", "nope", "--json-out", js, "--report", rep, *extra) == 2
+        out = capsys.readouterr()
+        assert out.err == message + "\n" and out.out == ""
+        assert ROI_PTV.lower() not in out.err and "nope" not in out.err
+        assert not js.exists() and not rep.exists()
+
+    def test_requires_dry_run_reads_no_dicom_and_opens_no_connection(self, tmp_path, no_db, capsys):
+        _target_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default", "--target", ROI_PTV) == 2
+        assert capsys.readouterr().err == "Error: --target requires --dry-run\n"
+
+    def test_cli_target_fills_the_slot_end_to_end(self, tmp_path, no_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _target_plan(tmp_path / "in")
+        js = tmp_path / "out.json"
+        value = f"  {ROI_PTV.lower()} "
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", js, "--target", value) == 0
+        (plan,) = json.loads(js.read_text())["plans"]
+        (slot,) = plan["slots"]
+        assert slot["target_source"] == "cli" and slot["group_name"] == "PTV" and slot["roi_name"] == ROI_PTV
+        objectives = templates.load_shipped_template("Default").target_objectives("PTV")
+        assert set(slot["metrics"]) == set(objectives)
+        assert all(slot["metrics"][o] is not None for o in objectives)
+        out = capsys.readouterr()
+        text = "\n".join([r.getMessage() for r in caplog.records] + [out.out, out.err])
+        assert "plan #1: 1 target slot(s) from --target" in text
+        for token in (value, value.strip(), ROI_PTV, ROI_PTV.lower()):
+            assert token not in text
+
+    def test_without_target_the_plan_has_no_target_slot_and_no_new_log(self, tmp_path, no_db, caplog):
+        caplog.set_level(logging.DEBUG)
+        _target_plan(tmp_path / "in")
+        js = tmp_path / "out.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", js) == 0
+        assert json.loads(js.read_text())["plans"][0]["slots"] == []
+        assert not any("--target" in r.getMessage() for r in caplog.records)
+
+    def test_values_reach_every_plan(self, tmp_path, no_db, caplog):
+        caplog.set_level(logging.INFO)
+        _target_plan(tmp_path / "in", number=1)
+        _target_plan(tmp_path / "in", number=2)
+        js = tmp_path / "out.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", js,
+                    "--target", ROI_PTV) == 0
+        plans = json.loads(js.read_text())["plans"]
+        assert [p["plan_ordinal"] for p in plans] == [1, 2]
+        for plan in plans:
+            assert [s["target_source"] for s in plan["slots"]] == ["cli"]
+        messages = [r.getMessage() for r in caplog.records]
+        assert "plan #1: 1 target slot(s) from --target" in messages
+        assert "plan #2: 1 target slot(s) from --target" in messages
+
+    def test_rx_targets_win_and_are_marked_rx(self, tmp_path, no_db, caplog):
+        caplog.set_level(logging.INFO)
+        _target_plan(tmp_path / "in", dose_refs=[DoseRef(roi_number=1)])
+        js = tmp_path / "out.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--json-out", js,
+                    "--target", ROI_PTV) == 0
+        (slot,) = json.loads(js.read_text())["plans"][0]["slots"]
+        assert slot["target_source"] == "rx"
+        assert "plan #1: Rx gave target slots; --target ignored" in [r.getMessage() for r in caplog.records]
+
+    def test_unmatched_target_warns_by_position_without_the_value(self, tmp_path, no_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _target_plan(tmp_path / "in")
+        value = "SYNTHETIC_NO_SUCH_ROI"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--target", value) == 0
+        out = capsys.readouterr()
+        messages = [r.getMessage() for r in caplog.records]
+        assert "plan #1: --target #1 matched no ROI (no target metrics)" in messages
+        assert value not in "\n".join(messages + [out.out, out.err])
+
+
 class TestSlotIsolation:
     """#10: one slot whose DVH raises is skipped by class name; the other slots still compute and write."""
 

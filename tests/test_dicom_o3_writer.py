@@ -27,7 +27,12 @@ from dicom_ingest.models import (
     SlotResult,
     StructureSetFacts,
 )
-from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
+from dicom_ingest.o3_writer import (
+    REASON_CLI_TARGET_SLOT,
+    O3Writer,
+    pre_db_refusal,
+    slot_failure_reason,
+)
 from dicom_ingest.slots import RX_TYPES
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
@@ -335,6 +340,32 @@ class TestTransaction:
         assert pre_db_refusal(make_facts(), [failed, make_slot("B", 2, **other)]) is None
         assert pre_db_refusal(make_facts(dvh_status="skipped"), [failed]) is None
         assert pre_db_refusal(make_facts(), []) is None
+
+    def test_cli_target_slot_refused_before_connecting(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        factory = Factory()
+        slots = [make_slot("A", 1, target_source="rx"), make_slot("B", 2, target_source="cli")]
+        outcome = writer(factory).write_plan(make_facts(), slots)
+        assert factory.conns == []
+        assert outcome.status is PlanStatus.REFUSED
+        assert outcome.reasons == [REASON_CLI_TARGET_SLOT]
+        assert REASON_CLI_TARGET_SLOT == "a DVH slot came from --target (dry run only)"
+        assert any(f"plan #1: refused ({REASON_CLI_TARGET_SLOT})" in r.getMessage() for r in caplog.records)
+        assert ROI_NAME not in caplog.text
+
+    def test_cli_target_slot_refused_even_when_dvh_skipped(self):
+        factory = Factory()
+        outcome = writer(factory).write_plan(make_facts(dvh_status="skipped"), [make_slot(target_source="cli")])
+        assert factory.conns == [] and outcome.reasons == [REASON_CLI_TARGET_SLOT]
+
+    def test_pre_db_refusal_ignores_cli_target_slots(self):
+        """The dry run shares pre_db_refusal, so it must not refuse --target runs."""
+        assert pre_db_refusal(make_facts(), [make_slot(target_source="cli")]) is None
+
+    @pytest.mark.parametrize("source", ["rx", None])
+    def test_rx_and_group_slots_are_written(self, source):
+        outcome, conn = run(slots=[make_slot(target_source=source)])
+        assert outcome.status is PlanStatus.WRITTEN and conn.kinds() == ["commit", "close"]
 
 
 # --- plan, EBRT ------------------------------------------------------------------------------------------------
