@@ -46,6 +46,8 @@ PLANAR_TOL_MM = inspect.signature(rt_dvh.read_contours).parameters["planar_tol_m
 _SAFE_CHAR = r"[A-Za-z .\[\]%³/()-]"
 _SAFE = re.compile(r"[A-Za-z]" + _SAFE_CHAR + "{0,47}")
 _TABLE_START = ("Dose [", "Relative dose [", "Ratio of Total Structure Volume [")
+# The column names rt_dvh's parse_eclipse_export accepts: each is a header column wherever it occurs.
+_KNOWN_COLUMN = re.compile(r"Relative dose \[%\]|Dose \[(?:cGy|Gy)\]|Ratio of Total Structure Volume \[%\]")
 
 
 class BadInput(Exception):
@@ -87,13 +89,26 @@ def _decode(data: bytes) -> tuple[str, str]:
 
 
 def _split_header(line: str) -> tuple[str, list[str]]:
-    """(separator description, columns) of a table header line."""
+    """(separator description, columns) of a table header line.
+
+    rt_dvh's column names (``_KNOWN_COLUMN``) are columns wherever they occur, so even a single space separates
+    them. Other text is split on runs of 2+ spaces; a single space there stays inside one column, and the separator
+    description then says so (the split is ambiguous)."""
     line = line.strip()
     if "\t" in line:
         return "tab", [c for c in line.split("\t") if c.strip()]
-    runs = [len(m) for m in re.findall(r" {2,}", line)]
-    sep = f"spaces (runs of {min(runs)}-{max(runs)})" if runs else "single spaces only (ambiguous)"
-    return sep, re.split(r" {2,}", line)
+    spans, pos = [], 0  # (start, end, known)
+    for m in [*_KNOWN_COLUMN.finditer(line), None]:
+        end = m.start() if m else len(line)
+        spans += [(pos + u.start(), pos + u.end(), False) for u in re.finditer(r"[^ ]+(?: [^ ]+)*", line[pos:end])]
+        if m:
+            spans.append((m.start(), m.end(), True))
+            pos = m.end()
+    runs = [b[0] - a[1] for a, b in zip(spans, spans[1:], strict=False)]
+    sep = f"spaces (runs of {min(runs)}-{max(runs)})" if runs else "none (one column)"
+    if any(not known and " " in line[s:e] for s, e, known in spans):
+        sep += ", other text split on 2+ spaces only (ambiguous)"
+    return sep, [line[s:e] for s, e, _ in spans]
 
 
 def probe_export(data: bytes) -> list[str]:
