@@ -197,6 +197,14 @@ The stereotactic site (SRS versus SBRT) comes from the course's `DimDxSite`, els
 else from the plan's `VolumeId` keywords. A primary diagnosis whose status is Deleted is ignored, and an Active one
 comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords.
 
+The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
+tokens. Brain: `brain`, `cav`, `gtvmet`, `gtvmets` and the sequences `GTV_met`, `GTV_mets`. Spine: the tokens `spine`,
+`vb`, `vert`, `vertebra`, `vertebral` and `sacrum`; a vertebral level (`C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1`) counts
+only together with a context token (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`), so `PTV_T12` is spine and
+`T12` alone is not. Organ words (`breast`, `lung`, ...), MRI and helper words (`mri`, `flair`, `ring`, `avoid`, ...)
+and the MRI sequences `T1+C` and `T2+C` rule the spine match out. Trailing digits on a context or ruling-out token are
+ignored (`PTV1` is `ptv`). Brain wins over spine; spine counts as bone; anything else is an unknown site.
+
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
 
@@ -477,6 +485,15 @@ To record export-format and contour facts without sharing the files (#148, #129)
 `uv run python scripts/probe_real_exports.py rtstruct <rtstruct>`. They print the encoding, block labels, table
 columns and per-ROI slice statistics, never a patient value, structure name, ROI number, UID or path. Review the
 output before sharing it.
+
+To see what the `VolumeId` keyword map does with a local list of plan volume names (one name per line, for example an
+export of the `DimPlan.VolumeId` column; UTF-8, or UTF-16 with a byte-order mark; a `.rpt` SQL Server results file is
+accepted), run `uv run python scripts/site_keyword_counts.py <names file> [--maps DIR]`. Pass a folder holding an
+edited copy of `target_site_keywords.json` as `--maps DIR` to compare two maps. The output is aggregate only: it
+prints the lines read, the distinct names, the names per group (brain, spine, unknown) and, for each map token, how
+many names it matched and how many it ruled out. It never prints a name, a path or a token that is not in the map.
+`docs/plans/aria-load/validation_queries_r8.sql` (R36) gives the same view from the DWH: the commonest `VolumeId`
+tokens of stereotactic plans that reach the keyword fallback, with plan and patient counts and no names.
 
 Eclipse cross-check details (#150):
 

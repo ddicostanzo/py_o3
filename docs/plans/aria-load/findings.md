@@ -41,10 +41,22 @@ value not on this list → NULL, reported as `<other>`. This list is also the ma
 
 ### Target-name keywords (#157, heuristic, unvalidated)
 
-Tokens of `DimPlan.VolumeId` split on non-alphanumerics (and `_`), matched case-insensitively:
-- brain: `brain`, `met` when preceded by `gtv` (the token pair or `GTV_met`), `cav`.
-- spine: `C1`–`C7`, `T1`–`T12`, `L1`–`L5`, `S1`, `spine`.
-- Brain wins over spine when both match. No match → unknown.
+Tokens of `DimPlan.VolumeId` split on non-alphanumerics (and `_`), matched case-insensitively. Rule and evidence:
+`docs/specs/2026-12-08-aria-load-157-spine-context.md`.
+- brain: `brain`, `cav`, `gtvmet`, `gtvmets`, and the adjacent sequences `gtv`+`met` and `gtv`+`mets`.
+- spine, always: `spine`, `vb`, `vert`, `vertebra`, `vertebral`, `sacrum`.
+- spine, with context: `C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1` count only when the name also holds a context token
+  (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`). A level token alone is not spine.
+- veto (whole spine group): organ words (`breast`, `bowel`, `bronch`, `bronchus`, `brachial`, `plexus`, `lung`,
+  `lungs`, `kidney`, `kidneys`), MRI and helper words (`post`, `gad`, `flair`, `mr`, `mri`, `tri`, `triangle`, `ring`,
+  `opt`, `avoid`) and the sequences `t1`+`c`, `t2`+`c`.
+- Context and veto tokens are compared with the name token's trailing digits removed (`PTV1` is `ptv`); a level token
+  is not stripped. Brain wins over spine. No match, or a vetoed spine match, is unknown.
+- Evidence (counts only, no name): a local StructureId export of 212,992 distinct names (all structures, an upper
+  bound for plan targets). The old rule matched 8,515 names as spine; the new map matches 5,512 as spine and 1,348 as
+  brain. Strongest vetoes among otherwise-matching names: `ring` 40, `avoid` 24, `t1`+`c` 18, `mri` 13, `breast` 12,
+  `flair` 11. The `gtv`+`mets` sequence matched 3. Check a map edit with `scripts/site_keyword_counts.py`; the DWH
+  view of the plan tokens is R36 in `validation_queries_r8.sql`.
 
 ### Machines (R14; machine ids are equipment names, not PHI)
 
@@ -145,7 +157,8 @@ Files: `src/aria_load/__init__.py`, `src/aria_load/maps.py`, `src/Resources/aria
   `unknown` (NA, unresolved: try the next source) and a named site off the list gives `other`. `icd_site` matches
   prefixes with case and dots ignored (so `198.3` and `1983` both match; ICD-9 and ICD-10 do not collide in
   practice). `target_site_keywords.classify` returns `brain`, `spine` or None; the caller treats `spine` as bone.
-  `GTV_met` is the token sequence (`gtv`, `met`); `met` alone does not match.
+  `GTV_met` and `GTV_mets` are token sequences (`gtv`, `met` / `mets`); `met` alone does not match. A spine level
+  token (`C1`-`S1`) needs a context token (`ptv`, `gtv`, ...) and an excluding token vetoes the spine group (#157).
 - `UnmappedCounter.record(map, value)` counts a nonblank value whose lookup is NULL, under the map's spelling when the
   value is on its allowed list (e.g. language `UNDEFINED`, sex `Other`, race `Hispanic`), else under `<other>`.
   Explicitly-NULL mappings are therefore counted too (they are NULL outcomes the §5.4 / run report wants to show).

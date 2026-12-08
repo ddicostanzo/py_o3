@@ -58,3 +58,20 @@ Decisions:
 
 Gotchas: the first full run takes about two minutes (`tests/aria_load` plus 39 script tests, most of which start a
 subprocess). Run the script with the package installed (uv run); it makes no sys.path changes.
+
+## task-03
+
+Files changed: `docs/specs/2026-12-04-aria-load.md` (5.7 source 3), `README.md` (site-fallback rule paragraph, script
+paragraph after the probe paragraph), `docs/plans/aria-load/findings.md` (target-keywords section, site-classes
+bullet), `docs/plans/aria-load/validation_queries_r8.sql` (new, R36a and R36b), `CLAUDE.md` (scripts/ tree). No
+divergence from the plan.
+
+Decisions:
+- R36 is two result sets (R36a source 3, R36b bone) that each repeat the R16 candidate CTE, as the other rounds do.
+  The primary diagnosis is "a code that is neither blank nor `NA`" as in `courses_query` (the criterion says
+  "non-blank"; the loader also treats the `NA` placeholder as no code). R36b picks the primary with the loader's
+  OUTER APPLY (not Deleted, Active first, lowest id) so the code it tests is the one the loader would use.
+- `DimDxSiteID` is NOT NULL in the DWH (default 0); "course DimDxSiteID NULL" is the LEFT JOIN miss, covered by
+  `SiteDescENU IS NULL`.
+- The review-1 note N3 in `findings.md` is a historical record of the old rule and is left as written.
+- README mentions `--maps` only in prose (the load-aria option lines in `tests/test_docs_commands.py` are untouched).
