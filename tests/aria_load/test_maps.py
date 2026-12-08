@@ -387,7 +387,7 @@ class TestSiteMaps:
         ("R hip", "bone"), ("PTV_rib_6", "bone"), ("PTV_Femur_L", "bone"), ("PTV_rib_post", "bone"),
         ("PTV_RUL", "lung"), ("LLL_GTV", "lung"), ("Lungs", "lung"), ("PTV_RLL_T10", "lung"),
         ("PTV_rib_LUL", "lung"), ("PTV_T12_rib", "spine"), ("PTV_frontal_skull", "brain"), ("Lung_ring", None),
-        ("hip_avoid", None), ("PTV_rib_breast", None),
+        ("hip_avoid", None), ("PTV_rib_breast", None), ("Brain_ring", None), ("cav_opt", None),
     ])
     def test_target_keywords(self, maps, name, expected):
         assert maps.target_site_keywords.classify(name) == expected
@@ -700,7 +700,9 @@ class TestTargetKeywordValidation:
     ])
     def test_groups_out_of_order_are_rejected(self, tmp_path, order):
         groups = _raw("target_site_keywords")["groups"]
-        _rejected(tmp_path, {"groups": {name: groups[name] for name in order}},
+        # the marker is a real entry of a group in the map, so the "never quotes an entry" check is not vacuous
+        marker = "frontal" if "brain" in order else "hip" if "bone" in order else "lul"
+        _rejected(tmp_path, {"groups": {name: groups[name] for name in order}}, marker=marker,
                   rule="groups must appear in the order brain, spine, bone, lung (the first matching group wins)")
 
     def test_an_unknown_name_is_reported_before_the_order(self, tmp_path):

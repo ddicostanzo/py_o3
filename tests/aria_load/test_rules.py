@@ -8,7 +8,15 @@ from decimal import Decimal
 import pytest
 
 from aria_load import rules
-from aria_load.maps import AriaMaps, BrachySources, MachineMap, MachineOverride, TargetSiteKeywords, load_maps
+from aria_load.maps import (
+    TARGET_GROUP_NAMES,
+    AriaMaps,
+    BrachySources,
+    MachineMap,
+    MachineOverride,
+    TargetSiteKeywords,
+    load_maps,
+)
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
@@ -720,8 +728,16 @@ def test_resolve_site_unlisted_group_is_unknown_without_fall_through():
 
 
 def test_hand_built_maps_with_unlisted_or_unordered_groups_construct():
-    TargetSiteKeywords({"liver": {"tokens": ("liver",)}, "brain": {"tokens": ("brain",)}})
-    TargetSiteKeywords({n: {"tokens": (n,)} for n in ("lung", "bone", "spine", "brain")})
+    kw = TargetSiteKeywords({"liver": {"tokens": ("liver",)}, "brain": {"tokens": ("brain",)}})
+    assert list(kw.groups) == ["liver", "brain"]
+    kw = TargetSiteKeywords({n: {"tokens": (n,)} for n in ("lung", "bone", "spine", "brain")})
+    assert list(kw.groups) == ["lung", "bone", "spine", "brain"]
+
+
+def test_every_loader_group_name_has_a_site_class():
+    # a group the loader accepts but resolve_site does not map would silently resolve to unknown
+    assert TARGET_GROUP_NAMES == ("brain", "spine", "bone", "lung")
+    assert set(rules._TARGET_SITE_CLASS) == set(TARGET_GROUP_NAMES)
 
 
 # ---------------------------------------------------------------- dose delivery category
