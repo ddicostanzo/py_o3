@@ -25,10 +25,12 @@ pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on th
 
 from api.workflow import create_model, ddl_commands  # noqa: E402
 from aria_load import cli as aria_cli  # noqa: E402
+from aria_load.o3_writer import REFUSAL_PATIDS  # noqa: E402
 from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from helpers.enums import ServerToConnect, SupportedSQLServers  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
+from tests.aria_load.sql_script import run_script  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 pytestmark = pytest.mark.skipif(not HOST, reason="needs PY_O3_IT_MSSQL_HOST (scripts/mssql_integration.sh)")
@@ -66,8 +68,7 @@ def _run_script(database, path):
     """Run one SQL file as a single batch (the DWH fixture and seed have no GO)."""
     conn = _connect(database)
     try:
-        conn.cursor().execute(path.read_text(encoding="utf-8"))
-        conn.commit()
+        run_script(conn, path.read_text(encoding="utf-8"))
     finally:
         conn.close()
 
@@ -351,6 +352,42 @@ def test_ingest_dicom_checks_the_patient_and_does_not_match_unloaded_plans(runs,
     assert (qa_plan.status, qa_plan.reasons) == (PlanStatus.REFUSED, ["plan not matched"])
     mo_patient = _ingest_plan(databases, 4, "SYNTHETIC_MRN_MO", "SYNTHETIC_UID_MO")
     assert (mo_patient.status, mo_patient.reasons) == (PlanStatus.REFUSED, ["patient not matched"])
+
+
+# --- a PatIDS refusal (after the ingest-dicom tests, before the changed-DWH-row section, which stays last) ---------
+
+def _o3_state(databases):
+    """History row counts, the AriaSourceKey sidecar and the row count of every written table, read fresh."""
+    conn = _connect(databases.o3)
+    try:
+        cur = conn.cursor()
+        return SimpleNamespace(
+            history=_history_rows(cur), sidecar=_sidecar(cur),
+            rows={table: _scalar(cur, f"SELECT COUNT(*) FROM {table}") for table in WRITTEN})
+    finally:
+        conn.close()
+
+
+def test_patids_refusal_on_sql_server_writes_nothing(runs, databases, tmp_path):
+    """#175-3: O3 holds PatIDS 'Aria' for patient A from the first run; the exact compare refuses the lowercase
+    ``--patids aria``, so the patient is refused with nothing inserted or updated and no history or sidecar change."""
+    mrn_file = tmp_path / "patids_mrns.txt"
+    mrn_file.write_text("SYNTHETIC_MRN_A\n", encoding="utf-8")
+    before = _o3_state(databases)
+    code, report, out = _load_aria(databases, tmp_path, "patids", "--mrn-file", str(mrn_file), "--patids", "aria")
+    after = _o3_state(databases)
+    assert code == 0 and report["aborted"] is None
+    assert report["full_run"] is False and report["cohort_size"] == 1
+    assert report["patients"] == {"read": 1, "committed": 0, "refused": 1}
+    assert report["refusals"] == {REFUSAL_PATIDS: 1}
+    assert report["tables"]["Patient"] == {**UNMAPPED_NOTHING, "unchanged": 0, "refused": 1}
+    for table in WRITTEN:
+        if table != "Patient":
+            assert report["tables"][table] == {**UNMAPPED_NOTHING, "unchanged": 0}, table
+    assert after.history == before.history
+    assert after.sidecar == before.sidecar
+    assert after.rows == before.rows == LOADED
+    assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
 
 
 # --- a changed DWH row (last: it changes the seed) ------------------------------------------------------------

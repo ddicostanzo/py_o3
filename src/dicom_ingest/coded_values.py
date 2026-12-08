@@ -90,7 +90,7 @@ def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
     """Load the TreatmentMachineName -> O3 Delivery Device map and validate every value.
 
     Args:
-        path: Map file; the shipped (empty) map when None.
+        path: Map file; ``src/Resources/delivery_device_map.json`` (the shipped map) when None.
 
     Returns:
         The machine-name to delivery-device mapping, keyed by normalized machine name (``delivery_device_for``).

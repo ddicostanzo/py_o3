@@ -3,9 +3,12 @@ PHI-free output. Connections, reader and writer are mocked; SYNTHETIC_ / FAKE_ v
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 import json
 import logging
+import os
+import stat
 import sys
 
 import pytest
@@ -23,6 +26,7 @@ from tests.aria_load.aria_fakes import (
     FakeConnection,
     FakeReader,
     FakeWriter,
+    dwh_answers,
     o3_answers,
 )
 from tests.aria_load.test_runner import bundle
@@ -43,7 +47,7 @@ class World:
         self.o3_conn = FakeConnection(o3 if o3 is not None else o3_answers())
         self.requested: list[ServerToConnect] = []
         self.o3_cfg = FakeConfig("FAKE_O3_SERVER", "FAKE_O3_DATABASE", o3_error or self.o3_conn)
-        self.aura_cfg = FakeConfig("FAKE_AURA_SERVER", "FAKE_AURA_DATABASE", aura_error or FakeConnection())
+        self.aura_cfg = FakeConfig("FAKE_AURA_SERVER", "FAKE_AURA_DATABASE", aura_error or FakeConnection(dwh_answers()))
         self.reader = FakeReader(bundles=list(bundles), cohort=cohort, **(reader_kw or {}))
         self.writers: list[FakeWriter] = []
         self.events: list[str] = []
@@ -162,6 +166,161 @@ class TestMrnFile:
         assert "not in the cohort: 2" in out
 
 
+MRN_TEXT = "SYNTHETIC_MRN_1\nSYNTHETIC_MRN_2\n"
+COLLISION = "Error: {a} and {b} must be different files\n"
+
+
+def _hard_link(source, link) -> bool:
+    try:
+        os.link(source, link)
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    return True
+
+
+class TestPathCollisions:
+    """#168-8: --report, --private-report and --mrn-file must name three different files."""
+
+    @pytest.fixture
+    def spies(self, monkeypatch):
+        world = World(monkeypatch, [bundle(1)])
+        claimed: list[str] = []
+        real = load_cli.open_private
+        monkeypatch.setattr(load_cli, "open_private", lambda path, **kw: claimed.append(path) or real(path, **kw))
+        read: list[str] = []
+        real_read = load_cli._read_mrn_file
+        monkeypatch.setattr(load_cli, "_read_mrn_file", lambda path: read.append(path) or real_read(path))
+        return world, claimed, read
+
+    def mrn_file(self, tmp_path):
+        path = tmp_path / "mrns.txt"
+        path.write_bytes(MRN_TEXT.encode("utf-8"))
+        return path
+
+    def assert_refused(self, spies, capsys, argv, a, b, mrn=None):
+        world, claimed, read = spies
+        before = (mrn.read_bytes(), stat.S_IMODE(mrn.stat().st_mode)) if mrn is not None else None
+        code, out, err = run(argv, capsys)
+        assert code == 2 and err == COLLISION.format(a=a, b=b)
+        assert world.requested == [] and world.written == 0 and out == ""
+        assert claimed == [] and read == []  # nothing claimed, nothing read
+        if mrn is not None:
+            assert (mrn.read_bytes(), stat.S_IMODE(mrn.stat().st_mode)) == before
+        assert "SYNTHETIC_MRN" not in out + err
+
+    @pytest.mark.parametrize(("flags", "names"), [
+        (("--report", "--private-report"), ("--report", "--private-report")),
+        (("--report", "--mrn-file"), ("--report", "--mrn-file")),
+        (("--private-report", "--mrn-file"), ("--private-report", "--mrn-file")),
+    ])
+    def test_identical_path_exits_2_for_every_pair(self, spies, capsys, tmp_path, flags, names):
+        mrn = self.mrn_file(tmp_path)
+        argv = ["--yes", flags[0], str(mrn), flags[1], str(mrn)]
+        self.assert_refused(spies, capsys, argv, *names, mrn=mrn)
+
+    def test_a_different_spelling_of_the_same_file_collides(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        (tmp_path / "sub").mkdir()
+        respelled = str(tmp_path / "sub" / ".." / "mrns.txt")
+        argv = ["--yes", "--mrn-file", str(mrn), "--private-report", respelled]
+        self.assert_refused(spies, capsys, argv, "--private-report", "--mrn-file", mrn=mrn)
+
+    def test_a_missing_file_spelled_two_ways_collides(self, spies, capsys, tmp_path):
+        first = str(tmp_path / "out.json")
+        second = str(tmp_path / "." / "out.json")
+        self.assert_refused(spies, capsys, ["--yes", "--report", first, "--private-report", second],
+                            "--report", "--private-report")
+
+    @pytest.mark.skipif(os.name != "nt", reason="normcase folds case on Windows only")
+    def test_case_differences_collide_on_windows(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        argv = ["--yes", "--report", str(mrn).upper(), "--mrn-file", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
+
+    def test_a_hard_link_to_the_mrn_file_collides(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        link = tmp_path / "link.json"
+        if not _hard_link(mrn, link):
+            pytest.skip("hard links are not available here")
+        argv = ["--yes", "--report", str(link), "--mrn-file", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
+
+    def test_a_hard_link_between_the_two_reports_collides(self, spies, capsys, tmp_path):
+        first = tmp_path / "r.json"
+        first.write_text("{}", encoding="utf-8")
+        link = tmp_path / "p.csv"
+        if not _hard_link(first, link):
+            pytest.skip("hard links are not available here")
+        self.assert_refused(spies, capsys, ["--yes", "--report", str(first), "--private-report", str(link)],
+                            "--report", "--private-report")
+
+    def test_the_first_collision_in_pair_order_is_reported(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        argv = ["--yes", "--report", str(mrn), "--private-report", str(mrn), "--mrn-file", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--private-report", mrn=mrn)
+
+    def test_report_and_mrn_file_pair_comes_before_private_report_and_mrn_file(self, spies, capsys, tmp_path):
+        mrn = self.mrn_file(tmp_path)
+        argv = ["--yes", "--mrn-file", str(mrn), "--private-report", str(tmp_path / "p.csv"),
+                "--report", str(mrn)]
+        self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
+
+    def test_collision_is_checked_before_the_mrn_file_is_read(self, spies, capsys, tmp_path):
+        missing = str(tmp_path / "missing.txt")  # unreadable, yet the collision message wins
+        self.assert_refused(spies, capsys, ["--yes", "--report", missing, "--mrn-file", missing],
+                            "--report", "--mrn-file")
+
+    def test_blank_path_checks_run_before_the_collision_check(self, spies, capsys):
+        world, claimed, read = spies
+        code, out, err = run(["--yes", "--report", " ", "--private-report", " "], capsys)
+        assert code == 2 and err == "Error: --report needs a file path\n"
+
+    def test_collision_is_checked_before_the_report_folder_check(self, spies, capsys, tmp_path):
+        same = str(tmp_path / "nope" / "r.json")  # the folder is missing too
+        self.assert_refused(spies, capsys, ["--yes", "--report", same, "--private-report", same],
+                            "--report", "--private-report")
+
+    def test_distinct_files_are_not_a_collision(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)], cohort=Cohort((1,)))
+        mrn = self.mrn_file(tmp_path)
+        argv = ["--yes", "--mrn-file", str(mrn), "--report", str(tmp_path / "r.json"),
+                "--private-report", str(tmp_path / "p.csv")]
+        code, out, err = run(argv, capsys)
+        assert code == 0 and "must be different files" not in err and world.written == 1
+        assert mrn.read_bytes() == MRN_TEXT.encode("utf-8")
+
+    def test_samefile_is_not_trusted_when_the_inode_is_zero(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        first, second = tmp_path / "r.json", tmp_path / "p.csv"
+        first.write_text("{}", encoding="utf-8")
+        second.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(os.path, "samefile", lambda a, b: True)  # an SMB share that claims everything is equal
+        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)
+        code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
+        assert code == 0 and "must be different files" not in err and world.written == 1
+
+    def test_samefile_counts_when_the_inode_is_not_zero(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        first, second = tmp_path / "r.json", tmp_path / "p.csv"
+        first.write_text("{}", encoding="utf-8")
+        second.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(os.path, "samefile", lambda a, b: True)
+        code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
+        assert code == 2 and err == COLLISION.format(a="--report", b="--private-report")
+
+    def test_an_os_error_while_comparing_falls_back_to_the_resolved_compare(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        first, second = tmp_path / "r.json", tmp_path / "p.csv"
+        first.write_text("{}", encoding="utf-8")
+        second.write_text("x", encoding="utf-8")
+
+        def broken(a, b):
+            raise OSError("synthetic")
+        monkeypatch.setattr(os.path, "samefile", broken)
+        code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
+        assert code == 0 and world.written == 1
+
+
 class TestIntersection:
     def test_mrn_file_limit_and_since_combine(self, monkeypatch, capsys, tmp_path):
         world = World(monkeypatch, [bundle(1)])
@@ -264,7 +423,8 @@ class TestHeaderAndConfirmation:
         world = World(monkeypatch, [bundle(1)])
         assert run(["--yes", "--report", str(tmp_path)], capsys)[0] == 2
         same = str(tmp_path / "r.json")
-        assert run(["--yes", "--report", same, "--private-report", same], capsys)[0] == 2
+        code, out, err = run(["--yes", "--report", same, "--private-report", same], capsys)
+        assert code == 2 and err == "Error: --report and --private-report must be different files\n"
         assert world.written == 0
 
     def test_yes_never_prompts(self, monkeypatch, capsys):
@@ -315,6 +475,15 @@ class TestPreflightFailures:
         code, *_ = run(["--dry-run"], capsys)
         assert code == 0 and world.writers == []
 
+    @pytest.mark.parametrize("argv", [["--yes"], ["--dry-run"]])
+    def test_missing_dwh_column_exits_2_and_closes_the_dwh_connection(self, monkeypatch, capsys, argv):
+        world = World(monkeypatch, [bundle(1)])
+        world.aura_cfg._connection.answers = dwh_answers(drop_columns=[("DimPatient", "PatientId")])
+        code, out, err = run(argv, capsys)
+        assert code == 2 and world.writers == [] and world.reader.cohort_args is None
+        assert "the DWH lacks DimPatient.PatientId, which load-aria reads" in err
+        assert world.aura_cfg._connection.closed
+
     def test_cohort_read_failure_exits_2_before_any_write(self, monkeypatch, capsys):
         world = World(monkeypatch, [bundle(1)])
 
@@ -361,6 +530,62 @@ class TestExitCodes:
         world = World(monkeypatch, [bundle(1)])
         run(["--yes"], capsys)
         assert world.o3_conn.closed and world.aura_cfg._connection.closed
+
+
+class TestInternalErrorExit:
+    """#168-4: exit 1 when at least one patient was read and every one was refused as an internal error."""
+
+    MESSAGE = "Error: every patient was refused with an internal error"
+
+    def all_internal(self, monkeypatch, n=2, **kw):
+        results = {f"SYNTHETIC_MRN_{i}": ValueError(LEAK) for i in range(1, n + 1)}
+        return World(monkeypatch, [bundle(i) for i in range(1, n + 1)], writer_results=results, **kw)
+
+    def test_write_run_exits_1_with_the_message_and_still_writes_both_reports(self, monkeypatch, capsys, tmp_path):
+        self.all_internal(monkeypatch)
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 1 and self.MESSAGE in err and "run aborted" not in err
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["internal_errors"] == data["patients"]["read"] == 2
+        assert data["schema_version"] == 1 and set(data["patients"]) == {"read", "committed", "refused"}
+        assert list(csv.reader(private.read_text(encoding="utf-8").splitlines()))[1:] == [
+            ["SYNTHETIC_MRN_1", "internal error: ValueError"], ["SYNTHETIC_MRN_2", "internal error: ValueError"]]
+        assert "patients: 2 read of 2 selected, 0 committed, 2 refused, 2 internal errors" in out
+        assert LEAK not in out + err
+
+    def test_dry_run_exits_1_too(self, monkeypatch, capsys, tmp_path):
+        broken = dataclasses.replace(bundle(1), courses=())
+        World(monkeypatch, [broken])
+        report = tmp_path / "r.json"
+        code, out, err = run(["--dry-run", "--report", str(report)], capsys)
+        assert code == 1 and self.MESSAGE in err
+        assert json.loads(report.read_text(encoding="utf-8"))["internal_errors"] == 1
+
+    def test_one_internal_error_and_one_commit_exits_0(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1), bundle(2)], writer_results={"SYNTHETIC_MRN_1": ValueError(LEAK)})
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and self.MESSAGE not in err
+        assert "patients: 2 read of 2 selected, 1 committed, 1 refused, 1 internal error" in out
+
+    def test_zero_patients_read_exits_0(self, monkeypatch, capsys):
+        World(monkeypatch, [])
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and self.MESSAGE not in err and "internal errors" not in out
+
+    def test_ordinary_refusals_only_exit_0(self, monkeypatch, capsys):
+        results = {"SYNTHETIC_MRN_1": PatientResult(False, "plan belongs to another patient", "RTTreatedPlan", ())}
+        World(monkeypatch, [bundle(1)], writer_results=results)
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and self.MESSAGE not in err
+
+    def test_message_comes_before_the_run_aborted_line_and_after_the_summary(self, monkeypatch, capsys):
+        error = DwhReadError("DWH query failed: plans (ProgrammingError)")
+        World(monkeypatch, [bundle(1), bundle(2)], writer_results={"SYNTHETIC_MRN_1": ValueError(LEAK)},
+              reader_kw=dict(fail_after=1, error=error))
+        code, out, err = run(["--yes"], capsys)
+        assert code == 1 and "patients: 1 read of 2 selected, 0 committed, 1 refused, 1 internal error" in out
+        assert 0 <= err.index(self.MESSAGE) < err.index("Error: run aborted:")
 
 
 class TestOrphansInTheCli:

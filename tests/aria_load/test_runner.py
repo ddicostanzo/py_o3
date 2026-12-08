@@ -14,19 +14,23 @@ import pytest
 from api.data_model import O3DataModel
 from aria_load import o3_writer
 from aria_load import rows as rows_mod
+from aria_load import runner as runner_mod
 from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
-from aria_load.o3_writer import O3ConnectionLost, PatientResult
+from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
 from aria_load.report import LoadReport, RefusedPatient, write_private_report
 from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
+    PATIENT_ADOPT,
     RUN_START,
     FakeConnection,
     FakeReader,
     FakeWriter,
+    WriterFakeConnection,
+    WriterFakeDb,
     o3_answers,
 )
 from tests.aria_load.test_rows import make_course, make_patient, make_plan, rec
@@ -119,17 +123,44 @@ class TestRefusals:
     def test_patids_refusal_is_counted_and_the_mrn_reaches_only_the_private_report(self, maps, schema):
         reason = o3_writer.REFUSAL_PATIDS
         writer = FakeWriter(results={"SYNTHETIC_MRN_2": self.refusal(reason, PATIENT)})
-        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=writer, progress_every=1)
         r = result.report
         assert (r.patients_committed, r.patients_refused) == (1, 1)
         assert r.refusals == {reason: 1}
         assert r.tables[PATIENT].refused == 1
         assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", reason)]
+        assert len(lines) == 2  # one progress line per patient: the emit stream is checked, not empty
         public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
         assert reason in public and "SYNTHETIC_MRN_2" not in public
         private = io.StringIO()
         write_private_report(private, result.refused)
         assert private.getvalue() == f"mrn,reason\nSYNTHETIC_MRN_2,{reason}\n"
+
+    def test_a_real_writer_refuses_the_patient_whose_o3_patids_differs_and_commits_the_other(self, maps, schema):
+        # the runner drives a real O3Writer on the shared writer fake database; only the second patient's O3 row
+        # (found by MRN) holds a PatIDS other than this run's
+        reason = o3_writer.REFUSAL_PATIDS
+        patids_col = schema.column(PATIENT, "Patient_PatIDS")
+        owned = list(rows_mod.build_bundle_rows(bundle(2), maps, schema)[0].owned)
+        stored = tuple("Other" if name == patids_col else None for name in owned)
+        db = WriterFakeDb()
+        # PatIDS adopt answer keyed on the MRN parameter: SYNTHETIC_MRN_1 is not in O3 (inserted), _2 is
+        db.when(PATIENT_ADOPT, lambda p: [(77, None)] if p[1] == "SYNTHETIC_MRN_2" else [])
+        db.when(f"FROM {PATIENT} WHERE", lambda p: [stored] if p == (77,) else [])
+        conn = WriterFakeConnection(db)
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=O3Writer(conn, schema, RUN_START),
+                                   progress_every=1)
+        r = result.report
+        assert (r.patients_read, r.patients_committed, r.patients_refused) == (2, 1, 1)
+        assert r.refusals == {reason: 1}
+        assert r.tables[PATIENT].refused == 1
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", reason)]
+        assert (conn.commits, conn.rollbacks) == (1, 1)
+        assert not db.sql("UPDATE Patient SET")  # the refused Patient is never updated
+        assert [p for s, p in db.sql("INSERT INTO Patient ")][0].count("SYNTHETIC_MRN_1") == 1
+        assert len(lines) == 2  # one progress line per patient: the emit stream is checked, not empty
+        public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
+        assert reason in public and "SYNTHETIC_MRN_2" not in public
 
     def test_refusals_are_not_failures(self, maps, schema):
         writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.refusal("database error: ProgrammingError")})
@@ -191,10 +222,64 @@ class TestFatalErrors:
         assert result.report.aborted == "DWH read failed (KeyError)"
         assert LEAK not in json.dumps(result.report.to_dict())
 
+    def test_fact_aggregation_failure_is_run_failed_not_dwh_read_failed(self, maps, schema, monkeypatch):
+        def boom(report, rows):
+            raise RuntimeError(LEAK)
+        monkeypatch.setattr(runner_mod, "_add_facts", boom)
+        result, *_ = run(maps, schema, [bundle(1), bundle(2)])
+        r = result.report
+        assert r.aborted == "run failed (RuntimeError)"
+        assert r.patients_read == 1 and LEAK not in json.dumps(r.to_dict())
+
+    def test_progress_emit_failure_is_run_failed(self, maps, schema):
+        def boom(line):
+            raise OSError(LEAK)
+        reader = FakeReader(bundles=[bundle(1), bundle(2)])
+        result = run_load(reader, FakeWriter(), maps, schema, reader.cohort, dry_run=False, full_run=True,
+                          run_start=RUN_START, emit=boom, progress_every=1)
+        assert result.report.aborted == "run failed (OSError)"
+        assert result.report.patients_read == 1
+
+    def test_reader_failure_after_a_clean_patient_keeps_the_read_label(self, maps, schema):
+        reader = FakeReader(bundles=[bundle(1), bundle(2)], fail_after=1, error=ValueError(LEAK))
+        result, *_ = run(maps, schema, [], reader=reader, progress_every=1)
+        assert result.report.aborted == "DWH read failed (ValueError)"
+
+    def test_abort_labels_are_distinct_fixed_templates(self):
+        assert runner_mod.ABORT_READ == "DWH read failed ({error_class})"
+        assert runner_mod.ABORT_INTERNAL == "run failed ({error_class})"
+
     def test_keyboard_interrupt_aborts_with_the_counts_so_far(self, maps, schema):
         writer = FakeWriter(results={"SYNTHETIC_MRN_2": KeyboardInterrupt()})
         result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
         assert result.report.aborted == "interrupted" and result.report.patients_committed == 1
+
+
+class TestInternalErrors:
+    def test_every_internal_error_refusal_is_counted(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": ValueError(LEAK), "SYNTHETIC_MRN_2": KeyError(LEAK)})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
+        r = result.report
+        assert r.internal_errors == 2 and r.patients_refused == 2 and r.patients_committed == 1
+        assert r.to_dict()["internal_errors"] == 2
+
+    def test_row_build_failure_counts(self, maps, schema):
+        broken = dataclasses.replace(bundle(1), courses=())
+        result, *_ = run(maps, schema, [broken, bundle(2)])
+        assert result.report.internal_errors == 1
+
+    def test_ordinary_refusals_do_not_count(self, maps, schema):
+        refusal = PatientResult(False, "plan belongs to another patient", PLAN, ())
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": refusal})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2)], writer=writer)
+        assert result.report.patients_refused == 1 and result.report.internal_errors == 0
+
+    def test_writer_that_raises_on_every_patient(self, maps, schema):
+        writer = FakeWriter(results={f"SYNTHETIC_MRN_{n}": RuntimeError(LEAK) for n in (1, 2, 3)})
+        result, *_ = run(maps, schema, [bundle(1), bundle(2), bundle(3)], writer=writer)
+        r = result.report
+        assert r.patients_read == r.internal_errors == r.patients_refused == 3
+        assert r.patients_committed == 0 and r.aborted is None
 
 
 class TestObjectivesAndSites:
@@ -359,6 +444,24 @@ class TestReport:
         assert set(d["tables"]) == set(rows_mod.WRITTEN_TABLES)
         assert set(d["tables"][PATIENT]) == {"inserted", "adopted", "updated", "unchanged", "skipped", "refused"}
         json.dumps(d)
+
+    def test_internal_errors_is_a_top_level_int_and_patients_keeps_three_keys(self):
+        report = self.make()
+        report.internal_errors = 2
+        d = report.to_dict()
+        assert d["internal_errors"] == 2 and isinstance(d["internal_errors"], int)
+        assert set(d["patients"]) == {"read", "committed", "refused"}
+        assert d["schema_version"] == 1
+        assert self.make().to_dict()["internal_errors"] == 0
+
+    def test_summary_patients_line_shows_internal_errors_only_when_nonzero(self):
+        report = self.make()
+        report.patients_read, report.patients_committed, report.patients_refused = 3, 1, 2
+        line = next(x for x in report.summary_lines() if x.startswith("patients:"))
+        assert line == "patients: 3 read of 3 selected, 1 committed, 2 refused"
+        report.internal_errors = 2
+        line = next(x for x in report.summary_lines() if x.startswith("patients:"))
+        assert line == "patients: 3 read of 3 selected, 1 committed, 2 refused, 2 internal errors"
 
     def test_summary_lines_mention_every_section(self):
         text = "\n".join(self.make().summary_lines())

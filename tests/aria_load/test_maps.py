@@ -305,8 +305,9 @@ class TestFacilities:
 
     def test_unmapped_facility_is_none_and_unknown(self, maps):
         assert maps.facilities.lookup("SYNTHETIC_FACILITY") is None
-        assert not maps.facilities.is_known("SYNTHETIC_FACILITY")
-        assert maps.facilities.report_label("SYNTHETIC_FACILITY") == "<other>"
+
+    def test_facility_map_has_no_unused_reporting_helpers(self, maps):
+        assert not hasattr(maps.facilities, "is_known") and not hasattr(maps.facilities, "report_label")
 
 
 class TestSiteMaps:
@@ -348,6 +349,8 @@ class TestSiteMaps:
 
     @pytest.mark.parametrize(("name", "expected"), [
         ("Brain", "brain"), ("PTV_brain_5mm", "brain"), ("GTV_met", "brain"), ("gtv met 1", "brain"),
+        ("SYNTHETIC_GTVmet", "brain"), ("GTVmets", "brain"), ("gtvmet", "brain"), ("PTVmet", None),
+        ("PTV_mets", None),
         ("Cav", "brain"), ("C1", "spine"), ("PTV T12", "spine"), ("l5-ptv", "spine"), ("S1", "spine"),
         ("SPINE", "spine"), ("PTV_C7", "spine"),
         ("GTV_brain_C1", "brain"),

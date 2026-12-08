@@ -4,6 +4,8 @@
 
 * the map files validate;
 * the DWH (Aura) and O3 connections open;
+* the DWH has every table and column of ``queries.DWH_COLUMNS`` (one ``INFORMATION_SCHEMA.COLUMNS`` query for schema
+  ``DWH``, the name bound as a parameter, run once the Aura connection is open, also in a dry run);
 * the newest ``O3SchemaVersion`` row has the ``SchemaSha256`` of the packaged ``O3_20261106_Fixed.json``, computed
   here from the file's bytes at run time (no hash is written into the code);
 * its ``BuildFlags`` contain ``phi_allowed``;
@@ -11,6 +13,11 @@
 
 It also reads the run start, ``SELECT SYSUTCDATETIME()`` on the O3 server (naive UTC), which the orphan count uses.
 ``--dry-run`` skips every O3 step and never asks for the O3 connection.
+
+Limits of the DWH column check: a synonym is not resolved (``INFORMATION_SCHEMA.COLUMNS`` lists tables and views, not
+synonyms); table and column names are compared case-insensitively, so a case mismatch on a case-sensitive DWH is not
+caught; and ``INFORMATION_SCHEMA`` lists only the columns the DWH login may read, so a column the login cannot read is
+reported as missing.
 
 Every message is fixed text. It may name a file, a table or the exception *class* of a failed connection, never a
 value: a driver message can quote a bound value or a connection string.
@@ -28,6 +35,7 @@ from typing import Any
 
 from api.data_model import O3DataModel
 from aria_load.maps import AriaMaps, MapError, load_maps
+from aria_load.queries import DWH_COLUMNS
 from aria_load.rows import RowSchema
 from helpers.enums import ServerToConnect
 from sql.connection.mssql import MSSQLConnection
@@ -38,6 +46,8 @@ PHI_FLAG = "phi_allowed"
 MSG_MAPS = "the Aria map files do not validate: {detail}"
 MSG_SCHEMA = "the packaged O3 schema file cannot be read or parsed ({error_class})"
 MSG_AURA = "cannot open the DWH (Aura) connection ({error_class})"
+MSG_DWH = "the DWH lacks {table}.{column}, which load-aria reads"
+MSG_DWH_READ = "the DWH schema cannot be read ({error_class})"
 MSG_O3 = "cannot open the O3 connection ({error_class})"
 MSG_VERSION_READ = "O3SchemaVersion cannot be read or has no row"
 MSG_VERSION = "the O3 database was not built from the packaged O3_20261106_Fixed.json"
@@ -45,6 +55,8 @@ MSG_PHI = "the O3 database was not built with --phi-allowed"
 MSG_SIDECAR = "the AriaSourceKey table does not exist in the O3 database"
 MSG_CLOCK = "cannot read the O3 server time"
 
+DWH_SCHEMA = "DWH"
+_DWH_COLUMNS_SQL = "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?"
 _VERSION_SQL = "SELECT TOP (1) SchemaSha256, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId DESC"
 _SIDECAR_SQL = "SELECT CASE WHEN OBJECT_ID(N'AriaSourceKey', N'U') IS NULL THEN 0 ELSE 1 END"
 _CLOCK_SQL = "SELECT SYSUTCDATETIME()"
@@ -116,6 +128,36 @@ def _open(create_connection: Callable[[ServerToConnect], Any], server: ServerToC
         label = type(exc).__name__
     # raised outside the except block: neither __cause__ nor __context__ holds the driver error
     raise PreflightError(message.format(error_class=label))
+
+
+def _dwh_checks(connection: Any) -> None:
+    """Check that every table and column in ``DWH_COLUMNS`` exists in the DWH; raises ``PreflightError``.
+
+    Names are compared case-insensitively. The first missing column in ``DWH_COLUMNS`` order is named, and
+    `` (and N more)`` counts the other missing columns (a missing table counts all its columns).
+    """
+    label = None
+    present: set[tuple[str, str]] = set()
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        cursor.execute(_DWH_COLUMNS_SQL, DWH_SCHEMA)
+        present = {(str(row[0]).lower(), str(row[1]).lower()) for row in cursor.fetchall()}
+    except Exception as exc:  # noqa: BLE001 - class name only; the driver message is not printed
+        label = type(exc).__name__
+    finally:
+        if cursor is not None:
+            with contextlib.suppress(Exception):
+                cursor.close()
+    # raised outside the except block: neither __cause__ nor __context__ holds the driver error
+    if label is not None:
+        raise PreflightError(MSG_DWH_READ.format(error_class=label))
+    missing = [(table, column) for table, columns in DWH_COLUMNS.items() for column in columns
+               if (table.lower(), column.lower()) not in present]
+    if missing:
+        table, column = missing[0]
+        more = f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""
+        raise PreflightError(MSG_DWH.format(table=table, column=column) + more)
 
 
 def _o3_checks(connection: Any, expected_sha: str) -> datetime:
@@ -217,6 +259,7 @@ def run_preflight(
     try:
         _, aura = _open(create, ServerToConnect.Aura, MSG_AURA)
         opened.append(aura)
+        _dwh_checks(aura)
         if dry_run:
             return Preflight(maps, schema, aura, None, None, None,
                              datetime.now(timezone.utc).replace(tzinfo=None))

@@ -1,10 +1,12 @@
 {
-  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. token_sequences match adjacent tokens (GTV_met). Brain wins over spine; no match is unknown.",
+  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. token_sequences match adjacent tokens (GTV_met); gtvmet and gtvmets are whole tokens (GTVmet, GTVmets). Brain wins over spine; no match is unknown.",
   "groups": {
     "brain": {
       "tokens": [
         "brain",
-        "cav"
+        "cav",
+        "gtvmet",
+        "gtvmets"
       ],
       "token_sequences": [
         [

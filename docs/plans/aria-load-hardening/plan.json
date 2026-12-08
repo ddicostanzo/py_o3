@@ -1,0 +1,230 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Derivation rules and unmapped counts: negative age, NULL RadiationType, gtvmet keywords, column-NULL unmapped rule, facility count, sub-MeV energies (#167, #174)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/rules.py",
+        "src/aria_load/rows.py",
+        "src/aria_load/maps.py",
+        "src/Resources/aria_maps/target_site_keywords.json",
+        "tests/aria_load/test_rules.py",
+        "tests/aria_load/test_rows.py",
+        "tests/aria_load/test_maps.py",
+        "docs/specs/2026-12-04-aria-load.md",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/aria_load/rules.py": "modify",
+        "src/aria_load/rows.py": "modify",
+        "src/aria_load/maps.py": "modify",
+        "src/Resources/aria_maps/target_site_keywords.json": "modify",
+        "tests/aria_load/test_rules.py": "modify",
+        "tests/aria_load/test_rows.py": "modify",
+        "tests/aria_load/test_maps.py": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "TDD in test_rules.py (pure rules with the existing rec()/plan() helpers and maps fixtures) and test_rows.py (row builders, asserting column values and the row's unmapped counts). RED first for each spec AC under #167 and #174, then GREEN in rules.py / rows.py / maps.py / the keyword JSON. SYNTHETIC_/FAKE_ values only.",
+      "criteria": [
+        "Spec #167-1: age_years(d, dob) is None when dob is one day after d and 0 on the same day; PatientInformation_AgeAtRecord, RTCourse_AgeAtRecord and Patient_AgeAtDeath are NULL for that input; no report count is added; the age_years docstring and the base spec age rule say a record date before the date of birth gives NULL",
+        "Spec #167-2: plan_modality ignores NULL or blank RadiationType values: ['X', None] gives the Photon modality, [None, None] gives None, ['X', 'E'] gives None",
+        "Spec #167-3: gtvmet and gtvmets are brain tokens in target_site_keywords.json; SYNTHETIC_GTVmet and GTVmets classify as brain; PTVmet stays unknown; the spine tokens are unchanged",
+        "Spec #167-4: building a patient row with a race label that maps to no ethnicity leaves no ethnicity entry in the row's unmapped counts",
+        "Spec #167-5: a course whose intent label is unmapped but whose objective is filled by the schedule fallback records no course_intent count; a plan on a technique-override machine (Mobetron) with an unmapped RTTreatmentTechnique records no xrt_technique count; both still count with the same label when the column ends NULL",
+        "Spec #167-6: a course with a hospital name and no facility map entry records exactly one facilities <other> count; a course with no hospital name records no facilities count; FacilityMap.is_known and FacilityMap.report_label are removed together with their test lines",
+        "Spec #174: [E 300 keV] gives NULL energy and one xrt_energy <other> count; [E 300 keV, E 6 MeV] gives E06 and no count; [P 200 keV, P 226 MeV] gives P226 and no count; E 500 keV gives E01; a plan whose energies are all NULL gives NULL and no count; a machine energy override suppresses the count; xrt_energy still returns str | None and rules exposes a predicate rows.py uses; the predicate reads the same records and filters as xrt_energy (treatment records, stripped upper-cased RadiationType, kev > 0; a dropped record is E or P with _whole_mev(kev) == 0), so E 499 keV is dropped and [E 300 keV, X 6000 keV] gives X06 and no count",
+        "Base spec 5.6 (energy) and the README unmapped-label text (if it lists the labels) describe the sub-500 keV drop and the xrt_energy label; tests/test_docs_commands.py still passes",
+        "uv run --extra dev pytest tests/aria_load tests/test_docs_commands.py and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Docs, docstrings and manifest hygiene (#169 items 1-6)",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/aria_load/maps.py",
+        "tools/fix_o3_schema.py",
+        "src/Resources/O3_20261106_Fixed.md",
+        "src/dicom_ingest/coded_values.py",
+        "tests/aria_load/test_rows.py",
+        "docs/specs/2026-12-04-aria-load.md",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/aria_load/maps.py": "modify",
+        "tools/fix_o3_schema.py": "modify",
+        "src/Resources/O3_20261106_Fixed.md": "modify",
+        "src/dicom_ingest/coded_values.py": "modify",
+        "tests/aria_load/test_rows.py": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "No behaviour change. The existing byte pins are the tests: regenerate O3_20261106_Fixed.md with tools/fix_o3_schema.py (never by hand) and run tests/test_fix_o3_schema.py, tests/test_line_endings.py, tests/test_docs_commands.py and tests/aria_load. Confirm with git diff that src/Resources/O3_20261106_Fixed.json is unchanged.",
+      "criteria": [
+        "Spec #169-1: every public method of the maps.py classes and load_maps has NumPy-style Parameters (with types) and Returns sections; one-line property docstrings may stay",
+        "Spec #169-2: the rule-6 SexAtBirth reason in tools/fix_o3_schema.py says the DWH records current gender and the loader maps it through sex.json when known; O3_20261106_Fixed.md is regenerated by the tool; src/Resources/O3_20261106_Fixed.json is byte-identical to e45e75e; tests/test_fix_o3_schema.py and tests/test_line_endings.py pass",
+        "Spec #169-3: src/dicom_ingest/coded_values.py no longer calls the shipped delivery-device map empty and names src/Resources/delivery_device_map.json",
+        "Spec #169-4: base spec 7.2 states that required_columns excludes parent foreign keys (the writer sets them) and NOT NULL columns with a DEFAULT (the database fills them); the rows.py column-name scan in tests/aria_load/test_rows.py has a docstring saying it sees exact string literals only (f-strings and concatenation are not checked) (vault: invariant-test-sees-metadata-not-dataflow)",
+        "Spec #169-5: base spec 5.7 rule 2 says credited or deleted charges are ignored; section 9 step 3 says the second run reports every row unchanged; section 9 step 5 says the test patches MSSQLConnection.create_connection",
+        "Spec #169-6: the README AriaSourceKey rebuild paragraph says py-o3 migrate does not create AriaSourceKey",
+        "uv run --extra dev pytest tests/aria_load tests/test_fix_o3_schema.py tests/test_line_endings.py tests/test_docs_commands.py and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "CLI path collisions, abort labels and internal-error exit (#168 items 8, 5, 4)",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/cli.py",
+        "src/aria_load/runner.py",
+        "src/aria_load/report.py",
+        "tests/aria_load/test_cli.py",
+        "tests/aria_load/test_runner.py",
+        "README.md",
+        "docs/specs/2026-12-04-aria-load.md",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "src/aria_load/cli.py": "modify",
+        "src/aria_load/runner.py": "modify",
+        "src/aria_load/report.py": "modify",
+        "tests/aria_load/test_cli.py": "modify",
+        "tests/aria_load/test_runner.py": "modify",
+        "README.md": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "TDD in test_cli.py (tmp_path files, the existing fake preflight/reader/writer patches; hard links via os.link where the platform allows, else skip that one case) and test_runner.py (FakeReader/FakeWriter that raise from _add_facts inputs or from emit, and writers that raise on every patient). RED per spec AC, then GREEN. The MRN file's bytes and stat mode are compared before and after.",
+      "criteria": [
+        "Spec #168-8: any pair of --report, --private-report and --mrn-file naming the same file (identical path, a different spelling of it, or a hard link when both exist) exits 2 with a fixed message naming both flags; the check runs before the MRN file is read and before the private report is claimed; the MRN file's content and permissions are unchanged; samefile is trusted only when the inode is not 0, and normcase(resolve()) equality always counts; the existing two-report message and its test are updated; the message is 'Error: {A} and {B} must be different files'; pairs are checked in the order (--report, --private-report), (--report, --mrn-file), (--private-report, --mrn-file) and the first collision is reported; the existing blank-path checks run first, then the collision check, then _read_mrn_file; the existing --report folder check runs after the collision check",
+        "Spec #168-5: an exception from fact aggregation or the progress emit sets aborted to 'run failed (<ErrorClass>)'; an exception from the reader, including bundle assembly (the existing KeyError test), keeps 'DWH read failed (<ErrorClass>)'; both labels are documented where the README lists abort labels; tests/test_docs_commands.py pins ABORT_READ and the new abort constant in its reasons list",
+        "Spec #168-4: LoadReport has internal_errors (patients refused with an 'internal error: ...' reason), written to the JSON report with schema_version still 1 and shown on the summary's patients: line; internal_errors is a top-level int key in the report JSON and the 'patients' object keeps exactly read/committed/refused; summary_lines appends ', N internal errors' to the patients: line only when N > 0",
+        "Spec #168-4: when at least one patient was read and every patient read was refused as an internal error, the CLI prints 'Error: every patient was refused with an internal error' to stderr and exits 1, in write and dry runs alike; a run with one internal error and one commit exits 0; a run with zero patients read exits 0; the exit-1 decision is made where report.aborted sets the code, so --report and --private-report are still written and the summary is still printed; the message prints after the summary and before any 'run aborted' line; a test asserts the --report file holds internal_errors equal to patients.read",
+        "README exit codes and report fields, the cli.py module and main() docstrings, the run_load docstring and the base spec exit-code line say exit 1 also covers the all-internal-error case",
+        "uv run --extra dev pytest tests/aria_load tests/test_docs_commands.py and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "DWH column preflight via INFORMATION_SCHEMA (#183)",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/aria_load/preflight.py",
+        "tests/aria_load/aria_fakes.py",
+        "tests/aria_load/test_preflight.py",
+        "tests/aria_load/test_cli.py",
+        "tests/test_docs_commands.py",
+        "README.md",
+        "docs/specs/2026-12-04-aria-load.md"
+      ],
+      "file_ops": {
+        "src/aria_load/preflight.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify",
+        "tests/aria_load/test_cli.py": "modify",
+        "tests/test_docs_commands.py": "modify",
+        "README.md": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify"
+      },
+      "test_approach": "TDD in test_preflight.py with aria_fakes FakeConnection answers: add a healthy-DWH answer built from queries.DWH_COLUMNS and use it in every preflight and CLI test that opens an Aura connection. RED: missing table, missing column, two missing, probe raising, dry run, Aura closed on failure; then GREEN in preflight.py. Update README preflight table and test_docs_commands message count together.",
+      "criteria": [
+        "Spec #183: after the Aura connection opens and before the dry-run return, preflight runs one INFORMATION_SCHEMA.COLUMNS query with TABLE_SCHEMA bound as a parameter ('DWH') and compares table and column names case-insensitively with queries.DWH_COLUMNS",
+        "All columns present passes; a missing table fails naming its first column; a missing column fails naming it; the first missing column is reported in DWH_COLUMNS order; two missing columns append ' (and 1 more)' outside the MSG_DWH constant; N counts missing columns after the first, and a missing table contributes every one of its columns",
+        "MSG_DWH = 'the DWH lacks {table}.{column}, which load-aria reads' and MSG_DWH_READ = 'the DWH schema cannot be read ({error_class})'; a probe that raises gives the exception class name only; the failure is a PreflightError (CLI exit 2, nothing written) and the Aura connection is closed",
+        "The dry run runs the probe; the module docstring lists the check and the documented limits (synonyms not resolved; case-insensitive compare); the limits also note that INFORMATION_SCHEMA lists only columns the DWH login may read",
+        "README preflight table, base spec 7.1 and tests/test_docs_commands.py (message count and placeholders) include both new messages; every existing preflight and CLI test passes with the healthy-DWH fake",
+        "uv run --extra dev pytest tests/aria_load tests/test_docs_commands.py and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "PatIDS refusal coverage with a real O3Writer and on the adopt path (#175 items 1, 3)",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "tests/aria_load/aria_fakes.py",
+        "tests/aria_load/test_o3_writer.py",
+        "tests/aria_load/test_runner.py"
+      ],
+      "file_ops": {
+        "tests/aria_load/aria_fakes.py": "modify",
+        "tests/aria_load/test_o3_writer.py": "modify",
+        "tests/aria_load/test_runner.py": "modify"
+      },
+      "test_approach": "Tests only. Move the writer test's fake database into aria_fakes.py under names that do not clash with the existing FakeCursor/FakeConnection (for example WriterFakeDb, WriterFakeCursor, WriterFakeConnection) and import it from test_o3_writer.py; then add the runner test and the adopt-path parametrisation. No production code changes; the collected test count of test_o3_writer.py does not drop. Move FakeDb together with the module constants it relies on (SIDECAR_SELECT, ADOPT_MARK, PATIENT_ADOPT and the pyodbc handling), renamed WriterFakeDb/WriterFakeCursor/WriterFakeConnection; the PatIDS adopt answer is a callable keyed on the MRN parameter so only one of two patients mismatches.",
+      "criteria": [
+        "Spec #175-1: a runner test drives a real O3Writer on the shared writer fake database: one patient whose O3 PatIDS is not the run's value is refused with the PatIDS reason, the Patient table's refused count is 1, the refused MRN is in RunResult.refused and absent from json.dumps(report.to_dict()), summary_lines() and every emit line, and the other patient commits",
+        "Spec #175-2: the values 'aria', 'ARIA', 'Aria ', ' Aria', 'Aria  ', '' and None are each refused on the adopt-by-MRN path, as they already are on the sidecar path",
+        "No file under src/ changes; pytest --collect-only for tests/aria_load/test_o3_writer.py collects at least as many tests as at e45e75e",
+        "uv run --extra dev pytest tests/aria_load and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Container fixture runner hardening and PatIDS refusal on SQL Server (#169 item 7, #175 item 2)",
+      "depends_on": [],
+      "files": [
+        "tests/aria_load/sql_script.py",
+        "tests/aria_load/test_sql_script.py",
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "tests/aria_load/sql_script.py": "create",
+        "tests/aria_load/test_sql_script.py": "create",
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Move _run_script into tests/aria_load/sql_script.py (no pyodbc import) and unit-test it with a fake connection/cursor in test_sql_script.py: NOCOUNT and XACT_ABORT prepended, nextset drained until falsy before commit, rollback and re-raise on an exception. The container test imports the helper and adds the PatIDS section; it can only run in CI (integration label), so read the module's fixture order and seed data carefully and keep the changed-DWH-row section last. Import it as from tests.aria_load.sql_script import run_script (the helper takes an open connection and the SQL text).",
+      "criteria": [
+        "Spec #169-7: the fixture runner prepends SET NOCOUNT ON; SET XACT_ABORT ON;, drains every result set (while cursor.nextset()) before commit, and rolls back and re-raises on an exception; tests/aria_load/test_sql_script.py checks all three with a fake cursor and runs in the default test job (no pyodbc needed)",
+        "Spec #175-3: a new test taking (runs, databases, tmp_path), placed after the ingest-dicom tests and before the changed-DWH-row section (which stays last), writes tmp_path/'patids_mrns.txt' = 'SYNTHETIC_MRN_A\n' and runs _load_aria(databases, tmp_path, 'patids', '--mrn-file', str(path), '--patids', 'aria'); it asserts exit 0, aborted None, full_run False, cohort_size 1, patients == {read: 1, committed: 0, refused: 1}, refusals == {REFUSAL_PATIDS: 1} (the constant from o3_writer, not a literal), tables['Patient'] refused 1 with every other count 0, every other written table all zero, _history_of, _sidecar and per-table COUNT(*) equal before and after, and 'SYNTHETIC_' in neither stdout nor json.dumps(report); no new seed data is added",
+        "The MRN file the container test writes lives under tmp_path and holds only a SYNTHETIC_ MRN",
+        "uv run --extra dev pytest tests/aria_load/test_sql_script.py and uv run --extra dev ruff check . pass locally; the integration.yml run on the PR passes"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-06"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-02"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-05"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-08",
+    "spec": "docs/specs/2026-12-08-aria-load-hardening.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      167,
+      168,
+      169,
+      174,
+      175,
+      183
+    ],
+    "vault": "[[invariant-test-sees-metadata-not-dataflow]] (#169-4: document the AST scan's limit, do not extend it); [[mssql-server-image-doubles-as-pyodbc-test-client]] (container job context)",
+    "guardrails": "SYNTHETIC_/FAKE_ values only; no Windows user-profile or venv path in tracked files; UV_PROJECT_ENVIRONMENT on a local disk and its Scripts on PATH before git commit; check diffs for non-ASCII bytes (Edit/Write turn \\uXXXX escapes into literal characters; use chr() in tests)",
+    "final_gate": "uv run --extra dev pytest and uv run --extra dev ruff check . pass; the PR carries the integration label and integration.yml passes",
+    "post_merge": "close #167 #168 #169 #174 #175 #183; comment aggregate spine-token evidence on #157; open one hardening issue for #168 items 2a and 3",
+    "grouping_note": "README.md and the base spec are touched by tasks 01-04, so they run one at a time; only task-06 runs alongside task-01.",
+    "documented_limits_note": "#183: INFORMATION_SCHEMA lists only columns the DWH login may read; a restricted login gets a 'lacks' message (documented in the preflight docstring and README)."
+  }
+}

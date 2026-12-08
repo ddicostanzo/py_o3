@@ -74,15 +74,32 @@ class CodedMap:
         return tuple(self.entries)
 
     def is_known(self, value: str | None) -> bool:
-        """True when ``value`` is on the allowed input list (case-insensitive)."""
+        """True when ``value`` is on the allowed input list (case-insensitive).
+
+        Parameters
+        ----------
+        value : str or None
+            The raw Aria label; matched on its trimmed, casefolded text.
+
+        Returns
+        -------
+        bool
+            True when the map has an entry for ``value``, even one whose output is NULL; False for a blank
+            value.
+        """
         return _norm(value) in self._by_key
 
     def lookup(self, value: str | None) -> str | None:
         """Map ``value`` to its output.
 
+        Parameters
+        ----------
+        value : str or None
+            The raw Aria label; matched on its trimmed, casefolded text.
+
         Returns
         -------
-        str | None
+        str or None
             The output; ``default`` for a nonblank value off the list; None for a blank value or when the map
             gives NULL.
         """
@@ -92,7 +109,18 @@ class CodedMap:
         return self._by_key.get(key, self.default)
 
     def report_label(self, value: str | None) -> str:
-        """``value`` as the map spells it when it is on the allowed list, else ``<other>`` (never the raw value)."""
+        """``value`` as the map spells it when it is on the allowed list, else ``<other>`` (never the raw value).
+
+        Parameters
+        ----------
+        value : str or None
+            The raw Aria label.
+
+        Returns
+        -------
+        str
+            The canonical spelling of the matching map key, or ``OTHER_LABEL`` (``<other>``) when there is none.
+        """
         return self._label.get(_norm(value), OTHER_LABEL)
 
 
@@ -134,7 +162,18 @@ class MachineMap:
         return tuple(self.overrides)
 
     def override_for(self, machine_id: str | None) -> MachineOverride | None:
-        """The override of ``machine_id``, or None when the machine has none."""
+        """The override of ``machine_id``, or None when the machine has none.
+
+        Parameters
+        ----------
+        machine_id : str or None
+            The raw machine id; matched case-insensitively on its trimmed text.
+
+        Returns
+        -------
+        MachineOverride or None
+            The machine's override, or None when it has none.
+        """
         return self._by_key.get(_norm(machine_id))
 
 
@@ -152,11 +191,9 @@ class FacilityMap:
 
     facilities: Mapping[str, Facility]
     _by_key: dict[str, Facility] = field(init=False, repr=False, compare=False)
-    _label: dict[str, str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_by_key", {_norm(k): v for k, v in self.facilities.items()})
-        object.__setattr__(self, "_label", {_norm(k): k for k in self.facilities})
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -164,16 +201,19 @@ class FacilityMap:
         return tuple(self.facilities)
 
     def lookup(self, hospital_name: str | None) -> Facility | None:
-        """The facility of ``hospital_name``, or None when unmapped."""
+        """The facility of ``hospital_name``, or None when unmapped.
+
+        Parameters
+        ----------
+        hospital_name : str or None
+            The raw hospital name; matched case-insensitively on its trimmed text.
+
+        Returns
+        -------
+        Facility or None
+            The facility address and postal code, or None when the name is not on the map.
+        """
         return self._by_key.get(_norm(hospital_name))
-
-    def is_known(self, hospital_name: str | None) -> bool:
-        """True when the name is on the map."""
-        return _norm(hospital_name) in self._by_key
-
-    def report_label(self, hospital_name: str | None) -> str:
-        """The name as the map spells it when on the map, else ``<other>``."""
-        return self._label.get(_norm(hospital_name), OTHER_LABEL)
 
 
 @dataclass(frozen=True)
@@ -189,7 +229,18 @@ class IcdSiteMap:
         object.__setattr__(self, "_prefixes", pairs)
 
     def lookup(self, icd_code: str | None) -> str | None:
-        """The site class (a group name, else ``default``) of ``icd_code``; None for a blank code."""
+        """The site class (a group name, else ``default``) of ``icd_code``; None for a blank code.
+
+        Parameters
+        ----------
+        icd_code : str or None
+            The primary ICD code; matched by prefix, ignoring case, dots and spaces.
+
+        Returns
+        -------
+        str or None
+            The first group (in file order) with a matching prefix, else ``default``; None for a blank code.
+        """
         key = _norm_icd(icd_code)
         if not key:
             return None
@@ -220,6 +271,17 @@ class TargetSiteKeywords:
 
         The name is split on non-alphanumerics and underscores; tokens match whole and case-insensitively.
         Groups are tried in file order, so the first group (brain) wins over later ones (spine).
+
+        Parameters
+        ----------
+        volume_name : str or None
+            The raw plan volume name.
+
+        Returns
+        -------
+        str or None
+            The name of the first group with a matching token or token sequence, or None when none matches or
+            the name is blank.
         """
         tokens = [t for t in re.split(r"[\W_]+", (volume_name or "").casefold()) if t]
         if not tokens:
@@ -309,7 +371,20 @@ class UnmappedCounter:
         self.counts: dict[tuple[str, str], int] = {}
 
     def record(self, cmap: CodedMap, value: str | None) -> None:
-        """Count ``value`` when it is nonblank and ``cmap`` maps it to NULL."""
+        """Count ``value`` when it is nonblank and ``cmap`` maps it to NULL.
+
+        Parameters
+        ----------
+        cmap : CodedMap
+            The map that was consulted.
+        value : str or None
+            The raw Aria label; it is never stored, only its map spelling or ``<other>``.
+
+        Returns
+        -------
+        None
+            The count under ``(cmap.name, label)`` in ``counts`` is raised by one when it applies.
+        """
         if _norm(value) and cmap.lookup(value) is None:
             key = (cmap.name, cmap.report_label(value))
             self.counts[key] = self.counts.get(key, 0) + 1
@@ -505,9 +580,9 @@ def load_maps(directory: Path | str | None = None, device_map_path: Path | str |
 
     Parameters
     ----------
-    directory:
+    directory : Path or str or None, optional
         Folder holding the map JSON files; ``src/Resources/aria_maps`` when None.
-    device_map_path:
+    device_map_path : Path or str or None, optional
         The shared delivery-device map; ``src/Resources/delivery_device_map.json`` when None. It is read with
         ``dicom_ingest.coded_values.load_delivery_device_map``.
 

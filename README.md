@@ -156,9 +156,12 @@ Data flow:
 (`X06`, `X10FFF`; 6.5 MV rounds half up to `X07`), electrons as `E06`,
 protons as `P` plus the whole MeV, 3 digits (`P070-226`, or `P150` for one energy), and photons below 1 MV as
 `<n>kV` (`120kV`; O3 has no kV form). Several energies are joined with `, `: kV photons, then MV photons, then
-electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats after rounding is kept once. A machine override
-wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth (NULL when either is
-missing), to 4 decimal places as for `RTCourse.AgeAtRecord`.
+electrons, then protons (kV photons ascending on the keV, the others on the rounded energy); a text that repeats
+after rounding is kept once. An electron or proton record below 500 keV (0 whole MeV) is dropped; a plan left with no
+energy text after a drop gets a NULL energy and one `xrt_energy` `<other>` count in the report. A machine override
+wins (Gamma Knife: `Co-60`). `PatientInformation.AgeAtRecord` is filled from the record date and the date of birth
+(NULL when either is missing or the record date is before the date of birth), to 4 decimal places as for
+`RTCourse.AgeAtRecord`.
 
 The `FFF` suffix is decided per whole MV (the energy rounded half up, so 6000 and 6400 keV are both 6 MV and give one
 text). Each delivered photon treatment record of 1 MV or more has a fluence state from its `DimActualAddOnID1` to
@@ -203,8 +206,11 @@ The target O3 database must be built with `--phi-allowed`. The loader stores the
 birth, date of death, cause of death and postal code. Run it only against a database where PHI is allowed.
 
 Logs, errors, console output and `--report` carry counts, fixed reasons, table and column names and coded labels
-from the maps' allowed input lists. Any other value is counted as `<other>`. MRNs appear only in `--private-report`
-and in the `--mrn-file` you supply. A database error is reported by its class name, never its message.
+from the maps' allowed input lists. Any other value is counted as `<other>`. A label is counted only when the coded
+column it feeds ends NULL (a course intent the schedule fallback covers, or a technique a machine override sets, is
+not counted). A hospital not on `facilities.json` keeps its name in `RTCourse.Facility`, gets a NULL address and postal
+code, and is counted once as `facilities` `<other>`. MRNs appear only in `--private-report` and in the `--mrn-file`
+you supply. A database error is reported by its class name, never its message.
 
 ### Preflight
 
@@ -215,14 +221,21 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The map files validate | `the Aria map files do not validate: <file>` |
 | The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
 | The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
+| The DWH has every table and column the loader reads (schema `DWH`; names compared without case; the first missing column is named, then ` (and N more)`) | `the DWH lacks <Table>.<Column>, which load-aria reads` |
+| The DWH schema can be read | `the DWH schema cannot be read (<ClassName>)` |
 | The O3 connection opens | `cannot open the O3 connection (<ClassName>)` |
 | `O3SchemaVersion` has a row | `O3SchemaVersion cannot be read or has no row` |
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
 
+The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
+run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
+caught), and `INFORMATION_SCHEMA` lists only the columns the DWH login may read, so an unreadable column is reported
+as missing.
+
 Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
-There is no migration or adopt script for either.
+There is no migration or adopt script for either (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
 
@@ -247,6 +260,11 @@ There is no migration or adopt script for either.
 `--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
 argument exits 2 with a fixed message that does not repeat the argument.
 
+`--report`, `--private-report` and `--mrn-file` must name three different files. Two paths are the same file when they
+resolve to the same path (a different spelling, or a different case on Windows) or when both exist and are the same file
+on disk (a hard link). The loader checks this before it reads the MRN file or claims the private report, exits 2 with
+`Error: <flag> and <flag> must be different files`, and leaves the MRN file's content and permissions unchanged.
+
 ### Header and confirmation
 
 Before any write the loader prints a header: the target O3 server and database names, the mode (write or dry-run),
@@ -259,8 +277,12 @@ Progress lines every 500 patients carry counts only.
 
 - 0: the run completed. Refusals are counted, not failures.
 - 1: a fatal error mid-run. A lost O3 connection (or a failed rollback), a DWH read failure, an interrupt, a failed
-  orphan count or a failed report write. The current patient is rolled back and nothing further is written. The
-  reports are still written with the counts so far.
+  orphan count, an unexpected error outside the DWH read (aggregating the report facts or printing progress), or a
+  failed report write. The current patient is rolled back and nothing further is written. The reports are still written
+  with the counts so far. Exit 1 also covers a run in which at least one patient was read and every patient read was
+  refused with `internal error: <ClassName>`: the loader prints
+  `Error: every patient was refused with an internal error` after the summary, in write and dry runs alike, and still
+  writes both reports.
 - 2: usage, preflight or confirmation failure. Nothing was written.
 
 ### Run order
@@ -291,11 +313,14 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
 | Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy). |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
+| Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |
+| Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. |
 
 ### Report contents
 
 `--report` is JSON: `schema_version`, `mode` (`write` or `dry-run`), `full_run`, `cohort_size`, `unknown_mrns`,
-`patients` (read, committed, refused), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
+`patients` (read, committed, refused), `internal_errors` (refused patients whose reason is `internal error: ...`; the
+console shows it on the `patients:` line when it is not zero), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
 `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
 text, or null). A dry run counts every row as `inserted`.

@@ -95,6 +95,8 @@ def test_bundle_groups_by_serial():
 @pytest.mark.parametrize("dob, on, expected", [
     (None, date(2026, 1, 1), None),
     (date(2000, 1, 1), date(2000, 1, 1), D("0.0000")),
+    (date(2000, 1, 2), date(2000, 1, 1), None),                 # a record dated before the date of birth (#167)
+    (date(2000, 1, 2), date(2000, 1, 2), D("0.0000")),
     (date(2000, 1, 1), date(2000, 1, 2), D("0.0027")),
     (date(2000, 1, 1), date(2000, 1, 6), D("0.0137")),
     (date(2000, 1, 1), date(2000, 12, 31), D("0.9993")),
@@ -107,6 +109,16 @@ def test_age_years(dob, on, expected):
     assert got == expected
     if expected is not None:
         assert isinstance(got, Decimal) and got.as_tuple().exponent == -4
+
+
+def test_age_before_the_date_of_birth_is_none_for_datetimes():
+    assert rules.age_years(datetime(2000, 1, 1, 23, 0), datetime(2000, 1, 2, 1, 0)) is None
+    assert rules.age_years(datetime(2000, 1, 2, 1, 0), datetime(2000, 1, 2, 23, 0)) == D("0.0000")
+
+
+def test_age_at_death_is_none_when_death_precedes_the_date_of_birth():
+    p = patient(date_of_birth=date(2000, 1, 2), death_date=datetime(2000, 1, 1, 14, 30))
+    assert rules.age_at_death(p) is None
 
 
 def test_age_at_death_and_date_of_death():
@@ -375,6 +387,8 @@ def test_brachy_modality_uses_most_frequent_isotope_and_any_multi_pulse_record(m
     (["X", "X", "X"], "Photon"),
     (["X", "E"], None), (["X", "P"], None), (["E", "P"], None),
     (["X", "Z"], None), (["Z"], None), ([None], None), ([], None),
+    (["X", None], "Photon"), ([None, "X"], "Photon"), (["X", " "], "Photon"), ([None, None], None),   # #167
+    (["E", None], "Electron"), ([" ", None], None),
 ])
 def test_ebrt_modality_from_radiation_types(maps, types, expected):
     rs = [rec(rtype=t, t=T0 + timedelta(days=i)) for i, t in enumerate(types)]
@@ -436,10 +450,48 @@ def test_ebrt_modality_ignores_non_treatment_records(maps):
     ([("X", 6000), ("E", 9000), ("P", 70000), ("P", 226000)], None, "X06, E09, P070-226"),
     ([("X", None), ("Z", 6000)], None, None),
     ([], None, None),
+    # electrons and protons below 500 keV round to 0 whole MeV and are dropped (#174)
+    ([("E", 300)], None, None),
+    ([("E", 300), ("E", 6000)], None, "E06"),
+    ([("E", 499)], None, None),
+    ([("E", 500)], None, "E01"),
+    ([("P", 200), ("P", 226000)], None, "P226"),                               # no pull-down of the proton range
+    ([("P", 200)], None, None),
+    ([("P", 499), ("P", 70000)], None, "P070"),
+    ([("P", 500), ("P", 226000)], None, "P001-226"),
+    ([("E", 300), ("X", 6000)], None, "X06"),
+    ([("E", 300), ("E", 6000), ("P", 200), ("P", 150000)], None, "E06, P150"),
 ])
 def test_xrt_energy(maps, rows, mode, expected):
     rs = [rec(rtype=r, energy=e, t=T0 + timedelta(days=i)) for i, (r, e) in enumerate(rows)]
     assert rules.xrt_energy(plan(energy_mode=mode), rs, maps) == expected
+
+
+@pytest.mark.parametrize("rows, expected", [
+    ([("E", 300)], True),
+    ([("E", 300), ("E", 6000)], True),                  # a partial drop still has a dropped record
+    ([("P", 200), ("P", 226000)], True),
+    ([("P", 499)], True),
+    ([("E", 499)], True),
+    ([("E", 500)], False),
+    ([("E", 6000), ("P", 70000), ("X", 6000)], False),
+    ([("X", 300)], False),                              # photons below 1 MeV are kV, not dropped
+    ([("X", 100), ("X", 6000)], False),
+    ([("E", 0)], False),                                # zero or missing energy is skipped, not dropped
+    ([("E", None)], False),
+    ([("Z", 300)], False),
+    ([("E", 300), ("X", 6000)], True),
+    ([], False),
+])
+def test_has_dropped_energy(rows, expected):
+    rs = [rec(rtype=r, energy=e, t=T0 + timedelta(days=i)) for i, (r, e) in enumerate(rows)]
+    assert rules.has_dropped_energy(rs) is expected
+
+
+def test_has_dropped_energy_reads_treatment_records_and_stripped_types():
+    assert rules.has_dropped_energy([rec(rtype=" e ", energy=300)]) is True
+    assert rules.has_dropped_energy([rec(rtype="E", energy=300, dtype="PORT_FILM")]) is False
+    assert rules.has_dropped_energy([rec(rtype="E", energy=300, status="Active")]) is False
 
 
 # the DimAddOn PrimaryFluenceMode flag (is_fff) and the EnergyMode keV tokens (#182)

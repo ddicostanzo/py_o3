@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from aria_load import preflight
+from aria_load import preflight, queries
 from aria_load.preflight import PreflightError, expected_schema_sha256, run_preflight
 from helpers.enums import ServerToConnect
 from tests.aria_load.aria_fakes import (
@@ -18,6 +18,7 @@ from tests.aria_load.aria_fakes import (
     RUN_START,
     FakeConfig,
     FakeConnection,
+    dwh_answers,
     o3_answers,
     schema_sha,
 )
@@ -28,9 +29,9 @@ LEAK = "SYNTHETIC_DRIVER_SECRET_VALUE"
 class Env:
     """The two fake servers and a ``create_connection`` that records which ones were asked for."""
 
-    def __init__(self, o3_answers_=None, o3_error=None, aura_error=None) -> None:
+    def __init__(self, o3_answers_=None, o3_error=None, aura_error=None, dwh_answers_=None) -> None:
         self.o3_conn = FakeConnection(o3_answers_ if o3_answers_ is not None else o3_answers())
-        self.aura_conn = FakeConnection()
+        self.aura_conn = FakeConnection(dwh_answers_ if dwh_answers_ is not None else dwh_answers())
         self.o3 = FakeConfig("FAKE_O3_HOST", "FAKE_O3_DB", o3_error or self.o3_conn)
         self.aura = FakeConfig("FAKE_AURA_HOST", "FAKE_AURA_DB", aura_error or self.aura_conn)
         self.requested: list[ServerToConnect] = []
@@ -78,6 +79,100 @@ class TestHealthyPreflight:
         result = run_preflight(dry_run=False, create_connection=env.create)
         result.close()
         assert env.o3_conn.closed and env.aura_conn.closed
+
+
+def _lacks(table: str, column: str, more: int = 0) -> str:
+    text = preflight.MSG_DWH.format(table=table, column=column)
+    return text + (f" (and {more} more)" if more else "")
+
+
+class TestDwhColumnProbe:
+    def test_message_constants_are_exact(self):
+        assert preflight.MSG_DWH == "the DWH lacks {table}.{column}, which load-aria reads"
+        assert preflight.MSG_DWH_READ == "the DWH schema cannot be read ({error_class})"
+
+    def test_all_columns_present_passes(self):
+        run_preflight(dry_run=False, create_connection=Env().create)
+
+    def test_case_insensitive_compare(self):
+        env = Env(dwh_answers_=dwh_answers(lowercase=True))
+        run_preflight(dry_run=False, create_connection=env.create)
+
+    def test_extra_tables_and_columns_are_ignored(self):
+        answers = dwh_answers()
+        answers[0][1].extend([("SYNTHETIC_FAKE_TABLE", "FAKE_COL"), ("DimPatient", "FAKE_EXTRA")])
+        run_preflight(dry_run=False, create_connection=Env(dwh_answers_=answers).create)
+
+    def test_probe_is_one_query_with_a_bound_schema_parameter(self):
+        env = Env()
+        run_preflight(dry_run=False, create_connection=env.create)
+        probes = [(sql, params) for sql, params in env.aura_conn.statements if "INFORMATION_SCHEMA" in sql]
+        assert len(probes) == 1 and len(env.aura_conn.statements) == 1
+        sql, params = probes[0]
+        assert "INFORMATION_SCHEMA.COLUMNS" in sql and "TABLE_SCHEMA = ?" in sql
+        assert params == ("DWH",)
+        assert "DWH'" not in sql and "'DWH" not in sql  # the schema name is bound, never in the text
+
+    def test_missing_column_fails_naming_it(self):
+        table, column = "DimPlan", queries.DWH_COLUMNS["DimPlan"][3]
+        env = Env(dwh_answers_=dwh_answers(drop_columns=[(table, column)]))
+        err = _fail(env)
+        assert str(err) == _lacks(table, column)
+        assert env.aura_conn.closed
+
+    def test_missing_table_names_its_first_column(self):
+        env = Env(dwh_answers_=dwh_answers(drop_tables=["DimLocation"]))
+        err = _fail(env)
+        assert str(err) == _lacks("DimLocation", queries.DWH_COLUMNS["DimLocation"][0], len(queries.DWH_COLUMNS["DimLocation"]) - 1)
+
+    def test_first_missing_column_is_in_dwh_columns_order(self):
+        # the later table's column is dropped first in the list; the earlier table's column still wins
+        early = ("DimPatient", queries.DWH_COLUMNS["DimPatient"][2])
+        late = ("DimPlan", queries.DWH_COLUMNS["DimPlan"][1])
+        env = Env(dwh_answers_=dwh_answers(drop_columns=[late, early]))
+        assert str(_fail(env)) == _lacks(*early, 1)
+
+    def test_two_missing_columns_add_and_one_more_outside_the_constant(self):
+        a, b = ("DimPatient", "PatientId"), ("DimPatient", "PatientDateOfBirth")
+        env = Env(dwh_answers_=dwh_answers(drop_columns=[b, a]))
+        err = str(_fail(env))
+        assert err == _lacks("DimPatient", "PatientId", 1) == preflight.MSG_DWH.format(
+            table="DimPatient", column="PatientId") + " (and 1 more)"
+        assert "(and" not in preflight.MSG_DWH
+
+    def test_n_counts_every_missing_column_after_the_first(self):
+        drops = [("DimPatient", "PatientId"), ("DimPlan", queries.DWH_COLUMNS["DimPlan"][0])]
+        env = Env(dwh_answers_=dwh_answers(drop_columns=drops, drop_tables=["DimLookup"]))
+        n_lookup = len(queries.DWH_COLUMNS["DimLookup"])
+        assert str(_fail(env)) == _lacks("DimPatient", "PatientId", 1 + n_lookup)
+
+    def test_probe_failure_gives_the_class_name_only(self):
+        env = Env(dwh_answers_=[("INFORMATION_SCHEMA", RuntimeError(LEAK))])
+        err = _fail(env)
+        assert str(err) == preflight.MSG_DWH_READ.format(error_class="RuntimeError")
+        assert LEAK not in str(err) and err.__cause__ is None and err.__context__ is None
+        assert env.aura_conn.closed
+
+    def test_probe_runs_before_any_o3_connection(self):
+        env = Env(dwh_answers_=dwh_answers(drop_tables=["DimPatient"]))
+        _fail(env)
+        assert env.requested == [ServerToConnect.Aura] and env.o3.opened == 0
+
+    def test_failure_closes_the_aura_connection_in_a_dry_run(self):
+        env = Env(dwh_answers_=dwh_answers(drop_tables=["DimPatient"]))
+        with pytest.raises(PreflightError):
+            run_preflight(dry_run=True, create_connection=env.create)
+        assert env.aura_conn.closed
+
+    def test_dry_run_runs_the_probe(self):
+        env = Env()
+        run_preflight(dry_run=True, create_connection=env.create)
+        assert any("INFORMATION_SCHEMA.COLUMNS" in sql for sql, _ in env.aura_conn.statements)
+
+    def test_probe_is_documented_in_the_module_docstring(self):
+        doc = preflight.__doc__
+        assert "INFORMATION_SCHEMA" in doc and "synonym" in doc.lower() and "case-insensitive" in doc
+        assert "login" in doc
 
 
 class TestExpectedSha:
