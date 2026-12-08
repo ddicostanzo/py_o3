@@ -467,9 +467,15 @@ its `CREATE TABLE` and `ALTER TABLE ... FOREIGN KEY` statements after the O3 for
 
 1. Run `--dry-run --json-out` on a few real plans per site.
 2. Compare the JSON against Eclipse DVH exports locally:
-   `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y`.
+   `uv run python scripts/compare_eclipse_dvh.py <export.txt> <dvh.json> --plan N --tolerance-pct X --tolerance-cgy Y [--tolerance-cc Z]`.
    Besides the template objectives (re-computed from the Eclipse curve), it checks the export's own `Mean`, `Median`
    and `Max Dose` lines against the JSON. The export may be UTF-8 or UTF-16 with a byte-order mark.
+   Export the DVH with relative volume (%): an absolute-volume (cm³) table is refused. Eclipse prints each
+   structure's `Volume` line to 0.1 cc, and the V[cc] values re-computed from its curve use that rounded volume, so
+   for small structures (optic apparatus, cochleae, lenses) pass `--tolerance-cc 0.05`, the rounding half-width: the
+   larger of it and the percent tolerance is used for structure volumes and V[cc] metrics. Keep it at 0.05. A larger
+   floor hides real small-structure differences (on a 0.5 cc optic nerve, 0.15 cc is a 30 % allowance), and a PASS
+   under the floor means "consistent with Eclipse's printed precision", not "the same volume".
 3. Run without `--dry-run` once the comparison agrees.
 
 To record export-format and contour facts without sharing the files (#148, #129), run

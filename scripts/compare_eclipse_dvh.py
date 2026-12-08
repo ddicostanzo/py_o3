@@ -1,7 +1,7 @@
 """Compare `py-o3 ingest-dicom --json-out` DVH metrics with an Eclipse cumulative DVH text export (AC16).
 
     uv run python scripts/compare_eclipse_dvh.py <eclipse_export.txt> <json_out.json> \
-        --plan <ordinal> --tolerance-pct X --tolerance-cgy Y
+        --plan <ordinal> --tolerance-pct X --tolerance-cgy Y [--tolerance-cc Z]
 
 Each --json-out slot is matched to an export structure by exact ROI name. Its objectives are re-computed from the
 Eclipse curve with the ingest's own metric definitions and compared with the stored values. The Eclipse curve is
@@ -12,6 +12,11 @@ Tolerances: cGy-valued metrics (D..., DMean, DMedian) use --tolerance-cgy as an 
 --tolerance-pct as percentage points; V...[cc] uses --tolerance-pct as a percent of the covered volume.
 Each matched structure's total volume (json total_volume_cc vs the export's Volume line) is compared too, with
 --tolerance-pct as a percent of the Eclipse volume; this is where a slab or end-cap convention difference shows.
+--tolerance-cc (default 0) is a floor in cc under both cc tolerances (V...[cc] and structure volume): the
+tolerance used is the larger of the percent tolerance and the floor. Eclipse prints the Volume line to 0.1 cc, and
+the cc values re-computed from its curve use that rounded volume, so a percent tolerance alone cannot pass a
+structure of a few tenths of a cc. Use 0.05 (the rounding half-width): a larger floor hides real small-structure
+differences. The floor never applies to cGy or V...[%] metrics.
 The export's own `Mean Dose`, `Median Dose` and `Max Dose` lines (cGy or Gy) are compared with the json's
 mean_dose, median_dose and max_dose with --tolerance-cgy, once per structure. These come from Eclipse, not from
 the ingest's metric code, so they catch a mean, median or max definition difference that the re-computed
@@ -108,13 +113,13 @@ def _export_message(e: ExportError) -> str:
     return e.message if e.structure is None else f"structure {e.structure!r}: {e.message}"
 
 
-def _compare(metric, acc, expected, tol_pct, tol_cgy):
+def _compare(metric, acc, expected, tol_pct, tol_cgy, tol_cc=0.0):
     """Return (ok, eclipse_value, diff or None, tolerance, unit) for one objective."""
     got = metric.evaluate(acc)
     if metric.kind == "volume_pct":
         tol, unit = tol_pct, "%-points"
     elif metric.kind == "volume_cc":
-        tol, unit = tol_pct / 100.0 * acc.total_volume_cc, "cc"
+        tol, unit = max(tol_pct / 100.0 * acc.total_volume_cc, tol_cc), "cc"
     else:
         tol, unit = tol_cgy, "cGy"
     if got is None or expected is None:
@@ -163,7 +168,9 @@ def run(args) -> int:
     stats_checked: set[tuple[str, str]] = set()
     unmatched_json: list[str] = []
     rows = failed = skipped = 0
-    print(f"plan {args.plan}: tolerance {args.tolerance_pct} (percent / percentage points), {args.tolerance_cgy} cGy")
+    floor = f", at least {args.tolerance_cc} cc for volumes in cc" if args.tolerance_cc else ""
+    print(f"plan {args.plan}: tolerance {args.tolerance_pct} (percent / percentage points), {args.tolerance_cgy} cGy"
+          f"{floor}")
     for slot in plan["slots"]:
         roi = slot.get("roi_name")
         label = roi if slot.get("slot_name") in (None, roi) else f"{roi} [{slot['slot_name']}]"
@@ -184,7 +191,7 @@ def run(args) -> int:
         if roi not in volume_checked and total is not None:
             volume_checked.add(roi)
             ecl = by_name[roi].volume_cc
-            tol = args.tolerance_pct / 100.0 * ecl
+            tol = max(args.tolerance_pct / 100.0 * ecl, args.tolerance_cc)
             ok = abs(float(total) - ecl) <= tol + 1e-9
             rows += 1
             failed += not ok
@@ -213,7 +220,7 @@ def run(args) -> int:
             except MetricParseError:
                 raise BadInput("json-out holds an objective outside the metric grammar") from None
             ok, got, diff, tol, unit = _compare(metric, accs[roi], (slot.get("metrics") or {}).get(objective),
-                                                args.tolerance_pct, args.tolerance_cgy)
+                                                args.tolerance_pct, args.tolerance_cgy, args.tolerance_cc)
             rows += 1
             failed += not ok
             d = "n/a" if diff is None else f"{diff:+.2f} {unit}"
@@ -257,6 +264,8 @@ def main(argv=None) -> int:
                    help="percentage points for V[%%]; percent of covered volume for V[cc]; percent of the "
                         "Eclipse volume for structure volume.")
     p.add_argument("--tolerance-cgy", type=_non_negative, required=True, help="cGy for D metrics.")
+    p.add_argument("--tolerance-cc", type=_non_negative, default=0.0,
+                   help="floor in cc under the V[cc] and structure volume tolerances (default 0: percent only).")
     args = p.parse_args(argv)
     try:
         return run(args)

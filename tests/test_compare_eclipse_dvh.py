@@ -132,6 +132,49 @@ class TestCompare:
         assert _run(capsys, FIXTURE, j, pct="1.5", cgy="1")[0] == 1
         assert _run(capsys, FIXTURE, j, pct="2.5", cgy="1")[0] == 0
 
+    def test_tolerance_cc_floors_the_structure_volume_tolerance(self, tmp_path, capsys):
+        slots = _good_slots()
+        slots[1]["total_volume_cc"] = 40.0 + 0.6  # 1.5 % above Eclipse's 40 cm3
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        assert _run(capsys, FIXTURE, j, pct="1.0", cgy="1")[0] == 1  # 0.4 cc tolerance
+        code, out, _ = _run(capsys, FIXTURE, j, pct="1.0", cgy="1", extra=("--tolerance-cc", "0.7"))
+        assert code == 0 and "PASS  SYNTHETIC_OAR  structure volume" in out and "(tol 0.70 cc)" in out
+        # a floor below the percent tolerance (2 % = 0.8 cc) does not tighten it
+        code, out, _ = _run(capsys, FIXTURE, j, pct="2.0", cgy="1", extra=("--tolerance-cc", "0.1"))
+        assert code == 0 and "(tol 0.80 cc)" in out
+
+    def test_tolerance_cc_floors_the_volume_cc_metric_tolerance(self, tmp_path, capsys):
+        slots = _good_slots()
+        slots[1]["metrics"]["V2000cGy[cc]"] = 52 / 3 + 0.8  # 2 % of the 40 cm3 structure
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        assert _run(capsys, FIXTURE, j, pct="1.5", cgy="1", extra=("--tolerance-cc", "0.7"))[0] == 1
+        assert _run(capsys, FIXTURE, j, pct="1.5", cgy="1", extra=("--tolerance-cc", "0.9"))[0] == 0
+
+    def test_tolerance_cc_does_not_touch_dose_or_percent_metrics(self, tmp_path, capsys):
+        slots = _good_slots()
+        slots[0]["metrics"]["D95%[cGy]"] = 4910.0 + 25.0
+        slots[1]["metrics"]["V3500cGy[%]"] = 5.0 + 1.5
+        j = _write_json(tmp_path, [_plan(1, slots)])
+        code, out, _ = _run(capsys, FIXTURE, j, pct="1.0", cgy="10", extra=("--tolerance-cc", "100"))
+        fails = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
+        assert code == 1 and len(fails) == 2
+        assert any("D95%[cGy]" in ln for ln in fails) and any("V3500cGy[%]" in ln for ln in fails)
+
+    def test_tolerance_cc_in_header_only_when_set(self, tmp_path, capsys):
+        j = _write_json(tmp_path, [_plan(1, _good_slots())])
+        _, out, _ = _run(capsys, FIXTURE, j)
+        assert out.splitlines()[0] == "plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy"
+        _, out, _ = _run(capsys, FIXTURE, j, extra=("--tolerance-cc", "0.15"))
+        assert out.splitlines()[0] == ("plan 1: tolerance 0.5 (percent / percentage points), 1.0 cGy, "
+                                       "at least 0.15 cc for volumes in cc")
+
+    @pytest.mark.parametrize("value", ["-0.1", "nan", "inf", "x"])
+    def test_bad_tolerance_cc_is_bad_input(self, tmp_path, capsys, value):
+        j = _write_json(tmp_path, [_plan(1, _good_slots())])
+        with pytest.raises(SystemExit) as exc:
+            _run(capsys, FIXTURE, j, extra=("--tolerance-cc", value))
+        assert exc.value.code == 2
+
     def test_dxcc_above_volume_none_matches_none_only(self, tmp_path, capsys):
         slots = _good_slots()
         j = _write_json(tmp_path, [_plan(1, slots)])
