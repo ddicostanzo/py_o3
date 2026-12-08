@@ -55,3 +55,7 @@ Gotchas:
 - The test passed on its first run (task-01 had already shipped the map); counts were hand-checked beforehand.
 - `rib` trigger count is 3, not 2: `PTV_T12_rib` counts for bone although spine wins the name; `PTV_rib_LUL` does not
   (vetoed).
+
+## review-loop-pass-1
+
+- /code-review (high): no code bugs; 5 heuristic findings. User decided: drop brain `front`/`fron`; add `liver` and `base` to bone vetoes; keep brain ring/opt/avoid and S2-S4 as decided. Description now states the own-group no-strip rule. Spec-axis review: no BLOCKING; wording/test nits deferred to one hardening issue.

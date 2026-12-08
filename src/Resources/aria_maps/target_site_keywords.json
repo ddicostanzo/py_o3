@@ -1,5 +1,5 @@
 {
-  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. A group matches when it has at least one trigger and no veto; brain wins over spine, spine over bone, bone over lung; no match is unknown. Triggers: tokens, token_sequences (adjacent tokens, as GTV_mets), and qualified_tokens, which count only when the name also holds a context_tokens entry. Vetoes: exclude_tokens and exclude_sequences. Context and exclude tokens are compared with the name token's trailing digits removed (PTV1 is ptv), except that a token equal to a qualified token is not stripped; sequences and all other tokens match exactly. gtvmet and gtvmets are whole tokens (GTVmet, GTVmets).",
+  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. A group matches when it has at least one trigger and no veto; brain wins over spine, spine over bone, bone over lung; no match is unknown. Triggers: tokens, token_sequences (adjacent tokens, as GTV_mets), and qualified_tokens, which count only when the name also holds a context_tokens entry. Vetoes: exclude_tokens and exclude_sequences. Context and exclude tokens are compared with the name token's trailing digits removed (PTV1 is ptv), except that a token equal to one of the group's own qualified tokens is not stripped (only within that group); sequences and all other tokens match exactly. gtvmet and gtvmets are whole tokens (GTVmet, GTVmets).",
   "groups": {
     "brain": {
       "tokens": [
@@ -8,8 +8,6 @@
         "gtvmet",
         "gtvmets",
         "frontal",
-        "front",
-        "fron",
         "parietal",
         "occipital",
         "temporal",
@@ -168,7 +166,9 @@
         "lll",
         "rul",
         "rml",
-        "rll"
+        "rll",
+        "liver",
+        "base"
       ],
       "exclude_sequences": [
         [

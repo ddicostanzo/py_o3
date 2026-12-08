@@ -715,9 +715,11 @@ names are recorded here.
   `bos`.
 - Map changes (`target_site_keywords.json`): four fixed groups `brain`, `spine`, `bone`, `lung` in that order (the
   loader enforces names and relative order; `resolve_site` maps brain to brain, spine and bone to bone, lung to
-  other). Brain gains the 11 words above and the vetoes `ring`, `opt`, `avoid`; spine gains the qualified tokens `S2`,
-  `S3`, `S4` and the vetoes `lul`, `lll`, `rul`, `rml`, `rll`, `liver`, `seg`, `segment`; bone (new) has 15 tokens and
-  spine's original vetoes except `post`, plus the lobes; lung (new) has 7 tokens and the vetoes `ring`, `opt`, `avoid`.
+  other). Brain gains the words above except `front` and `fron` (direction words, dropped after the PR #220 code
+  review) and the vetoes `ring`, `opt`, `avoid` (so `Brain_ring`, `cav_opt` are now unknown); spine gains the qualified
+  tokens `S2`, `S3`, `S4` and the vetoes `lul`, `lll`, `rul`, `rml`, `rll`, `liver`, `seg`, `segment`; bone (new) has
+  15 tokens, spine's original vetoes except `post`, the lobes, `liver` and `base`, and the sequences `t1`+`c`,
+  `t2`+`c`; lung (new) has 7 tokens and the vetoes `ring`, `opt`, `avoid`.
   A stereotactic lung plan with no other site is now SBRT (was NULL, `stereotactic_unknown_site`).
 - Not done: trailing digits on trigger tokens (`PTV_Rib6` stays unknown), per-name before and after counts on a real
   export (run `scripts/site_keyword_counts.py`), a new DWH round.

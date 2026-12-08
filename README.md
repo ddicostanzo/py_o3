@@ -198,8 +198,8 @@ else from the plan's `VolumeId` keywords. A primary diagnosis whose status is De
 comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords.
 
 The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
-tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`, `front`,
-`fron`, `parietal`, `occipital`, `temporal`, `cereb`, `cere`, `cerebell`, `cerebellum` and `avm`, and the sequences
+tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`,
+`parietal`, `occipital`, `temporal`, `cereb`, `cere`, `cerebell`, `cerebellum` and `avm`, and the sequences
 `GTV_met`, `GTV_mets`; `ring`, `opt` and `avoid` rule it out. Spine: the tokens `spine`, `vb`, `vert`, `vertebra`,
 `vertebral` and `sacrum`; a vertebral level (`C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1`-`S4`) counts only together with a
 context token (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`), so `PTV_T12` is spine and `T12` alone is not.
@@ -207,7 +207,8 @@ Organ words (`breast`, `lung`, ...), the lobes (`lul`, `lll`, `rul`, `rml`, `rll
 segments are named S2-S8), MRI and helper words (`mri`, `flair`, `ring`, `avoid`, ...) and the MRI sequences `T1+C` and
 `T2+C` rule the spine match out. Bone: `hip`, `femur`, `rib`, `ribs`, `pelvis`, `pelv`, `iliac`, `ilium`, `ischium`,
 `humerus`, `shoulder`, `scapula`, `sternum`, `skull` and `calvarium`, with no context token; the spine vetoes apply
-except `post`, `liver`, `seg` and `segment`, and the lobes veto it, so `PTV_rib_LUL` is not bone. Lung: `lung`, `lungs`
+except `post`, `seg` and `segment`, and `base` vetoes it too, so `PTV_rib_LUL`, `PTV_Liver_rib` and `PTV_skull_base`
+are not bone. Lung: `lung`, `lungs`
 and the lobes `lul`, `lll`, `rul`, `rml`, `rll`; `ring`, `opt` and `avoid` rule it out. The first group that has a
 trigger and no veto wins, in the order brain, spine, bone, lung (`PTV_T12_rib` is spine); spine and bone resolve to
 bone, lung to other (so a stereotactic lung plan is SBRT), and anything else is an unknown site. Trailing digits on a

@@ -30,8 +30,9 @@ patients per token, tokens held by fewer than 10 patients suppressed; counts ove
    always with source `target`. No `site_class` field in the file.
 2. **Order wins:** `classify` still returns the first group (file order) with a trigger and no veto, so brain > spine >
    bone > lung.
-3. **Brain** adds the tokens `frontal`, `front`, `fron`, `parietal`, `occipital`, `temporal`, `cereb`, `cere`,
-   `cerebell`, `cerebellum`, `avm`, and gets its first vetoes: exclude tokens `ring`, `opt`, `avoid` (helper contours
+3. **Brain** adds the tokens `frontal`, `parietal`, `occipital`, `temporal`, `cereb`, `cere`, `cerebell`,
+   `cerebellum`, `avm` (`front` and `fron` were dropped after the PR #220 code review: they are also direction words,
+   and `PTV_rib_front` would be brain, SRS at any fraction count), and gets its first vetoes: exclude tokens `ring`, `opt`, `avoid` (helper contours
    such as `frontal_ring`, `PTV_frontal_avoid`). This also makes `Brain_ring` or `cav_opt` unknown where they were
    brain. A skull bone named with a lobe word (`PTV_temporal_bone`) stays brain: accepted as rare.
 4. **Spine** adds the qualified tokens `S2`, `S3`, `S4` (they need a context token, as the other levels) and the
@@ -42,8 +43,9 @@ patients per token, tokens held by fewer than 10 patients suppressed; counts ove
    target, and R36a holds bare names such as `R hip`). Exclude tokens: spine's original organ and helper words except
    `post` (on a bone target `post` is usually posterior): `breast`, `bowel`, `bronch`, `bronchus`, `brachial`,
    `plexus`, `lung`, `lungs`, `kidney`, `kidneys`, `gad`, `flair`, `mr`, `mri`, `tri`, `triangle`, `ring`, `opt`,
-   `avoid`, plus the lobes `lul`, `lll`, `rul`, `rml`, `rll`. Exclude sequences `t1`+`c` and `t2`+`c`, as spine. So a
-   rib target named with a lung word goes to lung, not bone.
+   `avoid`, plus the lobes `lul`, `lll`, `rul`, `rml`, `rll`, and (after the PR #220 code review) `liver`
+   (`PTV_Liver_rib` is not bone) and `base` (`PTV_skull_base` is not bone, as `bos` was left out). Exclude sequences
+   `t1`+`c` and `t2`+`c`, as spine. So a rib target named with a lung word goes to lung, not bone.
 6. **Lung** (new): tokens `lung`, `lungs`, `lul`, `lll`, `rul`, `rml`, `rll`; exclude tokens `ring`, `opt`, `avoid`.
    No organ or MRI vetoes.
 7. **Unchanged:** the tokenizer; trigger tokens (`tokens`, `qualified_tokens`, sequences) match exact name tokens, so
@@ -88,7 +90,8 @@ New:
   bone, `PTV_Femur_L` bone, `PTV_rib_post` bone; `PTV_RUL` lung, `LLL_GTV` lung, `Lungs` lung; `PTV_RLL_T10` lung
   (lobe vetoes spine); `PTV_rib_LUL` lung (lobe vetoes bone); `PTV_T12_rib` spine (order); `PTV_frontal_skull` brain
   (order); `Lung_ring` unknown; `hip_avoid` unknown; `PTV_rib_breast` unknown (breast vetoes bone, nothing else
-  matches).
+  matches); after the PR #220 code review: `PTV_rib_front` bone, `PTV_Liver_rib` unknown, `PTV_skull_base` unknown,
+  `PTV_skull` bone.
 - Loader: an unknown group name, and each out-of-order pair, are `MapError`s with the section 3 messages; a map with
   an unknown name and a wrong order reports the name; a subset in order (`["bone"]`, `["spine", "lung"]`) loads.
 - `resolve_site`: source-3 `bone` -> `bone`, `lung` -> `other`, `spine` -> `bone`, `brain` -> `brain`, all with

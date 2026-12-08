@@ -388,6 +388,9 @@ class TestSiteMaps:
         ("PTV_RUL", "lung"), ("LLL_GTV", "lung"), ("Lungs", "lung"), ("PTV_RLL_T10", "lung"),
         ("PTV_rib_LUL", "lung"), ("PTV_T12_rib", "spine"), ("PTV_frontal_skull", "brain"), ("Lung_ring", None),
         ("hip_avoid", None), ("PTV_rib_breast", None), ("Brain_ring", None), ("cav_opt", None),
+        # code review of PR #220: direction words are not brain, liver and skull base veto bone
+        ("PTV_rib_front", "bone"), ("PTV_fron", None), ("PTV_Liver_rib", None), ("PTV_skull_base", None),
+        ("PTV_skull", "bone"),
     ])
     def test_target_keywords(self, maps, name, expected):
         assert maps.target_site_keywords.classify(name) == expected
@@ -522,7 +525,7 @@ class TestShippedTargetKeywords:
     def test_brain_vocabulary(self):
         brain = _raw("target_site_keywords")["groups"]["brain"]
         assert brain["tokens"] == [
-            "brain", "cav", "gtvmet", "gtvmets", "frontal", "front", "fron", "parietal", "occipital", "temporal",
+            "brain", "cav", "gtvmet", "gtvmets", "frontal", "parietal", "occipital", "temporal",
             "cereb", "cere", "cerebell", "cerebellum", "avm"]
         assert brain["exclude_tokens"] == ["ring", "opt", "avoid"]
 
@@ -535,7 +538,8 @@ class TestShippedTargetKeywords:
         spine_exclude = _raw("target_site_keywords")["groups"]["spine"]["exclude_tokens"]
         assert bone["exclude_tokens"] == [
             "breast", "bowel", "bronch", "bronchus", "brachial", "plexus", "lung", "lungs", "kidney", "kidneys",
-            "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid", "lul", "lll", "rul", "rml", "rll"]
+            "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid", "lul", "lll", "rul", "rml", "rll",
+            "liver", "base"]
         assert "post" in spine_exclude and "post" not in bone["exclude_tokens"]
         assert bone["exclude_sequences"] == [["t1", "c"], ["t2", "c"]]
 
@@ -555,7 +559,7 @@ class TestShippedTargetKeywords:
             "qualified_tokens, which count only when the name also holds a context_tokens entry",
             "Vetoes: exclude_tokens and exclude_sequences",
             "Context and exclude tokens are compared with the name token's trailing digits removed",
-            "a token equal to a qualified token is not stripped",
+            "a token equal to one of the group's own qualified tokens is not stripped (only within that group)",
             "A group matches when it has at least one trigger and no veto; brain wins over spine, spine over bone, "
             "bone over lung",
         ):
