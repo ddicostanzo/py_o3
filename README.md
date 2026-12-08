@@ -262,8 +262,11 @@ argument exits 2 with a fixed message that does not repeat the argument.
 
 `--report`, `--private-report` and `--mrn-file` must name three different files. Two paths are the same file when they
 resolve to the same path (a different spelling, or a different case on Windows) or when both exist and are the same file
-on disk (a hard link). The loader checks this before it reads the MRN file or claims the private report, exits 2 with
-`Error: <flag> and <flag> must be different files`, and leaves the MRN file's content and permissions unchanged.
+on disk (a hard link or a symlink). On a share that reports inode 0 for every file, two existing files count as the
+same when their device, size, modification and change times all match. The loader checks this before it reads the MRN
+file or claims the private report, exits 2 with `Error: <flag> and <flag> must be different files`, and leaves the MRN
+file's content and permissions unchanged. A path with an embedded NUL character exits 2 with
+`Error: <flag> is not a valid file path`.
 
 ### Header and confirmation
 
@@ -279,10 +282,11 @@ Progress lines every 500 patients carry counts only.
 - 1: a fatal error mid-run. A lost O3 connection (or a failed rollback), a DWH read failure, an interrupt, a failed
   orphan count, an unexpected error outside the DWH read (aggregating the report facts or printing progress), or a
   failed report write. The current patient is rolled back and nothing further is written. The reports are still written
-  with the counts so far. Exit 1 also covers a run in which at least one patient was read and every patient read was
-  refused with `internal error: <ClassName>`: the loader prints
-  `Error: every patient was refused with an internal error` after the summary, in write and dry runs alike, and still
-  writes both reports.
+  with the counts so far. Exit 1 also covers a run in which at least one patient was read, none was committed and
+  every patient read was refused with `internal error: <ClassName>` or `database error: <ClassName>` (for example an
+  O3 login that can read but not insert): the loader prints
+  `Error: every patient was refused with an internal or database error` after the summary, in write and dry runs
+  alike, and still writes both reports. A run in which any patient was refused for another reason exits 0.
 - 2: usage, preflight or confirmation failure. Nothing was written.
 
 ### Run order
@@ -319,8 +323,9 @@ back and counted under its reason; the rest of the run continues. An entity skip
 ### Report contents
 
 `--report` is JSON: `schema_version`, `mode` (`write` or `dry-run`), `full_run`, `cohort_size`, `unknown_mrns`,
-`patients` (read, committed, refused), `internal_errors` (refused patients whose reason is `internal error: ...`; the
-console shows it on the `patients:` line when it is not zero), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
+`patients` (read, committed, refused), `internal_errors` and `database_errors` (refused patients whose reason is
+`internal error: ...` or `database error: ...`; the console shows each on the `patients:` line when it is not zero),
+`tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
 `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
 text, or null). A dry run counts every row as `inserted`.
