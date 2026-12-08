@@ -32,15 +32,18 @@ from aria_load.rows import (
 from helpers.enums import SupportedSQLServers
 from sql.dialects import get_dialect
 from sql.owned_tables import aria_source_key_create
+from tests.aria_load.aria_fakes import (
+    ADOPT_MARK,
+    PATIENT_ADOPT,
+    SIDECAR_SELECT,
+    WriterFakeConnection,
+    WriterFakeDb,
+)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FIXED_SCHEMA = ROOT / "src" / "Resources" / "O3_20261106_Fixed.json"
 RUN_START = datetime(2026, 12, 4, 6, 30, 0)
 EARLIER = datetime(2026, 11, 1, 3, 0, 0)
-
-SIDECAR_SELECT = "FROM AriaSourceKey WHERE SourceTable"
-ADOPT_MARK = "LEFT JOIN AriaSourceKey"
-PATIENT_ADOPT = "FROM Patient t "
 
 
 @pytest.fixture(scope="module")
@@ -48,95 +51,20 @@ def schema() -> RowSchema:
     return RowSchema(O3DataModel(str(FIXED_SCHEMA), clean=True))
 
 
-# ------------------------------------------------------------------ the scripted fake DB-API objects
+# ------------------------------------------------------------------ fixtures over the shared writer fake database
 
-class FakeDb:
-    """Records statements; answers SELECTs from rules (first match wins), INSERT ... OUTPUT with a new id."""
-
-    def __init__(self) -> None:
-        self.statements: list[tuple[str, tuple[Any, ...]]] = []
-        self.events: list[str] = []
-        self.rules: list[tuple[str, Any]] = []
-        self.failures: list[tuple[str, BaseException]] = []
-        self.next_id = 100
-
-    def when(self, fragment: str, result: Any) -> None:
-        """Answer statements whose SQL contains ``fragment`` with ``result`` (rows, or a callable of params)."""
-        self.rules.append((fragment, result))
-
-    def fail(self, fragment: str, error: BaseException) -> None:
-        self.failures.append((fragment, error))
-
-    def respond(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]]:
-        for fragment, error in self.failures:
-            if fragment in sql:
-                raise error
-        for fragment, result in self.rules:
-            if fragment in sql:
-                return list(result(params) if callable(result) else result)
-        if sql.startswith("INSERT") and "OUTPUT INSERTED" in sql:
-            self.next_id += 1
-            return [(self.next_id,)]
-        return []
-
-    def sql(self, prefix: str, contains: str = "") -> list[tuple[str, tuple[Any, ...]]]:
-        return [(s, p) for s, p in self.statements if s.startswith(prefix) and contains in s]
-
-
-class FakeCursor:
-    def __init__(self, db: FakeDb) -> None:
-        self.db = db
-        self.rows: list[tuple[Any, ...]] = []
-
-    def execute(self, sql: str, *params: Any) -> None:
-        self.db.statements.append((sql, params))
-        self.db.events.append(sql.split(" ", 3)[0])
-        self.rows = self.db.respond(sql, params)
-
-    def fetchone(self):
-        return self.rows[0] if self.rows else None
-
-    def fetchall(self):
-        return list(self.rows)
-
-    def close(self) -> None:
-        pass
-
-
-class FakeConnection:
-    def __init__(self, db: FakeDb) -> None:
-        self.db = db
-        self.autocommit = False
-        self.closed = False
-        self.commits = 0
-        self.rollbacks = 0
-
-    def cursor(self) -> FakeCursor:
-        if self.closed:
-            raise pyodbc.ProgrammingError("Attempt to use a closed connection.")
-        return FakeCursor(self.db)
-
-    def commit(self) -> None:
-        self.commits += 1
-        self.db.events.append("COMMIT")
-
-    def rollback(self) -> None:
-        self.rollbacks += 1
-        self.db.events.append("ROLLBACK")
+@pytest.fixture
+def db() -> WriterFakeDb:
+    return WriterFakeDb()
 
 
 @pytest.fixture
-def db() -> FakeDb:
-    return FakeDb()
+def conn(db: WriterFakeDb) -> WriterFakeConnection:
+    return WriterFakeConnection(db)
 
 
 @pytest.fixture
-def conn(db: FakeDb) -> FakeConnection:
-    return FakeConnection(db)
-
-
-@pytest.fixture
-def writer(conn: FakeConnection, schema: RowSchema) -> O3Writer:
+def writer(conn: WriterFakeConnection, schema: RowSchema) -> O3Writer:
     return O3Writer(conn, schema, RUN_START)
 
 
@@ -221,7 +149,7 @@ def _sidecar_row(row: O3Row, o3_id: int, *, shared: dict | None = None, sidecar_
     return (sidecar_id, o3_id, None if shared is None else json.dumps(shared))
 
 
-def _known(db: FakeDb, row: O3Row, o3_id: int, current: dict | None, *, shared: dict | None = None,
+def _known(db: WriterFakeDb, row: O3Row, o3_id: int, current: dict | None, *, shared: dict | None = None,
            sidecar_id: int = 900) -> None:
     """Script the sidecar and the current-values SELECT for ``row`` (the row exists in O3 with ``current``)."""
     db.when(f"{SIDECAR_SELECT} = CAST(? AS varchar(64)) AND SourceKey = CAST(? AS varchar(64)) AND O3Table = CAST(? AS varchar(64))", lambda p: (
@@ -239,11 +167,11 @@ def _current(row: O3Row, **overrides: Any) -> dict:
     return values
 
 
-def _updates(db: FakeDb, table: str) -> list[tuple[str, tuple[Any, ...]]]:
+def _updates(db: WriterFakeDb, table: str) -> list[tuple[str, tuple[Any, ...]]]:
     return db.sql(f"UPDATE {table} SET")
 
 
-def _inserts(db: FakeDb, table: str) -> list[tuple[str, tuple[Any, ...]]]:
+def _inserts(db: WriterFakeDb, table: str) -> list[tuple[str, tuple[Any, ...]]]:
     return db.sql(f"INSERT INTO {table} ")
 
 
@@ -895,7 +823,7 @@ class TestSqlHygiene:
         assert "SYNTHETIC" not in caplog.text and "FAKE_MRN_LEAK" not in caplog.text
 
 
-def _inserts_bracketed(db: FakeDb, table: str):
+def _inserts_bracketed(db: WriterFakeDb, table: str):
     return db.sql(f"INSERT INTO [{table}] ")
 
 
@@ -1078,6 +1006,16 @@ class TestPatIdsRefusal:
         _known(db, row, 42, _current(row, **{self._col(schema): stored}))
         result = writer.write_patient([row, _info(schema), _course(schema)])
         self._assert_refused(writer, conn, db, result)
+
+    @pytest.mark.parametrize("stored", ["aria", "ARIA", "Aria ", " Aria", "Aria  ", "", None])
+    def test_a_difference_in_case_or_spaces_or_a_blank_also_refuses_on_the_adopt_path(
+            self, writer, conn, db, schema, stored):
+        row = _patient(schema)
+        self._adopt(db, row, {self._col(schema): stored})
+        result = writer.write_patient([row, _info(schema), _course(schema)])
+        self._assert_refused(writer, conn, db, result)
+        assert db.sql("SELECT", PATIENT_ADOPT)  # resolved by MRN, not through the sidecar
+        assert not db.sql("INSERT INTO AriaSourceKey")  # no sidecar row is written for the refused adoption
 
     def test_the_counted_refusal_is_the_patient_table_even_when_a_later_row_follows(self, writer, db, schema):
         row = _patient(schema)

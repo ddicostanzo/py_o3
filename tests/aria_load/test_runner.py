@@ -18,16 +18,19 @@ from aria_load import runner as runner_mod
 from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
-from aria_load.o3_writer import O3ConnectionLost, PatientResult
+from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
 from aria_load.report import LoadReport, RefusedPatient, write_private_report
 from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
+    PATIENT_ADOPT,
     RUN_START,
     FakeConnection,
     FakeReader,
     FakeWriter,
+    WriterFakeConnection,
+    WriterFakeDb,
     o3_answers,
 )
 from tests.aria_load.test_rows import make_course, make_patient, make_plan, rec
@@ -131,6 +134,30 @@ class TestRefusals:
         private = io.StringIO()
         write_private_report(private, result.refused)
         assert private.getvalue() == f"mrn,reason\nSYNTHETIC_MRN_2,{reason}\n"
+
+    def test_a_real_writer_refuses_the_patient_whose_o3_patids_differs_and_commits_the_other(self, maps, schema):
+        # the runner drives a real O3Writer on the shared writer fake database; only the second patient's O3 row
+        # (found by MRN) holds a PatIDS other than this run's
+        reason = o3_writer.REFUSAL_PATIDS
+        patids_col = schema.column(PATIENT, "Patient_PatIDS")
+        owned = list(rows_mod.build_bundle_rows(bundle(2), maps, schema)[0].owned)
+        stored = tuple("Other" if name == patids_col else None for name in owned)
+        db = WriterFakeDb()
+        # PatIDS adopt answer keyed on the MRN parameter: SYNTHETIC_MRN_1 is not in O3 (inserted), _2 is
+        db.when(PATIENT_ADOPT, lambda p: [(77, None)] if p[1] == "SYNTHETIC_MRN_2" else [])
+        db.when(f"FROM {PATIENT} WHERE", lambda p: [stored] if p == (77,) else [])
+        conn = WriterFakeConnection(db)
+        result, lines, _, _ = run(maps, schema, [bundle(1), bundle(2)], writer=O3Writer(conn, schema, RUN_START))
+        r = result.report
+        assert (r.patients_read, r.patients_committed, r.patients_refused) == (2, 1, 1)
+        assert r.refusals == {reason: 1}
+        assert r.tables[PATIENT].refused == 1
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", reason)]
+        assert (conn.commits, conn.rollbacks) == (1, 1)
+        assert not db.sql("UPDATE Patient SET")  # the refused Patient is never updated
+        assert [p for s, p in db.sql("INSERT INTO Patient ")][0].count("SYNTHETIC_MRN_1") == 1
+        public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
+        assert reason in public and "SYNTHETIC_MRN_2" not in public
 
     def test_refusals_are_not_failures(self, maps, schema):
         writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.refusal("database error: ProgrammingError")})

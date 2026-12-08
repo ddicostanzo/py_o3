@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import pyodbc
+
 from aria_load.dwh_reader import Cohort
 from aria_load.o3_writer import PatientResult, TableCounts
 from aria_load.queries import DWH_COLUMNS
@@ -183,3 +185,87 @@ class FakeWriter:
             table = outcome.refused_table or rows[0].table
             self.counts[table].refused += 1
         return outcome
+
+
+# ------------------------------------------------------------------ the O3 writer's scripted DB-API objects
+# Used by test_o3_writer.py and by runner tests that drive a real O3Writer. Named apart from FakeCursor /
+# FakeConnection above, which answer the preflight and CLI tests from SQL substrings.
+
+SIDECAR_SELECT = "FROM AriaSourceKey WHERE SourceTable"
+ADOPT_MARK = "LEFT JOIN AriaSourceKey"
+PATIENT_ADOPT = "FROM Patient t "
+
+
+class WriterFakeDb:
+    """Records statements; answers SELECTs from rules (first match wins), INSERT ... OUTPUT with a new id."""
+
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, tuple[Any, ...]]] = []
+        self.events: list[str] = []
+        self.rules: list[tuple[str, Any]] = []
+        self.failures: list[tuple[str, BaseException]] = []
+        self.next_id = 100
+
+    def when(self, fragment: str, result: Any) -> None:
+        """Answer statements whose SQL contains ``fragment`` with ``result`` (rows, or a callable of params)."""
+        self.rules.append((fragment, result))
+
+    def fail(self, fragment: str, error: BaseException) -> None:
+        self.failures.append((fragment, error))
+
+    def respond(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+        for fragment, error in self.failures:
+            if fragment in sql:
+                raise error
+        for fragment, result in self.rules:
+            if fragment in sql:
+                return list(result(params) if callable(result) else result)
+        if sql.startswith("INSERT") and "OUTPUT INSERTED" in sql:
+            self.next_id += 1
+            return [(self.next_id,)]
+        return []
+
+    def sql(self, prefix: str, contains: str = "") -> list[tuple[str, tuple[Any, ...]]]:
+        return [(s, p) for s, p in self.statements if s.startswith(prefix) and contains in s]
+
+
+class WriterFakeCursor:
+    def __init__(self, db: WriterFakeDb) -> None:
+        self.db = db
+        self.rows: list[tuple[Any, ...]] = []
+
+    def execute(self, sql: str, *params: Any) -> None:
+        self.db.statements.append((sql, params))
+        self.db.events.append(sql.split(" ", 3)[0])
+        self.rows = self.db.respond(sql, params)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def close(self) -> None:
+        pass
+
+
+class WriterFakeConnection:
+    def __init__(self, db: WriterFakeDb) -> None:
+        self.db = db
+        self.autocommit = False
+        self.closed = False
+        self.commits = 0
+        self.rollbacks = 0
+
+    def cursor(self) -> WriterFakeCursor:
+        if self.closed:
+            raise pyodbc.ProgrammingError("Attempt to use a closed connection.")
+        return WriterFakeCursor(self.db)
+
+    def commit(self) -> None:
+        self.commits += 1
+        self.db.events.append("COMMIT")
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+        self.db.events.append("ROLLBACK")
