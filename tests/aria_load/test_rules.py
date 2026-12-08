@@ -673,6 +673,14 @@ def test_brachy_technique_map(maps, technique, expected):
     (None, None, "PTV_L3", ("bone", "target")),                   # spine keyword is bone
     (None, None, "spine", ("bone", "target")),
     (None, None, "brain_spine", ("brain", "target")),             # brain wins
+    ("NA", None, "SYNTHETIC_PTV_T12", ("bone", "target")),        # source 3: level with a context token
+    ("Other Sites", None, "PTV1_L3", ("bone", "target")),
+    ("NA", None, "GTV_mets", ("brain", "target")),
+    ("NA", None, "SYNTHETIC_Breast_L1", ("unknown", None)),       # no context token: unknown
+    ("NA", None, "PTV_Ring_T12", ("unknown", None)),              # vetoed
+    ("NA", None, "T1+C", ("unknown", None)),
+    (None, None, "C1", ("unknown", None)),                        # a level alone is not spine
+    (None, None, "Spine_avoid", ("unknown", None)),
     ("NA", None, "PTV_Lung", ("unknown", None)),
     (None, None, None, ("unknown", None)),
 ])

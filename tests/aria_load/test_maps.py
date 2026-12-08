@@ -13,8 +13,10 @@ from aria_load.maps import (
     AriaMaps,
     CodedMap,
     MapError,
+    TargetSiteKeywords,
     UnmappedCounter,
     load_maps,
+    load_target_site_keywords,
 )
 from dicom_ingest.coded_values import load_delivery_device_map
 
@@ -364,15 +366,256 @@ class TestSiteMaps:
     @pytest.mark.parametrize(("name", "expected"), [
         ("Brain", "brain"), ("PTV_brain_5mm", "brain"), ("GTV_met", "brain"), ("gtv met 1", "brain"),
         ("SYNTHETIC_GTVmet", "brain"), ("GTVmets", "brain"), ("gtvmet", "brain"), ("PTVmet", None),
-        ("PTV_mets", None),
-        ("Cav", "brain"), ("C1", "spine"), ("PTV T12", "spine"), ("l5-ptv", "spine"), ("S1", "spine"),
-        ("SPINE", "spine"), ("PTV_C7", "spine"),
-        ("GTV_brain_C1", "brain"),
-        ("PTV", None), ("met", None), ("brainstem", None), ("C8", None), ("T13", None), ("L6", None),
-        ("S2", None), ("", None), (None, None),
+        ("PTV_mets", None), ("GTV_mets", "brain"), ("GTV mets", "brain"),
+        ("Cav", "brain"), ("PTV T12", "spine"), ("PTV1_T12", "spine"), ("GTV_T5", "spine"),
+        ("GTV_C2", "spine"), ("l5-ptv", "spine"), ("ctv_s1", "spine"), ("pPTV_L3", "spine"),
+        ("PTV_T12_2", "spine"), ("Spine", "spine"), ("SPINE", "spine"), ("VB_T7", "spine"),
+        ("sacrum", "spine"), ("PTV_C-Spine", "spine"), ("C_Spine", "spine"), ("PTV_Rib_T7", "spine"),
+        ("PTV_C7", "spine"), ("SYNTHETIC_vert_body", "spine"), ("vertebral", "spine"), ("L4 vertebra", "spine"),
+        ("GTV_brain_C1", "brain"), ("Brain", "brain"),
+        ("Breast_L1", None), ("PTV_Breast_L1", None), ("T1+C", None), ("PTV_T1+C", None), ("T2", None),
+        ("C1", None), ("S1", None), ("L1", None), ("Ring_PTV_T12", None), ("Ring2_T5", None),
+        ("zPTV_T12", None), ("xPTV_L1", None), ("PTVT12", None), ("Spine_avoid", None), ("Sacrum_Ring", None),
+        ("PTV_C2_opt", None), ("PTV1", None), ("GTV2", None), ("GTVmet1", None), ("C8", None),
+        ("PTV", None), ("PTV_T12_T2_C", None), ("", None), (None, None),
+        ("met", None), ("brainstem", None), ("T13", None), ("L6", None), ("S2", None), ("body", None),
+        ("PTV_T12_c", "spine"), ("PTV_L2_post", None), ("PTV_T3_lung", None), ("SYNTHETIC_PTV_T3_Kidneys", None),
     ])
     def test_target_keywords(self, maps, name, expected):
         assert maps.target_site_keywords.classify(name) == expected
+
+
+def _keywords(**over: dict) -> TargetSiteKeywords:
+    """A synthetic one-group map with all six lists; ``over`` replaces lists."""
+    spec = {"tokens": ("spine",), "token_sequences": (), "qualified_tokens": ("C2", "T5"),
+            "context_tokens": ("ptv",), "exclude_tokens": ("ring",), "exclude_sequences": (("t1", "c"),)}
+    spec.update(over)
+    return TargetSiteKeywords({"spine": spec})
+
+
+class TestExplain:
+    def test_records_hold_triggers_and_vetoes_in_file_order(self, maps):
+        got = maps.target_site_keywords.explain("PTV T12")
+        assert list(got) == ["brain", "spine"]
+        assert got["brain"].triggers == () and got["brain"].vetoes == ()
+        assert got["spine"].triggers == ("T12",) and got["spine"].vetoes == ()
+
+    def test_entries_are_as_written_in_the_file(self, maps):
+        got = maps.target_site_keywords.explain("GTV_mets")
+        assert got["brain"].triggers == (("gtv", "mets"),)
+        got = maps.target_site_keywords.explain("sPiNe_PTV_c5_1")
+        assert got["spine"].triggers == ("spine", "C5")
+
+    def test_vetoes_are_listed_even_without_a_trigger(self, maps):
+        got = maps.target_site_keywords.explain("Breast_L1")["spine"]
+        assert got.triggers == () and got.vetoes == ("breast",)
+        got = maps.target_site_keywords.explain("T1+C")["spine"]
+        assert got.triggers == () and got.vetoes == (("t1", "c"),)
+
+    def test_trigger_and_veto_together(self, maps):
+        got = maps.target_site_keywords.explain("PTV_Breast_L1")["spine"]
+        assert got.triggers == ("L1",) and got.vetoes == ("breast",)
+        got = maps.target_site_keywords.explain("PTV_T1+C")["spine"]
+        assert got.triggers == ("T1",) and got.vetoes == (("t1", "c"),)
+        got = maps.target_site_keywords.explain("Spine_avoid")["spine"]
+        assert got.triggers == ("spine",) and got.vetoes == ("avoid",)
+
+    def test_qualified_levels_need_a_context_token(self, maps):
+        assert maps.target_site_keywords.explain("T5 C2")["spine"].triggers == ()
+        assert maps.target_site_keywords.explain("itv T5 C2")["spine"].triggers == ("C2", "T5")
+
+    @pytest.mark.parametrize("name", ["", "  ", None, "_-+"])
+    def test_blank_name_gives_empty_records(self, maps, name):
+        got = maps.target_site_keywords.explain(name)
+        assert list(got) == ["brain", "spine"]
+        assert all(rec.triggers == () and rec.vetoes == () for rec in got.values())
+
+    def test_classify_is_the_first_group_with_a_trigger_and_no_veto(self, maps):
+        kw = maps.target_site_keywords
+        for name in ("GTV_brain_C1", "PTV_T12", "Ring_PTV_T12", "T1+C", "brain_spine", "Brain_Ring", "x"):
+            expected = next((g for g, rec in kw.explain(name).items() if rec.triggers and not rec.vetoes), None)
+            assert kw.classify(name) == expected
+
+    def test_context_and_exclude_tokens_compare_without_trailing_digits(self):
+        kw = _keywords()
+        assert kw.explain("PTV12_T5")["spine"].triggers == ("T5",)
+        assert kw.explain("Ring2")["spine"].vetoes == ("ring",)
+        assert kw.explain("RING_007")["spine"].vetoes == ("ring",)
+
+    def test_a_qualified_token_is_never_stripped(self):
+        kw = _keywords(exclude_tokens=("c", "ring"))
+        got = kw.explain("PTV_C2")["spine"]
+        assert got.triggers == ("C2",) and got.vetoes == ()
+        assert kw.explain("PTV_T5 C3")["spine"].vetoes == ("c",)  # an unqualified c3 is stripped to c
+
+    def test_all_digit_tokens_stay_as_they_are(self):
+        kw = _keywords()
+        got = kw.explain("123 T5 PTV")["spine"]
+        assert got.triggers == ("T5",) and got.vetoes == ()
+
+    def test_sequences_compare_exact_adjacent_tokens(self):
+        kw = _keywords(tokens=("spine",), token_sequences=(("a", "b"),))
+        assert kw.explain("a_b")["spine"].triggers == (("a", "b"),)
+        assert kw.explain("a_x_b")["spine"].triggers == ()
+        assert kw.explain("a1_b")["spine"].triggers == ()  # sequences are not stripped
+        assert kw.explain("t1 x c")["spine"].vetoes == ()
+        assert kw.explain("T1_C")["spine"].vetoes == (("t1", "c"),)
+
+    def test_a_lone_c_does_not_veto(self, maps):
+        assert maps.target_site_keywords.explain("PTV_C-Spine")["spine"].vetoes == ()
+        assert maps.target_site_keywords.explain("PTV_T1")["spine"].vetoes == ()
+        assert maps.target_site_keywords.explain("PTV_T2_C")["spine"].vetoes == (("t2", "c"),)
+
+    def test_groups_always_hold_six_keys(self, maps):
+        for spec in maps.target_site_keywords.groups.values():
+            assert list(spec) == ["tokens", "token_sequences", "qualified_tokens", "context_tokens",
+                                  "exclude_tokens", "exclude_sequences"]
+
+
+class TestShippedTargetKeywords:
+    def test_vocabulary(self):
+        spine = _raw("target_site_keywords")["groups"]["spine"]
+        assert spine["tokens"] == ["spine", "vb", "vert", "vertebra", "vertebral", "sacrum"]
+        assert spine["qualified_tokens"] == (
+            [f"C{i}" for i in range(1, 8)] + [f"T{i}" for i in range(1, 13)] + [f"L{i}" for i in range(1, 6)]
+            + ["S1"])
+        assert spine["context_tokens"] == ["ptv", "gtv", "ctv", "itv", "sbrt", "pptv", "pgtv"]
+        assert spine["exclude_tokens"] == [
+            "breast", "bowel", "bronch", "bronchus", "brachial", "plexus", "lung", "lungs", "kidney", "kidneys",
+            "post", "gad", "flair", "mr", "mri", "tri", "triangle", "ring", "opt", "avoid"]
+        assert "rib" not in spine["exclude_tokens"]
+        assert spine["exclude_sequences"] == [["t1", "c"], ["t2", "c"]]
+        assert spine["token_sequences"] == []
+
+    def test_brain_gains_the_gtv_mets_sequence(self):
+        brain = _raw("target_site_keywords")["groups"]["brain"]
+        assert ["gtv", "mets"] in brain["token_sequences"] and ["gtv", "met"] in brain["token_sequences"]
+
+    def test_description_states_the_context_rule(self):
+        text = _raw("target_site_keywords")["description"].casefold()
+        for word in ("context", "exclu", "trailing digit"):
+            assert word in text
+
+    def test_shipped_file_loads_through_the_public_loader(self, maps):
+        assert load_target_site_keywords() == maps.target_site_keywords
+        assert load_target_site_keywords(MAPS_DIR) == maps.target_site_keywords
+        assert load_target_site_keywords(str(MAPS_DIR)) == maps.target_site_keywords
+
+    def test_loader_reads_only_its_own_file(self, tmp_path):
+        (tmp_path / "target_site_keywords.json").write_bytes((MAPS_DIR / "target_site_keywords.json").read_bytes())
+        assert load_target_site_keywords(tmp_path).classify("PTV_T12") == "spine"
+
+    def test_loader_fills_the_optional_lists(self, tmp_path):
+        data = {"groups": {"brain": {"tokens": ["brain"], "token_sequences": []}}}
+        (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
+        loaded = load_target_site_keywords(tmp_path)
+        assert loaded.groups["brain"] == {
+            "tokens": ("brain",), "token_sequences": (), "qualified_tokens": (), "context_tokens": (),
+            "exclude_tokens": (), "exclude_sequences": ()}
+
+    def test_missing_file_names_the_file(self, tmp_path):
+        with pytest.raises(MapError) as exc:
+            load_target_site_keywords(tmp_path)
+        assert "target_site_keywords.json" in str(exc.value)
+
+
+def _spine(**over):
+    base = _raw("target_site_keywords")["groups"]["spine"]
+    base.update(over)
+    return base
+
+
+def _rejected(tmp_path: Path, data: dict, marker: str = "SYNTHETICX") -> None:
+    (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(MapError) as exc:
+        load_target_site_keywords(tmp_path)
+    assert "target_site_keywords.json" in str(exc.value)
+    assert marker.casefold() not in str(exc.value).casefold()
+
+
+class TestTargetKeywordValidation:
+    """One rejection per rule of spec 2026-12-08-aria-load-157-spine-context.md section 3."""
+
+    @pytest.mark.parametrize("groups", [
+        {}, [], "SYNTHETICX", {"brain": "SYNTHETICX"}, {"brain": ["SYNTHETICX"]},
+    ])
+    def test_groups_must_be_a_non_empty_object_of_objects(self, tmp_path, groups):
+        _rejected(tmp_path, {"groups": groups})
+
+    def test_group_name_other_than_brain_or_spine(self, tmp_path):
+        _rejected(tmp_path, {"groups": {"SYNTHETICXGROUP": _spine()}})
+
+    def test_unknown_group_key(self, tmp_path):
+        _rejected(tmp_path, {"groups": {"spine": _spine(SYNTHETICXKEY=["a"])}})
+
+    @pytest.mark.parametrize("over", [
+        {"tokens": "SYNTHETICX"}, {"tokens": ["spine", 7]}, {"tokens": None},
+        {"token_sequences": "SYNTHETICX"}, {"token_sequences": ["SYNTHETICX"]},
+        {"token_sequences": [["SYNTHETICX"]]}, {"token_sequences": [["gtv", 7]]},
+        {"qualified_tokens": "SYNTHETICX"}, {"qualified_tokens": [["SYNTHETICX"]]},
+        {"context_tokens": {"SYNTHETICX": 1}}, {"context_tokens": [True]},
+        {"exclude_tokens": "SYNTHETICX"}, {"exclude_tokens": [["SYNTHETICX", "b"]]},
+        {"exclude_sequences": ["SYNTHETICX"]}, {"exclude_sequences": [["SYNTHETICX"]]},
+        {"exclude_sequences": "SYNTHETICX"}, {"exclude_sequences": [["t1", 3]]},
+    ])
+    def test_wrong_list_shape(self, tmp_path, over):
+        _rejected(tmp_path, {"groups": {"spine": _spine(**over)}})
+
+    def test_required_lists_may_not_be_missing(self, tmp_path):
+        spine = _spine()
+        del spine["token_sequences"]
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    @pytest.mark.parametrize("entry", ["", "SYNTHETICX_A", "SYNTHETICX A", "SYNTHETICX-A", "SYNTHETICX+", " "])
+    @pytest.mark.parametrize("key", ["tokens", "qualified_tokens", "context_tokens", "exclude_tokens"])
+    def test_single_entry_with_a_separator_or_empty(self, tmp_path, key, entry):
+        spine = _spine()
+        spine[key] = [*spine[key], entry]
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    @pytest.mark.parametrize("key", ["token_sequences", "exclude_sequences"])
+    @pytest.mark.parametrize("entry", ["", "SYNTHETICX_A", "SYNTHETICX A", "SYNTHETICX.a"])
+    def test_sequence_entry_with_a_separator_or_empty(self, tmp_path, key, entry):
+        spine = _spine()
+        spine[key] = [*spine[key], ["tok", entry]]
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    @pytest.mark.parametrize("key", ["context_tokens", "exclude_tokens"])
+    def test_context_or_exclude_entry_ending_in_a_digit(self, tmp_path, key):
+        spine = _spine()
+        spine[key] = [*spine[key], "SYNTHETICX1"]
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    def test_qualified_without_context(self, tmp_path):
+        _rejected(tmp_path, {"groups": {"spine": _spine(context_tokens=[])}})
+
+    def test_context_without_qualified(self, tmp_path):
+        _rejected(tmp_path, {"groups": {"spine": _spine(qualified_tokens=[])}})
+
+    def test_group_without_tokens_sequences_or_qualified(self, tmp_path):
+        spine = _spine(tokens=[], token_sequences=[], qualified_tokens=[], context_tokens=[])
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    @pytest.mark.parametrize(("first", "second"), [
+        ("tokens", "exclude_tokens"), ("tokens", "context_tokens"), ("tokens", "qualified_tokens"),
+        ("qualified_tokens", "context_tokens"), ("qualified_tokens", "exclude_tokens"),
+        ("context_tokens", "exclude_tokens"), ("tokens", "tokens"), ("exclude_tokens", "exclude_tokens"),
+    ])
+    def test_casefolded_duplicate_across_the_single_token_lists(self, tmp_path, first, second):
+        spine = _spine()
+        spine[first] = [*spine[first], "SYNTHETICX"]
+        spine[second] = [*spine[second], "syntheticx"]
+        _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    def test_load_maps_rejects_it_too(self, tmp_path):
+        for path in MAPS_DIR.glob("*.json"):
+            (tmp_path / path.name).write_bytes(path.read_bytes())
+        data = {"groups": {"SYNTHETICXGROUP": _spine()}}
+        (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(MapError) as exc:
+            load_maps(tmp_path)
+        assert "target_site_keywords.json" in str(exc.value)
+        assert "SYNTHETICX" not in str(exc.value)
 
 
 class TestLookupSemantics:

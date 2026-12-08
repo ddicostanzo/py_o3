@@ -1,5 +1,5 @@
 {
-  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. token_sequences match adjacent tokens (GTV_met); gtvmet and gtvmets are whole tokens (GTVmet, GTVmets). Brain wins over spine; no match is unknown.",
+  "description": "DimPlan.VolumeId keywords for the site fallback (spec 5.7, source 3; heuristic, #157). The name is split on non-alphanumerics and underscores and matched token by token, case-insensitively. A group matches when it has at least one trigger and no veto; brain wins over spine; no match is unknown. Triggers: tokens, token_sequences (adjacent tokens, as GTV_mets), and qualified_tokens, which count only when the name also holds a context_tokens entry. Vetoes: exclude_tokens and exclude_sequences. Context and exclude tokens are compared with the name token's trailing digits removed (PTV1 is ptv), except that a token equal to a qualified token is not stripped; sequences and all other tokens match exactly. gtvmet and gtvmets are whole tokens (GTVmet, GTVmets).",
   "groups": {
     "brain": {
       "tokens": [
@@ -12,11 +12,24 @@
         [
           "gtv",
           "met"
+        ],
+        [
+          "gtv",
+          "mets"
         ]
       ]
     },
     "spine": {
       "tokens": [
+        "spine",
+        "vb",
+        "vert",
+        "vertebra",
+        "vertebral",
+        "sacrum"
+      ],
+      "token_sequences": [],
+      "qualified_tokens": [
         "C1",
         "C2",
         "C3",
@@ -41,10 +54,49 @@
         "L3",
         "L4",
         "L5",
-        "S1",
-        "spine"
+        "S1"
       ],
-      "token_sequences": []
+      "context_tokens": [
+        "ptv",
+        "gtv",
+        "ctv",
+        "itv",
+        "sbrt",
+        "pptv",
+        "pgtv"
+      ],
+      "exclude_tokens": [
+        "breast",
+        "bowel",
+        "bronch",
+        "bronchus",
+        "brachial",
+        "plexus",
+        "lung",
+        "lungs",
+        "kidney",
+        "kidneys",
+        "post",
+        "gad",
+        "flair",
+        "mr",
+        "mri",
+        "tri",
+        "triangle",
+        "ring",
+        "opt",
+        "avoid"
+      ],
+      "exclude_sequences": [
+        [
+          "t1",
+          "c"
+        ],
+        [
+          "t2",
+          "c"
+        ]
+      ]
     }
   }
 }

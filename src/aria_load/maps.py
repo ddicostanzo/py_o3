@@ -252,27 +252,101 @@ class IcdSiteMap:
         return self.default
 
 
+TARGET_GROUP_LISTS = (
+    "tokens", "token_sequences", "qualified_tokens", "context_tokens", "exclude_tokens", "exclude_sequences")
+_TARGET_SEQUENCE_LISTS = ("token_sequences", "exclude_sequences")
+
+
+@dataclass(frozen=True)
+class GroupMatch:
+    """What one site group found in a plan volume name (``TargetSiteKeywords.explain``).
+
+    Attributes
+    ----------
+    triggers:
+        The map entries that fired, as written in the file (a str for a token, a tuple of str for a sequence).
+    vetoes:
+        The exclude entries that fired, as written in the file; listed even when ``triggers`` is empty.
+    """
+
+    triggers: tuple[str | tuple[str, ...], ...]
+    vetoes: tuple[str | tuple[str, ...], ...]
+
+
 @dataclass(frozen=True)
 class TargetSiteKeywords:
-    """Keywords of the plan-volume-name site fallback (spec 5.7, source 3; heuristic, #157)."""
+    """Keywords of the plan-volume-name site fallback (spec 5.7, source 3; heuristic, #157).
+
+    Parameters
+    ----------
+    groups : Mapping[str, Mapping[str, tuple]]
+        Group name (file order) -> its lists: ``tokens``, ``token_sequences``, ``qualified_tokens``,
+        ``context_tokens``, ``exclude_tokens``, ``exclude_sequences`` (spec 2026-12-08-aria-load-157-spine-context.md,
+        section 3). ``load_target_site_keywords`` always fills all six; a missing list counts as empty.
+    """
 
     groups: Mapping[str, Mapping[str, tuple]]
-    _tokens: dict[str, frozenset[str]] = field(init=False, repr=False, compare=False)
-    _sequences: dict[str, tuple[tuple[str, ...], ...]] = field(init=False, repr=False, compare=False)
+    _norm_groups: dict[str, dict[str, tuple]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "_tokens", {g: frozenset(_norm(t) for t in spec["tokens"]) for g, spec in self.groups.items()})
-        object.__setattr__(
-            self, "_sequences",
-            {g: tuple(tuple(_norm(t) for t in seq) for seq in spec["token_sequences"])
-             for g, spec in self.groups.items()})
+        def single(spec: Mapping[str, tuple], key: str) -> tuple[tuple[str, str], ...]:
+            return tuple((entry, _norm(entry)) for entry in spec.get(key, ()))
+
+        def runs(spec: Mapping[str, tuple], key: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+            return tuple((tuple(seq), tuple(_norm(t) for t in seq)) for seq in spec.get(key, ()))
+
+        object.__setattr__(self, "_norm_groups", {
+            g: {key: runs(spec, key) if key in _TARGET_SEQUENCE_LISTS else single(spec, key)
+                for key in TARGET_GROUP_LISTS}
+            for g, spec in self.groups.items()})
+
+    def explain(self, volume_name: str | None) -> dict[str, GroupMatch]:
+        """The triggers and vetoes of every group for a plan volume name.
+
+        The name is split on non-alphanumerics and underscores and casefolded. ``tokens`` entries and
+        ``token_sequences`` runs (adjacent tokens) match exactly. ``qualified_tokens`` trigger only when the name
+        also holds a ``context_tokens`` entry. ``exclude_tokens`` entries and ``exclude_sequences`` runs veto.
+        Context and exclude tokens are compared with the name token's trailing ASCII digits removed (``PTV1`` is
+        ``ptv``), except that a name token equal to one of the group's qualified tokens is not stripped and an
+        all-digit token stays as it is. Sequences always compare exact tokens.
+
+        Parameters
+        ----------
+        volume_name : str or None
+            The raw plan volume name.
+
+        Returns
+        -------
+        dict[str, GroupMatch]
+            Group name -> ``GroupMatch``, in file order. Entries are as written in the map file. A blank name
+            gives empty records for every group.
+        """
+        tokens = [t for t in re.split(r"[\W_]+", (volume_name or "").casefold()) if t]
+        present = set(tokens)
+        out: dict[str, GroupMatch] = {}
+        for group, lists in self._norm_groups.items():
+            qualified = lists["qualified_tokens"]
+            keep = {key for _, key in qualified}
+            stripped = {t if t in keep else (re.sub(r"[0-9]+$", "", t) or t) for t in tokens}
+            triggers: list[str | tuple[str, ...]] = [e for e, key in lists["tokens"] if key in present]
+            triggers += [e for e, key in lists["token_sequences"] if self._has_run(tokens, key)]
+            if any(key in stripped for _, key in lists["context_tokens"]):
+                triggers += [e for e, key in qualified if key in present]
+            vetoes: list[str | tuple[str, ...]] = [e for e, key in lists["exclude_tokens"] if key in stripped]
+            vetoes += [e for e, key in lists["exclude_sequences"] if self._has_run(tokens, key)]
+            out[group] = GroupMatch(tuple(triggers), tuple(vetoes))
+        return out
+
+    @staticmethod
+    def _has_run(tokens: list[str], run: tuple[str, ...]) -> bool:
+        n = len(run)
+        return any(tuple(tokens[i:i + n]) == run for i in range(len(tokens) - n + 1))
 
     def classify(self, volume_name: str | None) -> str | None:
         """The site group of a plan volume name, or None (unknown).
 
-        The name is split on non-alphanumerics and underscores; tokens match whole and case-insensitively.
-        Groups are tried in file order, so the first group (brain) wins over later ones (spine).
+        Groups are tried in file order, so the first group (brain) wins over later ones (spine). A group matches
+        when ``explain`` gives it at least one trigger and no veto.
 
         Parameters
         ----------
@@ -282,19 +356,12 @@ class TargetSiteKeywords:
         Returns
         -------
         str or None
-            The name of the first group with a matching token or token sequence, or None when none matches or
-            the name is blank.
+            The name of the first group with a trigger and no veto, or None when none matches or the name is
+            blank.
         """
-        tokens = [t for t in re.split(r"[\W_]+", (volume_name or "").casefold()) if t]
-        if not tokens:
-            return None
-        for group in self.groups:
-            if any(t in self._tokens[group] for t in tokens):
+        for group, match in self.explain(volume_name).items():
+            if match.triggers and not match.vetoes:
                 return group
-            for seq in self._sequences[group]:
-                n = len(seq)
-                if any(tuple(tokens[i:i + n]) == seq for i in range(len(tokens) - n + 1)):
-                    return group
         return None
 
 
@@ -536,23 +603,72 @@ def _icd_site(directory: Path) -> IcdSiteMap:
     return IcdSiteMap(out, default)
 
 
-def _target_keywords(directory: Path) -> TargetSiteKeywords:
+def _target_entry_list(name: str, spec: dict[str, Any], key: str, sequences: bool, no_digit: bool) -> tuple:
+    """One list of a target-keyword group, validated; a missing optional list is empty."""
+    required = key in ("tokens", "token_sequences")
+    value = spec.get(key, None if required else [])
+    shape = f"{key} must be a list of {'lists of at least two ' if sequences else ''}strings"
+    if not isinstance(value, list):
+        raise _fail(name, shape)
+    runs = value if sequences else [[entry] for entry in value]
+    for run in runs:
+        if not isinstance(run, list) or (sequences and len(run) < 2):
+            raise _fail(name, shape)
+        for entry in run:
+            if not isinstance(entry, str):
+                raise _fail(name, shape)
+            if not re.fullmatch(r"[^\W_]+", entry.casefold()):
+                raise _fail(name, f"an entry of {key} is empty or holds a separator (it must be one token)")
+            if no_digit and re.search(r"[0-9]$", entry):
+                raise _fail(name, f"an entry of {key} ends in a digit (it is compared without trailing digits)")
+    return tuple(tuple(run) for run in value) if sequences else tuple(value)
+
+
+def _target_group(name: str, spec: Any) -> dict[str, tuple]:
+    if not isinstance(spec, dict) or set(spec) - set(TARGET_GROUP_LISTS):
+        raise _fail(name, "each group must be an object holding only the lists " + ", ".join(TARGET_GROUP_LISTS))
+    out = {
+        key: _target_entry_list(
+            name, spec, key, key in _TARGET_SEQUENCE_LISTS, key in ("context_tokens", "exclude_tokens"))
+        for key in TARGET_GROUP_LISTS}
+    if bool(out["qualified_tokens"]) != bool(out["context_tokens"]):
+        raise _fail(name, "qualified_tokens and context_tokens must both be empty or both be non-empty")
+    if not (out["tokens"] or out["token_sequences"] or out["qualified_tokens"]):
+        raise _fail(name, "a group needs at least one of tokens, token_sequences, qualified_tokens")
+    keys = [_norm(e) for k in ("tokens", "qualified_tokens", "context_tokens", "exclude_tokens") for e in out[k]]
+    if len(set(keys)) != len(keys):
+        raise _fail(name, "an entry is listed twice across tokens, qualified_tokens, context_tokens, exclude_tokens")
+    return out
+
+
+def load_target_site_keywords(directory: Path | str | None = None) -> TargetSiteKeywords:
+    """Read and validate ``target_site_keywords.json`` (and no other map file).
+
+    Parameters
+    ----------
+    directory : Path or str or None, optional
+        Folder holding the file; ``src/Resources/aria_maps`` when None.
+
+    Returns
+    -------
+    TargetSiteKeywords
+        The keywords; every group holds all six lists (the optional ones empty when absent).
+
+    Raises
+    ------
+    MapError
+        The file is missing, is not valid JSON, or breaks a rule of spec 2026-12-08-aria-load-157-spine-context.md
+        section 3 (group names, list shapes, one-token entries, no trailing digit on context and exclude entries,
+        qualified and context tokens together, at least one trigger list, no duplicate entry). The message names
+        the file and the rule, never an entry.
+    """
     name = "target_site_keywords"
-    groups = _read(directory, name).get("groups")
+    groups = _read(Path(directory) if directory is not None else MAPS_DIR, name).get("groups")
     if not isinstance(groups, dict) or not groups:
         raise _fail(name, "groups must be a non-empty object")
-    out: dict[str, dict[str, tuple]] = {}
-    for group, spec in groups.items():
-        tokens = spec.get("tokens") if isinstance(spec, dict) else None
-        sequences = spec.get("token_sequences") if isinstance(spec, dict) else None
-        if (not isinstance(tokens, list) or not isinstance(sequences, list)
-                or not all(isinstance(t, str) and t for t in tokens)
-                or not all(isinstance(s, list) and len(s) > 1 and all(isinstance(t, str) and t for t in s)
-                           for s in sequences)
-                or not (tokens or sequences)):
-            raise _fail(name, "each group needs a tokens list and a token_sequences list")
-        out[group] = {"tokens": tuple(tokens), "token_sequences": tuple(tuple(s) for s in sequences)}
-    return TargetSiteKeywords(out)
+    if set(groups) - {"brain", "spine"}:
+        raise _fail(name, "a group name is not brain or spine")
+    return TargetSiteKeywords({group: _target_group(name, spec) for group, spec in groups.items()})
 
 
 def _brachy_sources(directory: Path) -> BrachySources:
@@ -618,7 +734,7 @@ def load_maps(directory: Path | str | None = None, device_map_path: Path | str |
         facilities=_facilities(folder),
         dx_site=_site_classes(folder, "dx_site"),
         icd_site=_icd_site(folder),
-        target_site_keywords=_target_keywords(folder),
+        target_site_keywords=load_target_site_keywords(folder),
         brachy_sources=_brachy_sources(folder),
         delivery_devices=_device_map(device_map_path or DELIVERY_DEVICE_MAP_PATH),
     )

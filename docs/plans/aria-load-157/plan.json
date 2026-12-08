@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "metadata": {
+    "title": "load-aria #157: context rule for spine tokens in the target-name site fallback",
+    "spec": "docs/specs/2026-12-08-aria-load-157-spine-context.md",
+    "profile": "project-profile.yml",
+    "branch": "feat/aria-spine-context",
+    "target": "master",
+    "created": "2026-12-08",
+    "out_of_scope": "Spec section 5 (agreement with known Dx sites, ingest-dicom structure names, glued forms, x/z prefixes, numbered brain-met names)",
+    "guardrails": [
+      "No PHI: tests and fixtures use SYNTHETIC_/FAKE_ names only; the user's StructureId export never enters the repo, and only aggregate counts from it appear in docs",
+      "The counting script never prints an input name or a token that is not in the map; errors print the exception class name only, never input bytes",
+      "No Windows user-profile or venv path in tracked files",
+      "Use the Edit tool, not shell heredocs, for content with backslashes; check diffs for NUL, CR and non-ASCII bytes",
+      "UV_PROJECT_ENVIRONMENT points at a local-disk venv"
+    ],
+    "findings": "docs/plans/aria-load-157/findings.md"
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Context-qualified and excluding tokens in TargetSiteKeywords, the shipped map, and loader validation",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/maps.py",
+        "src/Resources/aria_maps/target_site_keywords.json",
+        "tests/aria_load/test_maps.py",
+        "tests/aria_load/test_rules.py"
+      ],
+      "file_ops": {
+        "src/aria_load/maps.py": "modify",
+        "src/Resources/aria_maps/target_site_keywords.json": "modify",
+        "tests/aria_load/test_maps.py": "modify",
+        "tests/aria_load/test_rules.py": "modify"
+      },
+      "test_approach": "TDD in tests/aria_load/test_maps.py: extend the test_target_keywords parametrization with every spec section 6 classify case; add explain() tests and one loader-rejection test per spec section 3 rule (write a modified map into tmp_path and call load_target_site_keywords). Extend test_resolve_site in tests/aria_load/test_rules.py with a source-3 spine name (bone, target) and a vetoed name (unknown, None).",
+      "criteria": [
+        "classify returns exactly the spec section 6 result for every listed name (spine, None and brain lists), and the old C1 and S1 cases now expect None",
+        "TargetSiteKeywords.explain(name) is public, NumPy-docstringed, and returns a dict of group name -> record with `triggers` and `vetoes` (tuples), in file order; each entry is the map entry as written in the file (a str for a single token, a tuple of str for a sequence); vetoes are listed even when the group has no trigger; a blank or None name gives empty records for every group; classify is implemented on top of it (first group with a trigger and no veto)",
+        "Context and exclude tokens compare with trailing ASCII digits stripped from the name token; a name token equal to one of the group's qualified_tokens is never stripped; an all-digit token stays as it is",
+        "exclude_sequences t1,c and t2,c veto the spine group; a lone c does not",
+        "The shipped target_site_keywords.json holds the spec section 2 vocabulary (brain gains the gtv,mets sequence; spine holds always-spine tokens, qualified level tokens, context tokens, exclude tokens without rib, and the two exclude sequences) and its description text states the new rule",
+        "A public load_target_site_keywords(directory: Path | str | None = None) -> TargetSiteKeywords uses MAPS_DIR when None, has a NumPy docstring with a Raises section, loads only target_site_keywords.json, and load_maps uses it",
+        "The loader fills the four optional lists with () so TargetSiteKeywords.groups always has all six keys per group",
+        "The loader raises MapError naming target_site_keywords for each spec section 3 violation: a group name other than brain/spine, an unknown group key, a wrong list shape, an entry with a separator or empty, a context or exclude entry ending in a digit, qualified without context or context without qualified, a group with no tokens/token_sequences/qualified_tokens, and a casefolded duplicate across tokens/qualified/context/exclude",
+        "Each rejection test asserts the MapError message names target_site_keywords.json and does not contain the offending entry (use a letters-only marker such as SYNTHETICX)",
+        "target_site_keywords.json stays LF-only with a trailing newline (test_every_map_file_ships_with_lf_and_trailing_newline)",
+        "test_resolve_site covers a source-3 spine name giving (bone, target) and a vetoed name giving (unknown, None)",
+        "uv run --extra dev pytest tests/aria_load and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "scripts/site_keyword_counts.py: aggregate-only counts of the site fallback over a local name list",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "scripts/site_keyword_counts.py",
+        "tests/test_site_keyword_counts.py"
+      ],
+      "file_ops": {
+        "scripts/site_keyword_counts.py": "create",
+        "tests/test_site_keyword_counts.py": "create"
+      },
+      "test_approach": "TDD in tests/test_site_keyword_counts.py, loading the script with importlib like tests/test_probe_real_exports.py, on synthetic name lists written to tmp_path (.rpt and plain, UTF-8 with and without BOM, UTF-16 with BOM), asserting on captured stdout and exit codes.",
+      "criteria": [
+        "The script reads one name per line in UTF-8 (BOM optional) or UTF-16 with BOM; strips lines and skips blanks",
+        "For a .rpt file it skips the header line and the dash rule (exit 2 with fixed text when line 2 is not a dash rule) and drops '(N rows affected)' / '(N row affected)' and 'Completion time:' lines",
+        "Output rules: 'lines read' counts the name lines kept after .rpt filtering and blank skipping, before de-duplication; distinct means the exact stripped string; names per group and unknown are over distinct names via classify; a token row's triggered count is the number of distinct names where the entry is in its group's triggers and that group has no veto (whether or not an earlier group won); its vetoed count is the number of distinct names where the entry is in its group's vetoes and that group has at least one trigger; rows print in file order per group as `group kind entry triggered vetoed`, sequences joined by '+'; context tokens get no row",
+        "Its group counts equal TargetSiteKeywords.classify over the distinct names, computed through explain()",
+        "No input name and no token absent from the map appears in stdout or stderr (asserted with synthetic names carrying unique SYNTHETIC_ markers)",
+        "--maps DIR loads only target_site_keywords.json from DIR through load_target_site_keywords",
+        "A missing file, a decode error, a bad .rpt header or a map error prints fixed text naming the error class only and exits 2",
+        "A .rpt with fewer than two lines exits 2 with the bad-header text; an empty plain file prints zero counts and exits 0; no message includes the file path; exit-code tests run the script through subprocess with sys.executable as tests/test_probe_real_exports.py does",
+        "uv run --extra dev pytest tests/test_site_keyword_counts.py and ruff check pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Docs and the R36 DWH token query",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "docs/specs/2026-12-04-aria-load.md",
+        "README.md",
+        "docs/plans/aria-load/findings.md",
+        "docs/plans/aria-load/validation_queries_r8.sql",
+        "CLAUDE.md"
+      ],
+      "file_ops": {
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "README.md": "modify",
+        "docs/plans/aria-load/findings.md": "modify",
+        "docs/plans/aria-load/validation_queries_r8.sql": "create",
+        "CLAUDE.md": "modify"
+      },
+      "test_approach": "Docs-only task: run the full suite (tests/test_docs_commands.py, tests/test_repo_hygiene.py and test_maps._findings_section read README and docs) and ruff.",
+      "criteria": [
+        "Parent spec 5.7 source 3 describes always-spine tokens, context-qualified levels, excluding tokens and sequences, digit stripping and the gtv,mets brain sequence, and points at the #157 spec",
+        "README's site-fallback paragraph states the context rule, and README documents `uv run python scripts/site_keyword_counts.py <names file> [--maps DIR]` as aggregate-only; --maps appears only in prose or a code block, never as a line starting '- `--' (tests/test_docs_commands.py:152 collects those lines in the load-aria section)",
+        "docs/plans/aria-load/findings.md target-keyword section reflects the new rule and the aggregate evidence (counts only)",
+        "validation_queries_r8.sql holds R36 per spec section 4 with a header saying it is aggregate-only: the R16 candidate CTE; source-3 block = course DimDxSiteID NULL or SiteDescENU NULL, 'NA' or 'Other Sites', and no FactCourseDiagnosis row with IsPrimary = 1, a non-blank code and a status other than Deleted (as src/aria_load/queries.py does); bone block = SiteDescENU in ('Bone', 'Bone - Spine', 'Bone - Pelvis'), or the source-3 Dx condition with a primary code whose dot-free form starts with C412, C795, 1702 or 1985; VolumeId TRANSLATE-d (_-+.,/()[]#:) to spaces, STRING_SPLIT on space, LOWER()ed, empty values dropped; output token, n_plans = COUNT(DISTINCT DimPlanID), n_patients = COUNT(DISTINCT DimPatientID), HAVING COUNT(DISTINCT DimPatientID) >= 10 in each block; no VolumeId or patient key output",
+        "No README, spec 5.7 or findings text says a level token alone (C1-S1) makes a name spine; the 'PatientLanguage values seen in the DWH' heading in findings.md survives",
+        "CLAUDE.md project structure lists scripts/site_keyword_counts.py",
+        "uv run --extra dev pytest (full suite) and uv run --extra dev ruff check . pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02"
+    ],
+    [
+      "task-03"
+    ]
+  ]
+}
