@@ -12,6 +12,7 @@ from typing import Any
 
 from aria_load.dwh_reader import Cohort
 from aria_load.o3_writer import PatientResult, TableCounts
+from aria_load.queries import DWH_COLUMNS
 from aria_load.rows import WRITTEN_TABLES
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -105,6 +106,23 @@ def o3_answers(*, sha: str | None = None, flags: str = "clean,include_lookup,phi
         ("SYSUTCDATETIME", [(now,)]),
         ("FROM AriaSourceKey", list(orphan_rows)),
     ]
+
+
+def dwh_answers(*, drop_tables: Iterable[str] = (), drop_columns: Iterable[tuple[str, str]] = (),
+                lowercase: bool = False) -> list[tuple[str, Any]]:
+    """The answer of a healthy DWH to the preflight ``INFORMATION_SCHEMA.COLUMNS`` probe, built from ``DWH_COLUMNS``.
+
+    ``drop_tables`` removes whole tables, ``drop_columns`` removes ``(table, column)`` pairs, ``lowercase`` folds the
+    names the way a case-insensitive catalog may report them.
+    """
+    dropped_tables = set(drop_tables)
+    dropped_columns = set(drop_columns)
+    rows = [
+        (table.lower() if lowercase else table, column.lower() if lowercase else column)
+        for table, columns in DWH_COLUMNS.items() if table not in dropped_tables
+        for column in columns if (table, column) not in dropped_columns
+    ]
+    return [("INFORMATION_SCHEMA.COLUMNS", rows)]
 
 
 class FakeReader:

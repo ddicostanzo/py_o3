@@ -221,11 +221,18 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The map files validate | `the Aria map files do not validate: <file>` |
 | The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
 | The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
+| The DWH has every table and column the loader reads (schema `DWH`; names compared without case; the first missing column is named, then ` (and N more)`) | `the DWH lacks <Table>.<Column>, which load-aria reads` |
+| The DWH schema can be read | `the DWH schema cannot be read (<ClassName>)` |
 | The O3 connection opens | `cannot open the O3 connection (<ClassName>)` |
 | `O3SchemaVersion` has a row | `O3SchemaVersion cannot be read or has no row` |
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
+
+The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
+run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
+caught), and `INFORMATION_SCHEMA` lists only the columns the DWH login may read, so an unreadable column is reported
+as missing.
 
 Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
 There is no migration or adopt script for either (`py-o3 migrate` does not create `AriaSourceKey`).

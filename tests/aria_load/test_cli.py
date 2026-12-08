@@ -26,6 +26,7 @@ from tests.aria_load.aria_fakes import (
     FakeConnection,
     FakeReader,
     FakeWriter,
+    dwh_answers,
     o3_answers,
 )
 from tests.aria_load.test_runner import bundle
@@ -46,7 +47,7 @@ class World:
         self.o3_conn = FakeConnection(o3 if o3 is not None else o3_answers())
         self.requested: list[ServerToConnect] = []
         self.o3_cfg = FakeConfig("FAKE_O3_SERVER", "FAKE_O3_DATABASE", o3_error or self.o3_conn)
-        self.aura_cfg = FakeConfig("FAKE_AURA_SERVER", "FAKE_AURA_DATABASE", aura_error or FakeConnection())
+        self.aura_cfg = FakeConfig("FAKE_AURA_SERVER", "FAKE_AURA_DATABASE", aura_error or FakeConnection(dwh_answers()))
         self.reader = FakeReader(bundles=list(bundles), cohort=cohort, **(reader_kw or {}))
         self.writers: list[FakeWriter] = []
         self.events: list[str] = []
@@ -473,6 +474,15 @@ class TestPreflightFailures:
         world = World(monkeypatch, [bundle(1)], o3=o3_answers(sha="0" * 64, flags="", sidecar=False))
         code, *_ = run(["--dry-run"], capsys)
         assert code == 0 and world.writers == []
+
+    @pytest.mark.parametrize("argv", [["--yes"], ["--dry-run"]])
+    def test_missing_dwh_column_exits_2_and_closes_the_dwh_connection(self, monkeypatch, capsys, argv):
+        world = World(monkeypatch, [bundle(1)])
+        world.aura_cfg._connection.answers = dwh_answers(drop_columns=[("DimPatient", "PatientId")])
+        code, out, err = run(argv, capsys)
+        assert code == 2 and world.writers == [] and world.reader.cohort_args is None
+        assert "the DWH lacks DimPatient.PatientId, which load-aria reads" in err
+        assert world.aura_cfg._connection.closed
 
     def test_cohort_read_failure_exits_2_before_any_write(self, monkeypatch, capsys):
         world = World(monkeypatch, [bundle(1)])
