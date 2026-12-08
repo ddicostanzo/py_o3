@@ -113,6 +113,18 @@ class TestDwhColumnProbe:
         assert params == ("DWH",)
         assert "DWH'" not in sql and "'DWH" not in sql  # the schema name is bound, never in the text
 
+    def test_probe_ends_its_read_transaction(self):
+        # #208: pyodbc autocommit is off; the probe rolls back like the O3 checks, and a failing rollback is ignored
+        env = Env()
+        run_preflight(dry_run=False, create_connection=env.create)
+        assert env.aura_conn.rollbacks == 1
+
+        def broken():
+            raise RuntimeError(LEAK)
+        env = Env()
+        env.aura_conn.rollback = broken
+        run_preflight(dry_run=False, create_connection=env.create)
+
     def test_missing_column_fails_naming_it(self):
         table, column = "DimPlan", queries.DWH_COLUMNS["DimPlan"][3]
         env = Env(dwh_answers_=dwh_answers(drop_columns=[(table, column)]))

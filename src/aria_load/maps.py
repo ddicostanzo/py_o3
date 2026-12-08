@@ -65,6 +65,8 @@ class CodedMap:
     _label: dict[str, str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if any(not _norm(k) for k in self.entries):  # map files are checked at load too; this holds for any map
+            raise ValueError(f"coded map {self.name} has a blank key")
         object.__setattr__(self, "_by_key", {_norm(k): v for k, v in self.entries.items()})
         object.__setattr__(self, "_label", {_norm(k): k for k in self.entries})
 
@@ -85,7 +87,7 @@ class CodedMap:
         -------
         bool
             True when the map has an entry for ``value``, even one whose output is NULL; False for a blank
-            value.
+            value (a map never holds a blank key: ``CodedMap`` rejects one).
         """
         return _norm(value) in self._by_key
 
