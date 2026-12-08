@@ -54,9 +54,9 @@ HAVING COUNT(DISTINCT x.DimPatientID) >= 10
 ORDER BY n_patients DESC, token;
 
 -- R36b. The same tokens for candidate plans whose site is bone: the course Dx site is Bone, Bone - Spine or
--- Bone - Pelvis, or the Dx site is unusable (as above) and the primary diagnosis code (dot removed) starts with C412,
--- C795, 1702 or 1985, the codes icd_site.json maps to bone. The primary is picked as the loader does (not Deleted,
--- Active first, then the lowest FactCourseDiagnosisID).
+-- Bone - Pelvis (trimmed), or the Dx site is unusable (as above) and the primary diagnosis code (dots and spaces
+-- removed, as the loader's _norm_icd does) starts with C412, C795, 1702 or 1985, the codes icd_site.json maps to
+-- bone. The primary is picked as the loader does (not Deleted, Active first, then the lowest FactCourseDiagnosisID).
 WITH treated AS (
     SELECT th.DimPlanID, MAX(th.DimActualMachineID) AS machine_id
     FROM DWH.FactTreatmentHistory th
@@ -78,7 +78,7 @@ WITH treated AS (
     FROM cand c
     JOIN DWH.DimCourse co ON co.DimCourseID = c.DimCourseID
     LEFT JOIN DWH.DimDxSite s ON s.DimDxSiteID = co.DimDxSiteID
-    OUTER APPLY (SELECT TOP 1 REPLACE(LTRIM(RTRIM(dd.DiagnosisCode)), '.', '') AS code
+    OUTER APPLY (SELECT TOP 1 REPLACE(REPLACE(dd.DiagnosisCode, '.', ''), ' ', '') AS code
                  FROM DWH.FactCourseDiagnosis cd
                  JOIN DWH.DimDiagnosisCode dd ON dd.DimDiagnosisCodeID = cd.DimDiagnosisCodeID
                  LEFT JOIN DWH.DimLookup ds ON ds.DimLookupID = cd.DimLookupID_DiagnosisObjectStatus
@@ -88,7 +88,7 @@ WITH treated AS (
                  ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = 'Active' THEN 0 ELSE 1 END,
                           cd.FactCourseDiagnosisID) dx
     WHERE c.VolumeId IS NOT NULL
-      AND (s.SiteDescENU IN ('Bone', 'Bone - Spine', 'Bone - Pelvis')
+      AND (LTRIM(RTRIM(s.SiteDescENU)) IN ('Bone', 'Bone - Spine', 'Bone - Pelvis')
            OR ((co.DimDxSiteID IS NULL OR s.SiteDescENU IS NULL
                 OR LTRIM(RTRIM(s.SiteDescENU)) IN ('', 'NA', 'Other Sites'))
                AND (dx.code LIKE 'C412%' OR dx.code LIKE 'C795%' OR dx.code LIKE '1702%' OR dx.code LIKE '1985%')))

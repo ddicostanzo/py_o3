@@ -69,7 +69,8 @@ None. A public `TargetSiteKeywords.explain(name)` returns the per-group triggers
 `classify` is built on it, so the counting script and the loader share one implementation.
 
 Loader validation (`MapError` naming the file, as for the other maps):
-- `groups` is a non-empty object whose keys are a subset of `brain`, `spine`; no other key in a group than the six
+- `groups` is a non-empty object whose keys are a subset of `brain`, `spine`, with `brain` first when both are
+  present (decision 8; #217); no other key in a group than the six
   lists above; each list holds the stated shape (sequences: lists of at least two entries);
 - every entry, single or inside a sequence, is a non-empty string that casefolds to letters and digits only
   (`re.fullmatch(r"[^\W_]+", entry.casefold())`), so it survives the tokenizer as one token;
@@ -77,18 +78,24 @@ Loader validation (`MapError` naming the file, as for the other maps):
 - `qualified_tokens` and `context_tokens` are both empty or both non-empty;
 - a group has at least one of `tokens`, `token_sequences`, `qualified_tokens`;
 - within a group, no casefolded entry appears twice across `tokens`, `qualified_tokens`, `context_tokens` and
-  `exclude_tokens`.
+  `exclude_tokens`, and no casefolded run appears twice across `token_sequences` and `exclude_sequences` (#214).
+
+Constructed directly, `TargetSiteKeywords` raises `ValueError` for a group key that is not one of the six lists and
+treats a missing list as empty; the other rules are checked only by the loader.
 
 ## 4. Validation aids
 
 - **Script** `scripts/site_keyword_counts.py <names file> [--maps DIR]`:
   - Input: one name per line. UTF-8 (with or without BOM) or UTF-16 with BOM. A file ending in `.rpt` (SQL Server
-    results-to-file) must have a header line then a dash rule (`-` and spaces only), both skipped; in it, lines
-    `(N rows affected)` / `(N row affected)` and lines starting `Completion time:` are dropped. Other files are read
-    as they are. Every line is stripped; blank lines are skipped.
+    results-to-file) must have a non-blank header line then a dash rule (`-` and spaces only), both skipped; in it,
+    lines `(N rows affected)` / `(N row affected)` / `(N row(s) affected)`, lines starting `Completion time:` and
+    lines that are exactly `NULL` are dropped (#215). Other files are read as they are. Every line is stripped;
+    blank lines are skipped.
   - Output (aggregate only): lines read, distinct names, then over distinct names: names per group and unknown;
     per map token, how many names it triggered a match in and how many names it vetoed (a token counts once per
-    name; "vetoed" means the group had a trigger but a veto). Every token printed comes from the map; no input name
+    name; "vetoed" means the group had a trigger but a veto). Rows run group by group in file order; in a group,
+    in kind order (`tokens`, `token_sequences`, `qualified_tokens`, `exclude_tokens`, `exclude_sequences`), then
+    file order; counts are kept per kind, so a run listed as a trigger and an exclude is counted apart. Every token printed comes from the map; no input name
     is printed.
   - `--maps DIR` loads only `target_site_keywords.json` from DIR, through a public
     `load_target_site_keywords(directory)` in `aria_load/maps.py` (also used by `load_maps`), for before/after runs.

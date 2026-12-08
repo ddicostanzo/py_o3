@@ -8,9 +8,10 @@ lines read, the distinct names, the names per site group and unknown, and for ev
 runs (``--maps`` points at a folder holding an edited copy of the map) to see what a map change does to the data.
 
 Input: UTF-8 (BOM optional) or UTF-16 with a BOM, detected from the first bytes. Every line is stripped and blank
-lines are skipped. A file whose name ends in ``.rpt`` (any case; SQL Server results-to-file) must have a header line
-and then a dash rule (only ``-`` and spaces); both are skipped, and the lines ``(N rows affected)``,
-``(N row affected)`` and ``Completion time: ...`` are dropped. Other files are read as they are.
+lines are skipped. A file whose name ends in ``.rpt`` (any case; SQL Server results-to-file) must have a non-blank
+header line and then a dash rule (only ``-`` and spaces); both are skipped, and the lines ``(N rows affected)``,
+``(N row affected)``, ``(N row(s) affected)`` (older SSMS and sqlcmd), ``Completion time: ...`` and ``NULL`` (how
+results-to-file writes a NULL VolumeId; R36 already excludes them) are dropped. Other files are read as they are.
 
 Output (stdout)::
 
@@ -18,12 +19,13 @@ Output (stdout)::
     distinct names: N    exact stripped strings
     <group>: N           distinct names classified into the group (file order), then ``unknown: N``
     group kind entry triggered vetoed
-    <one row per map entry, in file order per group>
+    <one row per map entry: groups in file order; in a group, kind order, then file order>
 
-``kind`` is tokens, token_sequences, qualified_tokens, exclude_tokens or exclude_sequences (sequences are joined
-with ``+``; context tokens get no row). ``triggered`` counts the distinct names where the entry fired in its group
-and that group had no veto; ``vetoed`` counts the distinct names where the entry vetoed and the group had at least
-one trigger. Both come from ``TargetSiteKeywords.explain``, the matching ``classify`` uses.
+``kind`` is, in this order, tokens, token_sequences, qualified_tokens, exclude_tokens or exclude_sequences
+(sequences are joined with ``+``; context tokens get no row; counts are kept per kind). ``triggered`` counts the
+distinct names where the entry fired in its group and that group had no veto; ``vetoed`` counts the distinct names
+where the entry vetoed and the group had at least one trigger. Both come
+from ``TargetSiteKeywords.explain``, the matching ``classify`` uses.
 
 What is never printed: an input name, the file path, any token that is not in the map, or an exception message.
 Exit 0: counted. 2: bad input or any other error (fixed text on stderr naming only the exception class).
@@ -35,16 +37,16 @@ import re
 import sys
 from pathlib import Path
 
-from aria_load.maps import MapError, load_target_site_keywords
+from aria_load.maps import MapError, TargetSiteKeywords, load_target_site_keywords
 
 ROW_KINDS = ("tokens", "token_sequences", "qualified_tokens", "exclude_tokens", "exclude_sequences")
 _DASH_RULE = re.compile(r"[- ]*-[- ]*")
-_RPT_FOOTER = re.compile(r"\(\d+ rows? affected\)")
+_RPT_FOOTER = re.compile(r"\(\d+ (?:rows?|row\(s\)) affected\)")
 _NEWLINE = re.compile(r"\r\n|\r|\n")
 
 
 class BadHeader(Exception):
-    """A ``.rpt`` file without a header line followed by a dash rule."""
+    """A ``.rpt`` file without a non-blank header line followed by a dash rule."""
 
 
 class BadArguments(Exception):
@@ -94,20 +96,21 @@ def read_names(path: Path) -> list[str]:
     UnicodeDecodeError
         The bytes are not valid in the encoding the byte order mark (or its absence) selects.
     BadHeader
-        A ``.rpt`` file has fewer than two lines or its second line is not a dash rule.
+        A ``.rpt`` file has fewer than two lines, a blank first line, or a second line that is not a dash rule.
     """
     lines = _NEWLINE.split(_decode(path.read_bytes()))
     if lines and lines[-1] == "":
         lines.pop()
     rpt = path.suffix.lower() == ".rpt"
     if rpt:
-        if len(lines) < 2 or not _DASH_RULE.fullmatch(lines[1].strip()):
+        if len(lines) < 2 or not lines[0].strip() or not _DASH_RULE.fullmatch(lines[1].strip()):
             raise BadHeader
         lines = lines[2:]
     names = [line.strip() for line in lines]
     names = [n for n in names if n]
     if rpt:
-        names = [n for n in names if not _RPT_FOOTER.fullmatch(n) and not n.startswith("Completion time:")]
+        names = [n for n in names
+                 if not _RPT_FOOTER.fullmatch(n) and not n.startswith("Completion time:") and n != "NULL"]
     return names
 
 
@@ -115,7 +118,21 @@ def _label(entry: str | tuple[str, ...]) -> str:
     return entry if isinstance(entry, str) else "+".join(entry)
 
 
-def count_names(names: list[str], keywords) -> list[str]:
+_TRIGGER, _VETO = "trigger", "veto"
+_TRIGGER_KINDS = ("tokens", "token_sequences", "qualified_tokens")
+
+
+def _entry_kinds(lists) -> dict[tuple[str, str | tuple[str, ...]], str]:
+    """(role, entry as written) -> the list it came from, so a trigger row and an exclude row never share a count."""
+    out: dict[tuple[str, str | tuple[str, ...]], str] = {}
+    for kind in ROW_KINDS:
+        for entry in lists.get(kind, ()):
+            key = entry if isinstance(entry, str) else tuple(entry)  # explain gives sequences as tuples
+            out.setdefault((_TRIGGER if kind in _TRIGGER_KINDS else _VETO, key), kind)
+    return out
+
+
+def count_names(names: list[str], keywords: TargetSiteKeywords) -> list[str]:
     """The report lines for ``names`` (kept lines, duplicates included) under ``keywords``.
 
     Parameters
@@ -133,8 +150,9 @@ def count_names(names: list[str], keywords) -> list[str]:
     distinct = set(names)
     per_group = {group: 0 for group in keywords.groups}
     unknown = 0
-    triggered: dict[tuple[str, str], int] = {}
-    vetoed: dict[tuple[str, str], int] = {}
+    kinds = {group: _entry_kinds(lists) for group, lists in keywords.groups.items()}
+    triggered: dict[tuple[str, str, str], int] = {}
+    vetoed: dict[tuple[str, str, str], int] = {}
     for name in distinct:
         winner = None
         for group, match in keywords.explain(name).items():
@@ -142,10 +160,12 @@ def count_names(names: list[str], keywords) -> list[str]:
                 winner = group
             if not match.vetoes:
                 for entry in match.triggers:
-                    triggered[(group, _label(entry))] = triggered.get((group, _label(entry)), 0) + 1
+                    key = (group, kinds[group][_TRIGGER, entry], _label(entry))
+                    triggered[key] = triggered.get(key, 0) + 1
             elif match.triggers:
                 for entry in match.vetoes:
-                    vetoed[(group, _label(entry))] = vetoed.get((group, _label(entry)), 0) + 1
+                    key = (group, kinds[group][_VETO, entry], _label(entry))
+                    vetoed[key] = vetoed.get(key, 0) + 1
         if winner is None:
             unknown += 1
         else:
@@ -158,8 +178,8 @@ def count_names(names: list[str], keywords) -> list[str]:
         for kind in ROW_KINDS:
             for entry in lists.get(kind, ()):
                 label = _label(entry)
-                out.append(f"{group} {kind} {label} {triggered.get((group, label), 0)} "
-                           f"{vetoed.get((group, label), 0)}")
+                out.append(f"{group} {kind} {label} {triggered.get((group, kind, label), 0)} "
+                           f"{vetoed.get((group, kind, label), 0)}")
     return out
 
 

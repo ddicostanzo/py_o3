@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from aria_load.maps import MAPS_DIR, load_target_site_keywords
+from aria_load.maps import MAPS_DIR, TargetSiteKeywords, load_target_site_keywords
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "site_keyword_counts.py"
@@ -165,9 +165,34 @@ def test_rpt_drops_row_affected_singular_and_keeps_other_lines(tmp_path):
     assert _headline(out, "distinct names") == 2
 
 
-def test_plain_file_keeps_dash_and_footer_lines_as_names(tmp_path):
-    out = _run(_write(tmp_path / "a.txt", ["Name", "-----", "(1 row affected)"])).stdout
-    assert _headline(out, "lines read") == 3
+def test_rpt_drops_the_older_row_s_affected_footer(tmp_path):
+    path = _write(tmp_path / "a.rpt", ["Name", "----", "Spine", "", "(1 row(s) affected)", "(12 row(s) affected)"])
+    out = _run(path).stdout
+    assert _headline(out, "lines read") == 1
+
+
+def test_rpt_drops_null_lines_only_when_exactly_null(tmp_path):
+    path = _write(tmp_path / "a.rpt", ["Name", "----", "Spine", "NULL", "  NULL  ", "null", "NULL_PTV"])
+    out = _run(path).stdout
+    assert _headline(out, "lines read") == 3  # Spine, null, NULL_PTV
+    assert _headline(out, "distinct names") == 3
+
+
+def test_plain_file_keeps_dash_footer_and_null_lines_as_names(tmp_path):
+    lines = ["Name", "-----", "(1 row affected)", "(1 row(s) affected)", "NULL"]
+    out = _run(_write(tmp_path / "a.txt", lines)).stdout
+    assert _headline(out, "lines read") == 5
+
+
+def test_a_trigger_row_and_an_exclude_row_of_one_entry_count_separately():
+    keywords = TargetSiteKeywords({"spine": {
+        "tokens": ("spine", "x"), "token_sequences": (("a", "b"),), "exclude_tokens": ("ring",),
+        "exclude_sequences": (("a", "b"),)}})
+    report = counts.count_names(["spine a b", "x"], keywords)
+    rows = _rows("\n".join(report))
+    assert rows[("spine", "token_sequences", "a+b")] == (0, 0)  # fired only in a vetoed name
+    assert rows[("spine", "exclude_sequences", "a+b")] == (0, 1)
+    assert rows[("spine", "tokens", "x")] == (1, 0)
 
 
 def test_empty_plain_file_prints_zero_counts(tmp_path):
@@ -197,10 +222,10 @@ def _map_copy(tmp_path: Path, edit) -> Path:
 
 
 def test_maps_dir_changes_counts_and_reads_only_the_keyword_file(tmp_path):
-    def drop_vb_and_spine(data):
+    def drop_spine(data):
         data["groups"]["spine"]["tokens"].remove("spine")
 
-    directory = _map_copy(tmp_path, drop_vb_and_spine)
+    directory = _map_copy(tmp_path, drop_spine)
     names = _write(tmp_path / "names.txt", ["Spine", "Brain"])
     default = _run(names)
     r = _run(names, "--maps", directory)
@@ -293,6 +318,8 @@ def test_utf16_with_a_truncated_code_unit_exits_2(tmp_path):
     ["Name", "abc---"],
     ["Name", ""],
     ["Name", "   "],
+    ["", "-----", "Spine"],
+    ["   ", "-----", "Spine"],
 ])
 def test_rpt_with_a_bad_header_exits_2_with_fixed_text(tmp_path, lines):
     path = tmp_path / "SYNTHETIC_bad.rpt"

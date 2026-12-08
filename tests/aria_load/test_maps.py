@@ -12,6 +12,7 @@ from api.data_model import O3DataModel
 from aria_load.maps import (
     AriaMaps,
     CodedMap,
+    GroupMatch,
     MapError,
     TargetSiteKeywords,
     UnmappedCounter,
@@ -430,11 +431,22 @@ class TestExplain:
         assert list(got) == ["brain", "spine"]
         assert all(rec.triggers == () and rec.vetoes == () for rec in got.values())
 
-    def test_classify_is_the_first_group_with_a_trigger_and_no_veto(self, maps):
-        kw = maps.target_site_keywords
-        for name in ("GTV_brain_C1", "PTV_T12", "Ring_PTV_T12", "T1+C", "brain_spine", "Brain_Ring", "x"):
-            expected = next((g for g, rec in kw.explain(name).items() if rec.triggers and not rec.vetoes), None)
-            assert kw.classify(name) == expected
+    @pytest.mark.parametrize(("records", "expected"), [
+        ({"brain": GroupMatch(("b",), ()), "spine": GroupMatch(("s",), ())}, "brain"),
+        ({"brain": GroupMatch(("b",), ("v",)), "spine": GroupMatch(("s",), ())}, "spine"),
+        ({"brain": GroupMatch((), ()), "spine": GroupMatch(("s",), ("v",))}, None),
+        ({"spine": GroupMatch(("s",), ()), "brain": GroupMatch(("b",), ())}, "spine"),
+    ])
+    def test_classify_is_the_first_group_explain_gives_a_trigger_and_no_veto(self, monkeypatch, records, expected):
+        seen = []
+
+        def fake_explain(self, name):
+            seen.append(name)
+            return records
+
+        monkeypatch.setattr(TargetSiteKeywords, "explain", fake_explain)
+        assert _keywords().classify("SYNTHETIC_name") == expected
+        assert seen == ["SYNTHETIC_name"]
 
     def test_context_and_exclude_tokens_compare_without_trailing_digits(self):
         kw = _keywords()
@@ -466,6 +478,15 @@ class TestExplain:
         assert maps.target_site_keywords.explain("PTV_T1")["spine"].vetoes == ()
         assert maps.target_site_keywords.explain("PTV_T2_C")["spine"].vetoes == (("t2", "c"),)
 
+    def test_direct_construction_rejects_an_unknown_list(self):
+        with pytest.raises(ValueError) as exc:
+            _keywords(SYNTHETICX_list=("a",))
+        assert "spine" in str(exc.value) and "SYNTHETICX" not in str(exc.value)
+
+    def test_direct_construction_treats_a_missing_list_as_empty(self):
+        kw = TargetSiteKeywords({"brain": {"tokens": ("brain",)}})
+        assert kw.classify("Brain") == "brain" and kw.classify("PTV_T12") is None
+
     def test_groups_always_hold_six_keys(self, maps):
         for spec in maps.target_site_keywords.groups.values():
             assert list(spec) == ["tokens", "token_sequences", "qualified_tokens", "context_tokens",
@@ -492,9 +513,15 @@ class TestShippedTargetKeywords:
         assert ["gtv", "mets"] in brain["token_sequences"] and ["gtv", "met"] in brain["token_sequences"]
 
     def test_description_states_the_context_rule(self):
-        text = _raw("target_site_keywords")["description"].casefold()
-        for word in ("context", "exclu", "trailing digit"):
-            assert word in text
+        text = " ".join(_raw("target_site_keywords")["description"].split())
+        for sentence in (
+            "qualified_tokens, which count only when the name also holds a context_tokens entry",
+            "Vetoes: exclude_tokens and exclude_sequences",
+            "Context and exclude tokens are compared with the name token's trailing digits removed",
+            "a token equal to a qualified token is not stripped",
+            "A group matches when it has at least one trigger and no veto; brain wins over spine",
+        ):
+            assert sentence in text
 
     def test_shipped_file_loads_through_the_public_loader(self, maps):
         assert load_target_site_keywords() == maps.target_site_keywords
@@ -525,12 +552,14 @@ def _spine(**over):
     return base
 
 
-def _rejected(tmp_path: Path, data: dict, marker: str = "SYNTHETICX") -> None:
+def _rejected(tmp_path: Path, data: dict, marker: str = "SYNTHETICX", rule: str | None = None) -> None:
     (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(MapError) as exc:
         load_target_site_keywords(tmp_path)
     assert "target_site_keywords.json" in str(exc.value)
     assert marker.casefold() not in str(exc.value).casefold()
+    if rule is not None:
+        assert rule in str(exc.value)
 
 
 class TestTargetKeywordValidation:
@@ -571,14 +600,14 @@ class TestTargetKeywordValidation:
     def test_single_entry_with_a_separator_or_empty(self, tmp_path, key, entry):
         spine = _spine()
         spine[key] = [*spine[key], entry]
-        _rejected(tmp_path, {"groups": {"spine": spine}})
+        _rejected(tmp_path, {"groups": {"spine": spine}}, rule=f"an entry of {key} is empty or holds a separator")
 
     @pytest.mark.parametrize("key", ["token_sequences", "exclude_sequences"])
     @pytest.mark.parametrize("entry", ["", "SYNTHETICX_A", "SYNTHETICX A", "SYNTHETICX.a"])
     def test_sequence_entry_with_a_separator_or_empty(self, tmp_path, key, entry):
         spine = _spine()
         spine[key] = [*spine[key], ["tok", entry]]
-        _rejected(tmp_path, {"groups": {"spine": spine}})
+        _rejected(tmp_path, {"groups": {"spine": spine}}, rule=f"an entry of {key} is empty or holds a separator")
 
     @pytest.mark.parametrize("key", ["context_tokens", "exclude_tokens"])
     def test_context_or_exclude_entry_ending_in_a_digit(self, tmp_path, key):
@@ -606,6 +635,31 @@ class TestTargetKeywordValidation:
         spine[first] = [*spine[first], "SYNTHETICX"]
         spine[second] = [*spine[second], "syntheticx"]
         _rejected(tmp_path, {"groups": {"spine": spine}})
+
+    @pytest.mark.parametrize(("first", "second"), [
+        ("token_sequences", "exclude_sequences"), ("token_sequences", "token_sequences"),
+        ("exclude_sequences", "exclude_sequences"),
+    ])
+    def test_casefolded_duplicate_sequence_within_or_across_the_sequence_lists(self, tmp_path, first, second):
+        spine = _spine()
+        spine[first] = [*spine[first], ["SYNTHETICX", "a"]]
+        spine[second] = [*spine[second], ["syntheticx", "A"]]
+        _rejected(tmp_path, {"groups": {"spine": spine}}, rule="a sequence is listed twice")
+
+    def test_a_sequence_and_its_reverse_are_different(self, tmp_path):
+        spine = _spine(token_sequences=[["a", "b"]], exclude_sequences=[["b", "a"]])
+        (tmp_path / "target_site_keywords.json").write_text(json.dumps({"groups": {"spine": spine}}), encoding="utf-8")
+        assert load_target_site_keywords(tmp_path).groups["spine"]["exclude_sequences"] == (("b", "a"),)
+
+    def test_spine_before_brain_is_rejected(self, tmp_path):
+        groups = _raw("target_site_keywords")["groups"]
+        _rejected(tmp_path, {"groups": {"spine": groups["spine"], "brain": groups["brain"]}},
+                  rule="brain must come before spine")
+
+    def test_a_single_group_needs_no_order(self, tmp_path):
+        data = {"groups": {"spine": _spine()}}
+        (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
+        assert list(load_target_site_keywords(tmp_path).groups) == ["spine"]
 
     def test_load_maps_rejects_it_too(self, tmp_path):
         for path in MAPS_DIR.glob("*.json"):
