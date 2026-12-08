@@ -249,6 +249,11 @@ There is no migration or adopt script for either.
 `--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
 argument exits 2 with a fixed message that does not repeat the argument.
 
+`--report`, `--private-report` and `--mrn-file` must name three different files. Two paths are the same file when they
+resolve to the same path (a different spelling, or a different case on Windows) or when both exist and are the same file
+on disk (a hard link). The loader checks this before it reads the MRN file or claims the private report, exits 2 with
+`Error: <flag> and <flag> must be different files`, and leaves the MRN file's content and permissions unchanged.
+
 ### Header and confirmation
 
 Before any write the loader prints a header: the target O3 server and database names, the mode (write or dry-run),
@@ -261,8 +266,12 @@ Progress lines every 500 patients carry counts only.
 
 - 0: the run completed. Refusals are counted, not failures.
 - 1: a fatal error mid-run. A lost O3 connection (or a failed rollback), a DWH read failure, an interrupt, a failed
-  orphan count or a failed report write. The current patient is rolled back and nothing further is written. The
-  reports are still written with the counts so far.
+  orphan count, an unexpected error outside the DWH read (aggregating the report facts or printing progress), or a
+  failed report write. The current patient is rolled back and nothing further is written. The reports are still written
+  with the counts so far. Exit 1 also covers a run in which at least one patient was read and every patient read was
+  refused with `internal error: <ClassName>`: the loader prints
+  `Error: every patient was refused with an internal error` after the summary, in write and dry runs alike, and still
+  writes both reports.
 - 2: usage, preflight or confirmation failure. Nothing was written.
 
 ### Run order
@@ -293,11 +302,14 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
 | Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy). |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
+| Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |
+| Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. |
 
 ### Report contents
 
 `--report` is JSON: `schema_version`, `mode` (`write` or `dry-run`), `full_run`, `cohort_size`, `unknown_mrns`,
-`patients` (read, committed, refused), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
+`patients` (read, committed, refused), `internal_errors` (refused patients whose reason is `internal error: ...`; the
+console shows it on the `patients:` line when it is not zero), `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
 `stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
 text, or null). A dry run counts every row as `inserted`.

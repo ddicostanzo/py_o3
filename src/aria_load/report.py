@@ -51,6 +51,9 @@ class LoadReport:
         ``--mrn-file`` MRNs that match no cohort patient (counted, never echoed).
     patients_read, patients_committed, patients_refused : int
         Bundles read, patients committed (possibly with entity skips) and patients rolled back.
+    internal_errors : int
+        Patients refused with an ``internal error: <ClassName>`` reason (a subset of ``patients_refused``). The CLI
+        exits 1 when at least one patient was read and every patient read was refused this way.
     tables : dict[str, TableCounts]
         Per written table: inserted, adopted, updated, unchanged, skipped, refused.
     refusals : dict[str, int]
@@ -76,6 +79,7 @@ class LoadReport:
     patients_read: int = 0
     patients_committed: int = 0
     patients_refused: int = 0
+    internal_errors: int = 0
     tables: dict[str, TableCounts] = field(default_factory=_empty_tables)
     refusals: dict[str, int] = field(default_factory=dict)
     unmapped: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -95,6 +99,7 @@ class LoadReport:
             "full_run": self.full_run,
             "cohort_size": self.cohort_size,
             "unknown_mrns": self.unknown_mrns,
+            "internal_errors": self.internal_errors,
             "patients": {"read": self.patients_read, "committed": self.patients_committed,
                          "refused": self.patients_refused},
             "tables": {table: dataclasses.asdict(counts) for table, counts in self.tables.items()},
@@ -113,9 +118,10 @@ class LoadReport:
     def summary_lines(self) -> list[str]:
         """The console summary: counts, fixed reasons, table and column names and allowed-input labels only."""
         would = " (would-insert)" if self.mode == "dry-run" else ""
+        internal = f", {self.internal_errors} internal errors" if self.internal_errors else ""
         lines = [f"Run {'aborted: ' + self.aborted if self.aborted else 'completed'} ({self.mode})",
                  f"patients: {self.patients_read} read of {self.cohort_size} selected, "
-                 f"{self.patients_committed} committed, {self.patients_refused} refused"]
+                 f"{self.patients_committed} committed, {self.patients_refused} refused{internal}"]
         if self.unknown_mrns:
             lines.append(f"MRNs from --mrn-file not in the cohort: {self.unknown_mrns}")
         lines.append(f"per table{would}: inserted / adopted / updated / unchanged / skipped / refused")

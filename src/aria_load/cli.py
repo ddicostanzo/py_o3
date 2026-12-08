@@ -1,11 +1,13 @@
 """``py-o3 load-aria``: load the Aria DWH cohort into O3 (spec docs/specs/2026-12-04-aria-load.md 4, 7, 8).
 
-Flow: validate the options, claim the private report, run the preflight (exit 2 on failure), select the cohort,
+Flow: validate the options (``--report``, ``--private-report`` and ``--mrn-file`` must be three different files),
+claim the private report, run the preflight (exit 2 on failure), select the cohort,
 print the header (target O3 server and database names, mode, full or partial run, cohort size), confirm on a
 terminal unless ``--yes``, run, print the summary and write the reports.
 
 Exit codes: 0 the run completed (refusals are counted, not failures); 1 a fatal error mid-run (lost O3 connection,
-DWH read failure, interrupt) or an unexpected error; 2 usage, preflight or confirmation failure (nothing written).
+DWH read failure, interrupt), an unexpected error, or every patient read refused as an internal error (at least one
+patient read; the reports are still written); 2 usage, preflight or confirmation failure (nothing written).
 
 stdout, stderr and the ``--report`` file carry only counts, fixed reasons, table and column names and allowed-input
 labels. MRNs appear only in the owner-only ``--private-report`` and in the ``--mrn-file`` input. An unexpected
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import re
 import sys
 from datetime import date
@@ -34,6 +37,8 @@ EXIT_USAGE = 2
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INVALID_ARGUMENTS = "Error: invalid arguments (see --help)"
+SAME_FILE = "Error: {a} and {b} must be different files"
+ALL_INTERNAL = "Error: every patient was refused with an internal error"
 PRIVATE_REFUSAL = ("Error: cannot make the --private-report file readable by its owner only; "
                    "nothing was written to it")
 
@@ -101,6 +106,44 @@ def _read_mrn_file(path: str) -> list[str] | None:
     return [line.strip() for line in text.splitlines() if line.strip()] or None
 
 
+def _resolved(path: str) -> str:
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except (OSError, RuntimeError):  # an unresolvable path (a symlink loop) still compares by its absolute spelling
+        return os.path.normcase(os.path.abspath(path))
+
+
+def _inode(path: str) -> int:
+    return os.stat(path).st_ino
+
+
+def _same_file(first: str, second: str) -> bool:
+    """True when both paths name the same file: equal resolved forms, or both exist and ``samefile`` says so.
+
+    ``samefile`` is trusted only when both inode numbers are not 0 (an SMB share can report 0 for every file). An
+    ``OSError`` while comparing falls back to the resolved compare.
+    """
+    if _resolved(first) == _resolved(second):
+        return True
+    try:
+        if os.path.exists(first) and os.path.exists(second) and _inode(first) != 0 and _inode(second) != 0:
+            return os.path.samefile(first, second)
+    except OSError:
+        pass
+    return False
+
+
+def _first_collision(args: argparse.Namespace) -> tuple[str, str] | None:
+    """The flag names of the first colliding pair, in the order (report, private), (report, mrn), (private, mrn)."""
+    named = (("--report", args.report), ("--private-report", args.private_report), ("--mrn-file", args.mrn_file))
+    given = [(flag, value) for flag, value in named if value]
+    for i, (flag_a, value_a) in enumerate(given):
+        for flag_b, value_b in given[i + 1:]:
+            if _same_file(value_a, value_b):
+                return flag_a, flag_b
+    return None
+
+
 def _header(args: argparse.Namespace, pre, cohort_size: int, full_run: bool) -> list[str]:
     scope = "full cohort" if full_run else "partial (" + ", ".join(
         flag for flag, given in (("--mrn-file", args.mrn_file), ("--limit", args.limit),
@@ -133,21 +176,22 @@ def _confirmed() -> bool:
 
 
 def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
+    for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
+        if value is not None and not value.strip():
+            print(f"Error: {flag} needs a file path", file=sys.stderr)
+            return EXIT_USAGE
+    collision = _first_collision(args)  # before the MRN file is read and before the private report is claimed
+    if collision is not None:
+        print(SAME_FILE.format(a=collision[0], b=collision[1]), file=sys.stderr)
+        return EXIT_USAGE
     mrns = None
     if args.mrn_file is not None:
         mrns = _read_mrn_file(args.mrn_file)
         if mrns is None:
             print("Error: --mrn-file cannot be read or has no MRNs", file=sys.stderr)
             return EXIT_USAGE
-    for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
-        if value is not None and not value.strip():
-            print(f"Error: {flag} needs a file path", file=sys.stderr)
-            return EXIT_USAGE
     if args.report and (not Path(args.report).resolve().parent.is_dir() or Path(args.report).is_dir()):
         print("Error: the --report folder does not exist or the path is a folder", file=sys.stderr)
-        return EXIT_USAGE
-    if args.report and args.private_report and Path(args.report).resolve() == Path(args.private_report).resolve():
-        print("Error: --report and --private-report must be different files", file=sys.stderr)
         return EXIT_USAGE
     private_fh = None
     if args.private_report:
@@ -190,6 +234,9 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         print(line)
 
     code = EXIT_FATAL if report.aborted else EXIT_OK
+    if report.patients_read and report.internal_errors == report.patients_read:
+        print(ALL_INTERNAL, file=sys.stderr)  # the reports below are still written
+        code = EXIT_FATAL
     if args.report:
         try:
             write_report(args.report, report)
@@ -218,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     Returns
     -------
     int
-        0 the run completed, 1 a fatal error, 2 usage or preflight failure.
+        0 the run completed, 1 a fatal error or every patient read refused as an internal error (the reports are
+        still written), 2 usage or preflight failure.
     """
     args = build_parser().parse_args(argv)
     try:
