@@ -35,3 +35,23 @@ Decisions:
 Gotchas:
 - `TestExplain` group-list assertions also changed (four groups in file order), including the blank-name test.
 - Vocabulary tests assert the optional lists are absent for bone and lung (the file omits them).
+
+## task-02
+
+Files: `tests/test_site_keyword_counts.py`, `README.md`, `docs/specs/2026-12-04-aria-load.md`,
+`docs/specs/2026-12-08-aria-load-157-spine-context.md`, `docs/plans/aria-load/findings.md`. The script is unchanged.
+
+Decisions:
+- New test `test_headline_counts_each_of_the_four_groups_and_unknown` with a module-level `GROUP_NAMES` list (14
+  synthetic names, one repeated and a blank line added in the file): headline brain 3, spine 2, bone 4, lung 2, unknown
+  3, plus bone `hip` / `rib` and lung `rul` / `lul` rows and the bone `lul` veto row. It includes the order cases
+  (`PTV_T12_rib` spine, `PTV_frontal_skull` brain, `PTV_rib_LUL` lung) and `PTV_Rib6` unknown.
+- README site paragraph and parent spec 5.7 source 3 list the four groups, tokens, vetoes and order; the parent spec
+  states that a name token equal to one of the group's own qualified tokens is left unstripped only within that group
+  (the loader builds the keep set per group), and that trigger tokens are never stripped.
+- The R36 section in `docs/plans/aria-load/findings.md` carries the spec section 1 aggregate counts only.
+
+Gotchas:
+- The test passed on its first run (task-01 had already shipped the map); counts were hand-checked beforehand.
+- `rib` trigger count is 3, not 2: `PTV_T12_rib` counts for bone although spine wins the name; `PTV_rib_LUL` does not
+  (vetoed).

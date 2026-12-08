@@ -82,6 +82,42 @@ def test_plain_file_counts_lines_distinct_names_and_groups(tmp_path):
     _no_leak(r.stdout + r.stderr, str(path), path.name, str(tmp_path))
 
 
+# One name list that hits each of the four groups and the unknown row (spec 2026-12-08 section 5); the expected counts
+# were checked by hand against the shipped map.
+GROUP_NAMES = [
+    "SYNTHETIC_QZX PTV_Frontal",  # brain
+    "AVM FAKE_QZW",  # brain
+    "PTV_frontal_skull",  # brain: the order brain > bone
+    "PTV_S3 SYNTHETIC_QZY",  # spine
+    "PTV_T12_rib",  # spine: the order spine > bone
+    "R hip FAKE_QZT",  # bone
+    "PTV_rib_6",  # bone
+    "PTV_Femur_L",  # bone
+    "PTV_rib_post",  # bone
+    "PTV_RUL SYNTHETIC_QZV",  # lung
+    "PTV_rib_LUL",  # lung: a lobe vetoes bone
+    "frontal_ring",  # unknown: ring vetoes brain
+    "S3 FAKE_QZU",  # unknown: a sacral level needs a context token
+    "PTV_Rib6",  # unknown: trailing digits on a trigger token are not stripped
+]
+
+
+def test_headline_counts_each_of_the_four_groups_and_unknown(tmp_path):
+    path = _write(tmp_path / "SYNTHETIC_groups.txt", GROUP_NAMES + ["PTV_RUL SYNTHETIC_QZV", ""])
+    r = _run(path)
+    assert r.returncode == 0, r.stderr
+    assert _headline(r.stdout, "distinct names") == len(GROUP_NAMES)
+    assert [_headline(r.stdout, g) for g in ("brain", "spine", "bone", "lung", "unknown")] == [3, 2, 4, 2, 3]
+    rows = _rows(r.stdout)
+    assert rows[("bone", "tokens", "hip")] == (1, 0)
+    # PTV_rib_LUL is vetoed by the lobe; PTV_T12_rib counts although spine won it
+    assert rows[("bone", "tokens", "rib")] == (3, 0)
+    assert rows[("bone", "exclude_tokens", "lul")] == (0, 1)
+    assert rows[("lung", "tokens", "rul")] == (1, 0)
+    assert rows[("lung", "tokens", "lul")] == (1, 0)
+    _no_leak(r.stdout + r.stderr, str(path), path.name)
+
+
 def test_group_counts_equal_classify_over_distinct_names(tmp_path):
     keywords = load_target_site_keywords()
     distinct = set(n.strip() for n in NAMES if n.strip())

@@ -198,12 +198,21 @@ else from the plan's `VolumeId` keywords. A primary diagnosis whose status is De
 comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords.
 
 The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
-tokens. Brain: `brain`, `cav`, `gtvmet`, `gtvmets` and the sequences `GTV_met`, `GTV_mets`. Spine: the tokens `spine`,
-`vb`, `vert`, `vertebra`, `vertebral` and `sacrum`; a vertebral level (`C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1`) counts
-only together with a context token (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`), so `PTV_T12` is spine and
-`T12` alone is not. Organ words (`breast`, `lung`, ...), MRI and helper words (`mri`, `flair`, `ring`, `avoid`, ...)
-and the MRI sequences `T1+C` and `T2+C` rule the spine match out. Trailing digits on a context or ruling-out token are
-ignored (`PTV1` is `ptv`). Brain wins over spine; spine counts as bone; anything else is an unknown site.
+tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`, `front`,
+`fron`, `parietal`, `occipital`, `temporal`, `cereb`, `cere`, `cerebell`, `cerebellum` and `avm`, and the sequences
+`GTV_met`, `GTV_mets`; `ring`, `opt` and `avoid` rule it out. Spine: the tokens `spine`, `vb`, `vert`, `vertebra`,
+`vertebral` and `sacrum`; a vertebral level (`C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1`-`S4`) counts only together with a
+context token (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`), so `PTV_T12` is spine and `T12` alone is not.
+Organ words (`breast`, `lung`, ...), the lobes (`lul`, `lll`, `rul`, `rml`, `rll`), `liver`, `seg` and `segment` (liver
+segments are named S2-S8), MRI and helper words (`mri`, `flair`, `ring`, `avoid`, ...) and the MRI sequences `T1+C` and
+`T2+C` rule the spine match out. Bone: `hip`, `femur`, `rib`, `ribs`, `pelvis`, `pelv`, `iliac`, `ilium`, `ischium`,
+`humerus`, `shoulder`, `scapula`, `sternum`, `skull` and `calvarium`, with no context token; the spine vetoes apply
+except `post`, `liver`, `seg` and `segment`, and the lobes veto it, so `PTV_rib_LUL` is not bone. Lung: `lung`, `lungs`
+and the lobes `lul`, `lll`, `rul`, `rml`, `rll`; `ring`, `opt` and `avoid` rule it out. The first group that has a
+trigger and no veto wins, in the order brain, spine, bone, lung (`PTV_T12_rib` is spine); spine and bone resolve to
+bone, lung to other (so a stereotactic lung plan is SBRT), and anything else is an unknown site. Trailing digits on a
+context or ruling-out token are ignored (`PTV1` is `ptv`; a token equal to one of the group's own level tokens is
+kept); on a trigger token they are not stripped, so `PTV_Rib6` stays unknown.
 
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
@@ -496,8 +505,9 @@ To see what the `VolumeId` keyword map does with a local list of plan volume nam
 export of the `DimPlan.VolumeId` column; UTF-8, or UTF-16 with a byte-order mark; a `.rpt` SQL Server results file is
 accepted), run `uv run python scripts/site_keyword_counts.py <names file> [--maps DIR]`. Pass a folder holding an
 edited copy of `target_site_keywords.json` as `--maps DIR` to compare two maps. The output is aggregate only: it
-prints the lines read, the distinct names, the names per group (brain, spine, unknown) and, for each map token, how
-many names it matched and how many it ruled out. It never prints a name, a path or a token that is not in the map.
+prints the lines read, the distinct names, the names per group (brain, spine, bone, lung, unknown) and, for each map
+token, how many names it matched and how many it ruled out. It never prints a name, a path or a token that is not in
+the map.
 `docs/plans/aria-load/validation_queries_r8.sql` (R36) gives the same view from the DWH: the commonest `VolumeId`
 tokens of stereotactic plans that reach the keyword fallback, with plan and patient counts and no names.
 

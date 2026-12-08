@@ -701,3 +701,23 @@ patient / course / plan (which has a delivered placeholder record). Placeholder 
 - Plan text (no action): SA4 task-01 criterion under-counted the migration tests rule 6 changes
   (also `test_migration_script.py` WITH VALUES 9 -> 8 and the PatientIdentifierHash FK drop/re-add); SA6 task-06
   "name fallbacks" vs spec §2, already recorded (review-4 N8).
+
+## R36 outcome: bone and lung site groups (2026-12-08)
+Spec: `docs/specs/2026-12-08-aria-load-site-groups.md`. R36 (`validation_queries_r8.sql`) ran on the DWH 2026-12-08;
+aggregate distinct-patient counts per token, tokens held by fewer than 10 patients suppressed, counts overlap. No
+names are recorded here.
+- R36a (stereotactic candidates reaching source 3), brain words the map lacked: `frontal` 48, `front` 42, `fron` 41,
+  `parietal` 36, `avm` 34, `occipital` 21, `temporal` 20, `cereb` 18, `cere` 12, `cerebell` 11, `cerebellum` 11.
+  Non-spine bone: `hip` 39, `rib` 11, `pelvis` 10. Lung: `lul` 18, `rll` 17, `rul` 17, `lung` 17.
+- R36b (candidates whose site is bone): sacral levels `s2` 38, `s3` 27, `s4` 11; `femur` 104, `hip` 102, `rib` 89,
+  `ribs` 22, `pelvis` 81, `pelv` 10, `iliac` 71, `ilium` 18, `ischium` 13, `shoulder` 49, `humerus` 48, `sternum` 35,
+  `scapula` 32, `skull` 13, `calvarium` 10. Left out as ambiguous: `temp`, `par`, `bed`, `srt` (312 bone patients),
+  `bos`.
+- Map changes (`target_site_keywords.json`): four fixed groups `brain`, `spine`, `bone`, `lung` in that order (the
+  loader enforces names and relative order; `resolve_site` maps brain to brain, spine and bone to bone, lung to
+  other). Brain gains the 11 words above and the vetoes `ring`, `opt`, `avoid`; spine gains the qualified tokens `S2`,
+  `S3`, `S4` and the vetoes `lul`, `lll`, `rul`, `rml`, `rll`, `liver`, `seg`, `segment`; bone (new) has 15 tokens and
+  spine's original vetoes except `post`, plus the lobes; lung (new) has 7 tokens and the vetoes `ring`, `opt`, `avoid`.
+  A stereotactic lung plan with no other site is now SBRT (was NULL, `stereotactic_unknown_site`).
+- Not done: trailing digits on trigger tokens (`PTV_Rib6` stays unknown), per-name before and after counts on a real
+  export (run `scripts/site_keyword_counts.py`), a new DWH round.

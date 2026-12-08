@@ -3,6 +3,7 @@
 **Date:** 2026-12-08
 **Issue:** #157 (target-name site keywords)
 **Parent spec:** `docs/specs/2026-12-04-aria-load.md`, section 5.7, site source 3
+Amended by docs/specs/2026-12-08-aria-load-site-groups.md (bone and lung groups, group order, new tokens and vetoes).
 
 ## 1. Problem
 
