@@ -139,7 +139,7 @@ AGENTS_OK = "rt_dvh tag: v0.1.4"
 
 
 def readme_problems(readme: str) -> list[str]:
-    """tag_problems for a README holding `readme` next to a AGENTS.md that names the pin."""
+    """tag_problems for a README holding `readme` next to an AGENTS.md that names the pin."""
     return tag_problems(PYPROJECT, {"README.md": readme, "AGENTS.md": AGENTS_OK})
 
 
