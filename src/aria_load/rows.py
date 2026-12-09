@@ -18,9 +18,12 @@ Row data contract for the writer (``o3_writer``)
 * Values are Python types: ``str`` (coded columns hold the O3 standard value name), ``int`` (``bit`` columns hold
   0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
   ``None``.
-* The parent foreign key column (``parent_column``: ``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``) is never in
-  ``owned``. The writer sets it from the resolved O3 id of the row ``parent`` points at (``RowRef(table,
-  source_key)``, which is ``row.ref`` of an earlier row of the same bundle). ``None`` for ``Patient``.
+* The parent foreign key columns (``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``, ...) are never in ``owned``.
+  ``parents`` is a tuple of ``(column, RowRef)`` pairs, one per parent (``RowRef(table, source_key)`` is ``row.ref``
+  of an earlier row of the same bundle); the writer fills every column on INSERT from the resolved O3 id of its
+  parent and checks every one when the row resolves through the sidecar. ``()`` for ``Patient``. ``parent`` and
+  ``parent_column`` are the first pair (the single-parent spelling): give either ``parents`` or ``parent`` plus
+  ``parent_column`` and the other is derived (see ``O3Row``).
 * Finding an existing row (spec 7.3): first the sidecar (``source_table``, ``source_key``, ``table``); otherwise
   adopt by natural key. ``natural_key`` maps column name to value (a subset of ``owned``) and ``natural_scope`` says
   where it applies:
@@ -34,10 +37,17 @@ Row data contract for the writer (``o3_writer``)
   ``patient_checked``
       ``natural_key`` alone identifies the row (``RTTreatedPlan``: DicomPlanUID); the writer then checks that the
       row's course belongs to this patient (``plan belongs to another patient`` refuses the patient).
+  ``none``
+      the row is never adopted: it is found through the sidecar only, else inserted (a stale sidecar row is
+      re-pointed at the new row). ``natural_key`` is empty.
 
   A natural key value of ``None`` (a blank name, a plan without ``PlanUID``) can not adopt; the sidecar or INSERT
   path applies. A NOT NULL column whose value is ``None`` is reported by ``missing_required_values`` and refused by
   the writer as ``required value missing: <Table>.<Column>``.
+* A **skip row** is an ``O3Row`` with ``skip_reason`` set (a fixed, PHI-free reason; the builders keep them as ``SKIP_*`` constants here): the builder decided
+  not to write that entity. It carries ``table``, ``source_table``, ``source_key``, ``patient_source_key`` and
+  ``parents`` only (``owned``, ``shared``, ``natural_key``, ``facts`` and ``unmapped`` empty). It is exempt from the
+  required-value check, is never written, is counted as a skip, and its children are skipped with the same reason.
 * ``history_user`` is ``py-o3 load-aria``. The writer binds it to ``HistoryUser`` on INSERT and on every UPDATE
   (it is not in ``owned`` and is not compared).
 * ``source_table`` / ``source_key`` / ``patient_source_key`` are strings for the sidecar. The patient source key is
@@ -83,7 +93,7 @@ BRACHY_DETAILS = "RTTreatedPlanDetailsBrachytherapy"
 TARGET_DOSE = "RTTreatedPlanTargetDose"
 WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE)
 
-NaturalScope = Literal["root", "parent", "patient_checked"]
+NaturalScope = Literal["root", "parent", "patient_checked", "none"]
 
 
 class TableColumns(NamedTuple):
@@ -148,7 +158,9 @@ _NATURAL_SCOPE: dict[str, NaturalScope] = {
     PATIENT: "root", PATIENT_INFORMATION: "parent", COURSE: "parent", PLAN: "patient_checked",
     XRT_DETAILS: "parent", BRACHY_DETAILS: "parent", TARGET_DOSE: "parent",
 }
-_PARENT_TABLE: dict[str, str] = {
+# A value is the parent table, or a tuple of parent tables when the table has several parents (the order is the order
+# of ``O3Row.parents``; the first one is ``parent`` / ``parent_column``).
+_PARENT_TABLE: dict[str, str | tuple[str, ...]] = {
     PATIENT_INFORMATION: PATIENT, COURSE: PATIENT, PLAN: COURSE, XRT_DETAILS: PLAN, BRACHY_DETAILS: PLAN,
     TARGET_DOSE: PLAN,
 }
@@ -301,9 +313,11 @@ def missing_required_values(row: O3Row, schema: RowSchema) -> tuple[str, ...]:
     Returns
     -------
     tuple[str, ...]
-        Column names in DDL order; empty when the row can be written. The writer refuses the patient with
+        Column names in DDL order; empty when the row can be written (always empty for a skip row). The writer refuses the patient with
         ``required value missing: <Table>.<Column>`` for the first one.
     """
+    if row.skip_reason is not None:
+        return ()  # a skip row writes nothing, so it has no required values
     values = {**row.owned, **row.shared}
     return tuple(name for name in schema.required_columns(row.table) if values.get(name) is None)
 
@@ -346,7 +360,7 @@ class O3Row:
     natural_key : dict[str, object]
         Column name to value used to adopt an existing row (a subset of ``owned``); see ``natural_scope``.
     natural_scope : str
-        ``root``, ``parent`` or ``patient_checked``.
+        ``root``, ``parent``, ``patient_checked`` or ``none`` (sidecar only, never adopted).
     source_table, source_key, patient_source_key : str
         The ``AriaSourceKey`` sidecar key of the row and of its patient.
     owned : dict[str, object]
@@ -354,15 +368,26 @@ class O3Row:
     shared : dict[str, object]
         Shared columns (spec 7.4), disjoint from ``owned``.
     parent : RowRef | None
-        The row this one hangs from, or None for ``Patient``.
+        The first parent row, or None for ``Patient`` (the single-parent spelling of ``parents``).
     parent_column : str | None
-        The foreign key column the writer fills from the parent's resolved id.
+        The foreign key column of ``parent``.
     history_user : str
         The ``HistoryUser`` value.
     facts : RowFacts
         Report facts.
     unmapped : tuple[tuple[str, str, int], ...]
         ``(map name, label, count)`` NULL outcomes of coded lookups for this row.
+    parents : tuple[tuple[str, RowRef], ...]
+        ``(foreign key column, parent ref)`` for every parent; the writer fills and checks each column. Pass either
+        ``parents`` or ``parent`` plus ``parent_column`` (both None or both set); the other spelling is derived in
+        ``__post_init__``, so ``parent`` / ``parent_column`` always equal the first pair (None when there is none).
+    skip_reason : str | None
+        Set on a skip row: the builder's reason for not writing this entity (see the module docstring).
+
+    Raises
+    ------
+    ValueError
+        ``parent`` is given without ``parent_column`` (or the reverse), or both spellings are given and disagree.
     """
 
     table: str
@@ -373,11 +398,27 @@ class O3Row:
     patient_source_key: str
     owned: dict[str, object]
     shared: dict[str, object]
-    parent: RowRef | None
-    parent_column: str | None
+    parent: RowRef | None = None
+    parent_column: str | None = None
     history_user: str = HISTORY_USER
     facts: RowFacts = field(default_factory=RowFacts)
     unmapped: tuple[tuple[str, str, int], ...] = ()
+    parents: tuple[tuple[str, RowRef], ...] = ()
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.parent is None) != (self.parent_column is None):
+            raise ValueError("parent and parent_column are given together")
+        parents = tuple(self.parents)
+        if self.parent is not None:
+            single = ((self.parent_column, self.parent),)
+            if parents and parents[:1] != single:
+                raise ValueError("parent and parent_column differ from the first of parents")
+            parents = parents or single
+        object.__setattr__(self, "parents", parents)
+        if parents:
+            object.__setattr__(self, "parent_column", parents[0][0])
+            object.__setattr__(self, "parent", parents[0][1])
 
     @property
     def ref(self) -> RowRef:
@@ -414,10 +455,31 @@ def _unmapped(counter: UnmappedCounter) -> tuple[tuple[str, str, int], ...]:
 
 def _make_row(
     schema: RowSchema, table: str, values: Mapping[str, object], *, bundle: PatientBundle, source_table: str,
-    source_key: int, parent: RowRef | None, facts: RowFacts | None = None,
-    counter: UnmappedCounter | None = None,
+    source_key: int, parent: RowRef | tuple[RowRef, ...] | None, facts: RowFacts | None = None,
+    counter: UnmappedCounter | None = None, skip_reason: str | None = None,
 ) -> O3Row:
-    """Assemble an ``O3Row``: resolve the string codes in ``values`` to column names and split owned from shared."""
+    """Assemble an ``O3Row``: resolve the string codes in ``values`` to column names and split owned from shared.
+
+    ``parent`` is one ``RowRef`` or, for a table with several parents (``_PARENT_TABLE`` holds a tuple), one ref per
+    parent table in any order; each foreign key column comes from the parent ref's table. With ``skip_reason`` the
+    result is a skip row: ``values`` must be empty, nothing is checked against ``TABLE_COLUMNS`` and ``facts`` and
+    ``counter`` are not used.
+    """
+    refs: tuple[RowRef, ...] = () if parent is None else (parent,) if isinstance(parent, RowRef) else tuple(parent)
+    expected = _PARENT_TABLE.get(table, ())
+    expected = (expected,) if isinstance(expected, str) else expected
+    if sorted(r.table for r in refs) != sorted(expected):
+        raise ValueError(f"row parents do not match the parent tables of {table}")
+    # the declared order of the parent tables, not the caller's, so the first parent is always the same one
+    refs = tuple(sorted(refs, key=lambda r: expected.index(r.table)))
+    parents = tuple((schema.parent_column(table, r.table), r) for r in refs)
+    if skip_reason is not None:
+        if values:
+            raise ValueError("a skip row carries no values")
+        return O3Row(
+            table=table, natural_key={}, natural_scope=_NATURAL_SCOPE[table], source_table=source_table,
+            source_key=str(source_key), patient_source_key=str(bundle.patient.ctr_patient_ser), owned={}, shared={},
+            parents=parents, skip_reason=skip_reason)
     declared = TABLE_COLUMNS[table]
     if set(values) != set(declared.owned) | set(declared.shared):
         raise ValueError(f"row values do not match the declared columns of {table}")
@@ -432,8 +494,7 @@ def _make_row(
         patient_source_key=str(bundle.patient.ctr_patient_ser),
         owned=owned,
         shared=shared,
-        parent=parent,
-        parent_column=None if parent is None else schema.parent_column(table, _PARENT_TABLE[table]),
+        parents=parents,
         facts=facts or RowFacts(),
         unmapped=_unmapped(counter) if counter else (),
     )

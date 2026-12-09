@@ -15,7 +15,7 @@ import pyodbc
 from aria_load.dwh_reader import Cohort
 from aria_load.o3_writer import PatientResult, TableCounts
 from aria_load.queries import DWH_COLUMNS
-from aria_load.rows import WRITTEN_TABLES
+from aria_load.rows import WRITTEN_TABLES, O3Row, RowRef
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FIXED_SCHEMA = ROOT / "src" / "Resources" / "O3_20261106_Fixed.json"
@@ -180,11 +180,26 @@ class FakeWriter:
             raise outcome
         if outcome.committed:
             for row in rows:
-                self.counts[row.table].inserted += 1
+                if row.skip_reason is None:  # a skip row is never written
+                    self.counts[row.table].inserted += 1
         else:
             table = outcome.refused_table or rows[0].table
             self.counts[table].refused += 1
         return outcome
+
+
+# ------------------------------------------------------------------ hand-built rows for the several-parents and skip-row tests
+
+SKIP_REASON = "SYNTHETIC fixed skip reason"
+
+
+def skip_row(table: str, source_key: str, *, parents: Iterable[tuple[str, RowRef]] = (),
+             source_table: str = "DimPlan", patient_source_key: str = "5001",
+             reason: str = SKIP_REASON) -> O3Row:
+    """A builder skip row: identity and parents only, no values, no facts (the shape ``rows._make_row`` returns)."""
+    return O3Row(table=table, natural_key={}, natural_scope="none", source_table=source_table,
+                 source_key=source_key, patient_source_key=patient_source_key, owned={}, shared={},
+                 parents=tuple(parents), skip_reason=reason)
 
 
 # ------------------------------------------------------------------ the O3 writer's scripted DB-API objects

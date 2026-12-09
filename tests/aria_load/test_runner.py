@@ -20,18 +20,20 @@ from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
 from aria_load.report import LoadReport, RefusedPatient, SkippedEntity, write_private_report
-from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
+from aria_load.rows import COURSE, PATIENT, PLAN, RowFacts, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
     PATIENT_ADOPT,
     RUN_START,
+    SKIP_REASON,
     FakeConnection,
     FakeReader,
     FakeWriter,
     WriterFakeConnection,
     WriterFakeDb,
     o3_answers,
+    skip_row,
 )
 from tests.aria_load.test_rows import make_course, make_patient, make_plan, rec
 
@@ -340,6 +342,72 @@ class TestEntitySkips:
             "mrn,reason,table,source_table,source_key\n"
             "SYNTHETIC_MRN_2,plan belongs to another patient,,,\n"
             f"SYNTHETIC_MRN_1,{self.REASON},{self.XRT},DimPlan,7001\n")
+
+
+XRT_TABLE = "RTTreatedPlanDetailsXRT"
+TARGET_TABLE = "RTTreatedPlanTargetDose"
+PLAN_FAMILY = (PLAN, XRT_TABLE, TARGET_TABLE)
+
+
+def _skip_plan(bundle_: PatientBundle, maps, schema, patids: str = "Aria"):
+    """The real rows of a one-plan patient with the plan row replaced by a skip row; its children stay real."""
+    return tuple(
+        skip_row(PLAN, r.source_key, parents=r.parents, patient_source_key=r.patient_source_key)
+        if r.table == PLAN else r for r in rows_mod.build_bundle_rows(bundle_, maps, schema, patids=patids))
+
+
+class TestBuilderSkipRows:
+    """Skip rows from a builder: both writers count them identically, and ``_add_facts`` ignores them."""
+
+    def test_dry_run_counts_the_skip_row_and_skips_its_children(self, maps, schema):
+        result = DryRunWriter(schema).write_patient(_skip_plan(bundle(1), maps, schema))
+        assert result.committed
+        assert result.skips == tuple((t, SKIP_REASON) for t in PLAN_FAMILY)
+        assert result.skipped_keys == tuple((t, "DimPlan", "3001") for t in PLAN_FAMILY)
+
+    def test_dry_run_and_write_report_the_same_skips(self, maps, schema):
+        dry, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        db = WriterFakeDb()
+        real, *_ = run(maps, schema, [bundle(1)], writer=O3Writer(WriterFakeConnection(db), schema, RUN_START),
+                       build_rows=_skip_plan)
+        assert dry.report.skips == real.report.skips == {SKIP_REASON: 3}
+        assert dry.skipped == real.skipped
+        assert [(x.table, x.source_table, x.source_key) for x in real.skipped] == [
+            (t, "DimPlan", "3001") for t in PLAN_FAMILY]
+        for table in PLAN_FAMILY:
+            assert dry.report.tables[table].skipped == real.report.tables[table].skipped == 1
+            assert dry.report.tables[table].inserted == real.report.tables[table].inserted == 0
+        assert dry.report.patients_committed == real.report.patients_committed == 1
+        assert not [s for s, _ in db.statements if s.startswith(f"INSERT INTO {PLAN} ")]
+
+    def test_a_skipped_row_loaded_earlier_is_not_an_orphan(self, maps, schema):
+        stale = [_stale(PLAN, "1001", "3001"), _stale(PLAN, "1001", "9")]
+        conn = FakeConnection(o3_answers(orphan_rows=stale))
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, orphan_connection=conn, build_rows=_skip_plan)
+        assert result.report.orphans[PLAN] == 1  # only the row the run did not skip
+
+    def test_add_facts_ignores_a_skip_row(self):
+        report = LoadReport(mode="write", full_run=True, cohort_size=1)
+        loud = dataclasses.replace(
+            skip_row(PLAN, "1"),
+            facts=RowFacts(objective_source="intent", facility_source="plan", plan_class="ebrt",
+                           dose_category_path="x", site_unknown=True),
+            unmapped=(("some_map", "label", 2),))
+        before = json.dumps(report.to_dict(), sort_keys=True)
+        runner_mod._add_facts(report, [loud])
+        assert json.dumps(report.to_dict(), sort_keys=True) == before
+        assert report.unmapped == {} and report.stereotactic_unknown_site == 0
+        runner_mod._add_facts(report, [dataclasses.replace(loud, skip_reason=None)])  # the same row, not a skip row
+        assert report.unmapped == {("some_map", "label"): 2} and report.plan_classes == {"ebrt": 1}
+
+    def test_a_committed_run_adds_no_facts_for_the_skipped_plan(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        assert result.report.plan_classes == {} and result.report.dose_category_paths == {}
+
+    def test_the_public_report_carries_the_reason_and_counts_only(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        public = json.dumps(result.report.to_dict()) + "\n".join(result.report.summary_lines())
+        assert SKIP_REASON in public and "3001" not in public and "SYNTHETIC_MRN" not in public
 
 
 class TestObjectivesAndSites:

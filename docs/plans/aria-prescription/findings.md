@@ -92,3 +92,62 @@ Gotchas
   ends NULL from a label not on the allowed list, so the rules layer must NOT call `record` for a known label: guard
   with `not maps.rx_technique.is_known(label)` (and only when the technique falls back to the rx map and ends NULL).
 - `test_no_second_delivery_device_map` pins the file list against `MAP_FILES`; `rx_technique` was added there.
+
+## task-03
+
+Row contract and writers: several parents, natural scope `none`, builder skip rows. Generic machinery only; the four
+new tables are declared in task-05 and tested here with hand-built `O3Row`s on existing tables.
+
+Files changed: `src/aria_load/rows.py`, `src/aria_load/o3_writer.py`, `src/aria_load/runner.py`,
+`tests/aria_load/test_rows.py`, `test_o3_writer.py`, `test_runner.py`, `aria_fakes.py` (all as planned; no divergence).
+
+Decisions (later tasks build on these):
+
+- `O3Row` fields added at the end: `parents: tuple[tuple[str, RowRef], ...] = ()` and `skip_reason: str | None = None`.
+  `parent` and `parent_column` now default to `None`. `__post_init__` normalizes: give `parents`, or `parent` plus
+  `parent_column`, or both (they must agree on the first pair, else `ValueError` with a fixed message). Afterwards
+  `parents` is always populated and `parent` / `parent_column` always equal `parents[0]` (None / None when empty). So
+  existing constructions and `_adopt`'s `row.parent.table` / `row.parent_column` (patient_checked scope) are unchanged,
+  and `row == row` holds whichever spelling built it. Frozen dataclass, set with `object.__setattr__`.
+- `NaturalScope` gains `"none"`: `_adopt` returns None straight away (no SELECT); the sidecar hit updates in place, a
+  stale sidecar (O3 row gone) falls through to INSERT and `_upsert_sidecar` re-points it (existing path, now pinned).
+- `_PARENT_TABLE` values may be `str` or `tuple[str, ...]` (declared order). `_make_row(parent=...)` takes one
+  `RowRef` or a tuple of refs in any order; it requires the ref tables to equal the declared parent tables (else
+  `ValueError`, no value in the message), sorts them into the declared order and takes each FK column from
+  `schema.parent_column(table, ref.table)`. `RowSchema._parents` already holds one entry per ChildElement-Of
+  relationship, so a table with two such relationships resolves both columns.
+- Writer: `_write_row` resolves `parent_ids` (one per `row.parents`); the first is the "plan id" for the details
+  conflict check and the course for the plan's patient check. INSERT writes every parent column first, in `parents`
+  order. `_check_parent` selects every parent column in one statement (`SELECT p.A, p.B FROM T p WHERE id = ?`; the
+  same text as before for one parent) and refuses `REFUSAL_MOVED` when any differs. Scope `parent` adoption conditions
+  every parent column (params: table, parent ids in order, then natural-key values). A row is skipped when any parent
+  is in `state.skipped`.
+- Skip row: `rows._make_row(schema, TABLE, {}, bundle=..., source_table=..., source_key=..., parent=<ref or refs>,
+  skip_reason=SKIP_X)`. It returns an `O3Row` with `natural_key={}`, `natural_scope=_NATURAL_SCOPE[table]`,
+  `owned={}`, `shared={}`, default `facts` / `unmapped`, `parents` resolved as above, `skip_reason` set. It does not
+  run the declared-columns check and passing non-empty `values` raises. The table must be in `_NATURAL_SCOPE` and
+  `_PARENT_TABLE` (task-05 adds the new tables). Tests build the same shape directly with `aria_fakes.skip_row`.
+- `missing_required_values` returns `()` for a skip row, so both `O3Writer` and `DryRunWriter` exempt it (the up-front
+  check loops over all rows, children of a skip row included, as before).
+- `O3Writer._skip` (new helper, also used by the details conflict): records `state.skipped[ref]`, `skips`,
+  `skipped_keys`, `counts.skipped`. A skip row does this first, with its OWN reason, before reading its parents (its
+  parents need not be earlier rows) and without any SELECT or write; children (any row with a skipped parent) take the
+  parent's reason. A skip row whose parent was skipped keeps its own reason.
+- `DryRunWriter` mirrors that: a skip row or a row with a skipped parent adds `skipped` (never `inserted`), `skips`
+  and `skipped_keys`, in row order; the committed `PatientResult` carries them.
+- `runner._add_facts` continues past a skip row (no facts, no unmapped). Orphan exclusion needs no change: it already
+  reads `result.skipped_keys`.
+- `aria_fakes.FakeWriter` no longer counts a skip row as inserted; `aria_fakes.skip_row` and `SKIP_REASON` are shared
+  test helpers.
+
+Gotchas:
+
+- Dataclass field order: `parent` / `parent_column` had no defaults and sat before `history_user`; giving them
+  defaults is legal only because everything after them already has one. New fields go last.
+- In `_adopt` the parent conditions must come BEFORE the natural-key conditions because the params list is built in
+  that order (a parent condition appended after the natural key silently mismatches parameters).
+- Test scripting: `ADOPT_MARK` also matches the plan's own adoption SELECT, so scope-none tests script and assert on
+  `FROM <Table> t ` instead.
+- `LoadReport.objectives` is pre-seeded with zero counters; compare the report before and after instead of to `{}`.
+- Not done here (belongs to later tasks): SKIP_* reason constants, new tables in `WRITTEN_TABLES` / `TABLE_COLUMNS`,
+  the runner refusal / spec 6 reason, any README or `test_docs_commands.py` change.

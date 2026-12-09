@@ -32,6 +32,7 @@ from aria_load.rows import (
     PLAN,
     WRITTEN_TABLES,
     O3Row,
+    RowRef,
     RowSchema,
     build_bundle_rows,
     missing_required_values,
@@ -54,6 +55,8 @@ class DryRunWriter:
 
     It applies the required-value check of spec 7.2 like the real writer: a patient with a NOT NULL column that
     would be NULL is refused (``required value missing: <Table>.<Column>``) and adds one ``refused`` to that table.
+    A skip row (``O3Row.skip_reason``) and every row below a skipped row count as ``skipped`` (never inserted) and are
+    reported in ``skips`` and ``skipped_keys`` like the real writer's; a skip row needs no required values.
 
     Parameters
     ----------
@@ -81,7 +84,7 @@ class DryRunWriter:
         Returns
         -------
         PatientResult
-            Committed (everything would be inserted) or refused for a missing required value.
+            Committed (everything not skipped would be inserted) or refused for a missing required value.
         """
         rows = tuple(rows)
         for row in rows:
@@ -89,9 +92,19 @@ class DryRunWriter:
             if missing:
                 self.counts[row.table].refused += 1
                 return PatientResult(False, f"required value missing: {row.table}.{missing[0]}", row.table, ())
+        skipped: dict[RowRef, str] = {}
+        skips: list[tuple[str, str]] = []
+        skipped_keys: list[tuple[str, str, str]] = []
         for row in rows:
-            self.counts[row.table].inserted += 1
-        return PatientResult(True, None, None, ())
+            reason = row.skip_reason or next((skipped[p] for _, p in row.parents if p in skipped), None)
+            if reason is None:
+                self.counts[row.table].inserted += 1
+                continue
+            skipped[row.ref] = reason
+            skips.append((row.table, reason))
+            skipped_keys.append((row.table, row.source_table, row.source_key))
+            self.counts[row.table].skipped += 1
+        return PatientResult(True, None, None, tuple(skips), tuple(skipped_keys))
 
 
 @dataclass
@@ -167,6 +180,8 @@ def _bump(counter: dict[str, int], key: str | None) -> None:
 def _add_facts(report: LoadReport, rows: Iterable[O3Row]) -> None:
     """Add the report facts and unmapped counts of a committed patient's rows."""
     for row in rows:
+        if row.skip_reason is not None:  # a skip row carries no facts or unmapped counts
+            continue
         for name, label, n in row.unmapped:
             report.unmapped[(name, label)] = report.unmapped.get((name, label), 0) + n
         facts = row.facts

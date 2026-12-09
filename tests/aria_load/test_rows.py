@@ -746,6 +746,123 @@ class TestMissingRequiredValues:
         assert rows.missing_required_values(row, schema) == ()
 
 
+# ------------------------------------------------------------------ several parents, scope none, skip rows
+
+PATIENT_REF = RowRef(rows.PATIENT, "101")
+COURSE_REF = RowRef(rows.COURSE, "21")
+
+
+def _bare(**kw):
+    base = dict(table=rows.PLAN, natural_key={}, natural_scope="none", source_table="DimPlan", source_key="11",
+                patient_source_key="101", owned={}, shared={})
+    base.update(kw)
+    return rows.O3Row(**base)
+
+
+class TestO3RowParents:
+    def test_single_parent_keywords_derive_parents(self):
+        row = _bare(parent=COURSE_REF, parent_column="RTCourseId")
+        assert row.parents == (("RTCourseId", COURSE_REF),)
+        assert (row.parent, row.parent_column) == (COURSE_REF, "RTCourseId")
+
+    def test_parents_derive_the_single_parent_fields_from_the_first_pair(self):
+        row = _bare(parents=(("RTCourseId", COURSE_REF), ("PatientId", PATIENT_REF)))
+        assert (row.parent, row.parent_column) == (COURSE_REF, "RTCourseId")
+        assert row.parents[1] == ("PatientId", PATIENT_REF)
+
+    def test_no_parent_is_none_and_empty(self):
+        row = _bare()
+        assert (row.parent, row.parent_column, row.parents) == (None, None, ())
+
+    def test_both_spellings_must_agree(self):
+        agree = _bare(parent=COURSE_REF, parent_column="RTCourseId",
+                      parents=(("RTCourseId", COURSE_REF), ("PatientId", PATIENT_REF)))
+        assert len(agree.parents) == 2
+        with pytest.raises(ValueError):
+            _bare(parent=COURSE_REF, parent_column="RTCourseId", parents=(("PatientId", PATIENT_REF),))
+
+    def test_parent_without_column_is_refused(self):
+        with pytest.raises(ValueError):
+            _bare(parent=COURSE_REF)
+        with pytest.raises(ValueError):
+            _bare(parent_column="RTCourseId")
+
+    def test_the_error_carries_no_value(self):
+        with pytest.raises(ValueError) as info:
+            _bare(parent=RowRef(rows.COURSE, "SYNTHETIC_KEY"), parent_column="SYNTHETIC_COLUMN",
+                  parents=(("Other", COURSE_REF),))
+        assert "SYNTHETIC" not in str(info.value)
+
+    def test_row_is_equal_whichever_spelling_built_it(self):
+        assert _bare(parent=COURSE_REF, parent_column="RTCourseId") == _bare(parents=(("RTCourseId", COURSE_REF),))
+
+    def test_builders_keep_the_single_parent_pair(self, maps, schema):
+        built = rows.build_bundle_rows(ebrt_bundle(), maps, schema)
+        for r in built:
+            assert r.parents == (() if r.parent is None else ((r.parent_column, r.parent),))
+
+
+class TestMakeRowParents:
+    def _make(self, schema, table, parent, **kw):
+        b = ebrt_bundle()
+        return rows._make_row(schema, table, kw.pop("values", {}), bundle=b, source_table="DimPlan", source_key=11,
+                              parent=parent, **kw)
+
+    def test_a_tuple_in_parent_table_resolves_every_foreign_key_column(self, schema, monkeypatch):
+        monkeypatch.setitem(rows._PARENT_TABLE, rows.PLAN, (rows.COURSE, rows.PATIENT))
+        monkeypatch.setitem(schema._parents[rows.PLAN], rows.PATIENT, "PatientId")
+        values = {c: None for c in rows.TABLE_COLUMNS[rows.PLAN].owned + rows.TABLE_COLUMNS[rows.PLAN].shared}
+        # refs in the caller's order, not the declared one: the declared order decides the first parent
+        row = self._make(schema, rows.PLAN, (PATIENT_REF, COURSE_REF), values=values)
+        assert row.parents == (("RTCourseId", COURSE_REF), ("PatientId", PATIENT_REF))
+        assert (row.parent, row.parent_column) == (COURSE_REF, "RTCourseId")
+
+    def test_the_parent_tables_must_match_the_declared_ones(self, schema):
+        values = {c: None for c in rows.TABLE_COLUMNS[rows.PLAN].owned + rows.TABLE_COLUMNS[rows.PLAN].shared}
+        with pytest.raises(ValueError):
+            self._make(schema, rows.PLAN, (COURSE_REF, PATIENT_REF), values=values)
+        with pytest.raises(ValueError):
+            self._make(schema, rows.PLAN, None, values=values)
+
+    def test_a_single_ref_still_works(self, schema):
+        values = {c: None for c in rows.TABLE_COLUMNS[rows.PLAN].owned + rows.TABLE_COLUMNS[rows.PLAN].shared}
+        row = self._make(schema, rows.PLAN, COURSE_REF, values=values)
+        assert row.parents == (("RTCourseId", COURSE_REF),)
+
+
+class TestSkipRowShape:
+    def _skip(self, schema, table=rows.TARGET_DOSE, values=None, **kw):
+        parent = kw.pop("parent", RowRef(rows.PLAN, "11"))
+        return rows._make_row(schema, table, values or {}, bundle=ebrt_bundle(), source_table="DimPlan", source_key=11,
+                              parent=parent, skip_reason="SYNTHETIC fixed reason", **kw)
+
+    def test_make_row_builds_a_skip_row_without_the_declared_columns_check(self, schema):
+        row = self._skip(schema)
+        assert row.skip_reason == "SYNTHETIC fixed reason"
+        assert (row.table, row.source_table, row.source_key, row.patient_source_key) == (
+            rows.TARGET_DOSE, "DimPlan", "11", "101")
+        assert row.parents == (("RTTreatedPlanId", RowRef(rows.PLAN, "11")),)
+        assert row.owned == {} and row.shared == {} and row.natural_key == {}
+        assert row.facts == rows.RowFacts() and row.unmapped == ()
+
+    def test_a_normal_row_has_no_skip_reason_and_still_checks_its_columns(self, schema):
+        with pytest.raises(ValueError):
+            rows._make_row(schema, rows.TARGET_DOSE, {}, bundle=ebrt_bundle(), source_table="DimPlan", source_key=11,
+                           parent=RowRef(rows.PLAN, "11"))
+
+    def test_a_skip_row_carries_no_values(self, schema):
+        with pytest.raises(ValueError):
+            self._skip(schema, values={"RTTreatedPlanTargetDose_VolumeName": "SYNTHETIC_PTV"})
+
+    def test_a_skip_row_has_no_missing_required_values(self, schema):
+        assert rows.missing_required_values(self._skip(schema), schema) == ()
+        assert rows.missing_required_values(self._skip(schema, table=rows.PLAN, parent=COURSE_REF), schema) == ()
+
+    def test_a_skip_row_is_a_valid_parent_ref_for_children(self, schema):
+        row = self._skip(schema, table=rows.PLAN, parent=COURSE_REF)
+        assert row.ref == RowRef(rows.PLAN, "11")
+
+
 # ------------------------------------------------------------------ rows.py hard-codes no column name
 
 def _string_constants(path: Path) -> set[str]:

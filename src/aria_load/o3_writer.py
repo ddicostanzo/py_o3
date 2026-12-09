@@ -14,6 +14,10 @@ on a DB-API connection in one transaction. For each row, in order:
 4. **Upsert the sidecar row** (``LastSeenAt`` = the run start, ``SharedValues``, ``PatientSourceKey``,
    ``HistoryUser``).
 
+A skip row (``O3Row.skip_reason``, a builder decision) is only counted: nothing is read or written for it, and its
+children are skipped with the same reason. A row with several parents fills and checks every parent column. Natural
+scope ``none`` never adopts: the sidecar row or an INSERT.
+
 The transaction is committed when every row is written or entity-skipped. A refusal, a database error or an
 exception rolls it back.
 
@@ -355,18 +359,17 @@ class O3Writer:
 
     def _write_row(self, cursor: Any, row: O3Row, state: _State) -> None:
         counts = state.count(row.table)
-        parent_id = None
-        if row.parent is not None:
-            if row.parent in state.skipped:
-                reason = state.skipped[row.parent]
-                state.skipped[row.ref] = reason
-                state.skips.append((row.table, reason))
-                state.skipped_keys.append((row.table, row.source_table, row.source_key))
-                counts.skipped += 1
+        if row.skip_reason is not None:  # the builder decided: nothing is read or written for this entity
+            self._skip(row, row.skip_reason, state)
+            return
+        for _, parent in row.parents:
+            if parent in state.skipped:
+                self._skip(row, state.skipped[parent], state)
                 return
-            if row.parent not in state.ids:
-                raise ValueError("a row's parent is not an earlier row of the bundle")
-            parent_id = state.ids[row.parent]
+        if any(parent not in state.ids for _, parent in row.parents):
+            raise ValueError("a row's parent is not an earlier row of the bundle")
+        parent_ids = tuple(state.ids[parent] for _, parent in row.parents)
+        parent_id = parent_ids[0] if parent_ids else None  # the first parent: the plan of a details row
 
         sidecar = self._find_sidecar(cursor, row)
         o3_id = None
@@ -376,16 +379,13 @@ class O3Writer:
             current = self._read_current(cursor, row, sidecar.o3_id)
             if current is not None:
                 o3_id, previous = sidecar.o3_id, sidecar.shared
-                self._check_parent(cursor, row, o3_id, parent_id)
+                self._check_parent(cursor, row, o3_id, parent_ids)
         adopted = False
         if o3_id is None:
-            o3_id = self._adopt(cursor, row, parent_id, state)
+            o3_id = self._adopt(cursor, row, parent_ids, state)
             adopted = o3_id is not None
             if o3_id is None and self._details_conflict(cursor, row, parent_id):
-                state.skipped[row.ref] = SKIP_DETAILS_CONFLICT
-                state.skips.append((row.table, SKIP_DETAILS_CONFLICT))
-                state.skipped_keys.append((row.table, row.source_table, row.source_key))
-                counts.skipped += 1
+                self._skip(row, SKIP_DETAILS_CONFLICT, state)
                 return
             if adopted:
                 current = self._read_current(cursor, row, o3_id)
@@ -394,7 +394,7 @@ class O3Writer:
             self._check_patids(cursor, row, current)  # one place for the sidecar, adopt and stale paths
 
         if o3_id is None or current is None:
-            o3_id, stored = self._insert(cursor, row, parent_id)
+            o3_id, stored = self._insert(cursor, row, parent_ids)
             counts.inserted += 1
         else:
             stored = self._compare_and_update(cursor, row, o3_id, current, previous, counts)
@@ -403,6 +403,14 @@ class O3Writer:
         if row.table == PATIENT:
             state.patient_id = o3_id
         self._upsert_sidecar(cursor, row, o3_id, stored, sidecar)
+
+    @staticmethod
+    def _skip(row: O3Row, reason: str, state: _State) -> None:
+        """Record ``row`` as skipped (nothing written); its children are skipped with the same ``reason``."""
+        state.skipped[row.ref] = reason
+        state.skips.append((row.table, reason))
+        state.skipped_keys.append((row.table, row.source_table, row.source_key))
+        state.count(row.table).skipped += 1
 
     # ------------------------------------------------------------------ resolve
 
@@ -418,20 +426,22 @@ class O3Writer:
             return None
         return _Sidecar(found[0], found[1], _load_shared(found[2]))
 
-    def _check_parent(self, cursor: Any, row: O3Row, o3_id: int, parent_id: int | None) -> None:
+    def _check_parent(self, cursor: Any, row: O3Row, o3_id: int, parent_ids: tuple[int, ...]) -> None:
         """Refuse when the row the sidecar points at sits under another parent than the bundle's (spec 7.5).
+
+        Every parent column of the row is compared (a row with several parents moves when any one differs).
 
         The parent foreign key is written only on INSERT. When Aria moves a course to another patient (a merge) or a
         plan to another course, updating the existing row in place would leave it, and everything under it, linked to
         the old parent. The loader does not re-parent rows, so the patient is refused instead.
         """
-        if row.parent_column is None:
+        if not row.parents:
             return
         q = self._q
-        cursor.execute(f"SELECT p.{q(row.parent_column)} FROM {q(row.table)} p "
+        cursor.execute(f"SELECT {', '.join('p.' + q(column) for column, _ in row.parents)} FROM {q(row.table)} p "
                        f"WHERE p.{q(self._schema.identity_column(row.table))} = ?", o3_id)
         found = cursor.fetchone()
-        if found is not None and found[0] != parent_id:
+        if found is not None and tuple(found[:len(parent_ids)]) != parent_ids:
             raise _Refusal(REFUSAL_MOVED.format(table=row.table), row.table)
 
     def _check_patids(self, cursor: Any, row: O3Row, current: dict[str, Any]) -> None:
@@ -445,19 +455,25 @@ class O3Writer:
         if current.get(column) != self._stored_text(cursor, row.owned[column]):
             raise _Refusal(REFUSAL_PATIDS, row.table)
 
-    def _adopt(self, cursor: Any, row: O3Row, parent_id: int | None, state: _State) -> int | None:
-        """The id of the one existing row ``row`` adopts, or None (insert). Raises ``_Refusal``."""
-        if any(value is None for value in row.natural_key.values()):
+    def _adopt(self, cursor: Any, row: O3Row, parent_ids: tuple[int, ...], state: _State) -> int | None:
+        """The id of the one existing row ``row`` adopts, or None (insert). Raises ``_Refusal``.
+
+        Scope ``none`` never adopts. Scope ``parent`` matches every parent column; ``patient_checked`` reads the
+        first parent (the course) for the patient check.
+        """
+        if row.natural_scope == "none" or any(value is None for value in row.natural_key.values()):
             return None
         q, table, identity = self._q, row.table, self._schema.identity_column(row.table)
         join = (f"LEFT JOIN {q(SIDECAR_TABLE)} s ON s.{q('O3Table')} = {_VARCHAR64} "
                 f"AND s.{q('O3RowId')} = t.{q(identity)}")
-        conditions = [f"t.{q(column)} = ?" for column in row.natural_key]
+        conditions: list[str] = []
         params: list[Any] = [table]
         patient_column = None
         if row.natural_scope == "parent":
-            conditions.insert(0, f"t.{q(row.parent_column)} = ?")
-            params.append(parent_id)
+            for (column, _), parent_id in zip(row.parents, parent_ids, strict=True):
+                conditions.append(f"t.{q(column)} = ?")
+                params.append(parent_id)
+        conditions.extend(f"t.{q(column)} = ?" for column in row.natural_key)
         params.extend(self._stored_text(cursor, v) for v in row.natural_key.values())
         select = f"SELECT t.{q(identity)}, s.{q(SIDECAR_IDENTITY)}"
         if row.natural_scope == "patient_checked":
@@ -476,7 +492,7 @@ class O3Writer:
             raise _Refusal(REFUSAL_AMBIGUOUS.format(table=table), table)
         if patient_column is not None and found[0][2] != state.patient_id:
             raise _Refusal(REFUSAL_OTHER_PATIENT, table)
-        if patient_column is not None and found[0][3] != parent_id:
+        if patient_column is not None and found[0][3] != parent_ids[0]:
             # the plan sits under another course of this patient; the loader does not re-parent a row it did not
             # create (spec 7.5)
             raise _Refusal(REFUSAL_OTHER_COURSE, table)
@@ -495,13 +511,10 @@ class O3Writer:
 
     # ------------------------------------------------------------------ write
 
-    def _insert(self, cursor: Any, row: O3Row, parent_id: int | None) -> tuple[int, dict[str, Any]]:
+    def _insert(self, cursor: Any, row: O3Row, parent_ids: tuple[int, ...]) -> tuple[int, dict[str, Any]]:
         q = self._q
-        columns: list[str] = []
-        params: list[Any] = []
-        if row.parent_column is not None:
-            columns.append(row.parent_column)
-            params.append(parent_id)
+        columns: list[str] = [column for column, _ in row.parents]
+        params: list[Any] = list(parent_ids)
         for column, value in {**row.owned, **row.shared}.items():
             if value is not None:  # NULL is the column default; a shared column is never written with None
                 columns.append(column)
