@@ -1,4 +1,4 @@
-"""Docs drift (#50): the commands CLAUDE.md and README document must exist and run from the repo root."""
+"""Docs drift (#50): the commands AGENTS.md and README document must exist and run from the repo root."""
 import ast
 import re
 import shlex
@@ -12,7 +12,7 @@ except ModuleNotFoundError:  # Python 3.10
     tomllib = None
 
 ROOT = Path(__file__).resolve().parents[1]
-_DOCS = ("CLAUDE.md", "README.md")
+_DOCS = ("AGENTS.md", "README.md")
 _SCRIPT_RE = re.compile(r"uv run python ((?:src|scripts|tools)/[\w/.-]+\.py)")
 _CLI_RE = re.compile(r"uv run py-o3\b")
 _DDL_CMD_RE = re.compile(r"^uv run py-o3 (-i \S+ -o \S+[^#\n]*?)\s*(?:#.*)?$", re.MULTILINE)
@@ -45,11 +45,11 @@ def test_main_py_is_gone_and_not_documented():
 
 
 def test_documented_ddl_command_runs_from_repo_root(tmp_path):
-    """Run the CLAUDE.md DDL command as documented (cwd = repo root), with only the output path redirected.
+    """Run the AGENTS.md DDL command as documented (cwd = repo root), with only the output path redirected.
 
     ``py-o3`` is ``cli:main`` (checked above), so this runs ``src/cli.py`` with the same arguments.
     """
-    commands = _DDL_CMD_RE.findall((ROOT / "CLAUDE.md").read_text(encoding="utf-8"))
+    commands = _DDL_CMD_RE.findall((ROOT / "AGENTS.md").read_text(encoding="utf-8"))
     assert len(commands) == 1, commands
     args = shlex.split(commands[0])
     out = tmp_path / "o3.sql"

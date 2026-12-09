@@ -1,4 +1,4 @@
-"""The rt_dvh tag named in README.md and CLAUDE.md must equal the tag pinned in pyproject.toml.
+"""The rt_dvh tag named in README.md and AGENTS.md must equal the tag pinned in pyproject.toml.
 
 pyproject.toml pins `rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@vX.Y.Z`. The docs name the current tag in four
 forms, and every occurrence must match the pin:
@@ -53,7 +53,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-DOC_FILES = ("README.md", "CLAUDE.md")
+DOC_FILES = ("README.md", "AGENTS.md")
 
 PIN_RE = re.compile(r"""["']rt_dvh\s*@\s*git\+https://github\.com/ddicostanzo/rt_dvh@(v\d+\.\d+\.\d+)["']""")
 # One tag pattern for all four forms: vN.N.N (or longer), an optional -/+ suffix, and no tag character right after it.
@@ -135,12 +135,12 @@ NO_TAG_MESSAGE = (
     "{name}: names no rt_dvh tag; add `rt_dvh@v0.1.4`, `rt_dvh tag: v0.1.4`, "
     "a `github.com/ddicostanzo/rt_dvh/blob/v0.1.4/...` link or a `github.com/ddicostanzo/rt_dvh/tree/v0.1.4` link"
 )
-CLAUDE_OK = "rt_dvh tag: v0.1.4"
+AGENTS_OK = "rt_dvh tag: v0.1.4"
 
 
 def readme_problems(readme: str) -> list[str]:
-    """tag_problems for a README holding `readme` next to a CLAUDE.md that names the pin."""
-    return tag_problems(PYPROJECT, {"README.md": readme, "CLAUDE.md": CLAUDE_OK})
+    """tag_problems for a README holding `readme` next to a AGENTS.md that names the pin."""
+    return tag_problems(PYPROJECT, {"README.md": readme, "AGENTS.md": AGENTS_OK})
 
 
 def test_docs_name_the_pinned_rt_dvh_tag():
@@ -162,25 +162,25 @@ def test_missing_or_duplicate_pin_is_an_error():
 
 
 def test_matching_docs_pass():
-    docs = {"README.md": "install rt_dvh@v0.1.4 now", "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    docs = {"README.md": "install rt_dvh@v0.1.4 now", "AGENTS.md": "rt_dvh tag: v0.1.4"}
     assert tag_problems(PYPROJECT, docs) == []
 
 
 def test_fails_when_readme_names_a_different_tag():
-    docs = {"README.md": "install rt_dvh@v0.1.3 now", "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    docs = {"README.md": "install rt_dvh@v0.1.3 now", "AGENTS.md": "rt_dvh tag: v0.1.4"}
     problems = tag_problems(PYPROJECT, docs)
     assert len(problems) == 1
     assert problems[0].startswith("README.md:")
 
 
 def test_fails_when_marker_names_a_different_tag():
-    docs = {"README.md": "rt_dvh@v0.1.4", "CLAUDE.md": "rt_dvh tag: v0.2.0"}
-    assert [p.split(":")[0] for p in tag_problems(PYPROJECT, docs)] == ["CLAUDE.md"]
+    docs = {"README.md": "rt_dvh@v0.1.4", "AGENTS.md": "rt_dvh tag: v0.2.0"}
+    assert [p.split(":")[0] for p in tag_problems(PYPROJECT, docs)] == ["AGENTS.md"]
 
 
 def test_fails_when_no_doc_names_a_tag():
-    docs = {"README.md": "rt_dvh is upstream", "CLAUDE.md": "see v0.1.4 for details"}
-    assert tag_problems(PYPROJECT, docs) == [NO_TAG_MESSAGE.format(name="README.md"), NO_TAG_MESSAGE.format(name="CLAUDE.md")]
+    docs = {"README.md": "rt_dvh is upstream", "AGENTS.md": "see v0.1.4 for details"}
+    assert tag_problems(PYPROJECT, docs) == [NO_TAG_MESSAGE.format(name="README.md"), NO_TAG_MESSAGE.format(name="AGENTS.md")]
     assert NO_TAG_MESSAGE.format(name="README.md") == (
         "README.md: names no rt_dvh tag; add `rt_dvh@v0.1.4`, `rt_dvh tag: v0.1.4`, "
         "a `github.com/ddicostanzo/rt_dvh/blob/v0.1.4/...` link or a `github.com/ddicostanzo/rt_dvh/tree/v0.1.4` link"
@@ -188,8 +188,8 @@ def test_fails_when_no_doc_names_a_tag():
 
 
 def test_fails_when_only_readme_names_no_tag():
-    """Review of #176: each doc must name the tag; the CLAUDE.md marker alone does not cover README."""
-    docs = {"README.md": "rt_dvh is upstream", "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    """Review of #176: each doc must name the tag; the AGENTS.md marker alone does not cover README."""
+    docs = {"README.md": "rt_dvh is upstream", "AGENTS.md": "rt_dvh tag: v0.1.4"}
     assert [p.split(":")[0] for p in tag_problems(PYPROJECT, docs)] == ["README.md"]
 
 
@@ -198,14 +198,14 @@ TREE = "https://github.com/ddicostanzo/rt_dvh/tree/{tag}"
 
 
 def test_fails_on_a_stale_blob_link():
-    docs = {"README.md": "see " + BLOB.format(tag="v0.0.1"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    docs = {"README.md": "see " + BLOB.format(tag="v0.0.1"), "AGENTS.md": "rt_dvh tag: v0.1.4"}
     problems = tag_problems(PYPROJECT, docs)
     assert len(problems) == 1
     assert problems[0].startswith("README.md:") and "v0.0.1" in problems[0]
 
 
 def test_fails_on_a_stale_tree_link():
-    docs = {"README.md": "see " + TREE.format(tag="v0.0.1"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    docs = {"README.md": "see " + TREE.format(tag="v0.0.1"), "AGENTS.md": "rt_dvh tag: v0.1.4"}
     problems = tag_problems(PYPROJECT, docs)
     assert len(problems) == 1
     assert problems[0].startswith("README.md:") and "v0.0.1" in problems[0]
@@ -214,13 +214,13 @@ def test_fails_on_a_stale_tree_link():
 def test_matching_blob_and_tree_links_pass():
     docs = {
         "README.md": "see " + BLOB.format(tag="v0.1.4") + " and " + TREE.format(tag="v0.1.4"),
-        "CLAUDE.md": "rt_dvh tag: v0.1.4",
+        "AGENTS.md": "rt_dvh tag: v0.1.4",
     }
     assert tag_problems(PYPROJECT, docs) == []
 
 
 def test_a_matching_blob_link_alone_names_the_tag():
-    docs = {"README.md": BLOB.format(tag="v0.1.4"), "CLAUDE.md": "rt_dvh tag: v0.1.4"}
+    docs = {"README.md": BLOB.format(tag="v0.1.4"), "AGENTS.md": "rt_dvh tag: v0.1.4"}
     assert tag_problems(PYPROJECT, docs) == []
 
 
