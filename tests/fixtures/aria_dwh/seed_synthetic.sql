@@ -31,6 +31,23 @@
 --   EnergyMode '15X FFF' names FFF for 15 MV only, and the decoy record vetoes it -> Energy 'X06FFF, X10, X15'.
 -- Brachy isotope spelling (#166): patient C has a second course (16) with a PERMANENT brachy plan M whose one source row
 --   is 'Pd-103 Model 200' -> Energy 'Pd-103', ModalityId LDR-PERM, TechniqueId INSTIT, nothing unmapped.
+-- Prescription tables (Prescription and Phase stage, spec 2026-12-09-aria-prescription.md). Statuses and links are
+--   the point; ctrPrescriptionSer 3001-3009, ctrPrescriptionAnatomySer 4001-4012 (item serials 4101-4112):
+--   3001 A  course 1  Approved, course-only (no delivered record names it), IMRT, 60 Gy TOTAL DOSE; the container
+--           test later retires it and adds an Approved head 3101 (spec 6)
+--   3002 B  course 2  Approved, record-linked (the plan's two delivered records name it), no PrescriptionName (name
+--           falls back to the plan id), Technique IMPT, 5400 cGy -> 54 Gy
+--   3003 F  course 6  Retired predecessor, named by the plan's delivered records, with the Approved successor
+--   3004 F  course 6  Approved successor, course-only, 54 Gy
+--   3005 G  course 7  Draft, course-only (counted by status, not loaded)
+--   3006 D  course 4  Approved, NumberOfFractions 0 -> the whole prescription is skipped
+--   3007 E  course 11 Approved, ApprovedOn NULL -> the whole prescription is skipped
+--   3008 C  course 3  Approved, record-linked (brachy), two role-2 anatomies: one total-dose item without a unit (that
+--           anatomy's two target-dose rows are skipped), one 7 Gy
+--   3009 E  course 5  Approved, record-linked, two role-2 anatomies (18 Gy, 24.5 Gy) and a role-1 anatomy that is
+--           ignored; two FactPatientPrescription rows (the real fact table has one per anatomy)
+-- Expected in the O3 database: 5 RTPrescription + 5 RTPhase rows, 6 + 6 target doses; skips 2 + 2 prescription rows
+--   and 3 + 3 target-dose rows; Draft 1 and Retired 1 not loaded by status.
 -- Never loaded:
 --   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
 --   9  RO patient flagged IsMOTestPatient
@@ -221,20 +238,20 @@ INSERT INTO DWH.FactTreatmentHistory (
     (4, 1, '2024-03-05T08:00:00', 'Pt. Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
     (5, 1, '2024-03-06T08:00:00', 'Active', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
     (6, 2, '2024-03-01T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
-    (7, 3, '2024-04-08T10:00:00', 'Treated', 'TREATMENT', 'P', 70000.0, 1, 2, 2, NULL, NULL),
-    (8, 3, '2024-04-09T10:00:00', 'Treated', 'TREATMENT', 'P', 100000.0, 2, 2, 2, NULL, NULL),
-    (9, 4, '2024-07-15T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, NULL, NULL),
+    (7, 3, '2024-04-08T10:00:00', 'Treated', 'TREATMENT', 'P', 70000.0, 1, 2, 2, 3002, NULL),
+    (8, 3, '2024-04-09T10:00:00', 'Treated', 'TREATMENT', 'P', 100000.0, 2, 2, 2, 3002, NULL),
+    (9, 4, '2024-07-15T11:00:00', 'Treated', 'TREATMENT', NULL, NULL, 1, 3, 3, 3008, NULL),
     (10, 5, '2024-04-01T07:30:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 0, 0, NULL, NULL),
     (11, 5, '2024-04-01T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
     (12, 5, '2024-04-01T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
     (13, 5, '2024-04-02T08:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
     (14, 5, '2024-04-02T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 4, 1, 1, NULL, NULL),
-    (15, 6, '2024-05-06T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
-    (16, 6, '2024-05-07T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
-    (17, 6, '2024-05-08T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
-    (18, 7, '2024-06-03T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
-    (19, 7, '2024-06-04T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
-    (20, 7, '2024-06-05T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (15, 6, '2024-05-06T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, 3009, NULL),
+    (16, 6, '2024-05-07T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, 3009, NULL),
+    (17, 6, '2024-05-08T09:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, 3009, NULL),
+    (18, 7, '2024-06-03T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, 3003, NULL),
+    (19, 7, '2024-06-04T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, 3003, NULL),
+    (20, 7, '2024-06-05T10:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, 3003, NULL),
     (21, 8, '2024-08-05T13:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, 1),
     (22, 8, '2024-08-06T13:00:00', 'Treated', 'TREATMENT', 'X', 10000.0, 2, 1, 1, NULL, 2),
     (23, 9, '2024-03-04T14:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
@@ -271,3 +288,46 @@ INSERT INTO DWH.FactActivityBilling (
     (5, 3, '2024-05-06T00:00:00', '2024-05-20T00:00:00', 'Active'),
     (5, 4, '2024-05-07T12:00:00', NULL, 'Active'),
     (6, 2, '2024-06-03T00:00:00', NULL, 'Active');
+
+SET IDENTITY_INSERT DWH.DimPrescription ON;
+INSERT INTO DWH.DimPrescription (
+    DimPrescriptionID, PrescriptionName, Status, HstryDateTime, NumberOfFractions, Technique, ApprovedOn,
+    ctrPrescriptionSer) VALUES
+    (1, 'SYNTHETIC_RX_A', 'Approved', '2024-02-20T00:00:00', 30, 'IMRT', '2024-02-20T00:00:00', 3001),
+    (2, NULL, 'Approved', '2024-03-25T00:00:00', 27, 'IMPT', '2024-03-25T00:00:00', 3002),
+    (3, 'SYNTHETIC_RX_F_OLD', 'Retired', '2024-05-20T00:00:00', 3, 'Stereotactic', '2024-05-20T00:00:00', 3003),
+    (4, 'SYNTHETIC_RX_F', 'Approved', '2024-05-30T00:00:00', 3, 'Stereotactic', '2024-05-30T00:00:00', 3004),
+    (5, 'SYNTHETIC_RX_G_DRAFT', 'Draft', '2024-07-25T00:00:00', 10, 'IMRT', NULL, 3005),
+    (6, 'SYNTHETIC_RX_D_ZERO', 'Approved', '2024-03-20T00:00:00', 0, 'IMRT', '2024-03-20T00:00:00', 3006),
+    (7, 'SYNTHETIC_RX_E_NOAPPR', 'Approved', '2024-05-01T00:00:00', 3, 'IMRT', NULL, 3007),
+    (8, 'SYNTHETIC_RX_C', 'Approved', '2024-07-01T00:00:00', 1, 'Intracavitary', '2024-07-01T00:00:00', 3008),
+    (9, 'SYNTHETIC_RX_E', 'Approved', '2024-04-29T00:00:00', 3, 'Stereotactic', '2024-04-29T00:00:00', 3009);
+SET IDENTITY_INSERT DWH.DimPrescription OFF;
+
+INSERT INTO DWH.DimPrescriptionAnatomy (
+    AnatomyRole, AnatomyName, ItemType, ItemValue, ItemValueUnit, ctrPrescriptionAnatomySer,
+    ctrPrescriptionAnatomyItemSer, ctrPrescriptionSer) VALUES
+    (2, 'SYNTHETIC_PTV_RX_A', 'TOTAL DOSE', '60', 'Gy', 4001, 4101, 3001),
+    (2, 'SYNTHETIC_PTV_RX_B', 'TOTAL DOSE', '5400', 'cGy', 4002, 4102, 3002),
+    (2, 'SYNTHETIC_PTV_RX_F_OLD', 'TOTAL DOSE', '45', 'Gy', 4003, 4103, 3003),
+    (2, 'SYNTHETIC_PTV_RX_F', 'TOTAL DOSE', '54', 'Gy', 4004, 4104, 3004),
+    (2, 'SYNTHETIC_PTV_RX_G_DRAFT', 'TOTAL DOSE', '30', 'Gy', 4005, 4105, 3005),
+    (2, 'SYNTHETIC_PTV_RX_D_ZERO', 'TOTAL DOSE', '45', 'Gy', 4006, 4106, 3006),
+    (2, 'SYNTHETIC_PTV_RX_E_NOAPPR', 'TOTAL DOSE', '54', 'Gy', 4007, 4107, 3007),
+    (2, 'SYNTHETIC_PTV_RX_C_NOUNIT', 'TOTAL DOSE', '7', NULL, 4008, 4108, 3008),
+    (2, 'SYNTHETIC_CTV_RX_C', 'TOTAL DOSE', '7', 'Gy', 4009, 4109, 3008),
+    (2, 'SYNTHETIC_PTV_RX_E1', 'TOTAL DOSE', '18', 'Gy', 4010, 4110, 3009),
+    (2, 'SYNTHETIC_PTV_RX_E2', 'TOTAL DOSE', '24.5', 'Gy', 4011, 4111, 3009),
+    (1, 'SYNTHETIC_OAR_RX_E', 'TOTAL DOSE', '20', 'Gy', 4012, 4112, 3009);
+
+INSERT INTO DWH.FactPatientPrescription (DimPrescriptionID, DimCourseID) VALUES
+    (1, 1),
+    (2, 2),
+    (3, 6),
+    (4, 6),
+    (5, 7),
+    (6, 4),
+    (7, 11),
+    (8, 3),
+    (9, 5),
+    (9, 5);

@@ -23,11 +23,13 @@ from aria_load.rows import (
     PATIENT,
     PATIENT_INFORMATION,
     PLAN,
+    PRESCRIPTION,
     TARGET_DOSE,
     XRT_DETAILS,
     O3Row,
     RowRef,
     RowSchema,
+    missing_required_values,
 )
 from helpers.enums import SupportedSQLServers
 from sql.dialects import get_dialect
@@ -36,8 +38,10 @@ from tests.aria_load.aria_fakes import (
     ADOPT_MARK,
     PATIENT_ADOPT,
     SIDECAR_SELECT,
+    SKIP_REASON,
     WriterFakeConnection,
     WriterFakeDb,
+    skip_row,
 )
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -1072,3 +1076,233 @@ class TestPatIdsRefusal:
         result = writer.write_patient([row])
         assert result == PatientResult(False, self.REASON, PATIENT, ())
         assert conn.rollbacks == 1 and not db.sql("UPDATE") and not db.sql("INSERT")
+
+
+# ------------------------------------------------------------------ several parents, scope none, skip rows (hand-built)
+
+PATIENT_REF = RowRef(PATIENT, "5001")
+COURSE_REF = RowRef(COURSE, "6001")
+
+
+def _plan_two_parents(schema: RowSchema, *, scope: str = "patient_checked") -> O3Row:
+    """A plan row with two parents (course and patient) built by hand; ``PatientId`` is a stand-in second FK column."""
+    plan = _plan(schema)
+    return O3Row(table=PLAN, natural_key=plan.natural_key, natural_scope=scope, source_table="DimPlan",
+                 source_key="7001", patient_source_key="5001", owned=plan.owned, shared=plan.shared,
+                 parents=((schema.parent_column(PLAN, COURSE), COURSE_REF), ("PatientId", PATIENT_REF)))
+
+
+def _target_scope_none(schema: RowSchema) -> O3Row:
+    return O3Row(table=TARGET_DOSE, natural_key={}, natural_scope="none", source_table="DimPlan",
+                 source_key="7001", patient_source_key="5001", owned=_target(schema).owned, shared={},
+                 parent=RowRef(PLAN, "7001"), parent_column=schema.parent_column(TARGET_DOSE, PLAN))
+
+
+class TestSeveralParents:
+    def test_insert_fills_every_parent_column_with_its_parents_new_id(self, writer, db, schema):
+        assert writer.write_patient([_patient(schema), _course(schema), _plan_two_parents(schema)]).committed
+        (sql, params), = _inserts(db, PLAN)
+        columns = sql.split("(", 1)[1].split(")", 1)[0].split(", ")
+        assert columns[:2] == [schema.parent_column(PLAN, COURSE), "PatientId"]
+        assert params[:2] == (102, 101)  # Patient 101, RTCourse 102
+        assert sql.count("?") == len(params)
+
+    def test_parents_in_the_row_keep_the_single_parent_spelling(self, schema):
+        row = _plan_two_parents(schema)
+        assert (row.parent, row.parent_column) == (COURSE_REF, schema.parent_column(PLAN, COURSE))
+
+    def _resolved(self, db, schema, *, course_parent: int, patient_parent: int):
+        patient, course, plan = _patient(schema), _course(schema), _plan_two_parents(schema)
+        TestParentMoved._known_all(db, [(patient, 10), (course, 20), (plan, 30)])
+        db.when(f"FROM {PLAN} p WHERE", [(course_parent, patient_parent)])
+        return [patient, course, plan]
+
+    def test_every_parent_column_is_read_on_resolve_and_unmoved_rows_commit(self, writer, db, schema):
+        assert writer.write_patient(self._resolved(db, schema, course_parent=20, patient_parent=10)).committed
+        (sql, params), = db.sql("SELECT p.", f"FROM {PLAN} p")
+        assert sql.startswith(f"SELECT p.{schema.parent_column(PLAN, COURSE)}, p.PatientId FROM {PLAN} p")
+        assert params == (30,)
+        assert writer.counts[PLAN] == TableCounts(unchanged=1)
+
+    @pytest.mark.parametrize("course_parent, patient_parent", [(21, 10), (20, 11), (21, 11)],
+                             ids=["course_moved", "patient_moved", "both_moved"])
+    def test_a_moved_parent_refuses_with_the_existing_reason(self, writer, conn, db, schema, course_parent,
+                                                              patient_parent):
+        result = writer.write_patient(self._resolved(db, schema, course_parent=course_parent,
+                                                     patient_parent=patient_parent))
+        assert result == PatientResult(False, o3_writer.REFUSAL_MOVED.format(table=PLAN), PLAN, ())
+        assert conn.rollbacks == 1 and conn.commits == 0 and not _updates(db, PLAN)
+        assert writer.counts[PLAN] == TableCounts(refused=1)
+
+    def test_a_row_is_skipped_when_any_parent_is_skipped(self, writer, conn, db, schema):
+        other = RowRef(COURSE, "6002")
+        plan = O3Row(table=PLAN, natural_key={}, natural_scope="none", source_table="DimPlan", source_key="7001",
+                     patient_source_key="5001", owned=_plan(schema).owned, shared={},
+                     parents=((schema.parent_column(PLAN, COURSE), COURSE_REF), ("OtherCourseId", other)))
+        rows = [_patient(schema), _course(schema), skip_row(COURSE, "6002", source_table="DimCourse",
+                                                             parents=[("PatientId", PATIENT_REF)]), plan]
+        result = writer.write_patient(rows)
+        assert result.committed and result.skips == ((COURSE, SKIP_REASON), (PLAN, SKIP_REASON))
+        assert result.skipped_keys == ((COURSE, "DimCourse", "6002"), (PLAN, "DimPlan", "7001"))
+        assert not _inserts(db, PLAN)
+        assert writer.counts[PLAN] == TableCounts(skipped=1)
+
+    def test_a_parent_that_is_not_earlier_in_the_bundle_is_still_a_programming_error(self, writer, conn, schema):
+        with pytest.raises(ValueError):
+            writer.write_patient([_patient(schema), _plan_two_parents(schema)])
+        assert conn.rollbacks == 1 and conn.commits == 0
+
+    def test_parent_scope_adoption_matches_every_parent_column(self, writer, db, schema):
+        row = _plan_two_parents(schema, scope="parent")
+        writer.write_patient([_patient(schema), _course(schema), row])
+        (sql, params), = db.sql("SELECT", f"FROM {PLAN} t ")
+        assert f"t.{schema.parent_column(PLAN, COURSE)} = ?" in sql and "t.PatientId = ?" in sql
+        assert params[:3] == (PLAN, 102, 101)
+
+
+class TestScopeNone:
+    def test_never_adopts_and_inserts(self, writer, db, schema):
+        row = _target_scope_none(schema)
+        db.when(f"FROM {TARGET_DOSE} t ", [(77, None)])  # an adoptable row exists; scope none must not look
+        result = writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
+        assert result.committed
+        assert not db.sql("SELECT", f"FROM {TARGET_DOSE} t ")
+        assert len(_inserts(db, TARGET_DOSE)) == 1
+        assert writer.counts[TARGET_DOSE] == TableCounts(inserted=1)
+
+    def test_a_sidecar_hit_updates_in_place(self, writer, db, schema):
+        row = _target_scope_none(schema)
+        dose = schema.column(TARGET_DOSE, "RTTreatedPlanTargetDose_VolumeDose")
+        _known(db, row, 42, _current(row, **{dose: Decimal("40.0")}))
+        result = writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
+        assert result.committed
+        assert not db.sql("SELECT", f"FROM {TARGET_DOSE} t ") and not _inserts(db, TARGET_DOSE)
+        assert len(_updates(db, TARGET_DOSE)) == 1
+        assert writer.counts[TARGET_DOSE].updated == 1
+
+    def test_a_stale_sidecar_reinserts_and_repoints(self, writer, db, schema):
+        row = _target_scope_none(schema)
+        _known(db, row, 42, None, sidecar_id=900)  # the sidecar names O3 row 42, which no longer exists
+        db.when(f"FROM {TARGET_DOSE} t ", [(77, None)])
+        result = writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
+        assert result.committed
+        assert not db.sql("SELECT", f"FROM {TARGET_DOSE} t ")
+        (_, params), = _inserts(db, TARGET_DOSE)
+        (_, repoint), = [(s, p) for s, p in db.sql("UPDATE AriaSourceKey SET") if p[-1] == 900]
+        new_id = 104  # Patient 101, RTCourse 102, RTTreatedPlan 103, then this row
+        assert repoint[0] == new_id and 103 in params
+        assert writer.counts[TARGET_DOSE] == TableCounts(inserted=1)
+
+
+class TestSkipRows:
+    def test_a_skip_row_is_counted_and_never_written(self, writer, conn, db, schema):
+        rows = [_patient(schema), _course(schema), skip_row(PLAN, "7001", parents=[(
+            schema.parent_column(PLAN, COURSE), COURSE_REF)])]
+        db.statements.clear()
+        result = writer.write_patient(rows)
+        assert result == PatientResult(True, None, None, ((PLAN, SKIP_REASON),), ((PLAN, "DimPlan", "7001"),))
+        assert not _inserts(db, PLAN) and not _updates(db, PLAN)
+        assert not [p for _, p in db.sql("INSERT INTO AriaSourceKey") if p[2] == PLAN]
+        assert not [s for s, _ in db.statements if PLAN in s]  # no read of any kind
+        assert writer.counts[PLAN] == TableCounts(skipped=1)
+        assert conn.commits == 1 and conn.rollbacks == 0
+        assert len(_inserts(db, COURSE)) == 1  # the rest of the patient is written
+
+    def test_children_of_a_skip_row_are_skipped_with_its_reason(self, writer, db, schema):
+        parent = (schema.parent_column(PLAN, COURSE), COURSE_REF)
+        rows = [_patient(schema), _course(schema), skip_row(PLAN, "7001", parents=[parent]), _xrt(schema),
+                _target(schema)]
+        result = writer.write_patient(rows)
+        assert result.skips == ((PLAN, SKIP_REASON), (XRT_DETAILS, SKIP_REASON), (TARGET_DOSE, SKIP_REASON))
+        assert result.skipped_keys == ((PLAN, "DimPlan", "7001"), (XRT_DETAILS, "DimPlan", "7001"),
+                                       (TARGET_DOSE, "DimPlan", "7001"))
+        assert not _inserts(db, XRT_DETAILS) and not _inserts(db, TARGET_DOSE)
+        assert writer.counts[XRT_DETAILS] == TableCounts(skipped=1)
+
+    def test_a_skip_row_is_exempt_from_the_required_value_check(self, writer, schema):
+        row = skip_row(PLAN, "7001", parents=[(schema.parent_column(PLAN, COURSE), COURSE_REF)])
+        assert row.owned == {} and missing_required_values(row, schema) == ()
+        assert writer.write_patient([_patient(schema), _course(schema), row]).committed
+
+    def test_a_skip_row_whose_parent_was_not_written_does_not_raise(self, writer, schema):
+        row = skip_row(PLAN, "7001", parents=[(schema.parent_column(PLAN, COURSE), COURSE_REF)])
+        assert writer.write_patient([row]).skips == ((PLAN, SKIP_REASON),)
+
+    def test_a_skip_row_adds_no_refusal_to_the_counts_of_a_later_refusal(self, writer, schema):
+        c = schema.column
+        bad_patient = _patient(schema, **{c(PATIENT, "Patient_MRN"): None})
+        result = writer.write_patient([bad_patient, skip_row(PLAN, "7001")])
+        assert result == PatientResult(False, "required value missing: Patient.MRN", PATIENT, ())
+        assert writer.counts[PLAN] == TableCounts()
+
+
+# ------------------------------------------------------------------ spec 2026-12-09 6: prescriptions no longer approved
+
+LOOKUP = "SourceKey IN ("
+
+
+def _lookup_statements(db: WriterFakeDb) -> list[tuple[str, tuple[Any, ...]]]:
+    return db.sql("SELECT SourceKey FROM AriaSourceKey", LOOKUP)
+
+
+class TestNoLongerApprovedLookup:
+    """The writer reads AriaSourceKey for the unapproved prescriptions of a committing patient, in its transaction."""
+
+    UNAPPROVED = (("Draft", 4242002), ("Retired", 4242001), ("Retired", 4242003))
+
+    def test_a_hit_is_returned_with_its_status_label_and_key(self, writer, db, schema):
+        db.when(LOOKUP, lambda p: [("4242001",), ("4242003",)])
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert result.committed and result.skips == () and result.skipped_keys == ()
+        assert result.no_longer_approved == (("Retired", "4242001"), ("Retired", "4242003"))
+
+    def test_the_lookup_is_one_parameterized_read_only_select_before_the_commit(self, writer, conn, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        (sql, params), = _lookup_statements(db)
+        assert sql.startswith("SELECT ") and "AriaSourceKey" in sql
+        assert params == ("RTPrescription", "DimPrescription", "4242002", "4242001", "4242003")
+        assert "4242" not in sql and sql.count("?") == len(params)  # every value is a parameter
+        assert db.events.index("SELECT", db.events.index("INSERT")) < db.events.index("COMMIT")
+        assert db.events[-1] == "COMMIT" and conn.commits == 1
+
+    def test_no_unapproved_prescription_means_no_lookup(self, writer, db, schema):
+        result = writer.write_patient(_full_bundle(schema))
+        assert result.no_longer_approved == () and not _lookup_statements(db)
+        writer.write_patient(_full_bundle(schema), ())
+        assert not _lookup_statements(db)
+
+    def test_a_long_list_is_chunked(self, writer, db, schema, monkeypatch):
+        monkeypatch.setattr(o3_writer, "_LOOKUP_CHUNK", 2)
+        db.when(LOOKUP, lambda p: [(k,) for k in p[2:] if k in ("4242001", "4242003")])
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert [len(p) for _, p in _lookup_statements(db)] == [4, 3]
+        assert sorted(result.no_longer_approved) == [("Retired", "4242001"), ("Retired", "4242003")]
+
+    def test_a_hit_does_not_change_the_counts(self, writer, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert all(c.skipped == 0 and c.refused == 0 for c in writer.counts.values())
+        assert writer.counts[PRESCRIPTION] == TableCounts()
+
+    def test_a_refused_patient_gets_no_lookup_result(self, writer, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        bad = _patient(schema, **{schema.column(PATIENT, "Patient_MRN"): None})
+        result = writer.write_patient([bad, _info(schema)], self.UNAPPROVED)
+        assert not result.committed and result.no_longer_approved == () and not _lookup_statements(db)
+
+    def test_a_database_error_in_the_lookup_refuses_the_patient_by_class_name(self, writer, conn, db, schema):
+        db.fail(LOOKUP, pyodbc.ProgrammingError("SYNTHETIC_SECRET_VALUE"))
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert not result.committed and result.reason == "database error: ProgrammingError"
+        assert result.no_longer_approved == () and conn.rollbacks == 1 and conn.commits == 0
+        assert "SYNTHETIC_SECRET_VALUE" not in str(result)
+
+    def test_a_lost_connection_in_the_lookup_raises_connection_lost(self, writer, db, schema):
+        db.fail(LOOKUP, pyodbc.OperationalError("08S01", "SYNTHETIC_SECRET_VALUE"))
+        with pytest.raises(O3ConnectionLost) as info:
+            writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert "SYNTHETIC_SECRET_VALUE" not in str(info.value)
+
+    def test_the_default_result_has_no_hits(self):
+        assert PatientResult(True, None, None, ()).no_longer_approved == ()

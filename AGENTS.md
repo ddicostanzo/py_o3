@@ -98,8 +98,8 @@ src/
     dvh_templates/             # ingest --template stems (*.json), plus SOURCE.md, REFERENCES.md, StructureIdVariants.txt
     delivery_device_map.json   # machine id -> O3 Delivery Device; shared by ingest-dicom and load-aria
     aria_maps/                 # load-aria coded maps (race, sex, language, course intent, techniques, dx_site,
-                               #   icd_site, machines, facilities, palliative_schedules, ...); each output is checked
-                               #   against the O3 standard-value list
+                               #   icd_site, machines, facilities, palliative_schedules, rx_technique, ...); each output is
+                               #   checked against the O3 standard-value list
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),

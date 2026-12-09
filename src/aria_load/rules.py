@@ -10,6 +10,11 @@ delivered / treatment-record definitions of spec 3 themselves.
 
 Where a caller needs to know which path produced a value, the function returns a small result type
 (``ObjectiveResult``, ``FacilityResult``, ``SiteResult``, ``DoseCategoryResult``).
+
+The Prescription and Phase stage (spec 2026-12-09-aria-prescription.md, 3 to 5) adds, at the end of this module,
+``status_label`` / ``select_prescriptions``, ``check_unambiguous_sources`` (``AmbiguousSourceRow``),
+``linked_plans``, ``placed_courses``, ``prescription_name`` / ``approval_date`` / ``prescription_skip_reason``,
+``target_doses`` and ``phase_modality`` / ``phase_technique``. They return decisions and values, never rows.
 """
 from __future__ import annotations
 
@@ -20,13 +25,16 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from aria_load.maps import AriaMaps, Facility, MachineOverride
+from aria_load.maps import OTHER_LABEL, AriaMaps, Facility, MachineOverride
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
     CourseRecord,
+    PatientBundle,
     PatientRecord,
     PlanRecord,
+    PrescriptionAnatomyRecord,
+    PrescriptionRecord,
     TreatmentRecord,
 )
 
@@ -858,6 +866,443 @@ def vital_status(patient: PatientRecord) -> str | None:
 def has_been_on_clinical_trial(patient: PatientRecord) -> int | None:
     """1 when ``ClinicalTrial`` is Yes (case-insensitive), else None."""
     return 1 if _fold(patient.clinical_trial) == "yes" else None
+
+
+# ------------------------------------------------------------------ Prescription and Phase stage (spec 2026-12-09)
+
+PRESCRIPTION_APPROVED = "Approved"
+STATUS_NULL_LABEL = "<null>"
+_STATUS_LABELS = {"retired": "Retired", "draft": "Draft", "errorout": "ErrorOut", "reviewed": "Reviewed"}
+
+# Spec 3.4: the exact fixed skip reasons (PHI-free). rows.py re-exports them as its SKIP_* constants.
+SKIP_NO_FRACTIONS = "prescription without fraction count"
+SKIP_NO_APPROVAL_DATE = "prescription without approval date"
+SKIP_NO_NAME = "prescription without name"
+SKIP_SEVERAL_TOTAL_DOSES = "anatomy with several total doses"
+SKIP_NO_TARGET_NAME = "target without name"
+SKIP_NO_DOSE_UNIT = "dose item without unit"
+SKIP_DOSE_NOT_NUMERIC = "dose item not numeric"
+
+TARGET_ANATOMY_ROLE = 2
+TOTAL_DOSE_ITEM_TYPE = "total dose"
+TARGET_DOSE_UNIT = "Gy"
+_DOSE_UNITS = frozenset({"Gy", "cGy"})
+_PLAIN_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
+
+
+class AmbiguousSourceRow(ValueError):
+    """The DWH returned a source row twice with different content (spec 3.1; the group-1 review, wrong-dose guard).
+
+    The load-aria runner refuses the patient (``ambiguous source row``). The message is fixed and carries no
+    value, id or serial.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("ambiguous source row")
+
+
+@dataclass(frozen=True)
+class PrescriptionSelection:
+    """The status split of a bundle's reached prescriptions (spec 3.2).
+
+    Attributes
+    ----------
+    approved : tuple[PrescriptionRecord, ...]
+        The Approved prescriptions, in bundle order.
+    status_counts : tuple[tuple[str, int], ...]
+        ``(label, count)`` of the reached prescriptions that are not Approved, sorted by label; the labels are
+        ``Retired``, ``Draft``, ``ErrorOut``, ``Reviewed``, ``<null>`` and ``<other>``.
+    unapproved : tuple[tuple[str, int], ...]
+        ``(label, ctrPrescriptionSer)`` of each of those prescriptions, sorted by label then serial (the spec 6
+        lookup).
+    """
+
+    approved: tuple[PrescriptionRecord, ...] = ()
+    status_counts: tuple[tuple[str, int], ...] = ()
+    unapproved: tuple[tuple[str, int], ...] = ()
+
+
+def status_label(status: str | None) -> str:
+    """The report label of a prescription ``Status`` (spec 3.2).
+
+    Parameters
+    ----------
+    status : str | None
+        ``DimPrescription.Status``; matched trimmed and case-insensitively.
+
+    Returns
+    -------
+    str
+        ``Approved``, ``Retired``, ``Draft``, ``ErrorOut`` or ``Reviewed`` (the canonical spelling); ``<null>``
+        for NULL or a blank status; ``<other>`` for any other text (never the raw value).
+    """
+    key = _fold(status)
+    if not key:
+        return STATUS_NULL_LABEL
+    if key == PRESCRIPTION_APPROVED.casefold():
+        return PRESCRIPTION_APPROVED
+    return _STATUS_LABELS.get(key, OTHER_LABEL)
+
+
+def select_prescriptions(bundle: PatientBundle) -> PrescriptionSelection:
+    """Split the bundle's reached prescriptions into the Approved ones and the counted rest (spec 3.2).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle.
+
+    Returns
+    -------
+    PrescriptionSelection
+        ``approved`` in bundle order, plus the status counts and ``(label, serial)`` list of the others.
+    """
+    approved: list[PrescriptionRecord] = []
+    others: list[tuple[str, int]] = []
+    seen: set[PrescriptionRecord] = set()
+    for prescription in bundle.prescriptions:
+        if prescription in seen:   # an exact repeat row: one prescription, built once (review-2 N5)
+            continue
+        seen.add(prescription)
+        label = status_label(prescription.status)
+        if label == PRESCRIPTION_APPROVED:
+            approved.append(prescription)
+        else:
+            others.append((label, prescription.ctr_prescription_ser))
+    counts: dict[str, int] = {}
+    for label, _ in others:
+        counts[label] = counts.get(label, 0) + 1
+    return PrescriptionSelection(approved=tuple(approved), status_counts=tuple(sorted(counts.items())),
+                                 unapproved=tuple(sorted(others)))
+
+
+def check_unambiguous_sources(bundle: PatientBundle) -> None:
+    """Raise ``AmbiguousSourceRow`` when a source row of the bundle is not unique (spec 3.1, review W2).
+
+    Ambiguous are: two ``DimPrescription`` rows (distinct ``dim_prescription_id``) of one ``ctrPrescriptionSer``;
+    one ``ctrPrescriptionAnatomySer`` under two prescriptions; one ``(ctrPrescriptionAnatomySer,
+    ctrPrescriptionAnatomyItemSer)`` appearing with any differing field (``ItemValue``, ``ItemValueUnit`` and
+    ``AnatomyName`` among them), because a differing value would write a wrong dose. Exact repeats are not
+    ambiguous. Rows without an item serial are not keyed here (``target_doses`` counts them separately).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle (all statuses).
+
+    Raises
+    ------
+    AmbiguousSourceRow
+        Always with the fixed message; it carries no value.
+    """
+    dim_ids: dict[int, int] = {}
+    for prescription in bundle.prescriptions:
+        if dim_ids.setdefault(prescription.ctr_prescription_ser, prescription.dim_prescription_id) \
+                != prescription.dim_prescription_id:
+            raise AmbiguousSourceRow
+    owner: dict[int, int] = {}
+    items: dict[tuple[int, int], PrescriptionAnatomyRecord] = {}
+    for anatomy in bundle.anatomies:
+        if owner.setdefault(anatomy.ctr_prescription_anatomy_ser, anatomy.ctr_prescription_ser) \
+                != anatomy.ctr_prescription_ser:
+            raise AmbiguousSourceRow
+        if anatomy.ctr_prescription_anatomy_item_ser is None:
+            continue
+        key = (anatomy.ctr_prescription_anatomy_ser, anatomy.ctr_prescription_anatomy_item_ser)
+        if items.setdefault(key, anatomy) != anatomy:
+            raise AmbiguousSourceRow
+
+
+def linked_plans(bundle: PatientBundle, prescription: PrescriptionRecord) -> tuple[PlanRecord, ...]:
+    """The linked plans of a prescription (spec 4).
+
+    The bundle's treated plans with a delivered record (``is_delivered``) whose own ``ctr_prescription_ser`` is the
+    prescription's, ordered by the plan's first delivered record (over all its records), tie lowest
+    ``ctrPlanSetupSer``. A prescription reached only by the course link has none.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle.
+    prescription : PrescriptionRecord
+        The prescription.
+
+    Returns
+    -------
+    tuple[PlanRecord, ...]
+        The plans in order; empty for a course-only prescription.
+    """
+    found: list[tuple[datetime, int, PlanRecord]] = []
+    for plan in bundle.plans:
+        records = bundle.records_of(plan)
+        if any(r.ctr_prescription_ser == prescription.ctr_prescription_ser for r in delivered_records(records)):
+            first = first_delivered(records)
+            found.append((first.record_time, plan.ctr_plan_setup_ser, plan))
+    return tuple(plan for _, _, plan in sorted(found, key=lambda t: (t[0], t[1])))
+
+
+def placed_courses(bundle: PatientBundle, prescription: PrescriptionRecord) -> tuple[CourseRecord, ...]:
+    """The loaded courses a prescription is linked to, best first (spec 3.3).
+
+    Order: the course whose first delivered record (over all plans of the course) is earliest, a course without a
+    delivered record after those, ties by lowest ``ctrCourseSer``. The first element is the course the rows hang
+    from; more than one element means the prescription is "linked from several courses" (a count, not a skip).
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle.
+    prescription : PrescriptionRecord
+        The prescription; serials not in ``bundle.courses`` are ignored.
+
+    Returns
+    -------
+    tuple[CourseRecord, ...]
+        The courses; empty only when the prescription names no course of the bundle (the reader never produces
+        that; a builder should raise ``ValueError`` for it).
+    """
+    wanted = set(prescription.ctr_course_sers)
+
+    def order(course: CourseRecord) -> tuple[bool, datetime, int]:
+        first = first_delivered([r for plan in bundle.plans_of(course) for r in bundle.records_of(plan)])
+        return first is None, datetime.min if first is None else first.record_time, course.ctr_course_ser
+
+    return tuple(sorted((c for c in bundle.courses if c.ctr_course_ser in wanted), key=order))
+
+
+def prescription_name(prescription: PrescriptionRecord, linked: Sequence[PlanRecord]) -> str | None:
+    """The RTPrescription / RTPhase ``Name`` (spec 5).
+
+    Parameters
+    ----------
+    prescription : PrescriptionRecord
+        The prescription.
+    linked : Sequence[PlanRecord]
+        Its linked plans in ``linked_plans`` order.
+
+    Returns
+    -------
+    str | None
+        ``PrescriptionName`` trimmed; else the first non-blank ``PlanSetupId`` (trimmed) of ``linked``; else None
+        (the skip ``prescription without name``).
+    """
+    name = (prescription.prescription_name or "").strip()
+    if name:
+        return name
+    for plan in linked:
+        plan_id = (plan.plan_setup_id or "").strip()
+        if plan_id:
+            return plan_id
+    return None
+
+
+def approval_date(prescription: PrescriptionRecord) -> date | None:
+    """The date of ``ApprovedOn`` (the ``DateOfRecord`` source, a ``date`` without time zone conversion), or None."""
+    return _to_date(prescription.approved_on)
+
+
+def prescription_skip_reason(prescription: PrescriptionRecord, linked: Sequence[PlanRecord]) -> str | None:
+    """The entity skip of a whole prescription (spec 3.4), or None when it is loaded.
+
+    Checked in this order, the first that applies wins: ``NumberOfFractions`` NULL, 0 or negative
+    (``SKIP_NO_FRACTIONS``), ``ApprovedOn`` NULL (``SKIP_NO_APPROVAL_DATE``), no name by ``prescription_name``
+    (``SKIP_NO_NAME``). A skipped prescription skips its RTPrescription, RTPhase and every target-dose row.
+
+    Parameters
+    ----------
+    prescription : PrescriptionRecord
+        An Approved prescription.
+    linked : Sequence[PlanRecord]
+        Its linked plans in ``linked_plans`` order (the name fallback).
+
+    Returns
+    -------
+    str | None
+        One of the ``SKIP_*`` reasons, or None.
+    """
+    if prescription.number_of_fractions is None or prescription.number_of_fractions <= 0:
+        return SKIP_NO_FRACTIONS
+    if approval_date(prescription) is None:
+        return SKIP_NO_APPROVAL_DATE
+    if prescription_name(prescription, linked) is None:
+        return SKIP_NO_NAME
+    return None
+
+
+@dataclass(frozen=True)
+class TargetDose:
+    """The decision for one role-2 anatomy with a total-dose item (spec 3.4, 5).
+
+    Attributes
+    ----------
+    ctr_prescription_anatomy_ser : int
+        The anatomy (the source key of both target-dose rows).
+    volume_name : str | None
+        ``AnatomyName`` of the total-dose item, trimmed; None when NULL or blank (then ``skip_reason`` is set).
+    dose : Decimal | None
+        The total dose in Gy (a ``cGy`` value divided by 100 exactly); None when ``skip_reason`` is set.
+    skip_reason : str | None
+        ``SKIP_SEVERAL_TOTAL_DOSES``, ``SKIP_NO_TARGET_NAME``, ``SKIP_NO_DOSE_UNIT``, ``SKIP_DOSE_NOT_NUMERIC`` or
+        None.
+    """
+
+    ctr_prescription_anatomy_ser: int
+    volume_name: str | None
+    dose: Decimal | None
+    skip_reason: str | None = None
+
+
+def _plain_dose(text: str | None, unit: str) -> Decimal | None:
+    """``text`` as a non-negative plain ``Decimal`` in Gy, or None (see ``target_doses``)."""
+    value = (text or "").strip()
+    if not _PLAIN_DECIMAL.fullmatch(value):
+        return None
+    dose = Decimal(value)
+    if unit == "cGy":
+        sign, digits, exponent = dose.as_tuple()
+        dose = Decimal((sign, digits, exponent - 2))   # exact: no context rounding
+    return dose
+
+
+def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[TargetDose, ...]:
+    """The target-dose decisions of one prescription's anatomy rows (spec 3.4, 5).
+
+    A target is a role-2 anatomy; its total-dose item is a role-2 row whose ``ItemType``, trimmed and
+    case-insensitive, is ``TOTAL DOSE``. A role-2 anatomy without such an item yields nothing (no rows, no skip).
+    Per anatomy, in this order: more than one distinct ``ctrPrescriptionAnatomyItemSer`` among its total-dose items
+    (after de-duplication; rows without a serial count as distinct unless identical) gives
+    ``SKIP_SEVERAL_TOTAL_DOSES``; an ``AnatomyName`` that is NULL or blank gives ``SKIP_NO_TARGET_NAME`` (a target
+    is skipped rather than refusing the patient on the NOT NULL ``VolumeName``); a unit that, trimmed, is not exactly ``Gy`` or ``cGy`` (case-sensitive; NULL and
+    blank included) gives ``SKIP_NO_DOSE_UNIT``; a value that, trimmed, is not a plain non-negative decimal
+    (digits with an optional fraction: no sign, comma decimal, exponent, NaN or infinity) gives
+    ``SKIP_DOSE_NOT_NUMERIC``. Otherwise ``dose`` is a ``Decimal`` in Gy (``cGy`` divided by 100 exactly, no float
+    anywhere); the O3 unit is always ``TARGET_DOSE_UNIT`` (``Gy``), proton included.
+
+    Parameters
+    ----------
+    anatomies : Iterable[PrescriptionAnatomyRecord]
+        The anatomy rows of one prescription (``PatientBundle.anatomies_of``).
+
+    Returns
+    -------
+    tuple[TargetDose, ...]
+        One decision per role-2 anatomy with a total-dose item, ordered by ``ctrPrescriptionAnatomySer``.
+    """
+    by_anatomy: dict[int, dict[object, PrescriptionAnatomyRecord]] = {}
+    for row in anatomies:
+        if row.anatomy_role != TARGET_ANATOMY_ROLE or _fold(row.item_type) != TOTAL_DOSE_ITEM_TYPE:
+            continue
+        key = row.ctr_prescription_anatomy_item_ser if row.ctr_prescription_anatomy_item_ser is not None else row
+        if by_anatomy.setdefault(row.ctr_prescription_anatomy_ser, {}).setdefault(key, row) != row:
+            raise AmbiguousSourceRow   # one item serial with differing rows: never pick a dose (review-2 W1)
+    decisions = []
+    for serial in sorted(by_anatomy):
+        items = list(by_anatomy[serial].values())
+        item = items[0]
+        name = (item.anatomy_name or "").strip() or None
+        if len(items) > 1:
+            decisions.append(TargetDose(serial, name, None, SKIP_SEVERAL_TOTAL_DOSES))
+            continue
+        if name is None:   # RTPhaseTargetDose.VolumeName is NOT NULL: skip the target, never refuse the patient
+            decisions.append(TargetDose(serial, None, None, SKIP_NO_TARGET_NAME))
+            continue
+        unit = (item.item_value_unit or "").strip()
+        if unit not in _DOSE_UNITS:
+            decisions.append(TargetDose(serial, name, None, SKIP_NO_DOSE_UNIT))
+            continue
+        dose = _plain_dose(item.item_value, unit)
+        if dose is None:
+            decisions.append(TargetDose(serial, name, None, SKIP_DOSE_NOT_NUMERIC))
+        else:
+            decisions.append(TargetDose(serial, name, dose))
+    return tuple(decisions)
+
+
+def _shared(values: Iterable[str | None]) -> str | None:
+    """The one non-NULL value every element has; None for no element, a NULL element or differing values."""
+    distinct = set(values)
+    if len(distinct) != 1:
+        return None
+    return next(iter(distinct))
+
+
+def phase_modality(bundle: PatientBundle, linked: Sequence[PlanRecord], maps: AriaMaps) -> str | None:
+    """The RTPhase ``ModalityId`` (spec 5).
+
+    ``plan_modality`` (the plan stage's function, machine overrides and brachy isotope rules included) of every
+    linked plan; the value is shared when all have the same non-NULL modality. A NULL modality of any plan, mixed
+    modalities or no linked plan give None.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle (the plans' records come from it).
+    linked : Sequence[PlanRecord]
+        The linked plans (``linked_plans``).
+    maps : AriaMaps
+        The coded maps.
+
+    Returns
+    -------
+    str | None
+        An O3 modality value, or None.
+    """
+    return _shared(plan_modality(p, bundle.records_of(p), bundle.brachy_of(p), maps) for p in linked)
+
+
+@dataclass(frozen=True)
+class PhaseTechnique:
+    """The RTPhase technique and whether the rx label counts as unmapped.
+
+    Attributes
+    ----------
+    technique : str | None
+        The O3 technique value, or None.
+    rx_unmapped : bool
+        True when ``technique`` ends NULL from a non-blank ``DimPrescription.Technique`` that is not on the
+        ``rx_technique`` map's allowed list (the caller counts ``<other>`` for it); False otherwise, in
+        particular for an allowed label that maps to NULL.
+    """
+
+    technique: str | None
+    rx_unmapped: bool = False
+
+
+def phase_technique(
+    bundle: PatientBundle, linked: Sequence[PlanRecord], prescription: PrescriptionRecord, maps: AriaMaps,
+) -> PhaseTechnique:
+    """The RTPhase ``TechniqueId`` (spec 5).
+
+    Only linked plans of class ``ebrt`` (``classify_plan``) take part; brachy and RADPHARM plans do not. Each gives
+    ``xrt_technique`` (machine overrides included). With at least one EBRT plan and every one the same non-NULL
+    technique, that is the result. Otherwise (no EBRT plan, a NULL, or differing techniques) the
+    ``rx_technique.json`` map of ``DimPrescription.Technique`` gives it, else None.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's bundle.
+    linked : Sequence[PlanRecord]
+        The linked plans (``linked_plans``).
+    prescription : PrescriptionRecord
+        The prescription (its ``technique`` label).
+    maps : AriaMaps
+        The coded maps.
+
+    Returns
+    -------
+    PhaseTechnique
+        The value and the unmapped flag.
+    """
+    ebrt = [p for p in linked if classify_plan(p, bundle.records_of(p), maps) == "ebrt"]
+    if ebrt:
+        shared = _shared(xrt_technique(p, bundle.records_of(p), maps) for p in ebrt)
+        if shared is not None:
+            return PhaseTechnique(shared)
+    label = prescription.technique
+    technique = maps.rx_technique.lookup(label)
+    unmapped = technique is None and bool(_fold(label)) and not maps.rx_technique.is_known(label)
+    return PhaseTechnique(technique, unmapped)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Row builders of the Aria -> O3 loader: one ``PatientBundle`` to the O3 rows to write (spec 2026-12-04-aria-load.md,
 5.1-5.7, 7.2-7.4).
 
-``build_bundle_rows`` turns one patient's bundle into an ordered tuple of ``O3Row`` (parents before children). An
+``build_bundle`` turns one patient's bundle into a ``BuiltBundle``: an ordered tuple of ``O3Row`` (parents before
+children) plus the bundle-level report facts that come from no row (``build_bundle_rows`` returns just the rows). An
 ``O3Row`` is plain data: the O3 table, how to find an existing row, the Aria source key for the ``AriaSourceKey``
 sidecar, the loader-owned and shared column values, the parent row it hangs from and the facts the run report needs.
 Nothing here touches a database, logs or prints.
@@ -18,9 +19,12 @@ Row data contract for the writer (``o3_writer``)
 * Values are Python types: ``str`` (coded columns hold the O3 standard value name), ``int`` (``bit`` columns hold
   0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
   ``None``.
-* The parent foreign key column (``parent_column``: ``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``) is never in
-  ``owned``. The writer sets it from the resolved O3 id of the row ``parent`` points at (``RowRef(table,
-  source_key)``, which is ``row.ref`` of an earlier row of the same bundle). ``None`` for ``Patient``.
+* The parent foreign key columns (``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``, ...) are never in ``owned``.
+  ``parents`` is a tuple of ``(column, RowRef)`` pairs, one per parent (``RowRef(table, source_key)`` is ``row.ref``
+  of an earlier row of the same bundle); the writer fills every column on INSERT from the resolved O3 id of its
+  parent and checks every one when the row resolves through the sidecar. ``()`` for ``Patient``. ``parent`` and
+  ``parent_column`` are the first pair (the single-parent spelling): give either ``parents`` or ``parent`` plus
+  ``parent_column`` and the other is derived (see ``O3Row``).
 * Finding an existing row (spec 7.3): first the sidecar (``source_table``, ``source_key``, ``table``); otherwise
   adopt by natural key. ``natural_key`` maps column name to value (a subset of ``owned``) and ``natural_scope`` says
   where it applies:
@@ -34,10 +38,17 @@ Row data contract for the writer (``o3_writer``)
   ``patient_checked``
       ``natural_key`` alone identifies the row (``RTTreatedPlan``: DicomPlanUID); the writer then checks that the
       row's course belongs to this patient (``plan belongs to another patient`` refuses the patient).
+  ``none``
+      the row is never adopted: it is found through the sidecar only, else inserted (a stale sidecar row is
+      re-pointed at the new row). ``natural_key`` is empty.
 
   A natural key value of ``None`` (a blank name, a plan without ``PlanUID``) can not adopt; the sidecar or INSERT
   path applies. A NOT NULL column whose value is ``None`` is reported by ``missing_required_values`` and refused by
   the writer as ``required value missing: <Table>.<Column>``.
+* A **skip row** is an ``O3Row`` with ``skip_reason`` set (a fixed, PHI-free reason; the builders keep them as ``SKIP_*`` constants here): the builder decided
+  not to write that entity. It carries ``table``, ``source_table``, ``source_key``, ``patient_source_key`` and
+  ``parents`` only (``owned``, ``shared``, ``natural_key``, ``facts`` and ``unmapped`` empty). It is exempt from the
+  required-value check, is never written, is counted as a skip, and its children are skipped with the same reason.
 * ``history_user`` is ``py-o3 load-aria``. The writer binds it to ``HistoryUser`` on INSERT and on every UPDATE
   (it is not in ``owned`` and is not compared).
 * ``source_table`` / ``source_key`` / ``patient_source_key`` are strings for the sidecar. The patient source key is
@@ -64,7 +75,7 @@ from typing import Literal, NamedTuple
 from api.data_model import O3DataModel
 from aria_load import rules
 from aria_load.maps import OTHER_LABEL, AriaMaps, UnmappedCounter
-from aria_load.models import CourseRecord, PatientBundle, PlanRecord
+from aria_load.models import CourseRecord, PatientBundle, PlanRecord, PrescriptionRecord
 from dicom_ingest.coded_values import delivery_device_for, position_to_o3
 from helpers.enums import SupportedSQLServers
 from sql.column_spec import ColumnSpec
@@ -81,9 +92,24 @@ PLAN = "RTTreatedPlan"
 XRT_DETAILS = "RTTreatedPlanDetailsXRT"
 BRACHY_DETAILS = "RTTreatedPlanDetailsBrachytherapy"
 TARGET_DOSE = "RTTreatedPlanTargetDose"
-WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE)
+PRESCRIPTION = "RTPrescription"
+PHASE = "RTPhase"
+PRESCRIPTION_TARGET_DOSE = "RTPrescriptionTargetDose"
+PHASE_TARGET_DOSE = "RTPhaseTargetDose"
+WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE,
+                  PRESCRIPTION, PHASE, PRESCRIPTION_TARGET_DOSE, PHASE_TARGET_DOSE)
 
-NaturalScope = Literal["root", "parent", "patient_checked"]
+# Builder skip reasons (Prescription and Phase spec 3.4). The strings are defined once, in ``rules`` (the rules
+# return them); they are re-exported here as the builders' constants.
+SKIP_NO_FRACTIONS = rules.SKIP_NO_FRACTIONS
+SKIP_NO_APPROVAL_DATE = rules.SKIP_NO_APPROVAL_DATE
+SKIP_NO_NAME = rules.SKIP_NO_NAME
+SKIP_SEVERAL_TOTAL_DOSES = rules.SKIP_SEVERAL_TOTAL_DOSES
+SKIP_NO_TARGET_NAME = rules.SKIP_NO_TARGET_NAME
+SKIP_NO_DOSE_UNIT = rules.SKIP_NO_DOSE_UNIT
+SKIP_DOSE_NOT_NUMERIC = rules.SKIP_DOSE_NOT_NUMERIC
+
+NaturalScope = Literal["root", "parent", "patient_checked", "none"]
 
 
 class TableColumns(NamedTuple):
@@ -120,6 +146,19 @@ TABLE_COLUMNS: dict[str, TableColumns] = {
     TARGET_DOSE: TableColumns((
         "RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
         "RTTreatedPlanTargetDose_DoseUnit")),
+    PRESCRIPTION: TableColumns((
+        "RTPrescription_Name", "RTPrescription_NTxSessions", "RTPrescription_DateOfRecord",
+        "RTPrescription_AgeAtRecord", "RTPrescription_IsPlanPrescription", "RTPrescription_IsPhasePrescription",
+        "RTPrescription_IsCourseCumulativePrescription", "RTPrescription_NSessionsPerDay",
+        "RTPrescription_NSessionsPerWeek")),
+    PHASE: TableColumns((
+        "RTPhase_Name", "RTPhase_DateOfRecord", "RTPhase_AgeAtRecord", "RTPhase_NumberOfFractions",
+        "RTPhase_Modality", "RTPhase_Technique")),
+    PRESCRIPTION_TARGET_DOSE: TableColumns((
+        "RTPrescriptionTargetDose_VolumeName", "RTPrescriptionTargetDose_VolumeDose",
+        "RTPrescriptionTargetDose_DoseUnit")),
+    PHASE_TARGET_DOSE: TableColumns((
+        "RTPhaseTargetDose_VolumeName", "RTPhaseTargetDose_VolumeDose", "RTPhaseTargetDose_DoseUnit")),
 }
 
 # Attributes whose value the builders always fill with a non-null value when the DWH row is sound. Every NOT NULL
@@ -136,6 +175,11 @@ NON_NULL_SOURCES: dict[str, tuple[str, ...]] = {
     BRACHY_DETAILS: (),
     TARGET_DOSE: ("RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
                   "RTTreatedPlanTargetDose_DoseUnit"),
+    PRESCRIPTION: ("RTPrescription_Name", "RTPrescription_NTxSessions", "RTPrescription_DateOfRecord"),
+    PHASE: ("RTPhase_Name", "RTPhase_DateOfRecord", "RTPhase_NumberOfFractions"),
+    PRESCRIPTION_TARGET_DOSE: (),
+    PHASE_TARGET_DOSE: ("RTPhaseTargetDose_VolumeName", "RTPhaseTargetDose_VolumeDose",
+                        "RTPhaseTargetDose_DoseUnit"),
 }
 
 _NATURAL_CODES: dict[str, tuple[str, ...]] = {
@@ -147,10 +191,14 @@ _NATURAL_CODES: dict[str, tuple[str, ...]] = {
 _NATURAL_SCOPE: dict[str, NaturalScope] = {
     PATIENT: "root", PATIENT_INFORMATION: "parent", COURSE: "parent", PLAN: "patient_checked",
     XRT_DETAILS: "parent", BRACHY_DETAILS: "parent", TARGET_DOSE: "parent",
+    PRESCRIPTION: "none", PHASE: "none", PRESCRIPTION_TARGET_DOSE: "none", PHASE_TARGET_DOSE: "none",
 }
-_PARENT_TABLE: dict[str, str] = {
+# A value is the parent table, or a tuple of parent tables when the table has several parents (the order is the order
+# of ``O3Row.parents``; the first one is ``parent`` / ``parent_column``).
+_PARENT_TABLE: dict[str, str | tuple[str, ...]] = {
     PATIENT_INFORMATION: PATIENT, COURSE: PATIENT, PLAN: COURSE, XRT_DETAILS: PLAN, BRACHY_DETAILS: PLAN,
-    TARGET_DOSE: PLAN,
+    TARGET_DOSE: PLAN, PRESCRIPTION: (COURSE, PATIENT), PHASE: COURSE, PRESCRIPTION_TARGET_DOSE: PRESCRIPTION,
+    PHASE_TARGET_DOSE: PHASE,
 }
 
 
@@ -301,9 +349,11 @@ def missing_required_values(row: O3Row, schema: RowSchema) -> tuple[str, ...]:
     Returns
     -------
     tuple[str, ...]
-        Column names in DDL order; empty when the row can be written. The writer refuses the patient with
+        Column names in DDL order; empty when the row can be written (always empty for a skip row). The writer refuses the patient with
         ``required value missing: <Table>.<Column>`` for the first one.
     """
+    if row.skip_reason is not None:
+        return ()  # a skip row writes nothing, so it has no required values
     values = {**row.owned, **row.shared}
     return tuple(name for name in schema.required_columns(row.table) if values.get(name) is None)
 
@@ -346,7 +396,7 @@ class O3Row:
     natural_key : dict[str, object]
         Column name to value used to adopt an existing row (a subset of ``owned``); see ``natural_scope``.
     natural_scope : str
-        ``root``, ``parent`` or ``patient_checked``.
+        ``root``, ``parent``, ``patient_checked`` or ``none`` (sidecar only, never adopted).
     source_table, source_key, patient_source_key : str
         The ``AriaSourceKey`` sidecar key of the row and of its patient.
     owned : dict[str, object]
@@ -354,15 +404,26 @@ class O3Row:
     shared : dict[str, object]
         Shared columns (spec 7.4), disjoint from ``owned``.
     parent : RowRef | None
-        The row this one hangs from, or None for ``Patient``.
+        The first parent row, or None for ``Patient`` (the single-parent spelling of ``parents``).
     parent_column : str | None
-        The foreign key column the writer fills from the parent's resolved id.
+        The foreign key column of ``parent``.
     history_user : str
         The ``HistoryUser`` value.
     facts : RowFacts
         Report facts.
     unmapped : tuple[tuple[str, str, int], ...]
         ``(map name, label, count)`` NULL outcomes of coded lookups for this row.
+    parents : tuple[tuple[str, RowRef], ...]
+        ``(foreign key column, parent ref)`` for every parent; the writer fills and checks each column. Pass either
+        ``parents`` or ``parent`` plus ``parent_column`` (both None or both set); the other spelling is derived in
+        ``__post_init__``, so ``parent`` / ``parent_column`` always equal the first pair (None when there is none).
+    skip_reason : str | None
+        Set on a skip row: the builder's reason for not writing this entity (see the module docstring).
+
+    Raises
+    ------
+    ValueError
+        ``parent`` is given without ``parent_column`` (or the reverse), or both spellings are given and disagree.
     """
 
     table: str
@@ -373,11 +434,27 @@ class O3Row:
     patient_source_key: str
     owned: dict[str, object]
     shared: dict[str, object]
-    parent: RowRef | None
-    parent_column: str | None
+    parent: RowRef | None = None
+    parent_column: str | None = None
     history_user: str = HISTORY_USER
     facts: RowFacts = field(default_factory=RowFacts)
     unmapped: tuple[tuple[str, str, int], ...] = ()
+    parents: tuple[tuple[str, RowRef], ...] = ()
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.parent is None) != (self.parent_column is None):
+            raise ValueError("parent and parent_column are given together")
+        parents = tuple(self.parents)
+        if self.parent is not None:
+            single = ((self.parent_column, self.parent),)
+            if parents and parents[:1] != single:
+                raise ValueError("parent and parent_column differ from the first of parents")
+            parents = parents or single
+        object.__setattr__(self, "parents", parents)
+        if parents:
+            object.__setattr__(self, "parent_column", parents[0][0])
+            object.__setattr__(self, "parent", parents[0][1])
 
     @property
     def ref(self) -> RowRef:
@@ -414,10 +491,31 @@ def _unmapped(counter: UnmappedCounter) -> tuple[tuple[str, str, int], ...]:
 
 def _make_row(
     schema: RowSchema, table: str, values: Mapping[str, object], *, bundle: PatientBundle, source_table: str,
-    source_key: int, parent: RowRef | None, facts: RowFacts | None = None,
-    counter: UnmappedCounter | None = None,
+    source_key: int, parent: RowRef | tuple[RowRef, ...] | None, facts: RowFacts | None = None,
+    counter: UnmappedCounter | None = None, skip_reason: str | None = None,
 ) -> O3Row:
-    """Assemble an ``O3Row``: resolve the string codes in ``values`` to column names and split owned from shared."""
+    """Assemble an ``O3Row``: resolve the string codes in ``values`` to column names and split owned from shared.
+
+    ``parent`` is one ``RowRef`` or, for a table with several parents (``_PARENT_TABLE`` holds a tuple), one ref per
+    parent table in any order; each foreign key column comes from the parent ref's table. With ``skip_reason`` the
+    result is a skip row: ``values`` must be empty, nothing is checked against ``TABLE_COLUMNS`` and ``facts`` and
+    ``counter`` are not used.
+    """
+    refs: tuple[RowRef, ...] = () if parent is None else (parent,) if isinstance(parent, RowRef) else tuple(parent)
+    expected = _PARENT_TABLE.get(table, ())
+    expected = (expected,) if isinstance(expected, str) else expected
+    if sorted(r.table for r in refs) != sorted(expected):
+        raise ValueError(f"row parents do not match the parent tables of {table}")
+    # the declared order of the parent tables, not the caller's, so the first parent is always the same one
+    refs = tuple(sorted(refs, key=lambda r: expected.index(r.table)))
+    parents = tuple((schema.parent_column(table, r.table), r) for r in refs)
+    if skip_reason is not None:
+        if values:
+            raise ValueError("a skip row carries no values")
+        return O3Row(
+            table=table, natural_key={}, natural_scope=_NATURAL_SCOPE[table], source_table=source_table,
+            source_key=str(source_key), patient_source_key=str(bundle.patient.ctr_patient_ser), owned={}, shared={},
+            parents=parents, skip_reason=skip_reason)
     declared = TABLE_COLUMNS[table]
     if set(values) != set(declared.owned) | set(declared.shared):
         raise ValueError(f"row values do not match the declared columns of {table}")
@@ -432,8 +530,7 @@ def _make_row(
         patient_source_key=str(bundle.patient.ctr_patient_ser),
         owned=owned,
         shared=shared,
-        parent=parent,
-        parent_column=None if parent is None else schema.parent_column(table, _PARENT_TABLE[table]),
+        parents=parents,
         facts=facts or RowFacts(),
         unmapped=_unmapped(counter) if counter else (),
     )
@@ -759,13 +856,222 @@ def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMap
                      facts=RowFacts(plan_class="ebrt"))
 
 
+def _skip_row(
+    schema: RowSchema, table: str, bundle: PatientBundle, *, source_table: str, source_key: int,
+    parent: RowRef | tuple[RowRef, ...], reason: str,
+) -> O3Row:
+    return _make_row(schema, table, {}, bundle=bundle, source_table=source_table, source_key=source_key,
+                     parent=parent, skip_reason=reason)
+
+
+def build_prescription_rows(
+    bundle: PatientBundle, prescription: PrescriptionRecord, course: CourseRecord, maps: AriaMaps, schema: RowSchema,
+) -> tuple[O3Row, ...]:
+    """The rows of one Approved prescription hanging from ``course`` (Prescription and Phase spec 5): the
+    ``RTPrescription`` row, the ``RTPhase`` row, then per role-2 anatomy with a total-dose item its
+    ``RTPrescriptionTargetDose`` and ``RTPhaseTargetDose`` rows (in ``ctrPrescriptionAnatomySer`` order).
+
+    ``RTPrescription`` has two parents (the course, then the patient); the other three tables one each. All four use
+    natural scope ``none``. ``Name`` is ``PrescriptionName``, else the first linked plan's ``PlanSetupId``;
+    ``DateOfRecord`` is the date of ``ApprovedOn`` and ``AgeAtRecord`` the age at it; the flags are 0 / 1 / 0
+    (plan, phase, course cumulative) and the sessions-per columns NULL. ``RTPhase`` ``ModalityId`` and
+    ``TechniqueId`` come from the linked plans (``rules.phase_modality``, ``rules.phase_technique``); its
+    ``unmapped`` counts ``rx_technique`` once as ``<other>`` only when the label is off the map's allowed list.
+    ``VolumeDose`` is a ``Decimal`` in Gy and ``DoseUnitId`` is always ``Gy``.
+
+    A prescription-level skip (``rules.prescription_skip_reason``) turns every one of those rows, target doses
+    included, into a skip row with the same reason, so no real child row of a skipped prescription exists. An
+    anatomy-level skip turns only that anatomy's two target-dose rows into skip rows, their parents the real
+    prescription and phase rows.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    prescription : PrescriptionRecord
+        An Approved prescription of ``bundle``.
+    course : CourseRecord
+        The course the rows hang from (``rules.placed_courses(...)[0]``).
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    tuple[O3Row, ...]
+        Parents before children.
+
+    Raises
+    ------
+    AmbiguousSourceRow
+        The anatomy rows of the prescription are ambiguous (``rules.target_doses``).
+    """
+    linked = rules.linked_plans(bundle, prescription)
+    reason = rules.prescription_skip_reason(prescription, linked)
+    doses = rules.target_doses(bundle.anatomies_of(prescription))
+    serial = prescription.ctr_prescription_ser
+    course_ref = RowRef(COURSE, str(course.ctr_course_ser))
+    rx_parents = (course_ref, _patient_ref(bundle))
+    rx_ref, phase_ref = RowRef(PRESCRIPTION, str(serial)), RowRef(PHASE, str(serial))
+    if reason is not None:
+        built = [_skip_row(schema, PRESCRIPTION, bundle, source_table="DimPrescription", source_key=serial,
+                           parent=rx_parents, reason=reason),
+                 _skip_row(schema, PHASE, bundle, source_table="DimPrescription", source_key=serial,
+                           parent=course_ref, reason=reason)]
+        for dose in doses:
+            built.append(_skip_row(schema, PRESCRIPTION_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=dose.ctr_prescription_anatomy_ser, parent=rx_ref, reason=reason))
+            built.append(_skip_row(schema, PHASE_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=dose.ctr_prescription_anatomy_ser, parent=phase_ref, reason=reason))
+        return tuple(built)
+    name = rules.prescription_name(prescription, linked)
+    record_date = rules.approval_date(prescription)
+    age = rules.age_years(record_date, bundle.patient.date_of_birth)
+    technique = rules.phase_technique(bundle, linked, prescription, maps)
+    counter = UnmappedCounter()
+    if technique.rx_unmapped:   # never ``counter.record(maps.rx_technique, ...)``: it counts allowed labels too
+        _record_other(counter, "rx_technique")
+    prescription_values = {
+        "RTPrescription_Name": name,
+        "RTPrescription_NTxSessions": prescription.number_of_fractions,
+        "RTPrescription_DateOfRecord": record_date,
+        "RTPrescription_AgeAtRecord": age,
+        "RTPrescription_IsPlanPrescription": 0,
+        "RTPrescription_IsPhasePrescription": 1,
+        "RTPrescription_IsCourseCumulativePrescription": 0,
+        "RTPrescription_NSessionsPerDay": None,
+        "RTPrescription_NSessionsPerWeek": None,
+    }
+    phase_values = {
+        "RTPhase_Name": name,
+        "RTPhase_DateOfRecord": record_date,
+        "RTPhase_AgeAtRecord": age,
+        "RTPhase_NumberOfFractions": prescription.number_of_fractions,
+        "RTPhase_Modality": rules.phase_modality(bundle, linked, maps),
+        "RTPhase_Technique": technique.technique,
+    }
+    built = [
+        _make_row(schema, PRESCRIPTION, prescription_values, bundle=bundle, source_table="DimPrescription",
+                  source_key=serial, parent=rx_parents),
+        _make_row(schema, PHASE, phase_values, bundle=bundle, source_table="DimPrescription", source_key=serial,
+                  parent=course_ref, counter=counter),
+    ]
+    for dose in doses:
+        key = dose.ctr_prescription_anatomy_ser
+        if dose.skip_reason is not None:
+            built.append(_skip_row(schema, PRESCRIPTION_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=rx_ref, reason=dose.skip_reason))
+            built.append(_skip_row(schema, PHASE_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=phase_ref, reason=dose.skip_reason))
+            continue
+        for table, prefix, parent in ((PRESCRIPTION_TARGET_DOSE, "RTPrescriptionTargetDose", rx_ref),
+                                      (PHASE_TARGET_DOSE, "RTPhaseTargetDose", phase_ref)):
+            values = {
+                f"{prefix}_VolumeName": dose.volume_name,
+                f"{prefix}_VolumeDose": dose.dose,
+                f"{prefix}_DoseUnit": rules.TARGET_DOSE_UNIT,
+            }
+            built.append(_make_row(schema, table, values, bundle=bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=parent))
+    return tuple(built)
+
+
+@dataclass(frozen=True)
+class BuiltBundle:
+    """One patient's built rows and the report facts that come from no row (Prescription and Phase spec 8).
+
+    Attributes
+    ----------
+    rows : tuple[O3Row, ...]
+        Every row, parents before children, skip rows included.
+    status_counts : tuple[tuple[str, int], ...]
+        ``(status label, count)`` of the reached prescriptions that are not Approved, sorted by label (``Retired``,
+        ``Draft``, ``ErrorOut``, ``Reviewed``, ``<null>``, ``<other>``). The caller adds them to the report only for a
+        patient it commits.
+    several_courses : int
+        Approved prescriptions linked to more than one loaded course (the rows are written once, in the earliest
+        course); a count for the report, committed patients only.
+    unapproved : tuple[tuple[str, int], ...]
+        ``(status label, ctrPrescriptionSer)`` of each reached non-Approved prescription, sorted; the spec 6 lookup of
+        loaded prescriptions that left Approved. Serials are for a parameterized query only, never for the report.
+    """
+
+    rows: tuple[O3Row, ...]
+    status_counts: tuple[tuple[str, int], ...] = ()
+    several_courses: int = 0
+    unapproved: tuple[tuple[str, int], ...] = ()
+
+
+def build_bundle(
+    bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, *, patids: str | None = DEFAULT_PATIDS,
+) -> BuiltBundle:
+    """Every row of one patient, parents before children, with the bundle-level facts.
+
+    Order: ``Patient``, ``PatientInformation``, then per course (bundle order) the ``RTCourse`` row followed, per
+    plan of the course, by its ``RTTreatedPlan`` row, details row and target dose row (when they exist), and then,
+    for every Approved prescription placed in that course (bundle order, ``build_prescription_rows``), its
+    ``RTPrescription``, ``RTPhase`` and target-dose rows. A bundle without prescriptions yields exactly the rows
+    ``build_bundle_rows`` always did.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver, built once per run.
+    patids : str | None, optional
+        The ``Patient.PatIDS`` value; blank or None gives ``Aria``.
+
+    Returns
+    -------
+    BuiltBundle
+        The rows and the facts.
+
+    Raises
+    ------
+    AmbiguousSourceRow
+        A prescription or anatomy source row is not unique (``rules.check_unambiguous_sources``, over every status);
+        the caller refuses the patient. Raised before any row is built. A ``ValueError`` subclass: catch it before
+        any generic ``ValueError`` handler.
+    ValueError
+        A plan's course is not in the bundle, or an Approved prescription names no course of the bundle (the reader
+        never produces either).
+    """
+    rules.check_unambiguous_sources(bundle)
+    course_serials = {c.ctr_course_ser for c in bundle.courses}
+    if any(p.ctr_course_ser not in course_serials for p in bundle.plans):
+        raise ValueError("plan without a course in the bundle")
+    selection = rules.select_prescriptions(bundle)
+    by_course: dict[int, list[PrescriptionRecord]] = {}
+    several = 0
+    for prescription in selection.approved:
+        placed = rules.placed_courses(bundle, prescription)
+        if not placed:
+            raise ValueError("prescription without a course in the bundle")
+        several += len(placed) > 1
+        by_course.setdefault(placed[0].ctr_course_ser, []).append(prescription)
+    built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
+    for course in bundle.courses:
+        built.append(build_course_row(bundle, course, maps, schema))
+        for plan in bundle.plans_of(course):
+            built.append(build_plan_row(bundle, plan, maps, schema))
+            for row in (build_plan_details_row(bundle, plan, maps, schema),
+                        build_target_dose_row(bundle, plan, maps, schema)):
+                if row is not None:
+                    built.append(row)
+        for prescription in by_course.get(course.ctr_course_ser, ()):
+            built.extend(build_prescription_rows(bundle, prescription, course, maps, schema))
+    return BuiltBundle(rows=tuple(built), status_counts=selection.status_counts, several_courses=several,
+                       unapproved=selection.unapproved)
+
+
 def build_bundle_rows(
     bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, *, patids: str | None = DEFAULT_PATIDS,
 ) -> tuple[O3Row, ...]:
-    """Every row of one patient, parents before children.
-
-    Order: ``Patient``, ``PatientInformation``, then per course (bundle order) the ``RTCourse`` row followed, per
-    plan of the course, by its ``RTTreatedPlan`` row, details row and target dose row (when they exist).
+    """The rows of ``build_bundle`` alone (kept for callers that need no bundle-level facts).
 
     Parameters
     ----------
@@ -781,26 +1087,14 @@ def build_bundle_rows(
     Returns
     -------
     tuple[O3Row, ...]
-        The rows in write order; each ``parent`` is an earlier row's ``ref``.
+        ``build_bundle(...).rows``.
 
     Raises
     ------
-    ValueError
-        A plan's course is not in the bundle.
+    AmbiguousSourceRow, ValueError
+        As ``build_bundle``.
     """
-    course_serials = {c.ctr_course_ser for c in bundle.courses}
-    if any(p.ctr_course_ser not in course_serials for p in bundle.plans):
-        raise ValueError("plan without a course in the bundle")
-    built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
-    for course in bundle.courses:
-        built.append(build_course_row(bundle, course, maps, schema))
-        for plan in bundle.plans_of(course):
-            built.append(build_plan_row(bundle, plan, maps, schema))
-            for row in (build_plan_details_row(bundle, plan, maps, schema),
-                        build_target_dose_row(bundle, plan, maps, schema)):
-                if row is not None:
-                    built.append(row)
-    return tuple(built)
+    return build_bundle(bundle, maps, schema, patids=patids).rows
 
 
 if __name__ == "__main__":

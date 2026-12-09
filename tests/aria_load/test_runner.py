@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -20,20 +20,23 @@ from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
 from aria_load.report import LoadReport, RefusedPatient, SkippedEntity, write_private_report
-from aria_load.rows import COURSE, PATIENT, PLAN, RowSchema
+from aria_load.rows import COURSE, PATIENT, PLAN, RowFacts, RowSchema
 from aria_load.runner import PROGRESS_EVERY, DryRunWriter, count_orphans, run_load
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
     PATIENT_ADOPT,
     RUN_START,
+    SKIP_REASON,
     FakeConnection,
     FakeReader,
     FakeWriter,
+    MemoryO3,
     WriterFakeConnection,
     WriterFakeDb,
     o3_answers,
+    skip_row,
 )
-from tests.aria_load.test_rows import make_course, make_patient, make_plan, rec
+from tests.aria_load.test_rows import make_anat, make_course, make_patient, make_plan, make_rx, rec, rx_bundle
 
 LEAK = "SYNTHETIC_SECRET_IN_AN_EXCEPTION_MESSAGE"
 
@@ -342,6 +345,72 @@ class TestEntitySkips:
             f"SYNTHETIC_MRN_1,{self.REASON},{self.XRT},DimPlan,7001\n")
 
 
+XRT_TABLE = "RTTreatedPlanDetailsXRT"
+TARGET_TABLE = "RTTreatedPlanTargetDose"
+PLAN_FAMILY = (PLAN, XRT_TABLE, TARGET_TABLE)
+
+
+def _skip_plan(bundle_: PatientBundle, maps, schema, patids: str = "Aria"):
+    """The real rows of a one-plan patient with the plan row replaced by a skip row; its children stay real."""
+    return tuple(
+        skip_row(PLAN, r.source_key, parents=r.parents, patient_source_key=r.patient_source_key)
+        if r.table == PLAN else r for r in rows_mod.build_bundle_rows(bundle_, maps, schema, patids=patids))
+
+
+class TestBuilderSkipRows:
+    """Skip rows from a builder: both writers count them identically, and ``_add_facts`` ignores them."""
+
+    def test_dry_run_counts_the_skip_row_and_skips_its_children(self, maps, schema):
+        result = DryRunWriter(schema).write_patient(_skip_plan(bundle(1), maps, schema))
+        assert result.committed
+        assert result.skips == tuple((t, SKIP_REASON) for t in PLAN_FAMILY)
+        assert result.skipped_keys == tuple((t, "DimPlan", "3001") for t in PLAN_FAMILY)
+
+    def test_dry_run_and_write_report_the_same_skips(self, maps, schema):
+        dry, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        db = WriterFakeDb()
+        real, *_ = run(maps, schema, [bundle(1)], writer=O3Writer(WriterFakeConnection(db), schema, RUN_START),
+                       build_rows=_skip_plan)
+        assert dry.report.skips == real.report.skips == {SKIP_REASON: 3}
+        assert dry.skipped == real.skipped
+        assert [(x.table, x.source_table, x.source_key) for x in real.skipped] == [
+            (t, "DimPlan", "3001") for t in PLAN_FAMILY]
+        for table in PLAN_FAMILY:
+            assert dry.report.tables[table].skipped == real.report.tables[table].skipped == 1
+            assert dry.report.tables[table].inserted == real.report.tables[table].inserted == 0
+        assert dry.report.patients_committed == real.report.patients_committed == 1
+        assert not [s for s, _ in db.statements if s.startswith(f"INSERT INTO {PLAN} ")]
+
+    def test_a_skipped_row_loaded_earlier_is_not_an_orphan(self, maps, schema):
+        stale = [_stale(PLAN, "1001", "3001"), _stale(PLAN, "1001", "9")]
+        conn = FakeConnection(o3_answers(orphan_rows=stale))
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, orphan_connection=conn, build_rows=_skip_plan)
+        assert result.report.orphans[PLAN] == 1  # only the row the run did not skip
+
+    def test_add_facts_ignores_a_skip_row(self):
+        report = LoadReport(mode="write", full_run=True, cohort_size=1)
+        loud = dataclasses.replace(
+            skip_row(PLAN, "1"),
+            facts=RowFacts(objective_source="intent", facility_source="plan", plan_class="ebrt",
+                           dose_category_path="x", site_unknown=True),
+            unmapped=(("some_map", "label", 2),))
+        before = json.dumps(report.to_dict(), sort_keys=True)
+        runner_mod._add_facts(report, [loud])
+        assert json.dumps(report.to_dict(), sort_keys=True) == before
+        assert report.unmapped == {} and report.stereotactic_unknown_site == 0
+        runner_mod._add_facts(report, [dataclasses.replace(loud, skip_reason=None)])  # the same row, not a skip row
+        assert report.unmapped == {("some_map", "label"): 2} and report.plan_classes == {"ebrt": 1}
+
+    def test_a_committed_run_adds_no_facts_for_the_skipped_plan(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        assert result.report.plan_classes == {} and result.report.dose_category_paths == {}
+
+    def test_the_public_report_carries_the_reason_and_counts_only(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], dry_run=True, build_rows=_skip_plan)
+        public = json.dumps(result.report.to_dict()) + "\n".join(result.report.summary_lines())
+        assert SKIP_REASON in public and "3001" not in public and "SYNTHETIC_MRN" not in public
+
+
 class TestObjectivesAndSites:
     def test_objective_counts_by_intent_schedule_and_none(self, maps, schema):
         by_intent = bundle(1, course_kw={"intent_label": "Curative"})
@@ -550,3 +619,306 @@ class TestReport:
         for value in ("SYNTHETIC", "FAKE_UID", "1001", "2001", "3001"):
             assert value not in text
         assert ("language", "<other>") in result.report.unmapped
+
+
+# ------------------------------------------------------------------ Prescription and Phase stage (spec 2026-12-09)
+
+RX = rows_mod.PRESCRIPTION
+RX_FAMILY = (rows_mod.PRESCRIPTION, rows_mod.PHASE, rows_mod.PRESCRIPTION_TARGET_DOSE, rows_mod.PHASE_TARGET_DOSE)
+# Distinctive serials and names: the PHI tests assert none of them reaches the console or --report.
+SER_APPROVED, SER_RETIRED, SER_DRAFT, SER_ERROR = 4242001, 4242002, 4242003, 4242004
+ANAT_APPROVED = 4242501
+RX_NAME, ANATOMY_NAME = "SYNTHETIC_PRESCRIPTION_NAME", "SYNTHETIC_ANATOMY_NAME"
+SERIALS = tuple(str(n) for n in (SER_APPROVED, SER_RETIRED, SER_DRAFT, SER_ERROR, ANAT_APPROVED, 4242901, 4242502))
+
+
+def approved(ser=SER_APPROVED, **kw):
+    return make_rx(ser=ser, **{"name": RX_NAME, **kw})
+
+
+def anatomy(ser=SER_APPROVED, number=ANAT_APPROVED, **kw):
+    return make_anat(ser=ser, anatomy=number, item=number + 400, **{"name": ANATOMY_NAME, **kw})
+
+
+def rx_patient(prescriptions, anatomies=(), mrn="SYNTHETIC_MRN_1"):
+    built = rx_bundle(prescriptions, anatomies, linked=False)
+    n = int(mrn.rsplit("_", 1)[1])
+    return dataclasses.replace(
+        built, patient=make_patient(patient_id=mrn, dim_patient_id=n, ctr_patient_ser=100 + n))
+
+
+def mixed_bundle(mrn="SYNTHETIC_MRN_1"):
+    """One Approved prescription with a target, two Retired and a Draft one."""
+    return rx_patient([approved(), make_rx(ser=SER_RETIRED, status="Retired"),
+                       make_rx(ser=SER_DRAFT, status="Draft"), make_rx(ser=SER_ERROR, status="retired ")],
+                      [anatomy()], mrn)
+
+
+def two_course_bundle(prescriptions, anatomies=()):
+    c1, c2 = make_course(), make_course(ctr_course_ser=22, course_id="SYNTHETIC_COURSE_2")
+    plans = (make_plan(), make_plan(ctr_plan_setup_ser=12, ctr_course_ser=22, plan_uid="FAKE_UID_2"))
+    records = (rec(plan=11), rec(plan=12, t=datetime(2026, 3, 5, 8, 0)))
+    return PatientBundle(make_patient(), (c1, c2), plans, records, (), prescriptions=tuple(prescriptions),
+                         anatomies=tuple(anatomies))
+
+
+class TestRunnerConstants:
+    def test_the_new_fixed_reasons_live_in_the_runner_not_the_writer(self):
+        assert runner_mod.REFUSAL_AMBIGUOUS_SOURCE == "ambiguous source row"
+        assert runner_mod.NO_LONGER_APPROVED_REASON == "prescription no longer approved"
+        for name in ("REFUSAL_AMBIGUOUS_SOURCE", "NO_LONGER_APPROVED_REASON"):
+            assert name not in vars(o3_writer)
+        assert not [v for v in vars(o3_writer).values()
+                    if v in ("ambiguous source row", "prescription no longer approved")]
+
+
+class TestAmbiguousSourceRefusal:
+    def ambiguous(self):
+        return rx_patient([approved(), approved(dim_id=9), make_rx(ser=SER_RETIRED, status="Retired")], [anatomy()])
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_the_patient_is_refused_with_the_fixed_reason_and_the_run_goes_on(self, maps, schema, dry_run):
+        good = rx_patient([approved(ser=4242010)], [anatomy(ser=4242010, number=4242511)], mrn="SYNTHETIC_MRN_2")
+        result, _, writer, _ = run(maps, schema, [self.ambiguous(), good], dry_run=dry_run)
+        r = result.report
+        assert r.refusals == {"ambiguous source row": 1}
+        assert r.patients_read == 2 and r.patients_committed == 1 and r.patients_refused == 1
+        assert r.internal_errors == 0 and r.database_errors == 0
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_1", "ambiguous source row")]
+
+    def test_a_refused_patient_adds_no_facts_and_reaches_no_writer(self, maps, schema):
+        result, _, writer, _ = run(maps, schema, [self.ambiguous()])
+        assert result.report.prescriptions_not_loaded == {} and result.report.prescriptions_several_courses == 0
+        assert writer.written == []
+        assert result.report.tables[RX].refused == 0
+
+    def test_it_is_caught_before_the_generic_value_error_handler(self, maps, schema):
+        def failing(bundle_, maps_, schema_, patids="Aria"):
+            raise ValueError("SYNTHETIC_SECRET_IN_AN_EXCEPTION_MESSAGE")
+        result, *_ = run(maps, schema, [bundle(1)], build_rows=failing)
+        assert result.report.refusals == {"internal error: ValueError": 1} and result.report.internal_errors == 1
+
+    def test_a_subclass_instance_from_any_builder_is_refused_the_same_way(self, maps, schema):
+        from aria_load.rules import AmbiguousSourceRow
+
+        def failing(bundle_, maps_, schema_, patids="Aria"):
+            raise AmbiguousSourceRow()
+        result, *_ = run(maps, schema, [bundle(1)], build_rows=failing)
+        assert result.report.refusals == {runner_mod.REFUSAL_AMBIGUOUS_SOURCE: 1}
+        assert result.report.internal_errors == 0
+
+
+class TestBundleFacts:
+    LABELS = {"Retired": 2, "Draft": 1}
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_status_counts_are_added_for_a_committed_patient(self, maps, schema, dry_run):
+        result, *_ = run(maps, schema, [mixed_bundle()], dry_run=dry_run)
+        assert result.report.prescriptions_not_loaded == self.LABELS
+        assert result.report.to_dict()["prescriptions_not_loaded_by_status"] == self.LABELS
+
+    def test_a_refused_patient_adds_none_and_a_committed_one_adds_its_own(self, maps, schema):
+        refusal = PatientResult(False, "plan belongs to another patient", PLAN, ())
+        writer = FakeWriter(results={"SYNTHETIC_MRN_2": refusal})
+        result, *_ = run(maps, schema, [mixed_bundle(), mixed_bundle("SYNTHETIC_MRN_2")], writer=writer)
+        assert result.report.patients_committed == 1
+        assert result.report.prescriptions_not_loaded == self.LABELS  # one patient's, not two
+
+    def test_a_required_value_refusal_in_a_dry_run_adds_none(self, maps, schema):
+        good = mixed_bundle()   # a blank RTTreatedPlan Name (NOT NULL) refuses the patient on the required-value check
+        broken = dataclasses.replace(good, plans=tuple(dataclasses.replace(p, plan_setup_id=" ") for p in good.plans))
+        result, *_ = run(maps, schema, [broken], dry_run=True)
+        assert result.report.patients_refused == 1 and result.report.prescriptions_not_loaded == {}
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_several_courses_is_counted_once_per_prescription(self, maps, schema, dry_run):
+        built = two_course_bundle([approved(courses=(21, 22)), approved(ser=4242010, courses=(22,))],
+                                  [anatomy(), anatomy(ser=4242010, number=4242511)])
+        result, *_ = run(maps, schema, [built], dry_run=dry_run)
+        assert result.report.prescriptions_several_courses == 1
+        assert result.report.to_dict()["prescriptions_linked_from_several_courses"] == 1
+        assert result.report.tables[RX].inserted == 2  # written once each, not once per course
+
+    def test_the_writer_gets_the_unapproved_prescriptions_of_each_patient(self, maps, schema):
+        writer = FakeWriter()
+        run(maps, schema, [mixed_bundle(), bundle(2)], writer=writer)
+        assert writer.unapproved == [
+            (("Draft", SER_DRAFT), ("Retired", SER_RETIRED), ("Retired", SER_ERROR)), ()]
+
+    def test_a_dry_run_reads_no_o3_and_lists_nothing(self, maps, schema):
+        result, *_ = run(maps, schema, [mixed_bundle()], dry_run=True)
+        assert result.no_longer_approved == []
+        assert result.report.prescriptions_no_longer_approved == {}
+        assert DryRunWriter(schema).write_patient(
+            rows_mod.build_bundle_rows(mixed_bundle(), maps, schema), (("Retired", SER_RETIRED),)
+        ).no_longer_approved == ()
+
+    def test_a_bundle_without_prescriptions_changes_nothing_but_the_new_zero_keys(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)])
+        d = result.report.to_dict()
+        assert d["prescriptions_not_loaded_by_status"] == {} and d["prescriptions_linked_from_several_courses"] == 0
+        assert d["loaded_prescriptions_no_longer_approved"] == {}
+
+
+class TestNoLongerApprovedInTheRun:
+    def hit(self, *keys):
+        return PatientResult(True, None, None, (), (), tuple(("Retired", k) for k in keys))
+
+    def test_a_hit_is_counted_by_status_and_listed_privately_but_is_not_a_skip(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.hit(str(SER_RETIRED)),
+                                     "SYNTHETIC_MRN_2": PatientResult(True, None, None, (), (), (
+                                         ("Draft", str(SER_DRAFT)),))})
+        result, *_ = run(maps, schema, [mixed_bundle(), mixed_bundle("SYNTHETIC_MRN_2")], writer=writer)
+        r = result.report
+        assert r.prescriptions_no_longer_approved == {"Retired": 1, "Draft": 1}
+        assert result.no_longer_approved == [
+            SkippedEntity("SYNTHETIC_MRN_1", "prescription no longer approved", "RTPrescription", "DimPrescription",
+                          str(SER_RETIRED)),
+            SkippedEntity("SYNTHETIC_MRN_2", "prescription no longer approved", "RTPrescription", "DimPrescription",
+                          str(SER_DRAFT))]
+        assert r.skips == {} and result.skipped == [] and r.refusals == {}
+        assert all(c.skipped == 0 for c in r.tables.values())
+
+    def test_a_refused_patient_counts_and_lists_none(self, maps, schema):
+        refused = PatientResult(False, "plan belongs to another patient", PLAN, (), (), (("Retired", "1"),))
+        result, *_ = run(maps, schema, [mixed_bundle()], writer=FakeWriter(results={"SYNTHETIC_MRN_1": refused}))
+        assert result.report.prescriptions_no_longer_approved == {} and result.no_longer_approved == []
+
+    def test_the_rows_still_count_as_orphans(self, maps, schema):
+        stale = [("RTPrescription", "101", "DimPrescription", str(SER_RETIRED)),
+                 ("RTPhase", "101", "DimPrescription", str(SER_RETIRED))]
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.hit(str(SER_RETIRED))})
+        result, *_ = run(maps, schema, [mixed_bundle()], writer=writer,
+                         orphan_connection=FakeConnection(o3_answers(orphan_rows=stale)))
+        assert result.report.orphans[RX] == 1 and result.report.orphans[rows_mod.PHASE] == 1
+
+    def test_the_summary_and_json_carry_the_status_and_count_only(self, maps, schema):
+        writer = FakeWriter(results={"SYNTHETIC_MRN_1": self.hit(str(SER_RETIRED))})
+        result, lines, *_ = run(maps, schema, [mixed_bundle()], writer=writer)
+        text = json.dumps(result.report.to_dict()) + "\n".join(result.report.summary_lines()) + "\n".join(lines)
+        assert "loaded prescriptions no longer approved (listed in --private-report): Retired 1" in text
+        assert not [x for x in SERIALS if x in text] and "SYNTHETIC" not in text
+
+
+class TestPrescriptionReportKeys:
+    def make(self) -> LoadReport:
+        return LoadReport(mode="write", full_run=True, cohort_size=1)
+
+    def test_json_has_the_three_new_keys_and_every_old_key(self):
+        d = self.make().to_dict()
+        assert d["prescriptions_not_loaded_by_status"] == {}
+        assert d["prescriptions_linked_from_several_courses"] == 0
+        assert d["loaded_prescriptions_no_longer_approved"] == {}
+        assert set(d) == {
+            "schema_version", "mode", "full_run", "cohort_size", "unknown_mrns", "internal_errors",
+            "database_errors", "patients", "tables", "refusals", "skips", "unmapped", "objectives",
+            "stereotactic_unknown_site", "plan_classes", "dose_category_paths", "facility_sources", "orphans",
+            "aborted", "prescriptions_not_loaded_by_status", "prescriptions_linked_from_several_courses",
+            "loaded_prescriptions_no_longer_approved"}
+
+    def test_json_values_are_sorted_by_label(self):
+        report = self.make()
+        report.prescriptions_not_loaded = {"Retired": 2, "Draft": 1}
+        report.prescriptions_no_longer_approved = {"Retired": 1, "ErrorOut": 3}
+        d = report.to_dict()
+        assert list(d["prescriptions_not_loaded_by_status"]) == ["Draft", "Retired"]
+        assert list(d["loaded_prescriptions_no_longer_approved"]) == ["ErrorOut", "Retired"]
+
+    def test_each_console_line_prints_only_when_non_zero(self):
+        report = self.make()
+        quiet = "\n".join(report.summary_lines())
+        for needle in ("prescriptions not loaded", "linked from several courses", "no longer approved"):
+            assert needle not in quiet
+        report.prescriptions_not_loaded = {"Retired": 2, "Draft": 1}
+        lines = report.summary_lines()
+        assert "prescriptions not loaded by status: Draft 1, Retired 2" in lines
+        assert not [x for x in lines if "several courses" in x or "no longer approved" in x]
+        report.prescriptions_several_courses = 3
+        assert "prescriptions linked from several courses: 3" in report.summary_lines()
+        report.prescriptions_no_longer_approved = {"Retired": 1}
+        assert ("loaded prescriptions no longer approved (listed in --private-report): Retired 1"
+                in report.summary_lines())
+
+    def test_the_four_new_tables_are_in_the_per_table_report_with_zeros(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)], orphan_connection=FakeConnection(o3_answers()))
+        zero = {"inserted": 0, "adopted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "refused": 0}
+        d = result.report.to_dict()
+        text = "\n".join(result.report.summary_lines())
+        for table in RX_FAMILY:
+            assert d["tables"][table] == zero and d["orphans"][table] == 0
+            assert f"  {table}: 0 / 0 / 0 / 0 / 0 / 0" in text
+
+    def test_the_private_report_lists_refusals_then_skips_then_no_longer_approved(self):
+        private = io.StringIO()
+        write_private_report(
+            private, [RefusedPatient("SYNTHETIC_MRN_2", "ambiguous source row")],
+            [SkippedEntity("SYNTHETIC_MRN_1", "prescription without name", RX, "DimPrescription", "7")],
+            [SkippedEntity("SYNTHETIC_MRN_3", runner_mod.NO_LONGER_APPROVED_REASON, RX, "DimPrescription", "8")])
+        assert private.getvalue() == (
+            "mrn,reason,table,source_table,source_key\n"
+            "SYNTHETIC_MRN_2,ambiguous source row,,,\n"
+            "SYNTHETIC_MRN_1,prescription without name,RTPrescription,DimPrescription,7\n"
+            "SYNTHETIC_MRN_3,prescription no longer approved,RTPrescription,DimPrescription,8\n")
+
+
+class TestRevisionRerun:
+    """Spec 6: an old head that left Approved is listed, the new head is inserted, and a further run is unchanged."""
+
+    FIRST = RUN_START
+    SECOND = RUN_START + timedelta(days=1)
+    THIRD = RUN_START + timedelta(days=2)
+
+    def revised(self):
+        return rx_patient(
+            [approved(status="Retired"), approved(ser=4242010, name="SYNTHETIC_NEW_HEAD")],
+            [anatomy(), anatomy(ser=4242010, number=4242502)])
+
+    def go(self, maps, schema, mem, built, start):
+        reader = FakeReader(bundles=[built])
+        lines: list[str] = []
+        writer = O3Writer(WriterFakeConnection(mem), schema, start)
+        result = run_load(reader, writer, maps, schema, reader.cohort, dry_run=False, full_run=True, run_start=start,
+                          orphan_connection=WriterFakeConnection(mem), emit=lines.append)
+        return result, lines
+
+    def test_the_rerun_lists_the_old_rows_inserts_the_new_head_and_a_further_run_is_unchanged(self, maps, schema):
+        mem = MemoryO3(schema)
+        first, _ = self.go(maps, schema, mem, rx_patient([approved()], [anatomy()]), self.FIRST)
+        assert first.report.patients_committed == 1 and first.report.aborted is None
+        assert all(first.report.tables[t].inserted == 1 for t in RX_FAMILY)
+        assert first.no_longer_approved == [] and first.report.orphans[RX] == 0
+
+        second, lines = self.go(maps, schema, mem, self.revised(), self.SECOND)
+        r = second.report
+        assert r.patients_committed == 1 and r.aborted is None and r.refusals == {}
+        assert all(r.tables[t].inserted == 1 for t in RX_FAMILY)  # the new head's four rows
+        assert r.tables[RX].updated == 0 and r.tables[RX].unchanged == 0  # the old head is not in this bundle
+        assert second.no_longer_approved == [SkippedEntity(
+            "SYNTHETIC_MRN_1", runner_mod.NO_LONGER_APPROVED_REASON, RX, "DimPrescription", str(SER_APPROVED))]
+        assert r.prescriptions_no_longer_approved == {"Retired": 1}
+        assert r.prescriptions_not_loaded == {"Retired": 1}
+        assert r.skips == {} and second.skipped == []
+        assert all(r.orphans[t] == 1 for t in RX_FAMILY)  # the old head's rows are still orphans, never deleted
+        assert not [s for s, _ in mem.statements if s.startswith("DELETE")]
+
+        third, _ = self.go(maps, schema, mem, self.revised(), self.THIRD)
+        r3 = third.report
+        for table, counts in r3.tables.items():
+            assert counts.inserted == 0 and counts.updated == 0 and counts.refused == 0, table
+        assert all(r3.tables[t].unchanged == 1 for t in RX_FAMILY)
+        assert third.no_longer_approved == second.no_longer_approved  # it repeats until a person fixes it
+        assert r3.prescriptions_no_longer_approved == {"Retired": 1} and r3.orphans == r.orphans
+
+    def test_console_and_report_carry_no_serial_or_name(self, maps, schema):
+        mem = MemoryO3(schema)
+        self.go(maps, schema, mem, rx_patient([approved()], [anatomy()]), self.FIRST)
+        second, lines = self.go(maps, schema, mem, self.revised(), self.SECOND)
+        public = (json.dumps(second.report.to_dict(), sort_keys=True) + "\n".join(second.report.summary_lines())
+                  + "\n".join(lines))
+        assert "loaded prescriptions no longer approved (listed in --private-report): Retired 1" in public
+        for value in (*SERIALS, RX_NAME, ANATOMY_NAME, "SYNTHETIC", "FAKE_", "DimPrescription"):
+            assert value not in public, value
+        private = io.StringIO()
+        write_private_report(private, second.refused, second.skipped, second.no_longer_approved)
+        assert f"SYNTHETIC_MRN_1,prescription no longer approved,RTPrescription,DimPrescription,{SER_APPROVED}" in (
+            private.getvalue())

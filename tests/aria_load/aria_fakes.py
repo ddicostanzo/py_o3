@@ -5,6 +5,7 @@ Only SYNTHETIC_ / FAKE_ values. A fake never opens a database: statements are an
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ import pyodbc
 from aria_load.dwh_reader import Cohort
 from aria_load.o3_writer import PatientResult, TableCounts
 from aria_load.queries import DWH_COLUMNS
-from aria_load.rows import WRITTEN_TABLES
+from aria_load.rows import WRITTEN_TABLES, O3Row, RowRef
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FIXED_SCHEMA = ROOT / "src" / "Resources" / "O3_20261106_Fixed.json"
@@ -169,22 +170,39 @@ class FakeWriter:
         self.results = results or {}
         self.counts = {t: TableCounts() for t in WRITTEN_TABLES}
         self.written: list[tuple] = []
+        self.unapproved: list[tuple] = []  # the spec 6 lookup input of each patient, as passed
         FakeWriter.instances.append(self)
 
-    def write_patient(self, rows: Iterable) -> PatientResult:
+    def write_patient(self, rows: Iterable, unapproved: Iterable = ()) -> PatientResult:
         rows = tuple(rows)
         mrn = rows[0].owned["MRN"]
         self.written.append(rows)
+        self.unapproved.append(tuple(unapproved))
         outcome = self.results.get(mrn, PatientResult(True, None, None, ()))
         if isinstance(outcome, BaseException):
             raise outcome
         if outcome.committed:
             for row in rows:
-                self.counts[row.table].inserted += 1
+                if row.skip_reason is None:  # a skip row is never written
+                    self.counts[row.table].inserted += 1
         else:
             table = outcome.refused_table or rows[0].table
             self.counts[table].refused += 1
         return outcome
+
+
+# ------------------------------------------------------------------ hand-built rows for the several-parents and skip-row tests
+
+SKIP_REASON = "SYNTHETIC fixed skip reason"
+
+
+def skip_row(table: str, source_key: str, *, parents: Iterable[tuple[str, RowRef]] = (),
+             source_table: str = "DimPlan", patient_source_key: str = "5001",
+             reason: str = SKIP_REASON) -> O3Row:
+    """A builder skip row: identity and parents only, no values, no facts (the shape ``rows._make_row`` returns)."""
+    return O3Row(table=table, natural_key={}, natural_scope="none", source_table=source_table,
+                 source_key=source_key, patient_source_key=patient_source_key, owned={}, shared={},
+                 parents=tuple(parents), skip_reason=reason)
 
 
 # ------------------------------------------------------------------ the O3 writer's scripted DB-API objects
@@ -245,6 +263,10 @@ class WriterFakeCursor:
     def fetchall(self):
         return list(self.rows)
 
+    def fetchmany(self, size: int = 1):
+        batch, self.rows = self.rows[:size], self.rows[size:]
+        return batch
+
     def close(self) -> None:
         pass
 
@@ -269,3 +291,64 @@ class WriterFakeConnection:
     def rollback(self) -> None:
         self.rollbacks += 1
         self.db.events.append("ROLLBACK")
+
+
+class MemoryO3(WriterFakeDb):
+    """A small stateful O3 for runs that must see the previous run's writes (a revision rerun).
+
+    It answers exactly the statements ``O3Writer`` and ``count_orphans`` issue, from in-memory tables, so a second
+    run finds the sidecar rows and current values the first run left. Statements it does not know are answered with
+    no rows (an adopt SELECT finds nothing).
+    """
+
+    def __init__(self, schema: Any) -> None:
+        super().__init__()
+        self.schema = schema
+        self.tables: dict[str, dict[int, dict[str, Any]]] = {}
+        self.sidecar: dict[int, dict[str, Any]] = {}
+
+    @staticmethod
+    def _names(text: str) -> list[str]:
+        return [part.strip().strip('[]"') for part in text.split(",")]
+
+    def respond(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+        for fragment, error in self.failures:
+            if fragment in sql:
+                raise error
+        if sql.startswith("INSERT INTO AriaSourceKey"):
+            names = self._names(sql[sql.index("(") + 1:sql.index(")")])
+            self.next_id += 1
+            self.sidecar[self.next_id] = dict(zip(names, params, strict=True))
+            return []
+        if sql.startswith("INSERT INTO"):
+            found = re.match(r"INSERT INTO (\S+) \((.*?)\) OUTPUT INSERTED\.(\S+) VALUES", sql)
+            table, names = found.group(1).strip('[]"'), self._names(found.group(2))
+            self.next_id += 1
+            self.tables.setdefault(table, {})[self.next_id] = dict(zip(names, params, strict=True))
+            return [(self.next_id,)]
+        if sql.startswith("UPDATE"):
+            found = re.match(r"UPDATE (\S+) SET (.*) WHERE", sql)
+            table = found.group(1).strip('[]"')
+            names = [part.split(" = ")[0].strip().strip('[]"') for part in found.group(2).split(", ")]
+            target = self.sidecar if table == "AriaSourceKey" else self.tables[table]
+            target[params[-1]].update(dict(zip(names, params[:-1], strict=True)))
+            return []
+        if sql.startswith("SELECT SourceKey FROM AriaSourceKey WHERE O3Table"):
+            o3_table, source_table, *keys = params
+            return [(row["SourceKey"],) for row in self.sidecar.values()
+                    if row["O3Table"] == o3_table and row["SourceTable"] == source_table
+                    and row["SourceKey"] in keys]
+        if sql.startswith("SELECT O3Table, PatientSourceKey"):
+            return [(r["O3Table"], r["PatientSourceKey"], r["SourceTable"], r["SourceKey"])
+                    for r in self.sidecar.values() if r["LastSeenAt"] < params[0]]
+        if "FROM AriaSourceKey WHERE SourceTable" in sql:
+            for key, row in self.sidecar.items():
+                if (row["SourceTable"], row["SourceKey"], row["O3Table"]) == tuple(params):
+                    return [(key, row["O3RowId"], row.get("SharedValues"))]
+            return []
+        found = re.match(r"SELECT (.*) FROM (\S+) (?:p )?WHERE (?:p\.)?\S+ = \?$", sql)
+        if found and not sql.startswith("SELECT 1 ") and found.group(2).strip('[]"') in self.tables:
+            row = self.tables[found.group(2).strip('[]"')].get(params[0])
+            names = [n.strip().removeprefix("p.").strip('[]"') for n in found.group(1).split(",")]
+            return [] if row is None else [tuple(row.get(n) for n in names)]
+        return []

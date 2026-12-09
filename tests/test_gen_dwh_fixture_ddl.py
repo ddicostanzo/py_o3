@@ -79,6 +79,16 @@ def test_every_value_type_the_loader_reads_has_a_mapping():
     assert set(gen.VDT_TYPES) == aliases  # no stale entry
 
 
+def test_the_prescription_tables_are_in_the_fixture_with_the_enum_role_as_int():
+    text = FIXTURE.read_text(encoding="utf-8")
+    for table in ("DimPrescription", "DimPrescriptionAnatomy", "FactPatientPrescription"):
+        assert f"CREATE TABLE DWH.{table} (" in text, table
+        assert table in DWH_COLUMNS
+    assert "AnatomyRole int NOT NULL" in text
+    assert "ctrPrescriptionSer int NOT NULL" in text  # DimPrescription and DimPrescriptionAnatomy (not nullable)
+    assert "ItemValueUnit nvarchar(16) NULL" in text
+
+
 # ------------------------------------------------------------------------------------------------ type mapping
 
 @pytest.mark.parametrize(("data_type", "length", "expected"), [
@@ -86,6 +96,7 @@ def test_every_value_type_the_loader_reads_has_a_mapping():
     ("VDT_STRING16", "", "nvarchar(16)"),
     ("VDT_FLOAT", "", "float"),
     ("VDT_DATETIME", "", "datetime"),
+    ("VDT_ENUM", "", "int"),
     ("int", "", "int"),
     ("bit", "", "bit"),
     ("nvarchar", "25", "nvarchar(25)"),

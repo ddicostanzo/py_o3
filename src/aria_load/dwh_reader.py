@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aria_load import queries
@@ -25,6 +25,8 @@ from aria_load.models import (
     PatientBundle,
     PatientRecord,
     PlanRecord,
+    PrescriptionAnatomyRecord,
+    PrescriptionRecord,
     TreatmentRecord,
 )
 
@@ -117,6 +119,17 @@ def _text(value: Any) -> str | None:
 
 def _int(value: Any) -> int | None:
     return None if value is None else int(value)
+
+
+def _role(value: Any) -> int | None:
+    """An enum column as an int whether the driver returns a number or text; None when NULL or not a whole number."""
+    if value is None:
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    return int(number) if number == number.to_integral_value() else None
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -244,7 +257,8 @@ class DwhReader:
         Yields
         ------
         PatientBundle
-            The patient with its courses, treated plans, delivered treatment records, brachy rows and billing days.
+            The patient with its courses, treated plans, delivered treatment records, brachy rows, billing days and
+            the reached prescriptions and their anatomy rows.
 
         Raises
         ------
@@ -263,6 +277,8 @@ class DwhReader:
         record_rows = self._fetch("treatment_records", queries.treatment_records_query(n), chunk)
         brachy_rows = self._fetch("brachy_records", queries.brachy_records_query(n), chunk)
         billing_rows = self._fetch("billing", queries.billing_query(n), chunk)
+        prescription_rows = self._fetch("prescriptions", queries.prescriptions_query(n), chunk)
+        anatomy_rows = self._fetch("anatomy", queries.prescription_anatomy_query(n), chunk)
 
         self._load_machines(
             {int(r[16]) for r in plan_rows if r[16] is not None}
@@ -286,6 +302,10 @@ class DwhReader:
             brachy.setdefault(int(row[0]), []).append(
                 BrachyRecord(int(row[1]), _text(row[2]), _int(row[3])))
         billing = self._billing_days(billing_rows)
+        prescriptions = self._prescriptions(prescription_rows)
+        anatomies: dict[int, dict[PrescriptionAnatomyRecord, None]] = {}
+        for row in anatomy_rows:
+            anatomies.setdefault(int(row[0]), {})[self._anatomy(row)] = None  # frozen: repeated rows collapse
 
         for patient_id in chunk:
             patient = patients.get(patient_id)
@@ -298,6 +318,8 @@ class DwhReader:
                 treatment_records=tuple(records.get(patient_id, ())),
                 brachy_records=tuple(brachy.get(patient_id, ())),
                 billing_days=tuple(billing.get(patient_id, ())),
+                prescriptions=tuple(prescriptions.get(patient_id, ())),
+                anatomies=tuple(anatomies.get(patient_id, ())),
             )
 
     def _load_machines(self, keys: set[int]) -> None:
@@ -383,6 +405,41 @@ class DwhReader:
             machine_hospital_name=machine.hospital_name,
             is_fff=fluence == 2,
             has_fluence_mode=fluence in (1, 2),
+            ctr_prescription_ser=_int(row[10]),
+        )
+
+    @staticmethod
+    def _prescriptions(rows: Iterable[Sequence[Any]]) -> dict[int, list[PrescriptionRecord]]:
+        """One record per patient and ``DimPrescriptionID``; its rows differ only in the linked course."""
+        by_row: dict[tuple[int, int], tuple[Sequence[Any], set[int]]] = {}
+        for row in rows:
+            entry = by_row.setdefault((int(row[0]), int(row[2])), (row, set()))
+            entry[1].add(int(row[1]))
+        out: dict[int, list[PrescriptionRecord]] = {}
+        for (patient_id, rx_id), (row, course_sers) in by_row.items():
+            out.setdefault(patient_id, []).append(PrescriptionRecord(
+                dim_prescription_id=rx_id,
+                ctr_prescription_ser=int(row[3]),
+                ctr_course_sers=tuple(sorted(course_sers)),
+                prescription_name=_text(row[4]),
+                status=_text(row[5]),
+                number_of_fractions=_int(row[6]),
+                technique=_text(row[7]),
+                approved_on=row[8],
+            ))
+        return out
+
+    @staticmethod
+    def _anatomy(row: Sequence[Any]) -> PrescriptionAnatomyRecord:
+        return PrescriptionAnatomyRecord(
+            ctr_prescription_ser=int(row[1]),
+            ctr_prescription_anatomy_ser=int(row[2]),
+            ctr_prescription_anatomy_item_ser=_int(row[3]),
+            anatomy_role=_role(row[4]),
+            anatomy_name=_text(row[5]),
+            item_type=_text(row[6]),
+            item_value=_text(row[7]),
+            item_value_unit=_text(row[8]),
         )
 
     @staticmethod

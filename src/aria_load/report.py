@@ -49,6 +49,10 @@ def _empty_tables() -> dict[str, TableCounts]:
     return {table: TableCounts() for table in WRITTEN_TABLES}
 
 
+def _by_label(counts: dict[str, int]) -> str:
+    return ", ".join(f"{label} {n}" for label, n in sorted(counts.items()))
+
+
 @dataclass
 class LoadReport:
     """Counts of one ``load-aria`` run.
@@ -86,6 +90,15 @@ class LoadReport:
         Stereotactic plans whose site could not be resolved (category NULL); only committed patients.
     plan_classes, dose_category_paths, facility_sources : dict[str, int]
         Counts of the fixed ``RowFacts`` labels of committed rows.
+    prescriptions_not_loaded : dict[str, int]
+        Reached prescriptions that are not Approved, by status label (``Retired``, ``Draft``, ``ErrorOut``,
+        ``Reviewed``, ``<null>``, ``<other>``); a policy filter, not a skip. Committed patients only; a dry run counts.
+    prescriptions_several_courses : int
+        Approved prescriptions tied to more than one loaded course (written once, in the earliest course); committed
+        patients only; a dry run counts.
+    prescriptions_no_longer_approved : dict[str, int]
+        Prescriptions the loader loaded earlier that are no longer Approved, by status label (spec 6); write runs
+        only, committed patients only. Each is listed in the private report; none is a skip.
     orphans : dict[str, int] | None
         Sidecar rows not seen in a full run, per table; None when not counted.
     aborted : str | None
@@ -110,6 +123,9 @@ class LoadReport:
     plan_classes: dict[str, int] = field(default_factory=dict)
     dose_category_paths: dict[str, int] = field(default_factory=dict)
     facility_sources: dict[str, int] = field(default_factory=dict)
+    prescriptions_not_loaded: dict[str, int] = field(default_factory=dict)
+    prescriptions_several_courses: int = 0
+    prescriptions_no_longer_approved: dict[str, int] = field(default_factory=dict)
     orphans: dict[str, int] | None = None
     aborted: str | None = None
 
@@ -137,6 +153,9 @@ class LoadReport:
             "facility_sources": dict(sorted(self.facility_sources.items())),
             "orphans": None if self.orphans is None else dict(sorted(self.orphans.items())),
             "aborted": self.aborted,
+            "prescriptions_not_loaded_by_status": dict(sorted(self.prescriptions_not_loaded.items())),
+            "prescriptions_linked_from_several_courses": self.prescriptions_several_courses,
+            "loaded_prescriptions_no_longer_approved": dict(sorted(self.prescriptions_no_longer_approved.items())),
         }
 
     def summary_lines(self) -> list[str]:
@@ -163,6 +182,13 @@ class LoadReport:
         if self.unmapped:
             lines.append("unmapped values (map, label):")
             lines.extend(f"  {name} {label}: {n}" for (name, label), n in sorted(self.unmapped.items()))
+        if self.prescriptions_not_loaded:
+            lines.append("prescriptions not loaded by status: " + _by_label(self.prescriptions_not_loaded))
+        if self.prescriptions_several_courses:
+            lines.append(f"prescriptions linked from several courses: {self.prescriptions_several_courses}")
+        if self.prescriptions_no_longer_approved:
+            lines.append("loaded prescriptions no longer approved (listed in --private-report): "
+                         + _by_label(self.prescriptions_no_longer_approved))
         lines.append("course objectives: " + ", ".join(f"{k} {self.objectives.get(k, 0)}" for k in OBJECTIVE_SOURCES))
         lines.append(f"stereotactic plans with an unknown site: {self.stereotactic_unknown_site}")
         if self.orphans is not None:
@@ -193,11 +219,13 @@ def write_report(path: str | Path, report: LoadReport) -> None:
 
 
 def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
-                         skipped: Iterable[SkippedEntity] = ()) -> None:
-    """Write the refused patients, then the skipped entities, as CSV to an owner-only handle.
+                         skipped: Iterable[SkippedEntity] = (),
+                         no_longer_approved: Iterable[SkippedEntity] = ()) -> None:
+    """Write the refused patients, the skipped entities and the prescriptions no longer approved as CSV.
 
     A refused patient's row carries the MRN and the fixed reason, with ``table``, ``source_table`` and
-    ``source_key`` empty. A skipped entity's row carries all five columns.
+    ``source_key`` empty. A skipped entity's row carries all five columns, and so does a prescription that left
+    Approved after a load (Prescription and Phase spec 6; the reason is ``prescription no longer approved``).
 
     Parameters
     ----------
@@ -207,13 +235,15 @@ def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
         The refused patients in processing order.
     skipped : Iterable[SkippedEntity], optional
         The entity skips of committed patients in processing order.
+    no_longer_approved : Iterable[SkippedEntity], optional
+        The loaded prescriptions that are no longer Approved, of committed patients, in processing order.
     """
     handle.truncate(0)
     writer = csv.writer(handle, lineterminator="\n")
     writer.writerow(PRIVATE_REPORT_HEADER)
     for patient in refused:
         writer.writerow([patient.mrn, patient.reason, "", "", ""])
-    for entity in skipped:
+    for entity in (*skipped, *no_longer_approved):
         writer.writerow(list(entity))
 
 

@@ -28,7 +28,7 @@ FINDINGS = ROOT / "docs" / "plans" / "aria-load" / "findings.md"
 
 MAP_FILES = (
     "sex", "race", "language", "course_intent", "palliative_schedules", "xrt_technique", "brachy_technique",
-    "machines", "facilities", "dx_site", "icd_site", "target_site_keywords",
+    "rx_technique", "machines", "facilities", "dx_site", "icd_site", "target_site_keywords",
     "brachy_sources",
 )
 
@@ -111,6 +111,7 @@ class TestOutputsAreO3Values:
         ("course_intent", "RTCourse_Objective"),
         ("xrt_technique", "RTTreatedPlanDetailsXRT_Technique"),
         ("brachy_technique", "RTTreatedPlanDetailsBrachytherapy_Technique"),
+        ("rx_technique", "RTPhase_Technique"),
     ])
     def test_coded_map_outputs_are_standard_values(self, maps, o3_values, attr, column):
         cmap = getattr(maps, attr)
@@ -127,6 +128,7 @@ class TestOutputsAreO3Values:
         assert _raw("course_intent")["o3_column"] == "RTCourse_Objective"
         assert _raw("xrt_technique")["o3_column"] == "RTTreatedPlanDetailsXRT_Technique"
         assert _raw("brachy_technique")["o3_column"] == "RTTreatedPlanDetailsBrachytherapy_Technique"
+        assert _raw("rx_technique")["o3_column"] == "RTPhase_Technique"
 
     def test_machine_overrides_are_o3_values(self, maps, o3_values):
         for machine_id in maps.machines.machine_ids:
@@ -290,6 +292,45 @@ class TestTechniques:
         assert maps.brachy_technique.lookup(value.lower()) == expected
         assert set(maps.brachy_technique.allowed_inputs) == {
             "INTRACAVITARY", "INTERSTITIAL", "PERMANENT", "INTRALUMENARY", "CONTACT", "INTRAVASCULAR"}
+
+
+RX_NULL_LABELS = (
+    "Stereotactic", "IMPT", "TBI", "Hybrid 3D/IMRT/VMAT", "Electron field", "Intracavitary", "HIGH DOSE TREATMENT",
+    "Superficial", "Interstitial and Intracavitary", "Interstitial", "MODULATED SCANNING", "tangents")
+
+
+class TestRxTechnique:
+    """The prescription Technique map (spec 2026-12-09-aria-prescription.md, section 5)."""
+
+    @pytest.mark.parametrize(("inputs", "expected"), [
+        (["IMRT"], "IMRT"),
+        (["3D Conformal", "Conformal"], "3D"),
+        (["2D Conformal", "AP:PA"], "2D"),
+        (list(RX_NULL_LABELS), None),
+    ])
+    def test_spec_5_table(self, maps, inputs, expected):
+        for value in inputs:
+            for spelling in (value, value.lower(), value.upper(), f"  {value} "):
+                assert maps.rx_technique.is_known(spelling), value
+                assert maps.rx_technique.lookup(spelling) == expected, value
+
+    def test_the_map_holds_exactly_the_spec_table(self, maps):
+        assert set(maps.rx_technique.allowed_inputs) == {
+            "IMRT", "3D Conformal", "Conformal", "2D Conformal", "AP:PA", *RX_NULL_LABELS}
+        assert len(maps.rx_technique.allowed_inputs) == 5 + len(RX_NULL_LABELS)
+
+    def test_unknown_label_is_null_and_not_on_the_list(self, maps):
+        assert maps.rx_technique.lookup("SYNTHETIC_TECHNIQUE") is None
+        assert not maps.rx_technique.is_known("SYNTHETIC_TECHNIQUE")
+        assert maps.rx_technique.report_label("SYNTHETIC_TECHNIQUE") == "<other>"
+
+    def test_allowed_label_with_null_output_is_known(self, maps):
+        assert maps.rx_technique.lookup("Stereotactic") is None
+        assert maps.rx_technique.is_known("Stereotactic")
+        assert maps.rx_technique.report_label("stereotactic") == "Stereotactic"
+
+    def test_blank_is_not_known(self, maps):
+        assert not maps.rx_technique.is_known(None) and not maps.rx_technique.is_known("  ")
 
 
 class TestMachines:

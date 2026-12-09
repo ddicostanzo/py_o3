@@ -144,6 +144,34 @@ CREATE TABLE DWH.DimProcedureCode (
     CONSTRAINT PK_DimProcedureCode PRIMARY KEY (DimProcedureCodeID)
 );
 
+CREATE TABLE DWH.DimPrescription (
+    DimPrescriptionID int IDENTITY(1,1) NOT NULL,
+    PrescriptionName nvarchar(64) NULL,
+    Status nvarchar(64) NULL,
+    HstryDateTime datetime NOT NULL,
+    NumberOfFractions int NULL,
+    Technique nvarchar(256) NULL,
+    ApprovedOn datetime NULL,
+    ctrPrescriptionSer int NOT NULL,
+    CONSTRAINT PK_DimPrescription PRIMARY KEY (DimPrescriptionID)
+);
+
+CREATE TABLE DWH.DimPrescriptionAnatomy (
+    AnatomyRole int NOT NULL,
+    AnatomyName nvarchar(256) NOT NULL,
+    ItemType nvarchar(64) NULL,
+    ItemValue nvarchar(64) NULL,
+    ItemValueUnit nvarchar(16) NULL,
+    ctrPrescriptionAnatomySer int NOT NULL,
+    ctrPrescriptionAnatomyItemSer int NULL,
+    ctrPrescriptionSer int NOT NULL
+);
+
+CREATE TABLE DWH.FactPatientPrescription (
+    DimPrescriptionID int NULL,
+    DimCourseID int NULL
+);
+
 CREATE TABLE DWH.DimMachine (
     DimMachineID int IDENTITY(1,1) NOT NULL,
     MachineId nvarchar(256) NULL,

@@ -33,6 +33,9 @@ VOCABULARY = frozenset({
     "C71.9", "C34.9", "77373", "77371", "77300", "",
     "PrimaryFluenceMode", "FFF", "15X FFF",
     "Pd-103 Model 200", "PERMANENT",
+    "Approved", "IMRT", "TOTAL DOSE", "Gy", "60",
+    "Retired", "Draft", "IMPT", "Stereotactic", "Intracavitary", "cGy",
+    "5400", "45", "54", "30", "7", "18", "24.5", "20",
 })
 DATETIME_LITERAL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 SYNTHETIC_PREFIXES = ("SYNTHETIC_", "FAKE_")
@@ -227,3 +230,44 @@ def test_the_seed_covers_the_required_scenarios(seed):
     lookups = dict(zip(column("DimLookup", "DimLookupID"), column("DimLookup", "LookupDescriptionENU"), strict=True))
     assert "NA" in {lookups[v] for k, v in courses.items() if k != 0}, "a real course with NA intent"
     assert {r for r in column("DimPatient", "PatientId")} - {"NA"} == EXPECTED_MRNS
+
+
+def test_the_seed_covers_the_prescription_scenarios(seed):
+    """Prescription and Phase stage: an Approved record-linked and an Approved course-only prescription, a Retired
+    predecessor with an Approved successor on one course, a Draft, zero fractions, no ApprovedOn, a total-dose item
+    without a unit and two role-2 anatomies; every link points at a row that exists (the container test asserts what
+    the loader does with them)."""
+    inserts, _, _ = seed
+    by_table = {t: [dict(zip(cols, row, strict=True)) for row in rows] for t, cols, rows in inserts}
+    rx = {r["ctrPrescriptionSer"]: r for r in by_table["DimPrescription"]}
+    anatomy = by_table["DimPrescriptionAnatomy"]
+    fact_ids = {f["DimPrescriptionID"] for f in by_table["FactPatientPrescription"]}
+    assert {r["DimPrescriptionID"] for r in rx.values()} == fact_ids, "every prescription is linked to a course"
+    course_ids = {c["DimCourseID"] for c in by_table["DimCourse"]}
+    assert {f["DimCourseID"] for f in by_table["FactPatientPrescription"]} <= course_ids
+    assert {a["ctrPrescriptionSer"] for a in anatomy} <= set(rx), "an anatomy names a prescription that exists"
+    named = {r["ctrPrescriptionSer"] for r in by_table["FactTreatmentHistory"] if r["ctrPrescriptionSer"] is not None}
+    assert named <= set(rx), "a delivered record names a prescription that exists"
+    statuses = {r["Status"] for r in rx.values()}
+    assert {"Approved", "Retired", "Draft"} <= statuses
+    approved = [r for r in rx.values() if r["Status"] == "Approved"]
+    assert any(r["ctrPrescriptionSer"] in named for r in approved), "an Approved record-linked prescription"
+    assert any(r["ctrPrescriptionSer"] not in named for r in approved), "an Approved course-only prescription"
+    assert any(r["Status"] == "Approved" and r["NumberOfFractions"] == 0 for r in rx.values())
+    assert any(r["Status"] == "Approved" and r["ApprovedOn"] is None for r in rx.values())
+    assert any(r["Status"] == "Approved" and r["PrescriptionName"] is None for r in rx.values())
+    course_of = {}
+    for fact in by_table["FactPatientPrescription"]:
+        course_of.setdefault(fact["DimPrescriptionID"], set()).add(fact["DimCourseID"])
+    retired_courses = {c for r in rx.values() if r["Status"] == "Retired" for c in course_of[r["DimPrescriptionID"]]}
+    approved_courses = {c for r in approved for c in course_of[r["DimPrescriptionID"]]}
+    assert retired_courses & approved_courses, "a Retired predecessor and an Approved successor share a course"
+    totals = [a for a in anatomy if a["AnatomyRole"] == 2 and a["ItemType"] == "TOTAL DOSE"]
+    assert any(a["ItemValueUnit"] is None for a in totals), "a total-dose item without a unit"
+    assert any(a["ItemValueUnit"] == "cGy" for a in totals), "a cGy total dose"
+    per_rx: dict[int, set[int]] = {}
+    for a in totals:
+        per_rx.setdefault(a["ctrPrescriptionSer"], set()).add(a["ctrPrescriptionAnatomySer"])
+    assert any(len(sers) == 2 and rx[ser]["Status"] == "Approved" for ser, sers in per_rx.items()), \
+        "an Approved prescription with two role-2 anatomies"
+    assert any(a["AnatomyRole"] != 2 for a in anatomy), "an anatomy of another role, which is not a target"
