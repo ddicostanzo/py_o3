@@ -55,6 +55,8 @@ prescription.
    - `prescription without name`: no name by the §5 rule. Same.
    - `anatomy with several total doses`: a role-2 anatomy with more than one distinct `ctrPrescriptionAnatomyItemSer`
      whose item is a total dose. Only that anatomy's two target-dose rows are skipped. (Never seen in R41a; a guard.)
+   - `target without name`: the total-dose item's `AnatomyName` is NULL or blank (O3 `VolumeName` is NOT NULL). Only
+     that anatomy's two target-dose rows are skipped (PR #229 review: a blank name must not refuse the patient).
    - `dose item without unit`: the total-dose item's unit, trimmed, is not exactly `Gy` or `cGy` (blank and NULL
      included). Only that anatomy's two target-dose rows are skipped.
    - `dose item not numeric`: the total-dose item value, trimmed, is not a plain decimal number (`Decimal` parse; no
@@ -106,8 +108,7 @@ converted for timezone (Aria stores local time without an offset; stage 1 does t
   100 (exact at the column's scale). `DoseUnitId` = `Gy`, for protons too (Aria stores the prescription in Gy; the plan
   stage's `CGE` for proton plans is a known difference, documented in the README).
 - A role-2 anatomy without a total-dose item writes nothing and is not a skip.
-- `AnatomyName` is never NULL in the DWH (R41b); a NULL one would refuse the patient through the required-value
-  check (`RTPhaseTargetDose.VolumeName` is NOT NULL). Accepted.
+- A NULL or blank `AnatomyName` is the §3.4 skip `target without name`.
 
 **Loader tables:** the four tables join `WRITTEN_TABLES`, `TABLE_COLUMNS`, `NON_NULL_SOURCES` (`RTPrescription`
 Name, NTxSessions, DateOfRecord; `RTPhase` Name, DateOfRecord, NumberOfFractions; all three `RTPhaseTargetDose`

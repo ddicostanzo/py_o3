@@ -879,6 +879,7 @@ SKIP_NO_FRACTIONS = "prescription without fraction count"
 SKIP_NO_APPROVAL_DATE = "prescription without approval date"
 SKIP_NO_NAME = "prescription without name"
 SKIP_SEVERAL_TOTAL_DOSES = "anatomy with several total doses"
+SKIP_NO_TARGET_NAME = "target without name"
 SKIP_NO_DOSE_UNIT = "dose item without unit"
 SKIP_DOSE_NOT_NUMERIC = "dose item not numeric"
 
@@ -1137,12 +1138,12 @@ class TargetDose:
     ctr_prescription_anatomy_ser : int
         The anatomy (the source key of both target-dose rows).
     volume_name : str | None
-        ``AnatomyName`` of the total-dose item, trimmed; None when NULL or blank (the required-value check then
-        refuses the patient, as accepted in spec 5).
+        ``AnatomyName`` of the total-dose item, trimmed; None when NULL or blank (then ``skip_reason`` is set).
     dose : Decimal | None
         The total dose in Gy (a ``cGy`` value divided by 100 exactly); None when ``skip_reason`` is set.
     skip_reason : str | None
-        ``SKIP_SEVERAL_TOTAL_DOSES``, ``SKIP_NO_DOSE_UNIT``, ``SKIP_DOSE_NOT_NUMERIC`` or None.
+        ``SKIP_SEVERAL_TOTAL_DOSES``, ``SKIP_NO_TARGET_NAME``, ``SKIP_NO_DOSE_UNIT``, ``SKIP_DOSE_NOT_NUMERIC`` or
+        None.
     """
 
     ctr_prescription_anatomy_ser: int
@@ -1170,7 +1171,8 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
     case-insensitive, is ``TOTAL DOSE``. A role-2 anatomy without such an item yields nothing (no rows, no skip).
     Per anatomy, in this order: more than one distinct ``ctrPrescriptionAnatomyItemSer`` among its total-dose items
     (after de-duplication; rows without a serial count as distinct unless identical) gives
-    ``SKIP_SEVERAL_TOTAL_DOSES``; a unit that, trimmed, is not exactly ``Gy`` or ``cGy`` (case-sensitive; NULL and
+    ``SKIP_SEVERAL_TOTAL_DOSES``; an ``AnatomyName`` that is NULL or blank gives ``SKIP_NO_TARGET_NAME`` (a target
+    is skipped rather than refusing the patient on the NOT NULL ``VolumeName``); a unit that, trimmed, is not exactly ``Gy`` or ``cGy`` (case-sensitive; NULL and
     blank included) gives ``SKIP_NO_DOSE_UNIT``; a value that, trimmed, is not a plain non-negative decimal
     (digits with an optional fraction: no sign, comma decimal, exponent, NaN or infinity) gives
     ``SKIP_DOSE_NOT_NUMERIC``. Otherwise ``dose`` is a ``Decimal`` in Gy (``cGy`` divided by 100 exactly, no float
@@ -1200,6 +1202,9 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
         name = (item.anatomy_name or "").strip() or None
         if len(items) > 1:
             decisions.append(TargetDose(serial, name, None, SKIP_SEVERAL_TOTAL_DOSES))
+            continue
+        if name is None:   # RTPhaseTargetDose.VolumeName is NOT NULL: skip the target, never refuse the patient
+            decisions.append(TargetDose(serial, None, None, SKIP_NO_TARGET_NAME))
             continue
         unit = (item.item_value_unit or "").strip()
         if unit not in _DOSE_UNITS:

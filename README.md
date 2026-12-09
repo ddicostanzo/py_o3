@@ -394,6 +394,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Entity skipped | `prescription without approval date` | `ApprovedOn` is NULL, so there is no `DateOfRecord`. Same rows skipped. |
 | Entity skipped | `prescription without name` | The prescription has no name and none of its linked plans has a plan id. Same rows skipped. |
 | Entity skipped | `anatomy with several total doses` | A target anatomy has more than one distinct total-dose item. Only its `RTPrescriptionTargetDose` and `RTPhaseTargetDose` rows are skipped. |
+| Entity skipped | `target without name` | The target anatomy's `AnatomyName` is NULL or blank (O3 `VolumeName` cannot be NULL). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item without unit` | The total-dose item's unit, trimmed, is not exactly `Gy` or `cGy` (blank and NULL included). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item not numeric` | The total-dose value, trimmed, is not a plain non-negative decimal number (no comma, no exponent, no sign). Only that anatomy's two target-dose rows are skipped. |
 | Listed only | `prescription no longer approved` | A prescription loaded as Approved is now Retired, ErrorOut or another status. Not a skip and not a refusal: it is counted in the report and listed in `--private-report` for a manual fix (see [Prescription and phase](#prescription-and-phase)). |

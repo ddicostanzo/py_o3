@@ -1387,11 +1387,16 @@ class TestAnatomyLevelSkips:
         assert tables(built)[-2:] == [rows.PRESCRIPTION, rows.PHASE]
         assert all(r.skip_reason is None for r in built.rows)
 
-    def test_a_blank_anatomy_name_is_left_to_the_required_value_check(self, maps, schema):
-        built = build(rx_bundle([make_rx()], [make_anat(name=" ")]), maps, schema)
-        phase_dose = by_table(built.rows)[rows.PHASE_TARGET_DOSE]
-        assert phase_dose.owned["VolumeName"] is None
-        assert rows.missing_required_values(phase_dose, schema) == ("VolumeName",)
+    @pytest.mark.parametrize("name", [None, " "])
+    def test_a_target_without_a_name_is_skipped_not_refused(self, maps, schema, name):
+        built = build(rx_bundle([make_rx()], [make_anat(name=name), make_anat(anatomy=501, item=901)]), maps, schema)
+        doses = [r for r in built.rows if r.table in (rows.PRESCRIPTION_TARGET_DOSE, rows.PHASE_TARGET_DOSE)]
+        skipped = [r for r in doses if r.skip_reason is not None]
+        assert {(r.table, r.source_key, r.skip_reason) for r in skipped} == {
+            (rows.PRESCRIPTION_TARGET_DOSE, "500", rows.SKIP_NO_TARGET_NAME),
+            (rows.PHASE_TARGET_DOSE, "500", rows.SKIP_NO_TARGET_NAME)}
+        assert {r.source_key for r in doses if r.skip_reason is None} == {"501"}
+        assert all(rows.missing_required_values(r, schema) == () for r in built.rows)
 
 
 class TestRxRefusals:

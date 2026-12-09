@@ -1570,13 +1570,21 @@ def test_target_doses_come_in_anatomy_serial_order():
     assert [d.ctr_prescription_anatomy_ser for d in got] == [2, 5, 9]
 
 
-def test_volume_name_is_trimmed_and_may_be_none():
+def test_volume_name_is_trimmed():
     (d,) = doses(anat(name="  SYNTHETIC_PTV "))
-    assert d.volume_name == "SYNTHETIC_PTV"
-    (d,) = doses(anat(name=None))
-    assert d.volume_name is None
-    (d,) = doses(anat(name="   "))
-    assert d.volume_name is None
+    assert (d.volume_name, d.skip_reason) == ("SYNTHETIC_PTV", None)
+
+
+@pytest.mark.parametrize("name", [None, "", "   "])
+def test_a_target_without_a_name_is_skipped(name):
+    (d,) = doses(anat(name=name))
+    assert (d.volume_name, d.dose, d.skip_reason) == (None, None, rules.SKIP_NO_TARGET_NAME)
+    assert rules.SKIP_NO_TARGET_NAME == "target without name"
+
+
+def test_several_total_doses_wins_over_a_missing_name():
+    (d,) = doses(anat(item=1, name=None), anat(item=2, name=None))
+    assert d.skip_reason == rules.SKIP_SEVERAL_TOTAL_DOSES
 
 
 def test_unit_is_always_gy_constant():

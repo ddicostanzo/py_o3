@@ -725,7 +725,8 @@ class TestBundleFacts:
         assert result.report.prescriptions_not_loaded == self.LABELS  # one patient's, not two
 
     def test_a_required_value_refusal_in_a_dry_run_adds_none(self, maps, schema):
-        broken = dataclasses.replace(mixed_bundle(), anatomies=(anatomy(name=" "),))
+        good = mixed_bundle()   # a blank RTTreatedPlan Name (NOT NULL) refuses the patient on the required-value check
+        broken = dataclasses.replace(good, plans=tuple(dataclasses.replace(p, plan_setup_id=" ") for p in good.plans))
         result, *_ = run(maps, schema, [broken], dry_run=True)
         assert result.report.patients_refused == 1 and result.report.prescriptions_not_loaded == {}
 

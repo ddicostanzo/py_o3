@@ -447,3 +447,17 @@ the two-parent insert, the AriaSourceKey spec 6 lookup, orphan counts with real 
 report written by the real CLI, no history rows on insert). Locally verified: the seed parses and matches the fixture
 DDL (`test_queries_columns.py`, `test_gen_dwh_fixture_ddl.py`), ruff, compileall, the builder values via the harness,
 and the container tests collect and skip.
+
+## review-loop-pass-1 (/code-review high + spec axis, PR #229)
+
+- BLOCKING (fixed): a blank or NULL target `AnatomyName` refused the whole patient (RTPhaseTargetDose.VolumeName is
+  NOT NULL). Class: an anatomy-level data defect refusing the patient. Fix: new anatomy-level skip `target without
+  name` (rules.SKIP_NO_TARGET_NAME, re-exported in rows.py), checked after several-total-doses; spec 3.4/5 and parent
+  §7.5 amended; README row; docs-test count 20 -> 21. Instances enumerated: VolumeName was the only NOT NULL
+  target-dose column fed from DWH text (VolumeDose is None only on skips, DoseUnitId is a constant). Two tests that
+  pinned the old accepted refusal were replaced by skip tests; a runner test that used a blank name only as a
+  refusal trigger now uses a blank PlanSetupId. plan.json task-05 says "six SKIP_*"; there are now seven (criteria
+  not mutated).
+- Spec axis + integration seams: no BLOCKING; container expectations reasoned to hold.
+- Deferred, filed as hardening: #230 (dose bound, course choice), #231 (reader/O3Row robustness), #232 (spec 6
+  lookup scope, skip coverage), #233 (weak tests, README dry-run sentence, long docstring lines).
