@@ -235,3 +235,57 @@ exact repeat records. Deferred NOTEs (file in the review round): N2 a dose beyon
 error instead of a skip, no plausibility bound; N3 course chosen by earliest delivery can differ from where the linked
 plans are (spec 3.3 as written). Task-05: catch AmbiguousSourceRow before any generic handler; keep it distinct from
 the ValueError for an empty placed_courses.
+
+## task-05
+
+Prescription, phase and target-dose builders and table declarations. Files changed: `src/aria_load/rows.py`,
+`tests/aria_load/test_rows.py`, `tests/aria_load/test_required_columns.py` (as planned; no divergence).
+
+BuiltBundle API task-06 uses (all in `aria_load.rows`)
+- `build_bundle(bundle, maps, schema, *, patids=DEFAULT_PATIDS) -> BuiltBundle`; frozen dataclass
+  `BuiltBundle(rows: tuple[O3Row, ...], status_counts=(), several_courses=0, unapproved=())`.
+  - `status_counts`: `((label, n), ...)` of reached non-Approved prescriptions, sorted by label (report
+    `prescriptions not loaded by status`; add only for committed patients).
+  - `several_courses`: number of Approved prescriptions placed in 2+ loaded courses (counts a prescription that is
+    then skipped too; committed patients only).
+  - `unapproved`: `((label, ctrPrescriptionSer), ...)` sorted, the spec 6 lookup input (serials go only into a
+    parameterized query, never the report).
+- `build_bundle_rows(...)` is now `build_bundle(...).rows`; signature and output unchanged for bundles without
+  prescriptions (pinned: equal to the old rows, also when only non-Approved prescriptions exist).
+- Refusals: `rules.AmbiguousSourceRow` (a `ValueError` subclass, fixed message) is raised before any row is built, for
+  any status; catch it BEFORE a generic `ValueError` handler. An Approved prescription that names no bundle course
+  raises a plain `ValueError("prescription without a course in the bundle")` (not AmbiguousSourceRow; the reader never
+  produces it). A non-Approved prescription with no bundle course is only counted, never raises.
+- Per-prescription rows come from `build_prescription_rows(bundle, rx, course, maps, schema)`; order within a course:
+  plan rows, then per Approved prescription (bundle order) RTPrescription, RTPhase, then per target (anatomy serial
+  order) RTPrescriptionTargetDose, RTPhaseTargetDose.
+- Constants: `PRESCRIPTION`, `PHASE`, `PRESCRIPTION_TARGET_DOSE`, `PHASE_TARGET_DOSE`; `SKIP_*` re-exported from
+  `rules` (the strings stay defined once there).
+
+Decisions
+- Prescription-level skip (W1): skip rows for RTPrescription, RTPhase and EVERY target-dose row of the prescription
+  (every anatomy `rules.target_doses` returns, so anatomies without a total-dose item still produce nothing), all with
+  the prescription's reason; anatomy-level skip: two skip rows with the anatomy's reason whose parents are the real
+  RTPrescription / RTPhase rows. `target_doses` is called even for a skipped prescription (so an ambiguous item still
+  refuses). Skip rows carry no unmapped counts, so a skipped prescription never counts `rx_technique`.
+- `RTPrescription` parents are declared `(RTCourse, Patient)`: the course is `parent` / `parent_column`
+  (`RTCourseId`), the patient second (`PatientId`). Row order inside `_make_row` is the declared one.
+- `rx_technique`: `<other>` is counted on the RTPhase row's `unmapped` only when `phase_technique(...).rx_unmapped`
+  (via `_record_other`); `UnmappedCounter.record` is never called on `maps.rx_technique` (pinned by a test).
+- `DateOfRecord` is `rules.approval_date` (a `date`), `AgeAtRecord` is `rules.age_years` of it (NULL without a birth
+  date, which is not a required column). Flags 0/1/0; sessions-per NULL; DoseUnitId is `rules.TARGET_DOSE_UNIT`.
+- A blank `AnatomyName` stays None on a non-skipped target-dose pair, so the required-value check refuses the patient
+  (`RTPhaseTargetDose.VolumeName` NOT NULL; the prescription-side column is nullable). Accepted in spec 5.
+- `test_required_columns.py`: WRITTEN_TABLES and NOT NULL pins extended as the criterion lists; 21 relaxations all on
+  written tables, `RELAXED_ELSEWHERE == []`. The parametrised "irrelevant relaxation" test had no cases left, so it
+  became a plain assertion that the list is empty (the criterion's own suggestion). `_complete_bundle` gains an
+  Approved record-linked prescription with one total-dose anatomy and now builds all 11 tables.
+- `test_rows.py` helper `rec` gained a trailing `rx=None` (sets `ctr_prescription_ser`); no existing assertion changed.
+
+Gotchas for task-06
+- `RowSchema` now builds all four new tables from the model, so a schema file without them raises `KeyError`
+  at `RowSchema(...)` construction (the Fixed 2026 schema has them).
+- The O3Row `unmapped` of an RTPhase row is `(("rx_technique", "<other>", 1),)`; the runner's `_add_facts` already
+  adds row.unmapped for committed patients.
+- RTPrescription is the one table whose first parent is the course, not the patient: any writer code that assumed
+  `row.parent` is the patient for `PatientId` must use `row.parents`.

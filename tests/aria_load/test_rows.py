@@ -19,6 +19,8 @@ from aria_load.models import (
     PatientBundle,
     PatientRecord,
     PlanRecord,
+    PrescriptionAnatomyRecord,
+    PrescriptionRecord,
     TreatmentRecord,
 )
 from aria_load.rows import RowRef, RowSchema
@@ -43,11 +45,11 @@ def schema():
 
 
 def rec(plan=11, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000, fx=1, key=7,
-        machine="TB_SD_2022", hosp=HOSPITAL):
+        machine="TB_SD_2022", hosp=HOSPITAL, rx=None):
     return TreatmentRecord(
         ctr_plan_setup_ser=plan, record_time=t, record_status=status, treatment_delivery_type=dtype,
         radiation_type=rtype, nominal_energy=None if energy is None else D(energy), fraction_number=fx,
-        dim_actual_machine_id=key, actual_machine_id=machine, machine_hospital_name=hosp)
+        dim_actual_machine_id=key, actual_machine_id=machine, machine_hospital_name=hosp, ctr_prescription_ser=rx)
 
 
 def make_patient(**kw):
@@ -921,3 +923,531 @@ def test_declared_columns_of_spec_5(schema):
     assert {schema.column(rows.PLAN, c) for c in rows.TABLE_COLUMNS[rows.PLAN].shared} == {"PatientPositionId"}
     assert {schema.column(rows.XRT_DETAILS, c) for c in rows.TABLE_COLUMNS[rows.XRT_DETAILS].shared} == {
         "DeliveryDeviceId"}
+
+
+# ------------------------------------------------------------------ Prescription and Phase stage (spec 2026-12-09)
+
+RX_TABLES = (rows.PRESCRIPTION, rows.PHASE, rows.PRESCRIPTION_TARGET_DOSE, rows.PHASE_TARGET_DOSE)
+RX_COURSE_REF = RowRef(rows.COURSE, "21")
+
+
+def make_rx(ser=100, courses=(21,), name="SYNTHETIC_RX", status="Approved", fx=5, technique=None,
+            approved=datetime(2026, 3, 1, 9, 30), dim_id=None):
+    return PrescriptionRecord(
+        dim_prescription_id=ser + 7000 if dim_id is None else dim_id, ctr_prescription_ser=ser,
+        ctr_course_sers=tuple(courses), prescription_name=name, status=status, number_of_fractions=fx,
+        technique=technique, approved_on=approved)
+
+
+def make_anat(ser=100, anatomy=500, item=900, role=2, name="SYNTHETIC_PTV", item_type="TOTAL DOSE", value="60",
+              unit="Gy"):
+    return PrescriptionAnatomyRecord(
+        ctr_prescription_ser=ser, ctr_prescription_anatomy_ser=anatomy, ctr_prescription_anatomy_item_ser=item,
+        anatomy_role=role, anatomy_name=name, item_type=item_type, item_value=value, item_value_unit=unit)
+
+
+def rx_bundle(prescriptions=(), anatomies=(), *, linked=True, plans=None, records=None):
+    """The EBRT bundle of ``ebrt_bundle`` (course 21, plan 11) plus prescriptions; plan 11's records name rx 100."""
+    base_plans = (make_plan(),) if plans is None else plans
+    base_records = (rec(t=T0, fx=1, rx=100 if linked else None),
+                    rec(t=T0.replace(day=3), fx=2, rx=100 if linked else None)) if records is None else records
+    return PatientBundle(make_patient(), (make_course(),), base_plans, base_records, (),
+                         prescriptions=tuple(prescriptions), anatomies=tuple(anatomies))
+
+
+def build(bundle, maps, schema, **kw):
+    return rows.build_bundle(bundle, maps, schema, patids="Aria", **kw)
+
+
+def tables(built):
+    return [r.table for r in built.rows]
+
+
+def ref(table, key):
+    return RowRef(table, str(key))
+
+
+class TestSkipConstants:
+    def test_rows_reexports_the_rule_reasons_with_the_spec_strings(self):
+        assert rows.SKIP_NO_FRACTIONS == rules.SKIP_NO_FRACTIONS == "prescription without fraction count"
+        assert rows.SKIP_NO_APPROVAL_DATE == rules.SKIP_NO_APPROVAL_DATE == "prescription without approval date"
+        assert rows.SKIP_NO_NAME == rules.SKIP_NO_NAME == "prescription without name"
+        assert rows.SKIP_SEVERAL_TOTAL_DOSES == rules.SKIP_SEVERAL_TOTAL_DOSES == "anatomy with several total doses"
+        assert rows.SKIP_NO_DOSE_UNIT == rules.SKIP_NO_DOSE_UNIT == "dose item without unit"
+        assert rows.SKIP_DOSE_NOT_NUMERIC == rules.SKIP_DOSE_NOT_NUMERIC == "dose item not numeric"
+
+
+class TestRxTableDeclarations:
+    def test_the_four_tables_join_every_declaration(self):
+        for table in RX_TABLES:
+            assert table in rows.WRITTEN_TABLES
+            assert table in rows.TABLE_COLUMNS
+            assert table in rows.NON_NULL_SOURCES
+            assert table in rows._PARENT_TABLE
+            assert rows._NATURAL_SCOPE[table] == "none"
+            assert table not in rows._NATURAL_CODES
+
+    def test_parent_tables(self):
+        assert rows._PARENT_TABLE[rows.PRESCRIPTION] == (rows.COURSE, rows.PATIENT)
+        assert rows._PARENT_TABLE[rows.PHASE] == rows.COURSE
+        assert rows._PARENT_TABLE[rows.PRESCRIPTION_TARGET_DOSE] == rows.PRESCRIPTION
+        assert rows._PARENT_TABLE[rows.PHASE_TARGET_DOSE] == rows.PHASE
+
+    def test_non_null_sources(self, schema):
+        named = {t: {schema.column(t, c) for c in rows.NON_NULL_SOURCES[t]} for t in RX_TABLES}
+        assert named == {
+            rows.PRESCRIPTION: {"Name", "NTxSessions", "DateOfRecord"},
+            rows.PHASE: {"Name", "DateOfRecord", "NumberOfFractions"},
+            rows.PRESCRIPTION_TARGET_DOSE: set(),
+            rows.PHASE_TARGET_DOSE: {"VolumeName", "VolumeDose", "DoseUnitId"},
+        }
+
+    def test_declared_columns(self, schema):
+        expected = {
+            rows.PRESCRIPTION: ("AgeAtRecord DateOfRecord IsCourseCumulativePrescription IsPhasePrescription "
+                                "IsPlanPrescription Name NSessionsPerDay NSessionsPerWeek NTxSessions"),
+            rows.PHASE: "AgeAtRecord DateOfRecord ModalityId Name NumberOfFractions TechniqueId",
+            rows.PRESCRIPTION_TARGET_DOSE: "DoseUnitId VolumeDose VolumeName",
+            rows.PHASE_TARGET_DOSE: "DoseUnitId VolumeDose VolumeName",
+        }
+        for table, names in expected.items():
+            codes = rows.TABLE_COLUMNS[table]
+            assert {schema.column(table, c) for c in codes.owned + codes.shared} == set(names.split()), table
+            assert codes.shared == ()
+
+    def test_foreign_key_columns(self, schema):
+        assert schema.parent_column(rows.PRESCRIPTION, rows.COURSE) == "RTCourseId"
+        assert schema.parent_column(rows.PRESCRIPTION, rows.PATIENT) == "PatientId"
+        assert schema.parent_column(rows.PHASE, rows.COURSE) == "RTCourseId"
+        assert schema.parent_column(rows.PRESCRIPTION_TARGET_DOSE, rows.PRESCRIPTION) == "RTPrescriptionId"
+        assert schema.parent_column(rows.PHASE_TARGET_DOSE, rows.PHASE) == "RTPhaseId"
+
+
+class TestBuiltBundleWithoutPrescriptions:
+    def test_the_rows_are_exactly_the_previous_rows(self, maps, schema):
+        b = ebrt_bundle()
+        built = build(b, maps, schema)
+        assert isinstance(built, rows.BuiltBundle)
+        assert built.rows == rows.build_bundle_rows(b, maps, schema)
+        assert (built.status_counts, built.several_courses, built.unapproved) == ((), 0, ())
+
+    def test_build_bundle_rows_is_the_wrapper_and_forwards_patids(self, maps, schema):
+        b = rx_bundle([make_rx()], [make_anat()])
+        wrapped = rows.build_bundle_rows(b, maps, schema, patids="SYNTHETIC_SITE")
+        assert isinstance(wrapped, tuple)
+        assert wrapped == rows.build_bundle(b, maps, schema, patids="SYNTHETIC_SITE").rows
+        assert wrapped[0].owned["PatIDS"] == "SYNTHETIC_SITE"
+        assert rows.build_bundle_rows(b, maps, schema)[0].owned["PatIDS"] == "Aria"
+
+    def test_only_unapproved_prescriptions_write_no_rows(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, status="Retired"), make_rx(ser=101, status="Draft")], [make_anat()])
+        built = build(b, maps, schema)
+        assert built.rows == rows.build_bundle_rows(ebrt_bundle(), maps, schema)
+        assert built.status_counts == (("Draft", 1), ("Retired", 1))
+        assert built.unapproved == (("Draft", 101), ("Retired", 100))
+
+    def test_a_patient_without_courses(self, maps, schema):
+        built = build(PatientBundle(make_patient()), maps, schema)
+        assert tables(built) == ["Patient", "PatientInformation"]
+
+
+class TestApprovedPrescriptionRows:
+    def _built(self, maps, schema, **rx_kw):
+        b = rx_bundle([make_rx(**rx_kw)], [make_anat()])
+        return b, build(b, maps, schema)
+
+    def test_order_follows_the_courses_plan_rows(self, maps, schema):
+        _, built = self._built(maps, schema)
+        assert tables(built) == [
+            "Patient", "PatientInformation", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT",
+            "RTTreatedPlanTargetDose", "RTPrescription", "RTPhase", "RTPrescriptionTargetDose",
+            "RTPhaseTargetDose"]
+
+    def test_parents_before_children_and_refs_unique(self, maps, schema):
+        _, built = self._built(maps, schema)
+        seen: set[RowRef] = set()
+        for r in built.rows:
+            assert all(p in seen for _, p in r.parents)
+            assert r.ref not in seen
+            seen.add(r.ref)
+
+    def test_prescription_row(self, maps, schema):
+        _, built = self._built(maps, schema)
+        row = by_table(built.rows)[rows.PRESCRIPTION]
+        assert row.parents == (("RTCourseId", RX_COURSE_REF), ("PatientId", ref(rows.PATIENT, 101)))
+        assert (row.parent, row.parent_column) == (RX_COURSE_REF, "RTCourseId")
+        assert (row.source_table, row.source_key, row.patient_source_key) == ("DimPrescription", "100", "101")
+        assert row.natural_scope == "none" and row.natural_key == {} and row.shared == {}
+        assert row.skip_reason is None
+        assert row.owned == {
+            "Name": "SYNTHETIC_RX", "NTxSessions": 5, "DateOfRecord": date(2026, 3, 1),
+            "AgeAtRecord": rules.age_years(date(2026, 3, 1), date(2000, 1, 1)),
+            "IsPlanPrescription": 0, "IsPhasePrescription": 1, "IsCourseCumulativePrescription": 0,
+            "NSessionsPerDay": None, "NSessionsPerWeek": None}
+        assert type(row.owned["DateOfRecord"]) is date
+
+    def test_phase_row(self, maps, schema):
+        _, built = self._built(maps, schema)
+        row = by_table(built.rows)[rows.PHASE]
+        assert row.parents == (("RTCourseId", RX_COURSE_REF),)
+        assert (row.source_table, row.source_key) == ("DimPrescription", "100")
+        assert row.natural_scope == "none" and row.natural_key == {}
+        assert row.owned == {
+            "Name": "SYNTHETIC_RX", "NumberOfFractions": 5, "DateOfRecord": date(2026, 3, 1),
+            "AgeAtRecord": rules.age_years(date(2026, 3, 1), date(2000, 1, 1)),
+            "ModalityId": "Photon", "TechniqueId": "VMAT"}
+
+    def test_target_dose_rows(self, maps, schema):
+        _, built = self._built(maps, schema)
+        by = by_table(built.rows)
+        for table, parent_table, column in (
+                (rows.PRESCRIPTION_TARGET_DOSE, rows.PRESCRIPTION, "RTPrescriptionId"),
+                (rows.PHASE_TARGET_DOSE, rows.PHASE, "RTPhaseId")):
+            row = by[table]
+            assert row.parents == ((column, ref(parent_table, 100)),)
+            assert (row.source_table, row.source_key, row.patient_source_key) == (
+                "DimPrescriptionAnatomy", "500", "101")
+            assert row.natural_scope == "none" and row.natural_key == {}
+            assert row.owned == {"VolumeName": "SYNTHETIC_PTV", "VolumeDose": D("60"), "DoseUnitId": "Gy"}
+            assert isinstance(row.owned["VolumeDose"], Decimal)
+
+    def test_all_columns_exist_and_values_are_complete(self, maps, schema):
+        _, built = self._built(maps, schema)
+        for r in built.rows:
+            ddl = {s.name for s in schema.specs(r.table)}
+            assert set(r.owned) <= ddl and not set(r.owned) & set(r.shared)
+            assert all(c in ddl and c not in r.owned for c, _ in r.parents)
+            assert rows.missing_required_values(r, schema) == ()
+
+    def test_the_date_is_the_date_of_approved_on_without_conversion(self, maps, schema):
+        _, built = self._built(maps, schema, approved=datetime(2026, 3, 1, 23, 59, 59))
+        assert by_table(built.rows)[rows.PRESCRIPTION].owned["DateOfRecord"] == date(2026, 3, 1)
+        _, built = self._built(maps, schema, approved=date(2026, 3, 2))
+        assert by_table(built.rows)[rows.PHASE].owned["DateOfRecord"] == date(2026, 3, 2)
+
+    def test_age_is_null_without_a_birth_date(self, maps, schema):
+        b = dataclasses.replace(rx_bundle([make_rx()], [make_anat()]), patient=make_patient(date_of_birth=None))
+        built = build(b, maps, schema)
+        assert by_table(built.rows)[rows.PRESCRIPTION].owned["AgeAtRecord"] is None
+        assert rows.missing_required_values(by_table(built.rows)[rows.PRESCRIPTION], schema) == ()
+
+    def test_name_falls_back_to_the_first_linked_plan_id(self, maps, schema):
+        _, built = self._built(maps, schema, name="  ")
+        assert by_table(built.rows)[rows.PRESCRIPTION].owned["Name"] == "SYNTHETIC_PLAN"
+        assert by_table(built.rows)[rows.PHASE].owned["Name"] == "SYNTHETIC_PLAN"
+
+    def test_name_is_trimmed(self, maps, schema):
+        _, built = self._built(maps, schema, name="  SYNTHETIC_RX  ")
+        assert by_table(built.rows)[rows.PRESCRIPTION].owned["Name"] == "SYNTHETIC_RX"
+
+
+class TestCourseOnlyPrescription:
+    def test_no_linked_plan_gives_null_modality_and_the_rx_technique(self, maps, schema):
+        b = rx_bundle([make_rx(technique="IMRT")], [make_anat()], linked=False)
+        built = build(b, maps, schema)
+        phase = by_table(built.rows)[rows.PHASE]
+        assert phase.owned["ModalityId"] is None
+        assert phase.owned["TechniqueId"] == "IMRT"
+        assert phase.unmapped == ()
+        assert tables(built)[-4:] == list(RX_TABLES)
+
+    def test_no_name_and_no_linked_plan_is_the_no_name_skip(self, maps, schema):
+        b = rx_bundle([make_rx(name=None)], [make_anat()], linked=False)
+        built = build(b, maps, schema)
+        assert [r.skip_reason for r in built.rows[-4:]] == [rows.SKIP_NO_NAME] * 4
+
+
+class TestPhaseTechniqueUnmapped:
+    def test_label_off_the_map_is_counted_once_as_other(self, maps, schema):
+        b = rx_bundle([make_rx(technique="SYNTHETIC_LABEL")], [make_anat()], linked=False)
+        phase = by_table(build(b, maps, schema).rows)[rows.PHASE]
+        assert phase.owned["TechniqueId"] is None
+        assert phase.unmapped == (("rx_technique", "<other>", 1),)
+
+    def test_allowed_label_that_maps_to_null_is_not_counted(self, maps, schema):
+        b = rx_bundle([make_rx(technique="Stereotactic")], [make_anat()], linked=False)
+        phase = by_table(build(b, maps, schema).rows)[rows.PHASE]
+        assert phase.owned["TechniqueId"] is None
+        assert phase.unmapped == ()
+
+    def test_blank_or_null_label_is_not_counted(self, maps, schema):
+        for label in (None, "  "):
+            b = rx_bundle([make_rx(technique=label)], [make_anat()], linked=False)
+            assert by_table(build(b, maps, schema).rows)[rows.PHASE].unmapped == ()
+
+    def test_a_technique_from_the_plans_is_never_unmapped(self, maps, schema):
+        b = rx_bundle([make_rx(technique="SYNTHETIC_LABEL")], [make_anat()])
+        phase = by_table(build(b, maps, schema).rows)[rows.PHASE]
+        assert phase.owned["TechniqueId"] == "VMAT"
+        assert phase.unmapped == ()
+
+    def test_the_map_counter_is_never_used_for_rx_technique(self, maps, schema, monkeypatch):
+        calls = []
+        real = rows.UnmappedCounter.record
+        monkeypatch.setattr(rows.UnmappedCounter, "record",
+                            lambda self, cmap, value: calls.append(cmap) or real(self, cmap, value))
+        b = rx_bundle([make_rx(technique="Stereotactic")], [make_anat()], linked=False)
+        build(b, maps, schema)
+        assert all(cmap is not maps.rx_technique for cmap in calls)
+
+
+class TestSeveralPrescriptionsAndCourses:
+    def _two_course_bundle(self, prescriptions, anatomies=()):
+        c1, c2 = make_course(), make_course(ctr_course_ser=22, course_id="SYNTHETIC_COURSE_2")
+        plans = (make_plan(), make_plan(ctr_plan_setup_ser=12, ctr_course_ser=22, plan_uid="FAKE_UID_2"))
+        records = (rec(plan=11, t=T0), rec(plan=12, t=T0.replace(day=5)))
+        return PatientBundle(make_patient(), (c1, c2), plans, records, (), prescriptions=tuple(prescriptions),
+                             anatomies=tuple(anatomies))
+
+    def test_rows_follow_their_own_course(self, maps, schema):
+        b = self._two_course_bundle([make_rx(ser=100, courses=(22,)), make_rx(ser=101, courses=(21,))],
+                                    [make_anat(ser=100, anatomy=500), make_anat(ser=101, anatomy=501, item=901)])
+        built = build(b, maps, schema)
+        assert tables(built) == [
+            "Patient", "PatientInformation",
+            "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT", "RTTreatedPlanTargetDose",
+            "RTPrescription", "RTPhase", "RTPrescriptionTargetDose", "RTPhaseTargetDose",
+            "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT", "RTTreatedPlanTargetDose",
+            "RTPrescription", "RTPhase", "RTPrescriptionTargetDose", "RTPhaseTargetDose"]
+        rx_rows = [r for r in built.rows if r.table == rows.PRESCRIPTION]
+        assert [r.source_key for r in rx_rows] == ["101", "100"]
+        assert [r.parent for r in rx_rows] == [ref(rows.COURSE, 21), ref(rows.COURSE, 22)]
+
+    def test_several_courses_pick_the_earliest_and_count_once(self, maps, schema):
+        b = self._two_course_bundle([make_rx(ser=100, courses=(21, 22))], [make_anat()])
+        built = build(b, maps, schema)
+        assert built.several_courses == 1
+        assert [r.parent for r in built.rows if r.table == rows.PRESCRIPTION] == [ref(rows.COURSE, 21)]
+        assert tables(built).count(rows.PRESCRIPTION) == 1
+
+    def test_several_courses_counts_approved_prescriptions_only(self, maps, schema):
+        b = self._two_course_bundle([make_rx(ser=100, courses=(21, 22)),
+                                     make_rx(ser=101, courses=(21, 22), status="Retired"),
+                                     make_rx(ser=102, courses=(22,))])
+        assert build(b, maps, schema).several_courses == 1
+
+    def test_prescriptions_of_a_course_keep_bundle_order(self, maps, schema):
+        b = rx_bundle([make_rx(ser=105), make_rx(ser=103)], [])
+        keys = [r.source_key for r in build(b, maps, schema).rows if r.table == rows.PHASE]
+        assert keys == ["105", "103"]
+
+    def test_mixed_statuses(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100), make_rx(ser=101, status=None), make_rx(ser=102, status="SYNTHETIC"),
+                       make_rx(ser=103, status=" retired "), make_rx(ser=104, status="errorout")])
+        built = build(b, maps, schema)
+        assert tables(built).count(rows.PRESCRIPTION) == 1
+        assert built.status_counts == (("<null>", 1), ("<other>", 1), ("ErrorOut", 1), ("Retired", 1))
+        assert built.unapproved == (("<null>", 101), ("<other>", 102), ("ErrorOut", 104), ("Retired", 103))
+        assert "SYNTHETIC" not in repr(built.status_counts) + repr(built.unapproved)
+
+    def test_a_target_dose_pair_per_role_2_anatomy_in_serial_order(self, maps, schema):
+        b = rx_bundle([make_rx()], [make_anat(anatomy=502, item=902, name="SYNTHETIC_B"),
+                                    make_anat(anatomy=501, item=901, name="SYNTHETIC_A"),
+                                    make_anat(anatomy=503, item=903, role=1, name="SYNTHETIC_OAR"),
+                                    make_anat(anatomy=504, item=904, item_type="FRACTION DOSE")])
+        built = build(b, maps, schema)
+        assert [(r.table, r.source_key) for r in built.rows[-6:]] == [
+            ("RTPrescription", "100"), ("RTPhase", "100"),
+            ("RTPrescriptionTargetDose", "501"), ("RTPhaseTargetDose", "501"),
+            ("RTPrescriptionTargetDose", "502"), ("RTPhaseTargetDose", "502")]
+        assert built.rows[-1].owned["VolumeName"] == "SYNTHETIC_B"
+
+    def test_a_prescription_without_anatomy_has_no_target_dose_rows(self, maps, schema):
+        built = build(rx_bundle([make_rx()], []), maps, schema)
+        assert tables(built)[-2:] == [rows.PRESCRIPTION, rows.PHASE]
+
+
+class TestDoseValues:
+    def _dose_rows(self, maps, schema, **anat_kw):
+        built = build(rx_bundle([make_rx()], [make_anat(**anat_kw)]), maps, schema)
+        by = by_table(built.rows)
+        return by[rows.PRESCRIPTION_TARGET_DOSE], by[rows.PHASE_TARGET_DOSE]
+
+    def test_cgy_is_divided_by_100_exactly(self, maps, schema):
+        for row in self._dose_rows(maps, schema, value="6000", unit="cGy"):
+            assert row.owned["VolumeDose"] == D("60") and isinstance(row.owned["VolumeDose"], Decimal)
+            assert row.owned["DoseUnitId"] == "Gy"
+
+    def test_gy_keeps_its_decimal_digits(self, maps, schema):
+        for row in self._dose_rows(maps, schema, value=" 54.125 ", unit=" Gy "):
+            assert str(row.owned["VolumeDose"]) == "54.125"
+
+    def test_a_proton_course_stays_gy(self, maps, schema):
+        b = rx_bundle([make_rx()], [make_anat()], plans=(make_plan(treatment_type="Proton"),))
+        by = by_table(build(b, maps, schema).rows)
+        assert by[rows.TARGET_DOSE].owned["DoseUnitId"] == "CGE"
+        assert by[rows.PRESCRIPTION_TARGET_DOSE].owned["DoseUnitId"] == "Gy"
+        assert by[rows.PHASE_TARGET_DOSE].owned["DoseUnitId"] == "Gy"
+
+
+class TestPrescriptionLevelSkips:
+    CASES = (
+        ("fractions", dict(fx=0), rows.SKIP_NO_FRACTIONS),
+        ("negative fractions", dict(fx=-1), rows.SKIP_NO_FRACTIONS),
+        ("null fractions", dict(fx=None), rows.SKIP_NO_FRACTIONS),
+        ("approval", dict(approved=None), rows.SKIP_NO_APPROVAL_DATE),
+        ("name", dict(name=" "), rows.SKIP_NO_NAME),
+    )
+
+    @staticmethod
+    def _bundle(label, rx_kw, anatomies):
+        # the name case needs a prescription without a linked plan (a linked plan would supply the name)
+        return rx_bundle([make_rx(**rx_kw)], anatomies, linked=label != "name")
+
+    @pytest.mark.parametrize("label, rx_kw, reason", CASES, ids=[c[0] for c in CASES])
+    def test_every_row_of_the_prescription_is_a_skip_row(self, maps, schema, label, rx_kw, reason):
+        b = self._bundle(label, rx_kw, [make_anat(anatomy=500, item=900), make_anat(anatomy=501, item=901)])
+        rx_rows = build(b, maps, schema).rows[-6:]
+        assert [r.table for r in rx_rows] == [
+            "RTPrescription", "RTPhase", "RTPrescriptionTargetDose", "RTPhaseTargetDose",
+            "RTPrescriptionTargetDose", "RTPhaseTargetDose"]
+        assert [r.skip_reason for r in rx_rows] == [reason] * 6
+        for r in rx_rows:
+            assert (r.owned, r.shared, r.natural_key, r.unmapped, r.facts) == ({}, {}, {}, (), rows.RowFacts())
+            assert r.natural_scope == "none"
+        assert [(r.source_table, r.source_key) for r in rx_rows] == [
+            ("DimPrescription", "100"), ("DimPrescription", "100"), ("DimPrescriptionAnatomy", "500"),
+            ("DimPrescriptionAnatomy", "500"), ("DimPrescriptionAnatomy", "501"), ("DimPrescriptionAnatomy", "501")]
+
+    @pytest.mark.parametrize("label, rx_kw, reason", CASES, ids=[c[0] for c in CASES])
+    def test_skip_rows_keep_the_parent_shapes(self, maps, schema, label, rx_kw, reason):
+        presc, phase, td_rx, td_phase = build(self._bundle(label, rx_kw, [make_anat()]), maps, schema).rows[-4:]
+        assert presc.parents == (("RTCourseId", RX_COURSE_REF), ("PatientId", ref(rows.PATIENT, 101)))
+        assert phase.parents == (("RTCourseId", RX_COURSE_REF),)
+        assert td_rx.parents == (("RTPrescriptionId", presc.ref),)
+        assert td_phase.parents == (("RTPhaseId", phase.ref),)
+
+    def test_the_first_applicable_reason_wins(self, maps, schema):
+        b = rx_bundle([make_rx(fx=0, approved=None, name=None)], [], linked=False)
+        assert build(b, maps, schema).rows[-1].skip_reason == rows.SKIP_NO_FRACTIONS
+
+    def test_a_skipped_prescription_still_counts_toward_the_bundle_facts(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, fx=0), make_rx(ser=101, status="Draft")], [])
+        built = build(b, maps, schema)
+        assert built.status_counts == (("Draft", 1),)
+        assert built.unapproved == (("Draft", 101),)
+
+    def test_a_skipped_prescription_does_not_stop_the_next_one(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, fx=0), make_rx(ser=101)], [make_anat(ser=101, anatomy=501, item=901)])
+        tail = [(r.table, r.source_key, r.skip_reason) for r in build(b, maps, schema).rows if r.table in RX_TABLES]
+        assert tail == [
+            ("RTPrescription", "100", rows.SKIP_NO_FRACTIONS), ("RTPhase", "100", rows.SKIP_NO_FRACTIONS),
+            ("RTPrescription", "101", None), ("RTPhase", "101", None),
+            ("RTPrescriptionTargetDose", "501", None), ("RTPhaseTargetDose", "501", None)]
+
+    @pytest.mark.parametrize("label, rx_kw, reason", CASES, ids=[c[0] for c in CASES])
+    def test_no_emitted_row_has_missing_required_values_even_with_null_target_doses(
+            self, maps, schema, label, rx_kw, reason):
+        """Review-1 W1: a prescription-level skip skips every target-dose row, so no real child row whose values
+        would be None (no unit, not numeric, blank name) reaches the required-value check."""
+        anatomies = [
+            make_anat(anatomy=500, item=900, value="not a number"),
+            make_anat(anatomy=501, item=901, unit=None),
+            make_anat(anatomy=502, item=902, name=" "),
+            make_anat(anatomy=503, item=903),
+            make_anat(anatomy=503, item=904, value="61"),
+        ]
+        built = build(self._bundle(label, rx_kw, anatomies), maps, schema)
+        emitted = [r for r in built.rows if r.table in RX_TABLES]
+        assert len(emitted) == 2 + 2 * 4
+        assert all(r.skip_reason == reason for r in emitted)
+        for r in built.rows:
+            assert rows.missing_required_values(r, schema) == (), r.table
+
+
+class TestAnatomyLevelSkips:
+    CASES = (
+        ("several", dict(), rows.SKIP_SEVERAL_TOTAL_DOSES),
+        ("unit blank", dict(unit=" "), rows.SKIP_NO_DOSE_UNIT),
+        ("unit lowercase", dict(unit="gy"), rows.SKIP_NO_DOSE_UNIT),
+        ("unit none", dict(unit=None), rows.SKIP_NO_DOSE_UNIT),
+        ("not numeric", dict(value="6,0"), rows.SKIP_DOSE_NOT_NUMERIC),
+        ("negative", dict(value="-5"), rows.SKIP_DOSE_NOT_NUMERIC),
+    )
+
+    @pytest.mark.parametrize("label, kw, reason", CASES, ids=[c[0] for c in CASES])
+    def test_only_that_anatomys_two_rows_are_skipped(self, maps, schema, label, kw, reason):
+        bad = [make_anat(anatomy=501, item=901, **kw)]
+        if label == "several":
+            bad.append(make_anat(anatomy=501, item=902, value="61"))
+        built = build(rx_bundle([make_rx()], [make_anat(anatomy=500, item=900)] + bad), maps, schema)
+        assert [(r.table, r.source_key, r.skip_reason) for r in built.rows[-6:]] == [
+            ("RTPrescription", "100", None), ("RTPhase", "100", None),
+            ("RTPrescriptionTargetDose", "500", None), ("RTPhaseTargetDose", "500", None),
+            ("RTPrescriptionTargetDose", "501", reason), ("RTPhaseTargetDose", "501", reason)]
+        skips = built.rows[-2:]
+        assert [r.owned for r in skips] == [{}, {}]
+        assert skips[0].parents == (("RTPrescriptionId", ref(rows.PRESCRIPTION, 100)),)
+        assert skips[1].parents == (("RTPhaseId", ref(rows.PHASE, 100)),)
+        for r in built.rows:
+            assert rows.missing_required_values(r, schema) == ()
+
+    def test_an_anatomy_without_a_total_dose_item_writes_nothing_and_is_not_a_skip(self, maps, schema):
+        built = build(rx_bundle([make_rx()], [make_anat(item_type="FRACTION DOSE")]), maps, schema)
+        assert tables(built)[-2:] == [rows.PRESCRIPTION, rows.PHASE]
+        assert all(r.skip_reason is None for r in built.rows)
+
+    def test_a_blank_anatomy_name_is_left_to_the_required_value_check(self, maps, schema):
+        built = build(rx_bundle([make_rx()], [make_anat(name=" ")]), maps, schema)
+        phase_dose = by_table(built.rows)[rows.PHASE_TARGET_DOSE]
+        assert phase_dose.owned["VolumeName"] is None
+        assert rows.missing_required_values(phase_dose, schema) == ("VolumeName",)
+
+
+class TestRxRefusals:
+    def test_ambiguous_prescription_propagates(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, dim_id=1), make_rx(ser=100, dim_id=2)])
+        with pytest.raises(rules.AmbiguousSourceRow) as info:
+            build(b, maps, schema)
+        assert str(info.value) == "ambiguous source row"
+
+    def test_a_non_approved_duplicate_also_refuses(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, status="Retired", dim_id=1), make_rx(ser=100, status="Retired", dim_id=2)])
+        with pytest.raises(rules.AmbiguousSourceRow):
+            build(b, maps, schema)
+
+    def test_an_anatomy_under_two_prescriptions_refuses(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100), make_rx(ser=101)],
+                      [make_anat(ser=100, anatomy=500), make_anat(ser=101, anatomy=500)])
+        with pytest.raises(rules.AmbiguousSourceRow):
+            build(b, maps, schema)
+
+    def test_one_item_with_two_values_refuses(self, maps, schema):
+        b = rx_bundle([make_rx()], [make_anat(value="60"), make_anat(value="70")])
+        with pytest.raises(rules.AmbiguousSourceRow):
+            build(b, maps, schema)
+
+    def test_the_check_runs_before_any_row_is_built(self, maps, schema, monkeypatch):
+        order = []
+        real = rows.build_patient_row
+        monkeypatch.setattr(rows, "build_patient_row", lambda *a, **k: order.append("patient") or real(*a, **k))
+        monkeypatch.setattr(rules, "check_unambiguous_sources", lambda bundle: order.append("check"))
+        build(rx_bundle([make_rx()], [make_anat()]), maps, schema)
+        assert order[:2] == ["check", "patient"]
+
+    def test_a_prescription_without_a_bundle_course_is_a_plain_value_error(self, maps, schema):
+        with pytest.raises(ValueError) as info:
+            build(rx_bundle([make_rx(courses=(999,))], []), maps, schema)
+        assert not isinstance(info.value, rules.AmbiguousSourceRow)
+        assert "SYNTHETIC" not in str(info.value) and "999" not in str(info.value)
+
+    def test_an_unapproved_prescription_without_a_bundle_course_is_not_built(self, maps, schema):
+        b = rx_bundle([make_rx(courses=(999,), status="Draft")], [])
+        assert build(b, maps, schema).rows == rows.build_bundle_rows(ebrt_bundle(), maps, schema)
+
+    def test_a_plan_without_a_course_still_raises(self, maps, schema):
+        b = dataclasses.replace(ebrt_bundle(), plans=(make_plan(ctr_course_ser=999),))
+        with pytest.raises(ValueError):
+            build(b, maps, schema)
+
+
+class TestRxBundleIsPhiFree:
+    def test_no_dwh_value_in_facts_unmapped_counts_or_skip_rows(self, maps, schema):
+        b = rx_bundle([make_rx(ser=100, technique="SYNTHETIC_LABEL"), make_rx(ser=101, status="SYNTHETIC_STATUS"),
+                       make_rx(ser=102, fx=0, name="SYNTHETIC_SKIPPED")],
+                      [make_anat(ser=100, anatomy=500, name="SYNTHETIC_ANATOMY")])
+        built = build(b, maps, schema)
+        text = repr(built.status_counts) + repr(built.several_courses) + repr(built.unapproved)
+        text += "".join(repr(r.facts) + repr(r.unmapped) + str(r.skip_reason) for r in built.rows)
+        assert "SYNTHETIC" not in text
+        assert "SERIAL" not in text

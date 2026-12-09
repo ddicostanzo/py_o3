@@ -1,7 +1,8 @@
 """Row builders of the Aria -> O3 loader: one ``PatientBundle`` to the O3 rows to write (spec 2026-12-04-aria-load.md,
 5.1-5.7, 7.2-7.4).
 
-``build_bundle_rows`` turns one patient's bundle into an ordered tuple of ``O3Row`` (parents before children). An
+``build_bundle`` turns one patient's bundle into a ``BuiltBundle``: an ordered tuple of ``O3Row`` (parents before
+children) plus the bundle-level report facts that come from no row (``build_bundle_rows`` returns just the rows). An
 ``O3Row`` is plain data: the O3 table, how to find an existing row, the Aria source key for the ``AriaSourceKey``
 sidecar, the loader-owned and shared column values, the parent row it hangs from and the facts the run report needs.
 Nothing here touches a database, logs or prints.
@@ -74,7 +75,7 @@ from typing import Literal, NamedTuple
 from api.data_model import O3DataModel
 from aria_load import rules
 from aria_load.maps import OTHER_LABEL, AriaMaps, UnmappedCounter
-from aria_load.models import CourseRecord, PatientBundle, PlanRecord
+from aria_load.models import CourseRecord, PatientBundle, PlanRecord, PrescriptionRecord
 from dicom_ingest.coded_values import delivery_device_for, position_to_o3
 from helpers.enums import SupportedSQLServers
 from sql.column_spec import ColumnSpec
@@ -91,7 +92,21 @@ PLAN = "RTTreatedPlan"
 XRT_DETAILS = "RTTreatedPlanDetailsXRT"
 BRACHY_DETAILS = "RTTreatedPlanDetailsBrachytherapy"
 TARGET_DOSE = "RTTreatedPlanTargetDose"
-WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE)
+PRESCRIPTION = "RTPrescription"
+PHASE = "RTPhase"
+PRESCRIPTION_TARGET_DOSE = "RTPrescriptionTargetDose"
+PHASE_TARGET_DOSE = "RTPhaseTargetDose"
+WRITTEN_TABLES = (PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, BRACHY_DETAILS, TARGET_DOSE,
+                  PRESCRIPTION, PHASE, PRESCRIPTION_TARGET_DOSE, PHASE_TARGET_DOSE)
+
+# Builder skip reasons (Prescription and Phase spec 3.4). The strings are defined once, in ``rules`` (the rules
+# return them); they are re-exported here as the builders' constants.
+SKIP_NO_FRACTIONS = rules.SKIP_NO_FRACTIONS
+SKIP_NO_APPROVAL_DATE = rules.SKIP_NO_APPROVAL_DATE
+SKIP_NO_NAME = rules.SKIP_NO_NAME
+SKIP_SEVERAL_TOTAL_DOSES = rules.SKIP_SEVERAL_TOTAL_DOSES
+SKIP_NO_DOSE_UNIT = rules.SKIP_NO_DOSE_UNIT
+SKIP_DOSE_NOT_NUMERIC = rules.SKIP_DOSE_NOT_NUMERIC
 
 NaturalScope = Literal["root", "parent", "patient_checked", "none"]
 
@@ -130,6 +145,19 @@ TABLE_COLUMNS: dict[str, TableColumns] = {
     TARGET_DOSE: TableColumns((
         "RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
         "RTTreatedPlanTargetDose_DoseUnit")),
+    PRESCRIPTION: TableColumns((
+        "RTPrescription_Name", "RTPrescription_NTxSessions", "RTPrescription_DateOfRecord",
+        "RTPrescription_AgeAtRecord", "RTPrescription_IsPlanPrescription", "RTPrescription_IsPhasePrescription",
+        "RTPrescription_IsCourseCumulativePrescription", "RTPrescription_NSessionsPerDay",
+        "RTPrescription_NSessionsPerWeek")),
+    PHASE: TableColumns((
+        "RTPhase_Name", "RTPhase_DateOfRecord", "RTPhase_AgeAtRecord", "RTPhase_NumberOfFractions",
+        "RTPhase_Modality", "RTPhase_Technique")),
+    PRESCRIPTION_TARGET_DOSE: TableColumns((
+        "RTPrescriptionTargetDose_VolumeName", "RTPrescriptionTargetDose_VolumeDose",
+        "RTPrescriptionTargetDose_DoseUnit")),
+    PHASE_TARGET_DOSE: TableColumns((
+        "RTPhaseTargetDose_VolumeName", "RTPhaseTargetDose_VolumeDose", "RTPhaseTargetDose_DoseUnit")),
 }
 
 # Attributes whose value the builders always fill with a non-null value when the DWH row is sound. Every NOT NULL
@@ -146,6 +174,11 @@ NON_NULL_SOURCES: dict[str, tuple[str, ...]] = {
     BRACHY_DETAILS: (),
     TARGET_DOSE: ("RTTreatedPlanTargetDose_VolumeName", "RTTreatedPlanTargetDose_VolumeDose",
                   "RTTreatedPlanTargetDose_DoseUnit"),
+    PRESCRIPTION: ("RTPrescription_Name", "RTPrescription_NTxSessions", "RTPrescription_DateOfRecord"),
+    PHASE: ("RTPhase_Name", "RTPhase_DateOfRecord", "RTPhase_NumberOfFractions"),
+    PRESCRIPTION_TARGET_DOSE: (),
+    PHASE_TARGET_DOSE: ("RTPhaseTargetDose_VolumeName", "RTPhaseTargetDose_VolumeDose",
+                        "RTPhaseTargetDose_DoseUnit"),
 }
 
 _NATURAL_CODES: dict[str, tuple[str, ...]] = {
@@ -157,12 +190,14 @@ _NATURAL_CODES: dict[str, tuple[str, ...]] = {
 _NATURAL_SCOPE: dict[str, NaturalScope] = {
     PATIENT: "root", PATIENT_INFORMATION: "parent", COURSE: "parent", PLAN: "patient_checked",
     XRT_DETAILS: "parent", BRACHY_DETAILS: "parent", TARGET_DOSE: "parent",
+    PRESCRIPTION: "none", PHASE: "none", PRESCRIPTION_TARGET_DOSE: "none", PHASE_TARGET_DOSE: "none",
 }
 # A value is the parent table, or a tuple of parent tables when the table has several parents (the order is the order
 # of ``O3Row.parents``; the first one is ``parent`` / ``parent_column``).
 _PARENT_TABLE: dict[str, str | tuple[str, ...]] = {
     PATIENT_INFORMATION: PATIENT, COURSE: PATIENT, PLAN: COURSE, XRT_DETAILS: PLAN, BRACHY_DETAILS: PLAN,
-    TARGET_DOSE: PLAN,
+    TARGET_DOSE: PLAN, PRESCRIPTION: (COURSE, PATIENT), PHASE: COURSE, PRESCRIPTION_TARGET_DOSE: PRESCRIPTION,
+    PHASE_TARGET_DOSE: PHASE,
 }
 
 
@@ -820,13 +855,222 @@ def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMap
                      facts=RowFacts(plan_class="ebrt"))
 
 
+def _skip_row(
+    schema: RowSchema, table: str, bundle: PatientBundle, *, source_table: str, source_key: int,
+    parent: RowRef | tuple[RowRef, ...], reason: str,
+) -> O3Row:
+    return _make_row(schema, table, {}, bundle=bundle, source_table=source_table, source_key=source_key,
+                     parent=parent, skip_reason=reason)
+
+
+def build_prescription_rows(
+    bundle: PatientBundle, prescription: PrescriptionRecord, course: CourseRecord, maps: AriaMaps, schema: RowSchema,
+) -> tuple[O3Row, ...]:
+    """The rows of one Approved prescription hanging from ``course`` (Prescription and Phase spec 5): the
+    ``RTPrescription`` row, the ``RTPhase`` row, then per role-2 anatomy with a total-dose item its
+    ``RTPrescriptionTargetDose`` and ``RTPhaseTargetDose`` rows (in ``ctrPrescriptionAnatomySer`` order).
+
+    ``RTPrescription`` has two parents (the course, then the patient); the other three tables one each. All four use
+    natural scope ``none``. ``Name`` is ``PrescriptionName``, else the first linked plan's ``PlanSetupId``;
+    ``DateOfRecord`` is the date of ``ApprovedOn`` and ``AgeAtRecord`` the age at it; the flags are 0 / 1 / 0
+    (plan, phase, course cumulative) and the sessions-per columns NULL. ``RTPhase`` ``ModalityId`` and
+    ``TechniqueId`` come from the linked plans (``rules.phase_modality``, ``rules.phase_technique``); its
+    ``unmapped`` counts ``rx_technique`` once as ``<other>`` only when the label is off the map's allowed list.
+    ``VolumeDose`` is a ``Decimal`` in Gy and ``DoseUnitId`` is always ``Gy``.
+
+    A prescription-level skip (``rules.prescription_skip_reason``) turns every one of those rows, target doses
+    included, into a skip row with the same reason, so no real child row of a skipped prescription exists. An
+    anatomy-level skip turns only that anatomy's two target-dose rows into skip rows, their parents the real
+    prescription and phase rows.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    prescription : PrescriptionRecord
+        An Approved prescription of ``bundle``.
+    course : CourseRecord
+        The course the rows hang from (``rules.placed_courses(...)[0]``).
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver.
+
+    Returns
+    -------
+    tuple[O3Row, ...]
+        Parents before children.
+
+    Raises
+    ------
+    AmbiguousSourceRow
+        The anatomy rows of the prescription are ambiguous (``rules.target_doses``).
+    """
+    linked = rules.linked_plans(bundle, prescription)
+    reason = rules.prescription_skip_reason(prescription, linked)
+    doses = rules.target_doses(bundle.anatomies_of(prescription))
+    serial = prescription.ctr_prescription_ser
+    course_ref = RowRef(COURSE, str(course.ctr_course_ser))
+    rx_parents = (course_ref, _patient_ref(bundle))
+    rx_ref, phase_ref = RowRef(PRESCRIPTION, str(serial)), RowRef(PHASE, str(serial))
+    if reason is not None:
+        built = [_skip_row(schema, PRESCRIPTION, bundle, source_table="DimPrescription", source_key=serial,
+                           parent=rx_parents, reason=reason),
+                 _skip_row(schema, PHASE, bundle, source_table="DimPrescription", source_key=serial,
+                           parent=course_ref, reason=reason)]
+        for dose in doses:
+            built.append(_skip_row(schema, PRESCRIPTION_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=dose.ctr_prescription_anatomy_ser, parent=rx_ref, reason=reason))
+            built.append(_skip_row(schema, PHASE_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=dose.ctr_prescription_anatomy_ser, parent=phase_ref, reason=reason))
+        return tuple(built)
+    name = rules.prescription_name(prescription, linked)
+    record_date = rules.approval_date(prescription)
+    age = rules.age_years(record_date, bundle.patient.date_of_birth)
+    technique = rules.phase_technique(bundle, linked, prescription, maps)
+    counter = UnmappedCounter()
+    if technique.rx_unmapped:   # never ``counter.record(maps.rx_technique, ...)``: it counts allowed labels too
+        _record_other(counter, "rx_technique")
+    prescription_values = {
+        "RTPrescription_Name": name,
+        "RTPrescription_NTxSessions": prescription.number_of_fractions,
+        "RTPrescription_DateOfRecord": record_date,
+        "RTPrescription_AgeAtRecord": age,
+        "RTPrescription_IsPlanPrescription": 0,
+        "RTPrescription_IsPhasePrescription": 1,
+        "RTPrescription_IsCourseCumulativePrescription": 0,
+        "RTPrescription_NSessionsPerDay": None,
+        "RTPrescription_NSessionsPerWeek": None,
+    }
+    phase_values = {
+        "RTPhase_Name": name,
+        "RTPhase_DateOfRecord": record_date,
+        "RTPhase_AgeAtRecord": age,
+        "RTPhase_NumberOfFractions": prescription.number_of_fractions,
+        "RTPhase_Modality": rules.phase_modality(bundle, linked, maps),
+        "RTPhase_Technique": technique.technique,
+    }
+    built = [
+        _make_row(schema, PRESCRIPTION, prescription_values, bundle=bundle, source_table="DimPrescription",
+                  source_key=serial, parent=rx_parents),
+        _make_row(schema, PHASE, phase_values, bundle=bundle, source_table="DimPrescription", source_key=serial,
+                  parent=course_ref, counter=counter),
+    ]
+    for dose in doses:
+        key = dose.ctr_prescription_anatomy_ser
+        if dose.skip_reason is not None:
+            built.append(_skip_row(schema, PRESCRIPTION_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=rx_ref, reason=dose.skip_reason))
+            built.append(_skip_row(schema, PHASE_TARGET_DOSE, bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=phase_ref, reason=dose.skip_reason))
+            continue
+        for table, prefix, parent in ((PRESCRIPTION_TARGET_DOSE, "RTPrescriptionTargetDose", rx_ref),
+                                      (PHASE_TARGET_DOSE, "RTPhaseTargetDose", phase_ref)):
+            values = {
+                f"{prefix}_VolumeName": dose.volume_name,
+                f"{prefix}_VolumeDose": dose.dose,
+                f"{prefix}_DoseUnit": rules.TARGET_DOSE_UNIT,
+            }
+            built.append(_make_row(schema, table, values, bundle=bundle, source_table="DimPrescriptionAnatomy",
+                                   source_key=key, parent=parent))
+    return tuple(built)
+
+
+@dataclass(frozen=True)
+class BuiltBundle:
+    """One patient's built rows and the report facts that come from no row (Prescription and Phase spec 8).
+
+    Attributes
+    ----------
+    rows : tuple[O3Row, ...]
+        Every row, parents before children, skip rows included.
+    status_counts : tuple[tuple[str, int], ...]
+        ``(status label, count)`` of the reached prescriptions that are not Approved, sorted by label (``Retired``,
+        ``Draft``, ``ErrorOut``, ``Reviewed``, ``<null>``, ``<other>``). The caller adds them to the report only for a
+        patient it commits.
+    several_courses : int
+        Approved prescriptions linked to more than one loaded course (the rows are written once, in the earliest
+        course); a count for the report, committed patients only.
+    unapproved : tuple[tuple[str, int], ...]
+        ``(status label, ctrPrescriptionSer)`` of each reached non-Approved prescription, sorted; the spec 6 lookup of
+        loaded prescriptions that left Approved. Serials are for a parameterized query only, never for the report.
+    """
+
+    rows: tuple[O3Row, ...]
+    status_counts: tuple[tuple[str, int], ...] = ()
+    several_courses: int = 0
+    unapproved: tuple[tuple[str, int], ...] = ()
+
+
+def build_bundle(
+    bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, *, patids: str | None = DEFAULT_PATIDS,
+) -> BuiltBundle:
+    """Every row of one patient, parents before children, with the bundle-level facts.
+
+    Order: ``Patient``, ``PatientInformation``, then per course (bundle order) the ``RTCourse`` row followed, per
+    plan of the course, by its ``RTTreatedPlan`` row, details row and target dose row (when they exist), and then,
+    for every Approved prescription placed in that course (bundle order, ``build_prescription_rows``), its
+    ``RTPrescription``, ``RTPhase`` and target-dose rows. A bundle without prescriptions yields exactly the rows
+    ``build_bundle_rows`` always did.
+
+    Parameters
+    ----------
+    bundle : PatientBundle
+        The patient's DWH bundle.
+    maps : AriaMaps
+        The coded maps.
+    schema : RowSchema
+        The column-name resolver, built once per run.
+    patids : str | None, optional
+        The ``Patient.PatIDS`` value; blank or None gives ``Aria``.
+
+    Returns
+    -------
+    BuiltBundle
+        The rows and the facts.
+
+    Raises
+    ------
+    AmbiguousSourceRow
+        A prescription or anatomy source row is not unique (``rules.check_unambiguous_sources``, over every status);
+        the caller refuses the patient. Raised before any row is built. A ``ValueError`` subclass: catch it before
+        any generic ``ValueError`` handler.
+    ValueError
+        A plan's course is not in the bundle, or an Approved prescription names no course of the bundle (the reader
+        never produces either).
+    """
+    rules.check_unambiguous_sources(bundle)
+    course_serials = {c.ctr_course_ser for c in bundle.courses}
+    if any(p.ctr_course_ser not in course_serials for p in bundle.plans):
+        raise ValueError("plan without a course in the bundle")
+    selection = rules.select_prescriptions(bundle)
+    by_course: dict[int, list[PrescriptionRecord]] = {}
+    several = 0
+    for prescription in selection.approved:
+        placed = rules.placed_courses(bundle, prescription)
+        if not placed:
+            raise ValueError("prescription without a course in the bundle")
+        several += len(placed) > 1
+        by_course.setdefault(placed[0].ctr_course_ser, []).append(prescription)
+    built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
+    for course in bundle.courses:
+        built.append(build_course_row(bundle, course, maps, schema))
+        for plan in bundle.plans_of(course):
+            built.append(build_plan_row(bundle, plan, maps, schema))
+            for row in (build_plan_details_row(bundle, plan, maps, schema),
+                        build_target_dose_row(bundle, plan, maps, schema)):
+                if row is not None:
+                    built.append(row)
+        for prescription in by_course.get(course.ctr_course_ser, ()):
+            built.extend(build_prescription_rows(bundle, prescription, course, maps, schema))
+    return BuiltBundle(rows=tuple(built), status_counts=selection.status_counts, several_courses=several,
+                       unapproved=selection.unapproved)
+
+
 def build_bundle_rows(
     bundle: PatientBundle, maps: AriaMaps, schema: RowSchema, *, patids: str | None = DEFAULT_PATIDS,
 ) -> tuple[O3Row, ...]:
-    """Every row of one patient, parents before children.
-
-    Order: ``Patient``, ``PatientInformation``, then per course (bundle order) the ``RTCourse`` row followed, per
-    plan of the course, by its ``RTTreatedPlan`` row, details row and target dose row (when they exist).
+    """The rows of ``build_bundle`` alone (kept for callers that need no bundle-level facts).
 
     Parameters
     ----------
@@ -842,26 +1086,14 @@ def build_bundle_rows(
     Returns
     -------
     tuple[O3Row, ...]
-        The rows in write order; each ``parent`` is an earlier row's ``ref``.
+        ``build_bundle(...).rows``.
 
     Raises
     ------
-    ValueError
-        A plan's course is not in the bundle.
+    AmbiguousSourceRow, ValueError
+        As ``build_bundle``.
     """
-    course_serials = {c.ctr_course_ser for c in bundle.courses}
-    if any(p.ctr_course_ser not in course_serials for p in bundle.plans):
-        raise ValueError("plan without a course in the bundle")
-    built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
-    for course in bundle.courses:
-        built.append(build_course_row(bundle, course, maps, schema))
-        for plan in bundle.plans_of(course):
-            built.append(build_plan_row(bundle, plan, maps, schema))
-            for row in (build_plan_details_row(bundle, plan, maps, schema),
-                        build_target_dose_row(bundle, plan, maps, schema)):
-                if row is not None:
-                    built.append(row)
-    return tuple(built)
+    return build_bundle(bundle, maps, schema, patids=patids).rows
 
 
 if __name__ == "__main__":

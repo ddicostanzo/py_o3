@@ -20,6 +20,8 @@ from aria_load.models import (
     PatientBundle,
     PatientRecord,
     PlanRecord,
+    PrescriptionAnatomyRecord,
+    PrescriptionRecord,
     TreatmentRecord,
 )
 from aria_load.rows import RowSchema
@@ -60,15 +62,18 @@ def _model_without_relaxation(model: O3DataModel, key_element: str, attribute: s
     return O3DataModel.from_dict(data)
 
 
-def test_the_loader_writes_exactly_the_stage_one_tables():
+def test_the_loader_writes_exactly_the_stage_one_and_prescription_tables():
     assert rows.WRITTEN_TABLES == (
         "Patient", "PatientInformation", "RTCourse", "RTTreatedPlan",
-        "RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose")
+        "RTTreatedPlanDetailsXRT", "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose",
+        "RTPrescription", "RTPhase", "RTPrescriptionTargetDose", "RTPhaseTargetDose")
 
 
-def test_the_relaxation_list_is_split_between_written_tables_and_rtphase():
-    assert len(RELAXED_ON_WRITTEN_TABLES) == 19
-    assert {ke for ke, _ in RELAXED_ELSEWHERE} == {"RTPhase"}
+def test_every_relaxation_is_on_a_written_table():
+    """RTPhase Technique and Modality are on written tables now, so no relaxation is irrelevant to the loader."""
+    assert len(RELAXED_ON_WRITTEN_TABLES) == 21
+    assert RELAXED_ELSEWHERE == []
+    assert {ke for ke, _ in RELAXED_ON_WRITTEN_TABLES} >= {"RTPhase"}
 
 
 def test_column_specs_are_the_ones_the_ddl_renders(model, schema):
@@ -114,6 +119,10 @@ def test_the_not_null_columns_the_check_relies_on(schema):
         "RTTreatedPlanDetailsXRT": [],
         "RTTreatedPlanDetailsBrachytherapy": [],
         "RTTreatedPlanTargetDose": ["DoseUnitId", "VolumeDose", "VolumeName"],
+        "RTPrescription": ["DateOfRecord", "NTxSessions", "Name"],
+        "RTPhase": ["DateOfRecord", "Name", "NumberOfFractions"],
+        "RTPrescriptionTargetDose": [],
+        "RTPhaseTargetDose": ["DoseUnitId", "VolumeDose", "VolumeName"],
     }
 
 
@@ -127,10 +136,9 @@ def test_reverting_a_rule_6_relaxation_fails_the_check(model, key_element, attri
     assert len(gaps) == 1
 
 
-@pytest.mark.parametrize("key_element, attribute", RELAXED_ELSEWHERE)
-def test_a_relaxation_on_a_table_the_loader_does_not_write_is_irrelevant(model, key_element, attribute):
-    reverted = RowSchema(_model_without_relaxation(model, key_element, attribute))
-    assert rows.required_column_gaps(reverted) == []
+def test_a_relaxation_on_a_table_the_loader_does_not_write_is_irrelevant():
+    """No relaxation is left on a table the loader does not write (the parametrised check has no cases)."""
+    assert RELAXED_ELSEWHERE == []
 
 
 def test_a_source_dropped_from_rows_fails_the_check(schema):
@@ -148,7 +156,8 @@ def _complete_bundle() -> PatientBundle:
         return TreatmentRecord(
             ctr_plan_setup_ser=plan, record_time=t0, record_status="Treated", treatment_delivery_type="TREATMENT",
             radiation_type=rtype, nominal_energy=Decimal(6000), fraction_number=1, dim_actual_machine_id=7,
-            actual_machine_id="TB_SD_2022", machine_hospital_name="OSUCCC - James")
+            actual_machine_id="TB_SD_2022", machine_hospital_name="OSUCCC - James",
+            ctr_prescription_ser=31 if plan == 11 else None)
 
     patient = PatientRecord(
         dim_patient_id=1, ctr_patient_ser=101, patient_id="SYNTHETIC_MRN", date_of_birth=date(2000, 1, 1),
@@ -159,8 +168,15 @@ def _complete_bundle() -> PatientBundle:
                    no_fractions=10, no_fractions_treated=10),
         PlanRecord(ctr_plan_setup_ser=12, ctr_course_ser=21, plan_setup_id="SYNTHETIC_BRACHY", plan_uid="FAKE_UID_2",
                    treatment_type="Brachy"))
+    prescription = PrescriptionRecord(
+        dim_prescription_id=41, ctr_prescription_ser=31, ctr_course_sers=(21,), prescription_name="SYNTHETIC_RX",
+        status="Approved", number_of_fractions=10, technique="IMRT", approved_on=datetime(2026, 3, 1, 9, 0))
+    anatomy = PrescriptionAnatomyRecord(
+        ctr_prescription_ser=31, ctr_prescription_anatomy_ser=51, ctr_prescription_anatomy_item_ser=61,
+        anatomy_role=2, anatomy_name="SYNTHETIC_PTV", item_type="TOTAL DOSE", item_value="30", item_value_unit="Gy")
     return PatientBundle(patient, (CourseRecord(ctr_course_ser=21, course_id="SYNTHETIC_COURSE"),), plans,
-                         (rec(11), rec(12, None)), (BrachyRecord(12, "Ir-192", 1),))
+                         (rec(11), rec(12, None)), (BrachyRecord(12, "Ir-192", 1),),
+                         prescriptions=(prescription,), anatomies=(anatomy,))
 
 
 def test_declared_non_null_sources_are_non_null_in_built_rows(schema):
