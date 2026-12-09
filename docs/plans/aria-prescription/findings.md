@@ -388,3 +388,62 @@ Decisions
   mentions the no-longer-approved lines; Gy-versus-CGE note for protons.
 - CLAUDE.md: only the aria_maps structure line gained `rx_technique` (reflowed to stay under 120 columns). The
   aria_load structure line makes no statement that became false, so it is unchanged.
+
+## task-07
+
+Seed scenarios and container test. Files changed: `tests/fixtures/aria_dwh/seed_synthetic.sql`,
+`tests/test_aria_load_mssql.py`, and `tests/aria_load/test_queries_columns.py` (not in the task list: seed vocabulary
+and a seed scenario guard, see Gotchas).
+
+Seed (header comment lists them; serials 3001-3009, anatomies 4001-4012)
+- 3001 patient A course 1: Approved, course-only, IMRT, 60 Gy (task-01's row, unchanged).
+- 3002 B course 2: Approved, record-linked (records 7 and 8), PrescriptionName NULL (name = plan id), Technique IMPT,
+  5400 cGy -> 54 Gy.
+- 3003 F course 6: Retired predecessor, named by the plan's delivered records (records 18-20); 3004 F course 6: Approved
+  successor, course-only.
+- 3005 G course 7: Draft. 3006 D course 4: zero fractions. 3007 E course 11: ApprovedOn NULL.
+- 3008 C course 3: record-linked brachy (record 9), two role-2 anatomies, one total-dose item with a NULL unit (4008).
+- 3009 E course 5: record-linked (records 15-17), two role-2 anatomies (18 Gy, 24.5 Gy), one role-1 anatomy (ignored),
+  two identical `FactPatientPrescription` rows (the DISTINCT over the real per-anatomy fact grain).
+- Records were linked by setting `ctrPrescriptionSer` on existing delivered `FactTreatmentHistory` rows (7, 8, 9,
+  15-20); no row was added to any other table, so plan-stage expectations are unchanged.
+
+Expected O3 state (first run): RTPrescription 5, RTPhase 5, RTPrescriptionTargetDose 6, RTPhaseTargetDose 6; skipped
+per run 2 / 2 / 3 / 3; `skips` = fraction count 4, approval date 4, dose item without unit 2; status counts Draft 1,
+Retired 1; sidecar rows only for the written prescription (3001, 3002, 3004, 3008, 3009) and anatomy keys
+(4001, 4002, 4004, 4009, 4010, 4011). RTPhase (ModalityId, TechniqueId): A (NULL, IMRT from the rx map), B (Proton, NULL),
+F (NULL, NULL), C (HDR, NULL), E (Photon, VMAT from the plan).
+
+Container test
+- `WRITTEN` / `LOADED` gained the four tables, so the existing first-run, second-run, sidecar-count, history and PatIDS
+  assertions now cover them. The first- and second-run table counts gained `"skipped": SKIPPED.get(table, 0)` (the
+  builder skips are counted on every run); that is the only existing expectation that changed.
+- New: per-table key values (Name, course, MRN, NTxSessions, DateOfRecord; RTPhase fractions, ModalityId, TechniqueId;
+  both target-dose tables VolumeName, VolumeDose Decimal, DoseUnitId), the not-written names and volumes, sidecar
+  identities, report skip and status counts in both runs, the first run's `--private-report` rows (the entity skips with
+  MRN, table, source table and key), and "second run: every prescription row unchanged".
+- Review-4 W1: `test_a_loaded_prescription_that_was_revised_is_reported_and_its_new_head_loaded` runs after the PatIDS
+  test and before the last section. It UPDATEs 3001 to Retired and INSERTs head 3101 (with anatomy and fact row) in the
+  DWH, reruns with `--private-report`, and asserts `loaded_prescriptions_no_longer_approved == {"Retired": 1}`,
+  `prescriptions_not_loaded_by_status == {"Draft": 1, "Retired": 2}`, one insert and the rest unchanged in each of the four
+  tables, the old head's four rows left in place and counted as orphans (1 each, nothing else orphaned), no history
+  rows, the course holding both phases, and the private-report row (mrn, `prescription no longer approved`,
+  `RTPrescription`, `DimPrescription`, `3001`) on top of the entity skips; a further run is all unchanged and still lists
+  the Retired one.
+
+Gotchas
+- `tests/aria_load/test_queries_columns.py::VOCABULARY` gained the new seed strings (Retired, Draft, IMPT,
+  Stereotactic, Intracavitary, cGy and the dose numbers); a new `test_the_seed_covers_the_prescription_scenarios` checks the
+  scenarios and the links (fact rows, anatomies and record serials all point at existing rows) locally.
+- The seed must keep one INSERT per table (the existing identity-bracket test), so the new rows extend the existing
+  statements.
+- A throwaway harness (not committed) assembled `PatientBundle`s from the parsed seed and ran the real `build_bundle`
+  for patients A-G; every expected value above (names, doses incl. the cGy conversion, modality, technique, skip rows
+  and counts, status counts) came out as asserted. It bypasses the SQL reader.
+
+Could only be checked in CI (no Docker here): everything in `tests/test_aria_load_mssql.py` (T-SQL validity of the seed
+against SQL Server 2022, the reader SQL over the new rows including the DISTINCT fact grain and the NULL-name reach,
+the two-parent insert, the AriaSourceKey spec 6 lookup, orphan counts with real `LastSeenAt` values, the private
+report written by the real CLI, no history rows on insert). Locally verified: the seed parses and matches the fixture
+DDL (`test_queries_columns.py`, `test_gen_dwh_fixture_ddl.py`), ruff, compileall, the builder values via the harness,
+and the container tests collect and skip.

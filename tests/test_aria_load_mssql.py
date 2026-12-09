@@ -6,16 +6,19 @@ A throwaway database holds the ``DWH`` schema subset generated from ``docs/resou
 O3 target, built from the CLI DDL (``--phi-allowed --clean``). ``aria_load.cli.main`` runs in-process twice, with
 ``MSSQLConnection.create_connection`` patched per ``ServerToConnect`` (O3 and Aura both point at the container; no
 ``.env`` file exists). Then the loaded rows, the second run's counts, the temporal history tables and ingest-dicom's
-patient + DicomPlanUID lookup are checked.
+patient + DicomPlanUID lookup are checked. The Prescription and Phase stage (seed header) is checked per table, with its
+skip and status counts, and a prescription that left Approved after the load (spec 6) is run last.
 
 Skipped unless PY_O3_IT_MSSQL_HOST / PY_O3_IT_MSSQL_PASSWORD are set; ``scripts/mssql_integration.sh`` sets them for an
 ephemeral SQL Server container and fails the job on any skip. Synthetic data only.
 """
 import contextlib
+import csv
 import io
 import json
 import os
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,12 +44,71 @@ DWH_SCHEMA_SQL = REPO / "tests" / "fixtures" / "aria_dwh" / "dwh_schema.sql"
 DWH_SEED_SQL = REPO / "tests" / "fixtures" / "aria_dwh" / "seed_synthetic.sql"
 
 WRITTEN = ("Patient", "PatientInformation", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT",
-           "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose")
+           "RTTreatedPlanDetailsBrachytherapy", "RTTreatedPlanTargetDose",
+           "RTPrescription", "RTPhase", "RTPrescriptionTargetDose", "RTPhaseTargetDose")
+PRESCRIPTION_TABLES = WRITTEN[-4:]
 # rows the seed's cohort (patients A to G) must produce, per table: 7 patients, 7 snapshots, 14 courses and 14 plans
 # (A to G, the cases H to N on patient E (five primary-diagnosis cases, L with no primary left, and N, the Deleted
 # filter alone), and the Pd-103 brachy plan M in a second course of patient C), 12 EBRT/proton details, 2 brachy
-# details (C and M), 12 target doses (every EBRT plan has a volume and a dose; a brachy plan has none)
-LOADED = dict(zip(WRITTEN, (7, 7, 14, 14, 12, 2, 12), strict=True))
+# details (C and M), 12 target doses (every EBRT plan has a volume and a dose; a brachy plan has none); then the
+# Prescription and Phase stage (seed header): 5 Approved prescriptions with a name, a fraction count and an approval
+# date give 5 RTPrescription and 5 RTPhase rows and 6 + 6 target doses (3008's other anatomy has no unit)
+LOADED = dict(zip(WRITTEN, (7, 7, 14, 14, 12, 2, 12, 5, 5, 6, 6), strict=True))
+# builder-decided skips per O3 row, on every run: the prescriptions 3006 (zero fractions) and 3007 (no ApprovedOn)
+# skip their RTPrescription, RTPhase and target-dose rows, and 3008's unitless anatomy its two target-dose rows
+SKIPPED = {"RTPrescription": 2, "RTPhase": 2, "RTPrescriptionTargetDose": 3, "RTPhaseTargetDose": 3}
+SKIPS_BY_REASON = {"prescription without fraction count": 4, "prescription without approval date": 4,
+                   "dose item without unit": 2}
+NOT_LOADED_BY_STATUS = {"Draft": 1, "Retired": 1}  # 3005 Draft, 3003 Retired (3004 is its Approved successor)
+# the sidecar identity of every prescription row written; target-dose rows are keyed by the anatomy serial. A skipped
+# prescription or anatomy (3006/4006, 3007/4007, 4008) has none.
+RX_KEYS = {"3001", "3002", "3004", "3008", "3009"}
+ANATOMY_KEYS = {"4001", "4002", "4004", "4009", "4010", "4011"}
+# Name -> (course, MRN, NTxSessions, DateOfRecord); 3002 has no PrescriptionName, so the plan id is the name
+PRESCRIPTIONS = {
+    "SYNTHETIC_RX_A": ("SYNTHETIC_C1", "SYNTHETIC_MRN_A", 30, "2024-02-20"),  # 3001 Approved, course-only
+    "SYNTHETIC_PLAN_B": ("SYNTHETIC_C2", "SYNTHETIC_MRN_B", 27, "2024-03-25"),  # 3002 record-linked, name fallback
+    "SYNTHETIC_RX_F": ("SYNTHETIC_C6", "SYNTHETIC_MRN_F", 3, "2024-05-30"),  # 3004 successor of the Retired 3003
+    "SYNTHETIC_RX_C": ("SYNTHETIC_C3", "SYNTHETIC_MRN_C", 1, "2024-07-01"),  # 3008 record-linked brachy
+    "SYNTHETIC_RX_E": ("SYNTHETIC_C5", "SYNTHETIC_MRN_E", 3, "2024-04-29"),  # 3009 record-linked, two targets
+}
+# RTPhase Name -> (NumberOfFractions, ModalityId, TechniqueId): modality and technique come from the linked plans (B
+# proton, C HDR brachy, E photon VMAT); a course-only prescription has none, so the Aria Technique label is the
+# fallback (A: IMRT; F's Stereotactic and B's IMPT are on the map's allowed list but have no O3 value)
+PHASES = {
+    "SYNTHETIC_RX_A": (30, None, "IMRT"),
+    "SYNTHETIC_PLAN_B": (27, "Proton", None),
+    "SYNTHETIC_RX_F": (3, None, None),
+    "SYNTHETIC_RX_C": (1, "HDR", None),
+    "SYNTHETIC_RX_E": (3, "Photon", "VMAT"),
+}
+# (prescription Name, VolumeName, VolumeDose in Gy, DoseUnitId), the same set in both target-dose tables; 3002 is
+# 5400 cGy in the DWH
+TARGET_DOSES = {
+    ("SYNTHETIC_RX_A", "SYNTHETIC_PTV_RX_A", Decimal("60"), "Gy"),
+    ("SYNTHETIC_PLAN_B", "SYNTHETIC_PTV_RX_B", Decimal("54"), "Gy"),
+    ("SYNTHETIC_RX_F", "SYNTHETIC_PTV_RX_F", Decimal("54"), "Gy"),
+    ("SYNTHETIC_RX_C", "SYNTHETIC_CTV_RX_C", Decimal("7"), "Gy"),
+    ("SYNTHETIC_RX_E", "SYNTHETIC_PTV_RX_E1", Decimal("18"), "Gy"),
+    ("SYNTHETIC_RX_E", "SYNTHETIC_PTV_RX_E2", Decimal("24.5"), "Gy"),
+}
+# names of rows that must not exist: the Retired and Draft prescriptions, the skipped ones, and the unitless and
+# role-1 anatomies
+NOT_WRITTEN_NAMES = {"SYNTHETIC_RX_F_OLD", "SYNTHETIC_RX_G_DRAFT", "SYNTHETIC_RX_D_ZERO", "SYNTHETIC_RX_E_NOAPPR"}
+NOT_WRITTEN_VOLUMES = {"SYNTHETIC_PTV_RX_F_OLD", "SYNTHETIC_PTV_RX_G_DRAFT", "SYNTHETIC_PTV_RX_D_ZERO",
+                       "SYNTHETIC_PTV_RX_E_NOAPPR", "SYNTHETIC_PTV_RX_C_NOUNIT", "SYNTHETIC_OAR_RX_E"}
+# what the private report lists for the first run's skips: (MRN, reason, O3 table, source table, source key)
+PRIVATE_SKIPS = (
+    {("SYNTHETIC_MRN_D", "prescription without fraction count", table, source, key)
+     for table, source, key in (("RTPrescription", "DimPrescription", "3006"), ("RTPhase", "DimPrescription", "3006"),
+                                ("RTPrescriptionTargetDose", "DimPrescriptionAnatomy", "4006"),
+                                ("RTPhaseTargetDose", "DimPrescriptionAnatomy", "4006"))}
+    | {("SYNTHETIC_MRN_E", "prescription without approval date", table, source, key)
+       for table, source, key in (("RTPrescription", "DimPrescription", "3007"), ("RTPhase", "DimPrescription", "3007"),
+                                  ("RTPrescriptionTargetDose", "DimPrescriptionAnatomy", "4007"),
+                                  ("RTPhaseTargetDose", "DimPrescriptionAnatomy", "4007"))}
+    | {("SYNTHETIC_MRN_C", "dose item without unit", table, "DimPrescriptionAnatomy", "4008")
+       for table in ("RTPrescriptionTargetDose", "RTPhaseTargetDose")})
 PLAN_LETTERS = "ABCDEFGHIJKLMN"
 MRNS = {f"SYNTHETIC_MRN_{s}" for s in "ABCDEFG"}
 NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST"}
@@ -174,13 +236,14 @@ def runs(databases, tmp_path_factory):
             history=_history_rows(cur), sidecar=_sidecar(cur),
             rows={table: _scalar(cur, f"SELECT COUNT(*) FROM {table}") for table in WRITTEN})
 
-    first = _load_aria(databases, tmp_path, "first")
+    private = tmp_path / "first_private.csv"  # the first run's private report: the entity skips, with their MRNs
+    first = _load_aria(databases, tmp_path, "first", "--private-report", str(private))
     after_first = snapshot()
     second = _load_aria(databases, tmp_path, "second")
     after_second = snapshot()
     conn.close()
     return SimpleNamespace(first=first, second=second, after_first=after_first, after_second=after_second,
-                           tmp_path=tmp_path)
+                           tmp_path=tmp_path, first_private_report=private)
 
 
 # --- the first run -----------------------------------------------------------------------------------------------
@@ -193,7 +256,8 @@ def test_first_run_loads_the_cohort(runs):
     assert report["patients"] == {"read": 7, "committed": 7, "refused": 0}
     assert report["refusals"] == {}
     for table, rows in LOADED.items():
-        assert report["tables"][table] == {**UNMAPPED_NOTHING, "inserted": rows, "unchanged": 0}, table
+        assert report["tables"][table] == {
+            **UNMAPPED_NOTHING, "inserted": rows, "unchanged": 0, "skipped": SKIPPED.get(table, 0)}, table
     assert runs.after_first.rows == LOADED
     assert all(n == 0 for n in report["orphans"].values())
 
@@ -301,6 +365,73 @@ def test_output_carries_no_synthetic_value(runs):
         assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report) and "FAKE_" not in out
 
 
+# --- prescriptions and phases (Prescription and Phase stage; the scenarios are in the seed header) -----------------
+
+def test_prescriptions_hang_from_their_course_and_patient(o3):
+    rows = o3.execute(
+        "SELECT x.Name, c.Name, p.MRN, x.NTxSessions, x.DateOfRecord, x.IsPlanPrescription, x.IsPhasePrescription, "
+        "x.IsCourseCumulativePrescription, x.NSessionsPerDay, x.NSessionsPerWeek "
+        "FROM RTPrescription x JOIN RTCourse c ON c.RTCourseId = x.RTCourseId AND c.PatientId = x.PatientId "
+        "JOIN Patient p ON p.PatientId = x.PatientId").fetchall()
+    assert len(rows) == len(PRESCRIPTIONS)
+    assert {r[0]: (r[1], r[2], r[3], str(r[4])[:10]) for r in rows} == PRESCRIPTIONS
+    assert all(tuple(r)[5:] == (False, True, False, None, None) for r in rows)  # a phase prescription only
+
+
+def test_phases_hang_from_their_course_with_the_linked_plans_modality_and_technique(o3):
+    rows = o3.execute(
+        "SELECT x.Name, x.NumberOfFractions, x.ModalityId, x.TechniqueId, c.Name, x.DateOfRecord "
+        "FROM RTPhase x JOIN RTCourse c ON c.RTCourseId = x.RTCourseId").fetchall()
+    assert len(rows) == len(PHASES)
+    assert {r[0]: (r[1], r[2], r[3]) for r in rows} == PHASES
+    assert {r[0]: (r[4], str(r[5])[:10]) for r in rows} == {n: (v[0], v[3]) for n, v in PRESCRIPTIONS.items()}
+
+
+@pytest.mark.parametrize("table, parent", [("RTPrescriptionTargetDose", "RTPrescription"),
+                                           ("RTPhaseTargetDose", "RTPhase")])
+def test_target_doses_are_the_role_2_total_doses_in_gy(o3, table, parent):
+    key = f"{parent}Id"
+    rows = o3.execute(
+        f"SELECT p.Name, t.VolumeName, t.VolumeDose, t.DoseUnitId FROM {table} t "
+        f"JOIN {parent} p ON p.{key} = t.{key}").fetchall()
+    assert len(rows) == len(TARGET_DOSES)
+    assert {tuple(r) for r in rows} == TARGET_DOSES  # 5400 cGy is 54 Gy; the proton plan's dose is Gy too
+
+
+def test_retired_draft_and_skipped_prescriptions_write_nothing(o3):
+    for table in ("RTPrescription", "RTPhase"):
+        assert not NOT_WRITTEN_NAMES & {r[0] for r in o3.execute(f"SELECT Name FROM {table}").fetchall()}, table
+    for table in ("RTPrescriptionTargetDose", "RTPhaseTargetDose"):
+        volumes = {r[0] for r in o3.execute(f"SELECT VolumeName FROM {table}").fetchall()}
+        assert not NOT_WRITTEN_VOLUMES & volumes, table  # no unit, role 1, and the skipped or unapproved prescriptions
+
+
+def test_prescription_rows_have_sidecar_rows_and_skipped_ones_have_none(runs):
+    found = {(r[2], r[0], r[1]) for r in runs.after_first.sidecar if r[2] in PRESCRIPTION_TABLES}
+    assert found == (
+        {(t, "DimPrescription", k) for t in ("RTPrescription", "RTPhase") for k in RX_KEYS}
+        | {(t, "DimPrescriptionAnatomy", k) for t in ("RTPrescriptionTargetDose", "RTPhaseTargetDose")
+           for k in ANATOMY_KEYS})
+
+
+def test_prescription_skip_and_status_counts_are_reported(runs):
+    for _, report, _ in (runs.first, runs.second):
+        assert report["skips"] == SKIPS_BY_REASON
+        assert report["prescriptions_not_loaded_by_status"] == NOT_LOADED_BY_STATUS
+        assert report["prescriptions_linked_from_several_courses"] == 0
+        assert report["loaded_prescriptions_no_longer_approved"] == {}  # nothing loaded has left Approved yet
+        # IMRT, IMPT, Stereotactic and Intracavitary are all on the rx_technique map's allowed list
+        assert not [u for u in report["unmapped"] if u["map"] == "rx_technique"]
+
+
+def test_first_runs_private_report_lists_the_entity_skips(runs):
+    with open(runs.first_private_report, newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
+    assert len(rows) - 1 == len(PRIVATE_SKIPS)
+    assert {tuple(r) for r in rows[1:]} == PRIVATE_SKIPS  # the Retired and Draft prescriptions are not entity skips
+
+
 # --- the second run ----------------------------------------------------------------------------------------------
 
 def test_second_run_inserts_and_updates_nothing(runs):
@@ -308,10 +439,21 @@ def test_second_run_inserts_and_updates_nothing(runs):
     assert code == 0 and report["aborted"] is None
     assert report["patients"] == {"read": 7, "committed": 7, "refused": 0}
     assert report["refusals"] == {}
-    for table, rows in LOADED.items():
-        assert report["tables"][table] == {**UNMAPPED_NOTHING, "unchanged": rows}, table
+    for table, rows in LOADED.items():  # the prescription skips are counted again, nothing else changes
+        assert report["tables"][table] == {
+            **UNMAPPED_NOTHING, "unchanged": rows, "skipped": SKIPPED.get(table, 0)}, table
     assert all(n == 0 for n in report["orphans"].values())
     assert runs.after_second.rows == runs.after_first.rows == LOADED
+
+
+def test_second_run_reports_every_prescription_row_unchanged(runs):
+    _, report, _ = runs.second
+    for table in PRESCRIPTION_TABLES:
+        counts = report["tables"][table]
+        assert counts["unchanged"] == LOADED[table], table
+        assert counts["inserted"] == counts["updated"] == counts["adopted"] == counts["refused"] == 0, table
+        assert counts["skipped"] == SKIPPED[table], table  # skip rows are decided afresh each run
+    assert runs.after_second.rows == runs.after_first.rows  # no duplicate prescription rows
 
 
 def test_second_run_adds_no_duplicate_or_new_sidecar_rows(runs, o3):
@@ -354,7 +496,7 @@ def test_ingest_dicom_checks_the_patient_and_does_not_match_unloaded_plans(runs,
     assert (mo_patient.status, mo_patient.reasons) == (PlanStatus.REFUSED, ["patient not matched"])
 
 
-# --- a PatIDS refusal (after the ingest-dicom tests, before the changed-DWH-row section, which stays last) ---------
+# --- a PatIDS refusal (after the ingest-dicom tests, before the changed-DWH-row sections, which stay last) ---------
 
 def _o3_state(databases):
     """History row counts, the AriaSourceKey sidecar and the row count of every written table, read fresh."""
@@ -388,6 +530,75 @@ def test_patids_refusal_on_sql_server_writes_nothing(runs, databases, tmp_path):
     assert after.sidecar == before.sidecar
     assert after.rows == before.rows == LOADED
     assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+
+
+# --- a prescription that left Approved (spec 6; after the PatIDS refusal, before the last section: it changes the
+# seed) ----------------------------------------------------------------------------------------------------------
+
+def _read_private_report(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
+    return {tuple(r) for r in rows[1:]}
+
+
+def test_a_loaded_prescription_that_was_revised_is_reported_and_its_new_head_loaded(runs, databases, dwh, o3, tmp_path):
+    """Spec 6 on SQL Server: prescription 3001 (patient A, course 1) was loaded Approved by the first run. The DWH row
+    is now Retired and a new Approved head 3101 sits in the same course. The writer's AriaSourceKey lookup finds the
+    old head's RTPrescription sidecar row, so the run reports it (count and private-report row) and still inserts the
+    new head; the old rows stay (the loader never deletes), count as orphans, and a further run changes nothing."""
+    dwh.execute("UPDATE DWH.DimPrescription SET Status = 'Retired' WHERE ctrPrescriptionSer = 3001")
+    dwh.execute(
+        "INSERT INTO DWH.DimPrescription (PrescriptionName, Status, HstryDateTime, NumberOfFractions, Technique, "
+        "ApprovedOn, ctrPrescriptionSer) VALUES "
+        "('SYNTHETIC_RX_A_REV', 'Approved', '2024-03-10T00:00:00', 30, 'IMRT', '2024-03-10T00:00:00', 3101)")
+    dwh.execute(
+        "INSERT INTO DWH.DimPrescriptionAnatomy (AnatomyRole, AnatomyName, ItemType, ItemValue, ItemValueUnit, "
+        "ctrPrescriptionAnatomySer, ctrPrescriptionAnatomyItemSer, ctrPrescriptionSer) VALUES "
+        "(2, 'SYNTHETIC_PTV_RX_A_REV', 'TOTAL DOSE', '66', 'Gy', 4201, 4301, 3101)")
+    dwh.execute(
+        "INSERT INTO DWH.FactPatientPrescription (DimPrescriptionID, DimCourseID) "
+        "SELECT DimPrescriptionID, 1 FROM DWH.DimPrescription WHERE ctrPrescriptionSer = 3101")
+    before = _o3_state(databases)
+
+    private = tmp_path / "revision_private.csv"
+    code, report, out = _load_aria(databases, tmp_path, "revision", "--private-report", str(private))
+    after = _o3_state(databases)
+    assert code == 0 and report["aborted"] is None
+    assert report["patients"] == {"read": 7, "committed": 7, "refused": 0}
+    assert report["refusals"] == {}
+    assert report["loaded_prescriptions_no_longer_approved"] == {"Retired": 1}  # 3001; 3003 was never loaded
+    assert report["prescriptions_not_loaded_by_status"] == {"Draft": 1, "Retired": 2}  # 3005; 3003 and now 3001
+    assert report["prescriptions_linked_from_several_courses"] == 0
+    assert report["skips"] == SKIPS_BY_REASON
+    # the new head is inserted (a prescription, a phase and one target dose in each table); 3001's rows are no longer
+    # built, so the others (LOADED minus the old head's row) are unchanged
+    for table in PRESCRIPTION_TABLES:
+        assert report["tables"][table] == {
+            **UNMAPPED_NOTHING, "inserted": 1, "unchanged": LOADED[table] - 1, "skipped": SKIPPED[table]}, table
+    # the old head's rows are left in place and are orphans (spec 6 says so); nothing else is
+    assert {t: n for t, n in report["orphans"].items() if n} == dict.fromkeys(PRESCRIPTION_TABLES, 1)
+    assert after.rows == {**before.rows, **{t: before.rows[t] + 1 for t in PRESCRIPTION_TABLES}}
+    assert len(after.sidecar) == len(before.sidecar) + len(PRESCRIPTION_TABLES)
+    assert set(before.sidecar) <= set(after.sidecar)
+    assert after.history == before.history  # inserts only: no history row
+    assert [r[0] for r in o3.execute(
+        "SELECT x.Name FROM RTPhase x JOIN RTCourse c ON c.RTCourseId = x.RTCourseId WHERE c.Name = 'SYNTHETIC_C1' "
+        "ORDER BY x.Name").fetchall()] == ["SYNTHETIC_RX_A", "SYNTHETIC_RX_A_REV"]  # the course holds both phases
+    (head,) = o3.execute("SELECT t.VolumeName, t.VolumeDose, t.DoseUnitId FROM RTPhaseTargetDose t "
+                         "JOIN RTPhase x ON x.RTPhaseId = t.RTPhaseId WHERE x.Name = 'SYNTHETIC_RX_A_REV'").fetchall()
+    assert tuple(head) == ("SYNTHETIC_PTV_RX_A_REV", Decimal("66"), "Gy")
+    # the private report adds the no-longer-approved row to the entity skips of the first run
+    assert _read_private_report(private) == PRIVATE_SKIPS | {
+        ("SYNTHETIC_MRN_A", "prescription no longer approved", "RTPrescription", "DimPrescription", "3001")}
+    assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+
+    code, report, _ = _load_aria(databases, tmp_path, "revision_again")
+    assert code == 0 and report["aborted"] is None
+    assert report["loaded_prescriptions_no_longer_approved"] == {"Retired": 1}  # still listed on every write run
+    for table in PRESCRIPTION_TABLES:
+        assert report["tables"][table] == {**UNMAPPED_NOTHING, "unchanged": LOADED[table], "skipped": SKIPPED[table]}
+    assert _o3_state(databases).rows == after.rows
 
 
 # --- a changed DWH row (last: it changes the seed) ------------------------------------------------------------
