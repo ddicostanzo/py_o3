@@ -8,6 +8,10 @@ Matching is case-insensitive and ignores surrounding whitespace. A lookup of an 
 ``None``. The keys of a map are its *allowed input list*: only those are echoed in logs and reports (spec 8);
 any other value is reported as ``<other>``.
 
+``TARGET_GROUP_NAMES`` is public: the only group names ``target_site_keywords.json`` may hold, in the order the
+loader requires them (brain, spine, bone, lung; the first group with a trigger and no veto wins).
+``TARGET_GROUP_LISTS`` names the lists one group may hold.
+
 The delivery-device map is not here: ``load_maps`` reads ``src/Resources/delivery_device_map.json`` through
 ``dicom_ingest.coded_values.load_delivery_device_map``, the same file and key as ingest-dicom.
 """

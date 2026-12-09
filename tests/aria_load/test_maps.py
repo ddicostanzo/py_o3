@@ -594,12 +594,14 @@ def _spine(**over):
     return base
 
 
-def _rejected(tmp_path: Path, data: dict, marker: str = "SYNTHETICX", rule: str | None = None) -> None:
+def _rejected(tmp_path: Path, data: dict, marker: str | tuple[str, ...] = "SYNTHETICX",
+              rule: str | None = None) -> None:
     (tmp_path / "target_site_keywords.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(MapError) as exc:
         load_target_site_keywords(tmp_path)
     assert "target_site_keywords.json" in str(exc.value)
-    assert marker.casefold() not in str(exc.value).casefold()
+    for m in (marker,) if isinstance(marker, str) else marker:
+        assert m.casefold() not in str(exc.value).casefold()
     if rule is not None:
         assert rule in str(exc.value)
 
@@ -614,7 +616,8 @@ class TestTargetKeywordValidation:
         _rejected(tmp_path, {"groups": groups})
 
     def test_group_name_other_than_the_four(self, tmp_path):
-        _rejected(tmp_path, {"groups": {"SYNTHETICXGROUP": _spine()}},
+        # "vertebra" is a real entry of the spine group, so the "never quotes an entry" check is not vacuous
+        _rejected(tmp_path, {"groups": {"SYNTHETICXGROUP": _spine()}}, marker=("SYNTHETICX", "vertebra"),
                   rule="a group name is not brain, spine, bone or lung")
         groups = _raw("target_site_keywords")["groups"]
         _rejected(tmp_path, {"groups": {"brain": groups["brain"], "liver": groups["lung"]}},

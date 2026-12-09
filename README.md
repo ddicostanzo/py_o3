@@ -200,7 +200,8 @@ comes first; a course with no primary diagnosis left falls through to the `Volum
 The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
 tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`,
 `parietal`, `occipital`, `temporal`, `cereb`, `cere`, `cerebell`, `cerebellum` and `avm`, and the sequences
-`GTV_met`, `GTV_mets`; `ring`, `opt` and `avoid` rule it out. Spine: the tokens `spine`, `vb`, `vert`, `vertebra`,
+`GTV_met`, `GTV_mets`; `ring`, `opt` and `avoid` rule it out, so `Brain_ring` and `cav_opt` (brain before #220)
+are now unknown. Spine: the tokens `spine`, `vb`, `vert`, `vertebra`,
 `vertebral` and `sacrum`; a vertebral level (`C1`-`C7`, `T1`-`T12`, `L1`-`L5`, `S1`-`S4`) counts only together with a
 context token (`ptv`, `gtv`, `ctv`, `itv`, `sbrt`, `pptv`, `pgtv`), so `PTV_T12` is spine and `T12` alone is not.
 Organ words (`breast`, `lung`, ...), the lobes (`lul`, `lll`, `rul`, `rml`, `rll`), `liver`, `seg` and `segment` (liver
