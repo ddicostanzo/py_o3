@@ -958,7 +958,11 @@ def select_prescriptions(bundle: PatientBundle) -> PrescriptionSelection:
     """
     approved: list[PrescriptionRecord] = []
     others: list[tuple[str, int]] = []
+    seen: set[PrescriptionRecord] = set()
     for prescription in bundle.prescriptions:
+        if prescription in seen:   # an exact repeat row: one prescription, built once (review-2 N5)
+            continue
+        seen.add(prescription)
         label = status_label(prescription.status)
         if label == PRESCRIPTION_APPROVED:
             approved.append(prescription)
@@ -1099,7 +1103,7 @@ def approval_date(prescription: PrescriptionRecord) -> date | None:
 def prescription_skip_reason(prescription: PrescriptionRecord, linked: Sequence[PlanRecord]) -> str | None:
     """The entity skip of a whole prescription (spec 3.4), or None when it is loaded.
 
-    Checked in this order, the first that applies wins: ``NumberOfFractions`` NULL or 0
+    Checked in this order, the first that applies wins: ``NumberOfFractions`` NULL, 0 or negative
     (``SKIP_NO_FRACTIONS``), ``ApprovedOn`` NULL (``SKIP_NO_APPROVAL_DATE``), no name by ``prescription_name``
     (``SKIP_NO_NAME``). A skipped prescription skips its RTPrescription, RTPhase and every target-dose row.
 
@@ -1115,7 +1119,7 @@ def prescription_skip_reason(prescription: PrescriptionRecord, linked: Sequence[
     str | None
         One of the ``SKIP_*`` reasons, or None.
     """
-    if not prescription.number_of_fractions:
+    if prescription.number_of_fractions is None or prescription.number_of_fractions <= 0:
         return SKIP_NO_FRACTIONS
     if approval_date(prescription) is None:
         return SKIP_NO_APPROVAL_DATE
@@ -1187,7 +1191,8 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
         if row.anatomy_role != TARGET_ANATOMY_ROLE or _fold(row.item_type) != TOTAL_DOSE_ITEM_TYPE:
             continue
         key = row.ctr_prescription_anatomy_item_ser if row.ctr_prescription_anatomy_item_ser is not None else row
-        by_anatomy.setdefault(row.ctr_prescription_anatomy_ser, {}).setdefault(key, row)
+        if by_anatomy.setdefault(row.ctr_prescription_anatomy_ser, {}).setdefault(key, row) != row:
+            raise AmbiguousSourceRow   # one item serial with differing rows: never pick a dose (review-2 W1)
     decisions = []
     for serial in sorted(by_anatomy):
         items = list(by_anatomy[serial].values())

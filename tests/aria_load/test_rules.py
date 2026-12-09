@@ -1258,6 +1258,24 @@ def test_exact_repeat_rows_are_not_ambiguous():
     rules.check_unambiguous_sources(bundle_of(prescriptions=[rx(1), rx(1)], anatomies=[anat(), anat()]))
 
 
+def test_an_exact_repeat_prescription_is_selected_once():
+    selection = rules.select_prescriptions(bundle_of(prescriptions=[rx(1), rx(1), rx(2, status="Draft"),
+                                                                    rx(2, status="Draft")]))
+    assert selection.approved == (rx(1),)
+    assert selection.status_counts == (("Draft", 1),)
+    assert selection.unapproved == (("Draft", 2),)
+
+
+@pytest.mark.parametrize("other", [anat(value="66"), anat(unit="cGy"), anat(name="SYNTHETIC_PTV_B")])
+def test_target_doses_refuses_one_item_with_differing_rows(other):
+    with pytest.raises(rules.AmbiguousSourceRow):
+        rules.target_doses([anat(), other])
+
+
+def test_target_doses_keeps_an_exact_repeat_item():
+    assert rules.target_doses([anat(), anat()]) == rules.target_doses([anat()])
+
+
 def test_two_prescription_rows_for_one_serial_are_ambiguous():
     b = bundle_of(prescriptions=[rx(1, dim_id=10), rx(1, dim_id=11)])
     with pytest.raises(rules.AmbiguousSourceRow):
@@ -1421,7 +1439,7 @@ def test_prescription_skip_reasons_are_the_spec_strings():
     assert rules.SKIP_DOSE_NOT_NUMERIC == "dose item not numeric"
 
 
-@pytest.mark.parametrize("fx", [None, 0])
+@pytest.mark.parametrize("fx", [None, 0, -1])
 def test_skip_without_fraction_count(fx):
     assert rules.prescription_skip_reason(rx(fx=fx), []) == rules.SKIP_NO_FRACTIONS
 

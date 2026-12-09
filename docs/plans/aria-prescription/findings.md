@@ -225,3 +225,13 @@ Gotchas
   patient (spec 3.1 reach is status-independent).
 - A frozen-record equality test is what de-duplicates exact repeats; two anatomies differing only in
   `ctr_prescription_ser` for one anatomy serial are the "two prescriptions" case.
+
+## review-2 (group 2: task-04)
+
+No BLOCKING. Fixed by the orchestrator (wrong-data guards): W1 `target_doses` raises AmbiguousSourceRow itself for one
+item serial with differing rows (no dependency on call order); N1 a negative NumberOfFractions is the
+`prescription without fraction count` skip (spec 3.4 amended: NULL, 0 or negative); N5 `select_prescriptions` drops
+exact repeat records. Deferred NOTEs (file in the review round): N2 a dose beyond decimal(19,9) refuses as an internal
+error instead of a skip, no plausibility bound; N3 course chosen by earliest delivery can differ from where the linked
+plans are (spec 3.3 as written). Task-05: catch AmbiguousSourceRow before any generic handler; keep it distinct from
+the ValueError for an empty placed_courses.

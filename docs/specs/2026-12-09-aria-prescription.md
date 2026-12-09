@@ -50,7 +50,7 @@ prescription.
 4. **Entity skips** (§7.5; counted and listed in `--private-report`; the rest of the patient is committed). A skip is
    counted per O3 row, as the existing skips are: a skipped prescription counts once for `RTPrescription`, once for
    `RTPhase` and once for each of its target-dose rows.
-   - `prescription without fraction count`: `NumberOfFractions` NULL or 0. Nothing of the prescription is written.
+   - `prescription without fraction count`: `NumberOfFractions` NULL, 0 or negative. Nothing of the prescription is written.
    - `prescription without approval date`: `ApprovedOn` NULL. Same.
    - `prescription without name`: no name by the §5 rule. Same.
    - `anatomy with several total doses`: a role-2 anatomy with more than one distinct `ctrPrescriptionAnatomyItemSer`
