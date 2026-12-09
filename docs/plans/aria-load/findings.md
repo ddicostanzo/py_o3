@@ -723,3 +723,38 @@ names are recorded here.
   A stereotactic lung plan with no other site is now SBRT (was NULL, `stereotactic_unknown_site`).
 - Not done: trailing digits on trigger tokens (`PTV_Rib6` stays unknown), per-name before and after counts on a real
   export (run `scripts/site_keyword_counts.py`), a new DWH round.
+
+## R37–R45 outcome: prescriptions (2026-12-09)
+
+Validation round 9 (`validation_queries_r9.sql`), run by the user against the real DWH; aggregate only. Spec:
+`docs/specs/2026-12-09-aria-prescription.md` (supersedes §5.8).
+
+- R37: 25,251 real prescriptions, 1 placeholder (`NA`). Blank name 0; `ApprovedOn` NULL 5,932; fractions NULL 0,
+  zero 11; with predecessor 4,501; `RelPrescriptionSer` 5; `LinkedPlans` text 19,540 (several plans 1,580);
+  creation years 2006–2026.
+- R38 (status / record-link courses / course-link courses / agree → n): Approved 0/0 774, 0/1 884, 1/1/agree 17,661;
+  Draft 0/0 300, 0/1 316, 1/1 38; ErrorOut 0/0 190, 0/1 573, 1/1 3; Retired 0/0 182, 0/1 4,207, 0/2+ 61, 1/1 56;
+  Reviewed 0/0 3, 0/1 3. Record link implies course link and always agrees on the course.
+- R39 (year: treated plans / record link / course has rx): 2011 311/23/290, 2012 1,101/25/241, 2013–2021 almost
+  none, 2022 5,396/307/319, 2023 5,371/2,889/2,927, 2024 6,272/5,169/5,183, 2025 6,889/5,827/6,281,
+  2026 6,791/5,786/6,443.
+- R40 (reached rx): role 2 TOTAL DOSE Gy 35,860 anatomies / 23,447 rx, all numeric; DOSE PER FRACTION Gy same; VOLUME
+  ID 35,305; ISODOSE PERCENTAGE 251; DEPTH cm 243; TOTAL DOSE and DOSE PER FRACTION with NULL unit 6 each (4 rx).
+  Role 1: MINIMUM DVH DOSE % 17,759, item-less 11,502, a few MIN/MAX DOSE %. Role 3: item-less 13,078, MAXIMUM DOSE
+  Gy 245, OAR FREE TEXT 133, MAXIMUM MEAN DOSE Gy 22. No cGy anywhere.
+- R41a: every role-2 anatomy has one row and one value per item type (TOTAL DOSE 37,661 anatomies). R41b: names per
+  anatomy always 1 (37,662); role-2 anatomies per rx 0: 501, 1: 16,892, 2: 4,695, 3: 2,204, 4+: 959.
+- R42: property and item types are bare enum codes; no `PropertyValue` is numeric. Not used.
+- R43: PhaseType PRIMARY 23,533, BOOST 1,353, NULL 365. Technique IMRT 9,965, Stereotactic 7,045, 3D Conformal
+  6,051, IMPT 876, 2D Conformal 392, TBI 244, Conformal 209, Hybrid 3D/IMRT/VMAT 163, Electron field 93,
+  Intracavitary 81, NULL 38, HIGH DOSE TREATMENT 20, rare 15, Superficial 14, Interstitial and Intracavitary 14,
+  Interstitial 10, MODULATED SCANNING 8, AP:PA 7, tangents 6.
+- R44 (rx record-linked to one plan, 16,543): fractions equal 16,462, differ 81. Total dose (single dose item) equal
+  11,256, differ 158, plan dose missing 61; several dose items 5,036; no rx dose 32.
+- R45: loaded courses with no real rx 30,911; real rx per loaded course 1: 10,842, 2: 3,621, 3: 862, 4: 375, 5+: 276;
+  course-linked rx that are a predecessor: Retired 4,324 (no other status).
+
+Decisions (interview 2026-12-09): course link; Approved only (others counted by status); NULL `ApprovedOn` and
+0 fractions are entity skips; a unitless dose item skips that target dose; `rx_technique.json` maps Technique only
+(IMRT, 3D Conformal/Conformal → 3D, 2D Conformal/AP:PA → 2D, rest NULL); linked plans = record-linked only;
+course-level rows only (no plan-to-phase link).
