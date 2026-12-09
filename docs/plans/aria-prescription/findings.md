@@ -289,3 +289,14 @@ Gotchas for task-06
   adds row.unmapped for committed patients.
 - RTPrescription is the one table whose first parent is the course, not the patient: any writer code that assumed
   `row.parent` is the patient for `PatientId` must use `row.parents`.
+
+## review-3 (group 3: task-05)
+
+No BLOCKING. Reviewer compared prescription-free build_bundle_rows output against fd38cee's rows.py: identical repr.
+Deferred (file in the review round): W1 `test_the_rows_are_exactly_the_previous_rows` compares build_bundle with its
+own wrapper (pin a frozen stage-1 expectation instead); N1 the "SERIAL not in text" PHI assertion checks nothing
+(assert the numeric serials are absent from facts/unmapped/skip_reason); N2 VolumeDose has no scale/size bound for
+decimal(19,9) (joins review-2 N2); N3 several_courses also counts skipped prescriptions (README text, task-08).
+Task-06: fill and check FK columns through row.parents (RTPrescription's parent is the course, PatientId is second).
+Note: a background suite run reported exit 0 through `| tail` while collection failed (venv lost pydicom data);
+reruns use pipefail.
