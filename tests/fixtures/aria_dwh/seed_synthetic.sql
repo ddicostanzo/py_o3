@@ -31,6 +31,9 @@
 --   EnergyMode '15X FFF' names FFF for 15 MV only, and the decoy record vetoes it -> Energy 'X06FFF, X10, X15'.
 -- Brachy isotope spelling (#166): patient C has a second course (16) with a PERMANENT brachy plan M whose one source row
 --   is 'Pd-103 Model 200' -> Energy 'Pd-103', ModalityId LDR-PERM, TechniqueId INSTIT, nothing unmapped.
+-- Prescription tables (Prescription and Phase stage): one Approved prescription of patient A's course 1 (60 Gy
+--   TOTAL DOSE on one role-2 anatomy), linked by the course only (no delivered record names it). The status, revision,
+--   zero-fraction, no-approval-date and unitless-dose scenarios come with the writer tests.
 -- Never loaded:
 --   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
 --   9  RO patient flagged IsMOTestPatient
@@ -271,3 +274,18 @@ INSERT INTO DWH.FactActivityBilling (
     (5, 3, '2024-05-06T00:00:00', '2024-05-20T00:00:00', 'Active'),
     (5, 4, '2024-05-07T12:00:00', NULL, 'Active'),
     (6, 2, '2024-06-03T00:00:00', NULL, 'Active');
+
+SET IDENTITY_INSERT DWH.DimPrescription ON;
+INSERT INTO DWH.DimPrescription (
+    DimPrescriptionID, PrescriptionName, Status, HstryDateTime, NumberOfFractions, Technique, ApprovedOn,
+    ctrPrescriptionSer) VALUES
+    (1, 'SYNTHETIC_RX_A', 'Approved', '2024-02-20T00:00:00', 30, 'IMRT', '2024-02-20T00:00:00', 3001);
+SET IDENTITY_INSERT DWH.DimPrescription OFF;
+
+INSERT INTO DWH.DimPrescriptionAnatomy (
+    AnatomyRole, AnatomyName, ItemType, ItemValue, ItemValueUnit, ctrPrescriptionAnatomySer,
+    ctrPrescriptionAnatomyItemSer, ctrPrescriptionSer) VALUES
+    (2, 'SYNTHETIC_PTV_RX_A', 'TOTAL DOSE', '60', 'Gy', 4001, 4101, 3001);
+
+INSERT INTO DWH.FactPatientPrescription (DimPrescriptionID, DimCourseID) VALUES
+    (1, 1);

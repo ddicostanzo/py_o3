@@ -109,6 +109,7 @@ class TreatmentRecord:
     dim_actual_machine_id: int | None = None
     actual_machine_id: str | None = None
     machine_hospital_name: str | None = None
+    ctr_prescription_ser: int | None = None  # the record's own prescription; linked plans (spec 4) are per record
     is_fff: bool = False
     has_fluence_mode: bool = False
 
@@ -120,6 +121,46 @@ class BrachyRecord:
     ctr_plan_setup_ser: int
     source_isotope_name: str | None = None
     delivered_number_of_pulses: int | None = None
+
+
+@dataclass(frozen=True)
+class PrescriptionRecord:
+    """One reached ``DimPrescription`` row of a patient's loaded courses (Prescription and Phase spec 3.1).
+
+    Reached means joined through ``FactPatientPrescription`` to a ``DimCourse`` of the bundle; ``ctr_course_sers``
+    holds the serial of every loaded course the row is linked to, ascending. Every status is read (the Approved
+    filter is the builder's); the placeholder (``NA``) name never reaches a bundle. ``dim_prescription_id`` keeps two
+    ``DimPrescription`` rows of one ``ctr_prescription_ser`` apart, so the builder can refuse that case.
+    ``prescription_name`` is None for a NULL or blank name (the name falls back to the plan id, spec 5).
+    """
+
+    dim_prescription_id: int
+    ctr_prescription_ser: int
+    ctr_course_sers: tuple[int, ...] = ()
+    prescription_name: str | None = None
+    status: str | None = None
+    number_of_fractions: int | None = None
+    technique: str | None = None
+    approved_on: date | datetime | None = None
+
+
+@dataclass(frozen=True)
+class PrescriptionAnatomyRecord:
+    """One ``DimPrescriptionAnatomy`` row of a reached prescription (Prescription and Phase spec 3.1, 3.4, 5).
+
+    ``anatomy_role`` is an ``int`` whether the driver returns the ``VDT_ENUM`` column as a number or as text, so role
+    2 (the target role) compares equal either way; None when the value is NULL or not a whole number.
+    ``item_value`` is the DWH text (``VDT_STRING64``), not parsed here: the builder decides what is a dose.
+    """
+
+    ctr_prescription_ser: int
+    ctr_prescription_anatomy_ser: int
+    ctr_prescription_anatomy_item_ser: int | None = None
+    anatomy_role: int | None = None
+    anatomy_name: str | None = None
+    item_type: str | None = None
+    item_value: str | None = None
+    item_value_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,7 +188,8 @@ class PatientBundle:
 
     ``courses`` and ``plans`` are the patient's courses and treated plans, ``treatment_records`` every
     ``FactTreatmentHistory`` row of those plans, ``brachy_records`` their ``FactBrachyTreatment`` rows and
-    ``billing_days`` the patient's billing by day.
+    ``billing_days`` the patient's billing by day. ``prescriptions`` are the reached prescriptions of those courses
+    (all statuses) and ``anatomies`` their ``DimPrescriptionAnatomy`` rows (Prescription and Phase spec 3.1).
     """
 
     patient: PatientRecord
@@ -156,6 +198,8 @@ class PatientBundle:
     treatment_records: tuple[TreatmentRecord, ...] = ()
     brachy_records: tuple[BrachyRecord, ...] = ()
     billing_days: tuple[BillingDay, ...] = ()
+    prescriptions: tuple[PrescriptionRecord, ...] = ()
+    anatomies: tuple[PrescriptionAnatomyRecord, ...] = ()
 
     def plans_of(self, course: CourseRecord) -> tuple[PlanRecord, ...]:
         """The plans of ``course``."""
@@ -168,6 +212,10 @@ class PatientBundle:
     def brachy_of(self, plan: PlanRecord) -> tuple[BrachyRecord, ...]:
         """The brachytherapy rows of ``plan``."""
         return tuple(r for r in self.brachy_records if r.ctr_plan_setup_ser == plan.ctr_plan_setup_ser)
+
+    def anatomies_of(self, prescription: PrescriptionRecord) -> tuple[PrescriptionAnatomyRecord, ...]:
+        """The anatomy rows of ``prescription`` (by ``ctrPrescriptionSer``)."""
+        return tuple(a for a in self.anatomies if a.ctr_prescription_ser == prescription.ctr_prescription_ser)
 
 
 if __name__ == "__main__":

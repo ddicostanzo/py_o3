@@ -16,8 +16,9 @@ The table aliases are fixed across all queries, so a reader of the SQL (and the 
 course intent, diagnosis object status), ``c`` DimCourse, ``s`` DimDxSite, ``cd`` FactCourseDiagnosis, ``dd`` DimDiagnosisCode,
 ``pl`` DimPlan, ``th`` FactTreatmentHistory, ``pm`` / ``m`` DimMachine, ``b`` FactBrachyTreatment,
 ``fab`` FactActivityBilling, ``pc`` DimProcedureCode, ``r`` DimResource, ``rdh`` DimResourceDepartmentHospital,
-``hd`` DimHospitalDepartment, ``ao`` DimAddOn (the delivered fluence add-on of a treatment record).
-``link`` and the derived table ``bd`` are not DWH tables.
+``hd`` DimHospitalDepartment, ``ao`` DimAddOn (the delivered fluence add-on of a treatment record), ``fpp`` FactPatientPrescription, ``rx``
+DimPrescription, ``a`` DimPrescriptionAnatomy. ``link`` and the derived tables ``bd``, ``dx`` and ``rch`` are not DWH
+tables.
 """
 from __future__ import annotations
 
@@ -72,6 +73,15 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
         "DimPatientID", "DimProcedureCodeID", "FromDateOfService", "CreditedDateTime", "ObjectStatus",
     ),
     "DimProcedureCode": ("DimProcedureCodeID", "ProcedureCode", "ProcedureBillingCode"),
+    "DimPrescription": (
+        "DimPrescriptionID", "PrescriptionName", "Status", "HstryDateTime", "NumberOfFractions", "Technique",
+        "ApprovedOn", "ctrPrescriptionSer",
+    ),
+    "DimPrescriptionAnatomy": (
+        "AnatomyRole", "AnatomyName", "ItemType", "ItemValue", "ItemValueUnit", "ctrPrescriptionAnatomySer",
+        "ctrPrescriptionAnatomyItemSer", "ctrPrescriptionSer",
+    ),
+    "FactPatientPrescription": ("DimPrescriptionID", "DimCourseID"),
     "DimMachine": ("DimMachineID", "MachineId", "ctrResourceSer"),
     "DimResource": ("DimResourceID", "ctrResourceSer"),
     "DimResourceDepartmentHospital": ("DimResourceID", "DimHospitalDepartmentID"),
@@ -122,6 +132,19 @@ _FLUENCE_STATE = (
 
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
 
+# A prescription is reached through FactPatientPrescription (one row per anatomy or property, so every reading of
+# it is DISTINCT) from a loaded course: one with a treated plan, as courses_query. The placeholder name is never
+# reached; a NULL name is not the placeholder (the builder falls back to the plan id).
+_RX_FROM = (
+    "FROM DWH.FactPatientPrescription fpp "
+    "JOIN DWH.DimPrescription rx ON rx.DimPrescriptionID = fpp.DimPrescriptionID "
+    "JOIN DWH.DimCourse c ON c.DimCourseID = fpp.DimCourseID"
+)
+_RX_REACHED = (
+    f"UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> '{PLACEHOLDER}' "
+    f"AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})"
+)
+
 
 # ---------------------------------------------------------------------------------------------- cohort (4)
 def cohort_query(
@@ -136,7 +159,9 @@ def cohort_query(
     The cohort is the RO patients (on their own ``DimPatientID``), not MO test patients, not the placeholder row, with
     at least one treated plan. ``ids`` and ``mrns`` restrict it; ``since_cutoff`` (the ``--since`` date minus 7 days)
     keeps the patients with a delivered record of a treated plan on or after it, or a ``HstryDateTime`` on or after
-    it on their ``DimPatient`` row or a treated ``DimPlan`` row (``DimCourse`` has no ``HstryDateTime`` column).
+    it on their ``DimPatient`` row or a treated ``DimPlan`` row (``DimCourse`` has no ``HstryDateTime`` column), or a
+    ``DimPrescription.HstryDateTime`` on or after it on a prescription reached from one of their loaded courses
+    (Prescription and Phase spec 7).
     ``limit`` gives the first N by ``DimPatientID``.
 
     Parameters
@@ -185,9 +210,13 @@ def cohort_query(
         parts.append("    OR p.HstryDateTime >= ?")
         parts.append(
             "    OR EXISTS (SELECT 1 " + _COURSE_PLAN_FROM
-            + f" WHERE c.DimPatientID = p.DimPatientID AND {TREATED_PLAN} AND pl.HstryDateTime >= ?))"
+            + f" WHERE c.DimPatientID = p.DimPatientID AND {TREATED_PLAN} AND pl.HstryDateTime >= ?)"
         )
-        params.extend([since_cutoff] * 3)
+        parts.append(
+            "    OR EXISTS (SELECT 1 " + _RX_FROM
+            + f" WHERE c.DimPatientID = p.DimPatientID AND {_RX_REACHED} AND rx.HstryDateTime >= ?))"
+        )
+        params.extend([since_cutoff] * 4)
     parts.append("ORDER BY p.DimPatientID")
     return "\n".join(parts), tuple(params)
 
@@ -264,11 +293,11 @@ def treatment_records_query(count: int) -> str:
     (another fluence mode), else 0 (no fluence add-on). Never ``DimPlannedAddOnID*``: what was delivered wins over
     what was planned. ``dwh_reader`` maps 2 to ``TreatmentRecord.is_fff`` and ``has_fluence_mode`` True, 1 to
     ``has_fluence_mode`` only, 0 or NULL to neither; ``rules.xrt_energy`` turns the state into the ``FFF`` suffix
-    of a photon energy.
+    of a photon energy. The next column is the record's own ``ctrPrescriptionSer`` (linked plans are per record).
     """
     return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, th.TreatmentRecordDateTime, th.RecordStatus,
        th.TreatmentDeliveryType, th.RadiationType, th.NominalEnergy, th.FractionNumber, th.DimActualMachineID,
-       {_FLUENCE_STATE}
+       {_FLUENCE_STATE}, th.ctrPrescriptionSer
 FROM DWH.FactTreatmentHistory th
 JOIN DWH.DimPlan pl ON pl.DimPlanID = th.DimPlanID
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
@@ -284,6 +313,38 @@ JOIN DWH.DimPlan pl ON pl.DimPlanID = b.DimPlanID
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
 WHERE c.DimPatientID IN ({marks(count)}) AND pl.TreatmentType = '{BRACHY_TREATMENT_TYPE}' AND {TREATED_PLAN}
 ORDER BY c.DimPatientID, pl.ctrPlanSetupSer, b.SourceIsotopeName"""
+
+
+def prescriptions_query(count: int) -> str:
+    """The reached prescriptions of the patients' loaded courses, one row per prescription and course link.
+
+    Reached (Prescription and Phase spec 3.1): ``DimPrescription`` joined through ``FactPatientPrescription`` to a
+    ``DimCourse`` of the patient that is a loaded course (has a treated plan), the placeholder name (``NA``, trimmed,
+    case-insensitive) excluded. All statuses are read. The fact table has one row per anatomy or property, so the
+    rows are DISTINCT; ``DimPrescriptionID`` is selected, so two ``DimPrescription`` rows of one ``ctrPrescriptionSer``
+    stay two rows for the builder to refuse.
+    """
+    return f"""SELECT DISTINCT c.DimPatientID, c.ctrCourseSer, rx.DimPrescriptionID, rx.ctrPrescriptionSer,
+       rx.PrescriptionName, rx.Status, rx.NumberOfFractions, rx.Technique, rx.ApprovedOn
+{_RX_FROM}
+WHERE c.DimPatientID IN ({marks(count)}) AND {_RX_REACHED}
+ORDER BY c.DimPatientID, rx.ctrPrescriptionSer, rx.DimPrescriptionID, c.ctrCourseSer"""
+
+
+def prescription_anatomy_query(count: int) -> str:
+    """Every ``DimPrescriptionAnatomy`` row of the reached prescriptions (all roles), per patient.
+
+    The prescriptions are those of ``prescriptions_query``; the rows are matched on ``ctrPrescriptionSer`` and are
+    DISTINCT. One ``ctrPrescriptionAnatomySer`` under two ``ctrPrescriptionSer`` values stays two rows for the
+    builder to refuse (spec 3.1).
+    """
+    return f"""SELECT DISTINCT rch.DimPatientID, a.ctrPrescriptionSer, a.ctrPrescriptionAnatomySer,
+       a.ctrPrescriptionAnatomyItemSer, a.AnatomyRole, a.AnatomyName, a.ItemType, a.ItemValue, a.ItemValueUnit
+FROM DWH.DimPrescriptionAnatomy a
+JOIN (SELECT DISTINCT c.DimPatientID, rx.ctrPrescriptionSer
+      {_RX_FROM}
+      WHERE c.DimPatientID IN ({marks(count)}) AND {_RX_REACHED}) rch ON rch.ctrPrescriptionSer = a.ctrPrescriptionSer
+ORDER BY rch.DimPatientID, a.ctrPrescriptionSer, a.ctrPrescriptionAnatomySer, a.ctrPrescriptionAnatomyItemSer"""
 
 
 def billing_query(count: int) -> str:

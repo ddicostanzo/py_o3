@@ -20,14 +20,18 @@ ALIASES = {
     "pl": "DimPlan", "th": "FactTreatmentHistory", "pm": "DimMachine", "m": "DimMachine",
     "b": "FactBrachyTreatment", "fab": "FactActivityBilling", "pc": "DimProcedureCode", "r": "DimResource",
     "rdh": "DimResourceDepartmentHospital", "hd": "DimHospitalDepartment",
-    "ao": "DimAddOn",
+    "ao": "DimAddOn", "fpp": "FactPatientPrescription", "rx": "DimPrescription", "a": "DimPrescriptionAnatomy",
 }
-DERIVED_ALIASES = {"link", "bd", "dx"}
+DERIVED_ALIASES = {"link", "bd", "dx", "rch"}
 T0 = datetime(2026, 3, 2, 8, 0)
 
 
 # ------------------------------------------------------------------------------------------ fake connection
 def _kind(sql: str) -> str:
+    if sql.startswith("SELECT DISTINCT c.DimPatientID, c.ctrCourseSer, rx."):
+        return "prescriptions"
+    if sql.startswith("SELECT DISTINCT rch.DimPatientID, a."):
+        return "anatomy"
     if "gl.LookupDescriptionENU" in sql:
         return "patients"
     if "il.LookupDescriptionENU" in sql:
@@ -109,8 +113,18 @@ def plan_row(pid=101, ser=9001, course=7001, **kw):
 
 
 def record_row(pid=101, plan=9001, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000.0, fx=1,
-               mach=301, fff=0):
-    return (pid, plan, t, status, dtype, rtype, energy, fx, mach, fff)
+               mach=301, fff=0, rx=None):
+    return (pid, plan, t, status, dtype, rtype, energy, fx, mach, fff, rx)
+
+
+def prescription_row(pid=101, course=7001, rx_id=5001, ser=8001, name="SYNTHETIC_RX", status="Approved", nfx=10,
+                     tech="IMRT", approved=T0):
+    return (pid, course, rx_id, ser, name, status, nfx, tech, approved)
+
+
+def anatomy_row(pid=101, ser=8001, anatomy=6001, item=6101, role=2, name="SYNTHETIC_PTV", item_type="TOTAL DOSE",
+                value="30", unit="Gy"):
+    return (pid, ser, anatomy, item, role, name, item_type, value, unit)
 
 
 MACHINE_ROWS = [(301, "TB_SD_2022", "SYNTHETIC_HOSPITAL"), (302, "NA", None)]
@@ -132,6 +146,8 @@ def _all_sql() -> dict[str, str]:
         "brachy": queries.brachy_records_query(2),
         "billing": queries.billing_query(2),
         "machines": queries.machines_query(2),
+        "prescriptions": queries.prescriptions_query(2),
+        "anatomy": queries.prescription_anatomy_query(2),
     }
 
 
@@ -282,7 +298,7 @@ class TestSqlText:
 
     def test_markers_match_parameter_counts(self):
         sql, params = queries.cohort_query(limit=3, ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
-        assert sql.count("?") == len(params) == 1 + 2 + 3 + 3
+        assert sql.count("?") == len(params) == 1 + 2 + 3 + 4
         assert params[0] == 3
 
     def test_empty_in_list_is_rejected(self):
@@ -314,7 +330,7 @@ class TestParameters:
         conn = FakeConnection(patients=lambda s, p: [patient_row(i, i) for i in p])
         ids = list(range(1, 11))
         list(reader_for(conn, chunk=4).read_bundles(ids))
-        for kind in ("patients", "courses", "plans", "records", "brachy", "billing"):
+        for kind in ("patients", "courses", "plans", "records", "brachy", "billing", "prescriptions", "anatomy"):
             assert [p for _, p in conn.of(kind)] == [(1, 2, 3, 4), (5, 6, 7, 8), (9, 10)], kind
 
     def test_cursors_are_closed(self):
@@ -383,10 +399,11 @@ class TestCohort:
         reader_for(conn).select_cohort(since=date(2026, 6, 15))
         (sql, params), = conn.of("cohort")
         cutoff = datetime(2026, 6, 8)
-        assert params == (cutoff, cutoff, cutoff)
+        assert params == (cutoff, cutoff, cutoff, cutoff)  # the prescription branch is the fourth, spec 7
         assert "th.TreatmentRecordDateTime >= ?" in sql
         assert "p.HstryDateTime >= ?" in sql
         assert "pl.HstryDateTime >= ?" in sql
+        assert "rx.HstryDateTime >= ?" in sql
         assert dwh_reader.since_cutoff(datetime(2026, 6, 15, 13, 30)) == cutoff
 
     def test_since_without_mrns_is_one_query(self):
@@ -639,3 +656,197 @@ class TestReviewFilters:
         sql = queries.billing_query(1)
         assert "fab.CreditedDateTime IS NULL" in sql
         assert "ISNULL(fab.ObjectStatus, '') <> 'Deleted'" in sql
+
+
+# ------------------------------------------------------------------- prescriptions and anatomy (spec 3.1, 4, 7)
+class TestPrescriptionSql:
+    def test_reach_is_the_course_link_deduplicated_over_the_fact_grain(self):
+        sql = queries.prescriptions_query(2)
+        assert sql.startswith("SELECT DISTINCT c.DimPatientID, c.ctrCourseSer, rx.DimPrescriptionID, rx.ctrPrescriptionSer")
+        assert "FROM DWH.FactPatientPrescription fpp" in sql
+        assert "JOIN DWH.DimPrescription rx ON rx.DimPrescriptionID = fpp.DimPrescriptionID" in sql
+        assert "JOIN DWH.DimCourse c ON c.DimCourseID = fpp.DimCourseID" in sql
+        assert "c.DimPatientID IN (?, ?)" in sql
+
+    def test_reach_reads_the_fields_the_builder_needs_and_no_status_filter(self):
+        sql = queries.prescriptions_query(1)
+        for column in ("PrescriptionName", "Status", "NumberOfFractions", "Technique", "ApprovedOn"):
+            assert f"rx.{column}" in sql, column
+        assert "rx.Status" not in sql.split("WHERE", 1)[1]  # every status is read; the policy filter is the builder's
+
+    def test_reach_excludes_the_placeholder_trimmed_and_case_insensitively(self):
+        sql = queries.prescriptions_query(1)
+        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+        assert "rx.PrescriptionName IS NOT NULL" not in sql  # a NULL name is not the placeholder (name fallback)
+
+    def test_reach_is_limited_to_loaded_courses(self):
+        sql = queries.prescriptions_query(1)
+        assert "EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND " in sql
+        assert queries.TREATED_PLAN in sql
+
+    def test_anatomy_rows_are_those_of_the_reached_prescriptions(self):
+        sql = queries.prescription_anatomy_query(2)
+        assert " ".join(sql.split()).startswith("SELECT DISTINCT rch.DimPatientID, a.ctrPrescriptionSer, a.ctrPrescriptionAnatomySer, "
+                              "a.ctrPrescriptionAnatomyItemSer, a.AnatomyRole")
+        for column in ("AnatomyName", "ItemType", "ItemValue", "ItemValueUnit"):
+            assert f"a.{column}" in sql, column
+        assert "FROM DWH.DimPrescriptionAnatomy a" in sql
+        assert "rch.ctrPrescriptionSer = a.ctrPrescriptionSer" in sql
+        assert "c.DimPatientID IN (?, ?)" in sql and sql.count("?") == 2
+        assert queries.TREATED_PLAN in sql
+        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+
+    def test_anatomy_has_no_role_filter_all_roles_are_read(self):
+        assert "AnatomyRole =" not in queries.prescription_anatomy_query(1)
+
+    def test_dwh_columns_list_every_new_column(self):
+        cols = queries.DWH_COLUMNS
+        assert set(cols["DimPrescription"]) == {
+            "DimPrescriptionID", "ctrPrescriptionSer", "PrescriptionName", "Status", "NumberOfFractions", "Technique",
+            "ApprovedOn", "HstryDateTime"}
+        assert set(cols["FactPatientPrescription"]) == {"DimPrescriptionID", "DimCourseID"}
+        assert set(cols["DimPrescriptionAnatomy"]) == {
+            "ctrPrescriptionSer", "ctrPrescriptionAnatomySer", "ctrPrescriptionAnatomyItemSer", "AnatomyRole",
+            "AnatomyName", "ItemType", "ItemValue", "ItemValueUnit"}
+        assert "ctrPrescriptionSer" in cols["FactTreatmentHistory"]
+
+    def test_since_adds_the_prescription_branch_only_with_a_cutoff(self):
+        plain = queries.cohort_query()[0]
+        assert "Prescription" not in plain
+        sql, params = queries.cohort_query(since_cutoff=T0)
+        assert "FROM DWH.FactPatientPrescription fpp" in sql and "rx.HstryDateTime >= ?" in sql
+        assert sql.count("?") == len(params) == 4 and set(params) == {T0}
+        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+        assert "c.DimPatientID = p.DimPatientID" in sql
+
+    def test_existing_since_branches_are_unchanged_and_keep_their_parameter_positions(self):
+        sql, params = queries.cohort_query(since_cutoff=T0)
+        first = sql.index("th.TreatmentRecordDateTime >= ?")
+        second = sql.index("p.HstryDateTime >= ?")
+        third = sql.index("pl.HstryDateTime >= ?")
+        fourth = sql.index("rx.HstryDateTime >= ?")
+        assert first < second < third < fourth
+
+    def test_new_queries_use_only_parameters_for_ids(self):
+        for sql in (queries.prescriptions_query(3), queries.prescription_anatomy_query(3)):
+            assert sql.count("?") == 3
+            assert re.search(r"IN \(\?, \?, \?\)", sql)
+
+
+class TestPrescriptionBundles:
+    def _bundle(self, **responses):
+        conn = FakeConnection(patients=[patient_row(101)], **responses)
+        return next(iter(reader_for(conn).read_bundles([101])))
+
+    def test_an_empty_bundle_has_empty_tuples(self):
+        bundle = self._bundle()
+        assert bundle.prescriptions == () and bundle.anatomies == ()
+
+    def test_every_reached_prescription_is_a_frozen_record_with_all_statuses(self):
+        bundle = self._bundle(prescriptions=[
+            prescription_row(ser=8001, rx_id=5001, status="Approved"),
+            prescription_row(ser=8002, rx_id=5002, status="Retired", name="SYNTHETIC_RX_2", nfx=0, tech=None,
+                             approved=None),
+            prescription_row(ser=8003, rx_id=5003, status=None, name=None, nfx=None, approved=None),
+        ])
+        first, second, third = bundle.prescriptions
+        assert (first.ctr_prescription_ser, first.dim_prescription_id, first.prescription_name, first.status) == (
+            8001, 5001, "SYNTHETIC_RX", "Approved")
+        assert (first.number_of_fractions, first.technique, first.approved_on) == (10, "IMRT", T0)
+        assert (second.status, second.number_of_fractions, second.technique, second.approved_on) == (
+            "Retired", 0, None, None)
+        assert (third.status, third.prescription_name, third.number_of_fractions) == (None, None, None)
+        with pytest.raises(AttributeError):
+            first.status = "Draft"  # frozen
+
+    def test_the_serial_of_every_linked_loaded_course_is_carried(self):
+        bundle = self._bundle(prescriptions=[
+            prescription_row(course=7002), prescription_row(course=7001), prescription_row(ser=8002, rx_id=5002,
+                                                                                            course=7001)])
+        first, second = bundle.prescriptions
+        assert first.ctr_course_sers == (7001, 7002) and second.ctr_course_sers == (7001,)
+
+    def test_repeated_rows_from_the_fact_grain_are_collapsed(self):
+        bundle = self._bundle(prescriptions=[prescription_row(), prescription_row(), prescription_row(course=7002),
+                                             prescription_row(course=7002)],
+                              anatomy=[anatomy_row(), anatomy_row(), anatomy_row(anatomy=6002, item=6102)])
+        assert len(bundle.prescriptions) == 1 and bundle.prescriptions[0].ctr_course_sers == (7001, 7002)
+        assert [a.ctr_prescription_anatomy_ser for a in bundle.anatomies] == [6001, 6002]
+
+    def test_two_distinct_prescription_rows_for_one_serial_are_both_kept(self):
+        bundle = self._bundle(prescriptions=[prescription_row(rx_id=5001, ser=8001),
+                                             prescription_row(rx_id=5009, ser=8001, status="Retired")])
+        assert [(p.dim_prescription_id, p.ctr_prescription_ser) for p in bundle.prescriptions] == [
+            (5001, 8001), (5009, 8001)]
+
+    def test_one_anatomy_serial_under_two_prescriptions_is_kept_twice(self):
+        bundle = self._bundle(anatomy=[anatomy_row(ser=8001, anatomy=6001), anatomy_row(ser=8002, anatomy=6001)])
+        assert [(a.ctr_prescription_ser, a.ctr_prescription_anatomy_ser) for a in bundle.anatomies] == [
+            (8001, 6001), (8002, 6001)]
+
+    def test_anatomy_fields(self):
+        bundle = self._bundle(anatomy=[
+            anatomy_row(),
+            anatomy_row(anatomy=6002, item=None, role=1, name="SYNTHETIC_OAR", item_type=None, value="  ", unit=None),
+        ])
+        total, objective = bundle.anatomies
+        assert (total.ctr_prescription_ser, total.ctr_prescription_anatomy_ser,
+                total.ctr_prescription_anatomy_item_ser) == (8001, 6001, 6101)
+        assert (total.anatomy_role, total.anatomy_name, total.item_type, total.item_value, total.item_value_unit) == (
+            2, "SYNTHETIC_PTV", "TOTAL DOSE", "30", "Gy")
+        assert (objective.ctr_prescription_anatomy_item_ser, objective.anatomy_role, objective.item_type,
+                objective.item_value, objective.item_value_unit) == (None, 1, None, None, None)
+
+    @pytest.mark.parametrize("raw", [2, "2", " 2 ", "02", Decimal(2), 2.0])
+    def test_anatomy_role_two_compares_equal_whatever_the_driver_returns(self, raw):
+        bundle = self._bundle(anatomy=[anatomy_row(role=raw)])
+        assert bundle.anatomies[0].anatomy_role == 2
+        assert type(bundle.anatomies[0].anatomy_role) is int
+
+    @pytest.mark.parametrize("raw", [None, "", "  ", "Target"])
+    def test_a_missing_or_non_numeric_role_is_none_never_two(self, raw):
+        assert self._bundle(anatomy=[anatomy_row(role=raw)]).anatomies[0].anatomy_role is None
+
+    def test_prescriptions_and_anatomy_are_grouped_by_patient_and_anatomies_of_selects_by_serial(self):
+        conn = FakeConnection(
+            patients=[patient_row(101), patient_row(102, 5002, "SYNTHETIC_MRN_B")],
+            prescriptions=[prescription_row(101, ser=8001), prescription_row(102, 7003, 5002, 8002),
+                           prescription_row(101, ser=8003, rx_id=5003)],
+            anatomy=[anatomy_row(101, ser=8001), anatomy_row(101, ser=8003, anatomy=6003, item=6103),
+                     anatomy_row(102, ser=8002, anatomy=6002, item=6102)])
+        first, second = list(reader_for(conn).read_bundles([101, 102]))
+        assert [p.ctr_prescription_ser for p in first.prescriptions] == [8001, 8003]
+        assert [p.ctr_prescription_ser for p in second.prescriptions] == [8002]
+        assert [a.ctr_prescription_anatomy_ser for a in first.anatomies_of(first.prescriptions[1])] == [6003]
+        assert [a.ctr_prescription_anatomy_ser for a in second.anatomies_of(second.prescriptions[0])] == [6002]
+
+    def test_prescription_chunks_follow_the_reader_pattern(self):
+        conn = FakeConnection(patients=lambda s, p: [patient_row(i, i) for i in p])
+        list(reader_for(conn, chunk=2).read_bundles([1, 2, 3]))
+        assert [p for _, p in conn.of("prescriptions")] == [(1, 2), (3,)]
+        assert [p for _, p in conn.of("anatomy")] == [(1, 2), (3,)]
+
+    def test_a_failing_prescription_query_names_only_the_query_and_class(self):
+        class SyntheticDriverError(Exception):
+            pass
+
+        def boom(sql, params):
+            raise SyntheticDriverError("SYNTHETIC_RX_NAME")
+
+        conn = FakeConnection(patients=[patient_row(101)], prescriptions=boom)
+        with pytest.raises(DwhReadError) as info:
+            list(reader_for(conn).read_bundles([101]))
+        assert str(info.value) == "DWH query failed: prescriptions (SyntheticDriverError)"
+
+    def test_treatment_records_carry_their_own_prescription_serial(self):
+        conn = FakeConnection(
+            patients=[patient_row(101)],
+            records=[record_row(101, 9001, T0, rx=8001), record_row(101, 9001, T0 + timedelta(days=1), fx=2, rx=8002),
+                     record_row(101, 9002, T0, rx=None)],
+            machines=MACHINE_ROWS)
+        bundle = next(iter(reader_for(conn).read_bundles([101])))
+        assert [r.ctr_prescription_ser for r in bundle.treatment_records] == [8001, 8002, None]
+
+    def test_the_record_query_selects_the_prescription_serial_per_record(self):
+        sql = queries.treatment_records_query(1)
+        assert "th.ctrPrescriptionSer" in sql.split("FROM DWH.FactTreatmentHistory th\nJOIN")[0]

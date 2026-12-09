@@ -33,6 +33,7 @@ VOCABULARY = frozenset({
     "C71.9", "C34.9", "77373", "77371", "77300", "",
     "PrimaryFluenceMode", "FFF", "15X FFF",
     "Pd-103 Model 200", "PERMANENT",
+    "Approved", "IMRT", "TOTAL DOSE", "Gy", "60",
 })
 DATETIME_LITERAL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 SYNTHETIC_PREFIXES = ("SYNTHETIC_", "FAKE_")

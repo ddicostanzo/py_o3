@@ -52,6 +52,10 @@ VDT_TYPES: dict[str, str] = {
     "VDT_OBJECTSTATUS": "nvarchar(16)",
     "VDT_ACTIVITYCODE": "nvarchar(64)",
     "VDT_TABLENAME": "nvarchar(64)",  # the export gives no length; 64 holds the add-on types ('PrimaryFluenceMode')
+    # Aria enumerations (DimPrescriptionAnatomy.AnatomyRole) are integer codes; the export gives no length or
+    # labels. The loader compares the role with 2 and reads it as an int whether the driver returns a number or text
+    # (dwh_reader._role), so an int fixture column behaves like the real one either way.
+    "VDT_ENUM": "int",
 }
 
 _SIMPLE_TYPES = frozenset({"int", "bigint", "bit", "tinyint", "datetime", "float", "uniqueidentifier"})
