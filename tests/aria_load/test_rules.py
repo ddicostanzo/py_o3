@@ -735,7 +735,9 @@ def test_hand_built_maps_with_unlisted_or_unordered_groups_construct():
 
 
 def test_every_loader_group_name_has_a_site_class():
-    # a group the loader accepts but resolve_site does not map would silently resolve to unknown
+    # a group the loader accepts but resolve_site does not map would silently resolve to unknown. A deliberate
+    # white-box pin on the private _TARGET_SITE_CLASS: the mapping is internal to resolve_site and gets no public
+    # accessor only for this test (#223).
     assert TARGET_GROUP_NAMES == ("brain", "spine", "bone", "lung")
     assert set(rules._TARGET_SITE_CLASS) == set(TARGET_GROUP_NAMES)
 
