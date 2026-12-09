@@ -151,3 +151,16 @@ Gotchas:
 - `LoadReport.objectives` is pre-seeded with zero counters; compare the report before and after instead of to `{}`.
 - Not done here (belongs to later tasks): SKIP_* reason constants, new tables in `WRITTEN_TABLES` / `TABLE_COLUMNS`,
   the runner refusal / spec 6 reason, any README or `test_docs_commands.py` change.
+
+## review-1 (group 1: task-01, task-02, task-03)
+
+No BLOCKING. Integrated suite: 3897 passed, 64 skipped; ruff clean.
+- W1 -> task-05: a builder skip must emit skip rows for every descendant of the skipped entity (prescription-level:
+  RTPrescription, RTPhase and every target-dose row), so no real child row reaches the up-front required-value check.
+- W2 -> task-04/05: one (ctrPrescriptionAnatomySer, ctrPrescriptionAnatomyItemSer) with differing ItemValue,
+  ItemValueUnit or AnatomyName is a duplicate source row: refuse the patient as `ambiguous source row` (wrong-dose guard).
+- Deferred NOTEs (file in the review round): `_role` non-finite Decimal/sNaN; SQL LTRIM/RTRIM spaces only for the
+  NA placeholder; `dataclasses.replace` on O3Row with new parents raises; task-02 criterion says "at load" (unit-test
+  check is the convention, accepted); --since misses anatomy-only edits (README note in task-08); DryRunWriter does not
+  raise on an unknown parent. Accepted: the two --since parameter-count pins (3 -> 4) are extensions, not weakening.
+- PR gets the `integration` label so the new SQL runs against SQL Server.
