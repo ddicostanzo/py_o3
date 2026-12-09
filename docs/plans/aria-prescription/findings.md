@@ -358,3 +358,12 @@ Gotchas
 - The PHI tests use distinctive numeric serials (4242001...) and assert they and the synthetic names are absent from
   the JSON report, the summary and the progress lines; the serial reaches only the parameterized query and the private
   report.
+
+## review-4 (group 4: task-06)
+
+No BLOCKING. Suite after merge: 4139 passed, 64 skipped. W1 -> task-07: add a container scenario for spec 6 (load an
+Approved prescription, reseed it Retired with a new Approved head, rerun, assert the no-longer-approved count and the
+private-report row) so the AriaSourceKey lookup runs on SQL Server. N1/N3 -> task-08: README says a refusal on
+RTPrescription can come from the spec 6 lookup; pin `ambiguous source row` and `prescription no longer approved`
+(runner.NO_LONGER_APPROVED_REASON) in the docs test. Deferred: N2 lookup not scoped by PatientSourceKey; N5 two
+docstring lines over 120 chars in runner.py.
