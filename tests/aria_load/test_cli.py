@@ -29,7 +29,7 @@ from tests.aria_load.aria_fakes import (
     dwh_answers,
     o3_answers,
 )
-from tests.aria_load.test_runner import bundle
+from tests.aria_load.test_runner import SER_RETIRED, bundle, mixed_bundle
 
 LEAK = "SYNTHETIC_SECRET_IN_AN_EXCEPTION_MESSAGE"
 
@@ -395,9 +395,9 @@ class TestHeaderAndConfirmation:
         snapshots: list[str] = []
         original = FakeWriter.write_patient
 
-        def spy(self, rows):
+        def spy(self, rows, unapproved=()):
             snapshots.append(capsys.readouterr().out)
-            return original(self, rows)
+            return original(self, rows, unapproved)
 
         monkeypatch.setattr(FakeWriter, "write_patient", spy)
         code = load_cli.main(["--yes"])
@@ -804,3 +804,37 @@ class TestNoPhiInOutput:
         private_text = private.read_text(encoding="utf-8")
         assert "SYNTHETIC_MRN_2" in private_text and "SYNTHETIC_MRN_3" in private_text
         assert "internal error: ValueError" in private_text
+
+
+class TestPrescriptionsNoLongerApproved:
+    """Spec 2026-12-09 6: the private report lists them with the existing five columns; nothing else shows a serial."""
+
+    def hit(self):
+        return PatientResult(True, None, None, (), (), (("Retired", str(SER_RETIRED)),))
+
+    def test_private_report_rows_and_public_output(self, monkeypatch, capsys, caplog, tmp_path):
+        caplog.set_level(logging.DEBUG)
+        World(monkeypatch, [mixed_bundle()], writer_results={"SYNTHETIC_MRN_1": self.hit()})
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 0
+        rows = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
+        assert rows == [["mrn", "reason", "table", "source_table", "source_key"],
+                        ["SYNTHETIC_MRN_1", "prescription no longer approved", "RTPrescription", "DimPrescription",
+                         str(SER_RETIRED)]]
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["loaded_prescriptions_no_longer_approved"] == {"Retired": 1}
+        assert data["prescriptions_not_loaded_by_status"] == {"Draft": 1, "Retired": 2}
+        assert data["skips"] == {}
+        assert ("loaded prescriptions no longer approved (listed in --private-report): Retired 1") in out
+        everything = out + err + caplog.text + report.read_text(encoding="utf-8")
+        assert str(SER_RETIRED) not in everything and "SYNTHETIC" not in everything
+
+    def test_a_dry_run_lists_none_and_never_asks_for_the_lookup(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [mixed_bundle()], writer_results={"SYNTHETIC_MRN_1": self.hit()})
+        private = tmp_path / "p.csv"
+        code, out, err = run(["--dry-run", "--private-report", str(private)], capsys)
+        assert code == 0 and world.writers == []
+        assert list(csv.reader(private.read_text(encoding="utf-8").splitlines())) == [
+            ["mrn", "reason", "table", "source_table", "source_key"]]
+        assert "no longer approved" not in out

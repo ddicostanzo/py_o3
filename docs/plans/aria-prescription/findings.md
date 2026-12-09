@@ -300,3 +300,61 @@ decimal(19,9) (joins review-2 N2); N3 several_courses also counts skipped prescr
 Task-06: fill and check FK columns through row.parents (RTPrescription's parent is the course, PatientId is second).
 Note: a background suite run reported exit 0 through `| tail` while collection failed (venv lost pydicom data);
 reruns use pipefail.
+
+## task-06
+
+Runner and report wiring. Files changed: `src/aria_load/runner.py`, `report.py`, `o3_writer.py`, `cli.py`;
+`tests/aria_load/test_runner.py`, `test_o3_writer.py`, `test_cli.py`, and the shared fakes `tests/aria_load/aria_fakes.py`
+(not in the task list: `FakeWriter` accepts and records `unapproved`, `WriterFakeCursor.fetchmany`, new `MemoryO3`).
+
+Report keys and console lines (task-08 documents and pins them)
+- `LoadReport.prescriptions_not_loaded: dict[str, int]`, `prescriptions_several_courses: int`,
+  `prescriptions_no_longer_approved: dict[str, int]`.
+- `to_dict()` keys (appended after `aborted`; no existing key moved or changed, `schema_version` stays 1):
+  `prescriptions_not_loaded_by_status` (dict sorted by label), `prescriptions_linked_from_several_courses` (int),
+  `loaded_prescriptions_no_longer_approved` (dict sorted by label).
+- Console (each only when non-zero, placed after the unmapped block and before `course objectives:`):
+  `prescriptions not loaded by status: Draft 1, Retired 2`; `prescriptions linked from several courses: N`;
+  `loaded prescriptions no longer approved (listed in --private-report): Retired 1`.
+- The four new tables were already in `WRITTEN_TABLES` (task-05), so per-table counts, console lines and orphans show
+  them with zeros; nothing else about those sections changed (pinned by a test).
+- Constants in `runner.py`: `REFUSAL_AMBIGUOUS_SOURCE = "ambiguous source row"`,
+  `NO_LONGER_APPROVED_REASON = "prescription no longer approved"` (README refusal table: task-08 adds the first;
+  the second is a private-report reason only). DEVIATION: named `NO_LONGER_APPROVED_REASON`, not
+  `REASON_NO_LONGER_APPROVED`, because `tests/test_docs_commands.py::_fixed_reasons` treats every module-level
+  `REASON_*` string in `src/` as an ingest reason the README table must list (task-08 may rename it if it extends that test). `o3_writer.py` gained `PRESCRIPTION_SOURCE_TABLE = "DimPrescription"`
+  and `_LOOKUP_CHUNK = 500` (no reason string).
+
+Decisions
+- Runner calls `build_bundle` (default of `build_rows`, kept as the parameter name; a callable that returns plain rows
+  is wrapped in `BuiltBundle`, so the existing `build_rows=_skip_plan` tests are unchanged). `except AmbiguousSourceRow`
+  sits after `except (O3ConnectionLost, KeyboardInterrupt): raise` and before `except Exception`; `refuse()` is called
+  with no table, so no per-table `refused` count and not an internal error.
+- Spec 6 lookup lives in `O3Writer.write_patient(rows, unapproved=())`, because the commit happens inside
+  `write_patient`: the SELECT runs on the patient's cursor after the last row and before `commit()`. One query per
+  chunk of 500 serials: `SELECT SourceKey FROM AriaSourceKey WHERE O3Table = CAST(? AS varchar(64)) AND SourceTable =
+  CAST(? AS varchar(64)) AND SourceKey IN (CAST(? AS varchar(64)), ...)` with params `RTPrescription`, `DimPrescription`,
+  `str(serial)...`. Same `varchar(64)` cast as the sidecar find (so the unique index can be used). Hits come back in
+  input order as `PatientResult.no_longer_approved = ((label, key), ...)` (new last field, default `()`); nothing is
+  written, counted or added to `skips` / `skipped_keys`. A database error in the lookup refuses the patient like any
+  other (`database error: <Class>`, counted on `RTPrescription`); a lost connection stops the run as before. A patient
+  with no unapproved prescription issues no extra statement. `DryRunWriter.write_patient(rows, unapproved=())` ignores
+  `unapproved`, so a dry run never lists or counts spec 6 rows.
+- The runner turns each hit into `SkippedEntity(mrn, NO_LONGER_APPROVED_REASON, "RTPrescription", "DimPrescription",
+  key)` in the new `RunResult.no_longer_approved` list (not `RunResult.skipped`, which stays the entity-skip list);
+  `write_private_report(handle, refused, skipped=(), no_longer_approved=())` writes refused rows, then skipped, then
+  these, all with the existing 5-column header. `cli._run` passes `result.no_longer_approved`.
+- Facts: `_add_bundle_facts` (status counts, several-courses) and the spec 6 counts happen in the committed branch next
+  to `_add_facts`, so a refused patient adds none and a dry run (always "committed") counts the first two.
+- The orphan code is untouched: spec 6 rows stay orphans because they are not in `skipped_keys` (pinned in a test, and
+  in the revision rerun with a stateful fake: the old head's four tables each show 1 orphan).
+
+Gotchas
+- Any test double of `write_patient` must now accept `unapproved`: `FakeWriter` does; the CLI header spy in
+  `test_cli.py` (`spy(self, rows)`) got `unapproved=()` and forwards it (an extension, not a weakening).
+- `MemoryO3(WriterFakeDb)` in `aria_fakes.py` is a small stateful O3 (insert, update, sidecar find/upsert/lookup, orphan
+  query, parent check) for a run-to-run test; it ignores adopt SELECTs (none match) and `SELECT 1` (details conflict).
+- The revision rerun's third run is all `unchanged` (zero inserted, updated, refused) for every table including Patient.
+- The PHI tests use distinctive numeric serials (4242001...) and assert they and the synthetic names are absent from
+  the JSON report, the summary and the progress lines; the serial reaches only the parameterized query and the private
+  report.

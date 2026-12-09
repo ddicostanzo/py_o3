@@ -18,6 +18,12 @@ A skip row (``O3Row.skip_reason``, a builder decision) is only counted: nothing 
 children are skipped with the same reason. A row with several parents fills and checks every parent column. Natural
 scope ``none`` never adopts: the sidecar row or an INSERT.
 
+Before the commit, when the caller passes the patient's unapproved prescriptions (``unapproved``, Prescription and
+Phase spec 6), the writer reads ``AriaSourceKey`` for the ones it loaded earlier (an ``RTPrescription`` sidecar row
+with source table ``DimPrescription``) and returns them in ``PatientResult.no_longer_approved``. That is one
+parameterized read-only SELECT per chunk of ``_LOOKUP_CHUNK`` serials, on the patient's own cursor and transaction.
+It writes nothing and counts nothing: a hit is no skip.
+
 The transaction is committed when every row is written or entity-skipped. A refusal, a database error or an
 exception rolls it back.
 
@@ -70,6 +76,7 @@ from aria_load.rows import (
     BRACHY_DETAILS,
     PATIENT,
     PLAN,
+    PRESCRIPTION,
     WRITTEN_TABLES,
     XRT_DETAILS,
     O3Row,
@@ -85,6 +92,11 @@ SIDECAR_TABLE = "AriaSourceKey"
 SIDECAR_IDENTITY = "AriaSourceKeyId"
 SIDECAR_COLUMNS = ("SourceTable", "SourceKey", "O3Table", "O3RowId", "PatientSourceKey", "SharedValues",
                    "FirstLoadedAt", "LastSeenAt", "HistoryUser")
+
+# The Aria source table of an RTPrescription row (Prescription and Phase spec 5), for the spec 6 lookup.
+PRESCRIPTION_SOURCE_TABLE = "DimPrescription"
+# Serials per lookup SELECT: two more parameters (table, source table) stay far below the 2100 of the ODBC driver.
+_LOOKUP_CHUNK = 500
 
 SKIP_DETAILS_CONFLICT = "details type conflict"
 REFUSAL_OTHER_PATIENT = "plan belongs to another patient"
@@ -152,6 +164,10 @@ class PatientResult:
     skipped_keys : tuple[tuple[str, str, str], ...]
         ``(O3Table, SourceTable, SourceKey)`` of every skipped row, in the same order as ``skips``: the orphan count
         excludes exactly these sidecar rows (a skipped row keeps its old ``LastSeenAt``).
+    no_longer_approved : tuple[tuple[str, str], ...]
+        ``(status label, ctrPrescriptionSer as text)`` of each unapproved prescription of a committed patient that the
+        loader loaded earlier (spec 6). Not a skip: nothing was written, and the rows still count as orphans. Empty
+        for a refused patient and for a writer that does not read O3.
     """
 
     committed: bool
@@ -159,6 +175,7 @@ class PatientResult:
     refused_table: str | None
     skips: tuple[tuple[str, str], ...]
     skipped_keys: tuple[tuple[str, str, str], ...] = ()
+    no_longer_approved: tuple[tuple[str, str], ...] = ()
 
 
 class _Refusal(Exception):
@@ -279,13 +296,17 @@ class O3Writer:
 
     # ------------------------------------------------------------------ public
 
-    def write_patient(self, rows: Iterable[O3Row]) -> PatientResult:
+    def write_patient(self, rows: Iterable[O3Row], unapproved: Iterable[tuple[str, int]] = ()) -> PatientResult:
         """Write one patient's rows in one transaction.
 
         Parameters
         ----------
         rows : Iterable[O3Row]
-            The patient's rows, parents before children (``build_bundle_rows``).
+            The patient's rows, parents before children (``build_bundle``).
+        unapproved : Iterable[tuple[str, int]], optional
+            ``(status label, ctrPrescriptionSer)`` of the patient's reached prescriptions that are not Approved
+            (``BuiltBundle.unapproved``). Those with an ``RTPrescription`` sidecar row are returned in
+            ``PatientResult.no_longer_approved`` (spec 6), read inside the patient's transaction before the commit.
 
         Returns
         -------
@@ -307,6 +328,8 @@ class O3Writer:
         rows = tuple(rows)
         if not rows:
             return PatientResult(True, None, None, ())
+        unapproved = tuple(unapproved)
+        no_longer_approved: tuple[tuple[str, str], ...] = ()
         state = _State()
         try:
             for row in rows:
@@ -320,6 +343,9 @@ class O3Writer:
                 for row in rows:
                     table = row.table
                     self._write_row(cursor, row, state)
+                if unapproved:
+                    table = PRESCRIPTION  # a database error here is counted against the prescription table
+                    no_longer_approved = self._no_longer_approved(cursor, unapproved)
                 self._conn.commit()
             except pyodbc.Error as exc:
                 if _is_connection_error(exc, self._conn):
@@ -341,7 +367,7 @@ class O3Writer:
             raise
         for table, counts in state.counts.items():
             self.counts[table].add(counts)
-        return PatientResult(True, None, None, tuple(state.skips), tuple(state.skipped_keys))
+        return PatientResult(True, None, None, tuple(state.skips), tuple(state.skipped_keys), no_longer_approved)
 
     # ------------------------------------------------------------------ one row
 
@@ -411,6 +437,25 @@ class O3Writer:
         state.skips.append((row.table, reason))
         state.skipped_keys.append((row.table, row.source_table, row.source_key))
         state.count(row.table).skipped += 1
+
+    def _no_longer_approved(self, cursor: Any, unapproved: tuple[tuple[str, int], ...]) -> tuple[tuple[str, str], ...]:
+        """The unapproved prescriptions that already have an ``RTPrescription`` sidecar row (spec 6), in input order.
+
+        One read-only SELECT per chunk of serials; the table, the source table and every serial are parameters.
+        """
+        q = self._q
+        labels = {str(serial): label for label, serial in unapproved}
+        keys = list(labels)
+        found: set[str] = set()
+        for start in range(0, len(keys), _LOOKUP_CHUNK):
+            chunk = keys[start:start + _LOOKUP_CHUNK]
+            cursor.execute(
+                f"SELECT {q('SourceKey')} FROM {q(SIDECAR_TABLE)} WHERE {q('O3Table')} = {_VARCHAR64} "
+                f"AND {q('SourceTable')} = {_VARCHAR64} "
+                f"AND {q('SourceKey')} IN ({', '.join([_VARCHAR64] * len(chunk))})",
+                PRESCRIPTION, PRESCRIPTION_SOURCE_TABLE, *chunk)
+            found.update(str(row[0]) for row in cursor.fetchall())
+        return tuple((labels[key], key) for key in keys if key in found)
 
     # ------------------------------------------------------------------ resolve
 

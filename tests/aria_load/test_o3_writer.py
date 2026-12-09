@@ -23,6 +23,7 @@ from aria_load.rows import (
     PATIENT,
     PATIENT_INFORMATION,
     PLAN,
+    PRESCRIPTION,
     TARGET_DOSE,
     XRT_DETAILS,
     O3Row,
@@ -1233,3 +1234,75 @@ class TestSkipRows:
         result = writer.write_patient([bad_patient, skip_row(PLAN, "7001")])
         assert result == PatientResult(False, "required value missing: Patient.MRN", PATIENT, ())
         assert writer.counts[PLAN] == TableCounts()
+
+
+# ------------------------------------------------------------------ spec 2026-12-09 6: prescriptions no longer approved
+
+LOOKUP = "SourceKey IN ("
+
+
+def _lookup_statements(db: WriterFakeDb) -> list[tuple[str, tuple[Any, ...]]]:
+    return db.sql("SELECT SourceKey FROM AriaSourceKey", LOOKUP)
+
+
+class TestNoLongerApprovedLookup:
+    """The writer reads AriaSourceKey for the unapproved prescriptions of a committing patient, in its transaction."""
+
+    UNAPPROVED = (("Draft", 4242002), ("Retired", 4242001), ("Retired", 4242003))
+
+    def test_a_hit_is_returned_with_its_status_label_and_key(self, writer, db, schema):
+        db.when(LOOKUP, lambda p: [("4242001",), ("4242003",)])
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert result.committed and result.skips == () and result.skipped_keys == ()
+        assert result.no_longer_approved == (("Retired", "4242001"), ("Retired", "4242003"))
+
+    def test_the_lookup_is_one_parameterized_read_only_select_before_the_commit(self, writer, conn, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        (sql, params), = _lookup_statements(db)
+        assert sql.startswith("SELECT ") and "AriaSourceKey" in sql
+        assert params == ("RTPrescription", "DimPrescription", "4242002", "4242001", "4242003")
+        assert "4242" not in sql and sql.count("?") == len(params)  # every value is a parameter
+        assert db.events.index("SELECT", db.events.index("INSERT")) < db.events.index("COMMIT")
+        assert db.events[-1] == "COMMIT" and conn.commits == 1
+
+    def test_no_unapproved_prescription_means_no_lookup(self, writer, db, schema):
+        result = writer.write_patient(_full_bundle(schema))
+        assert result.no_longer_approved == () and not _lookup_statements(db)
+        writer.write_patient(_full_bundle(schema), ())
+        assert not _lookup_statements(db)
+
+    def test_a_long_list_is_chunked(self, writer, db, schema, monkeypatch):
+        monkeypatch.setattr(o3_writer, "_LOOKUP_CHUNK", 2)
+        db.when(LOOKUP, lambda p: [(k,) for k in p[2:] if k in ("4242001", "4242003")])
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert [len(p) for _, p in _lookup_statements(db)] == [4, 3]
+        assert sorted(result.no_longer_approved) == [("Retired", "4242001"), ("Retired", "4242003")]
+
+    def test_a_hit_does_not_change_the_counts(self, writer, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert all(c.skipped == 0 and c.refused == 0 for c in writer.counts.values())
+        assert writer.counts[PRESCRIPTION] == TableCounts()
+
+    def test_a_refused_patient_gets_no_lookup_result(self, writer, db, schema):
+        db.when(LOOKUP, [("4242001",)])
+        bad = _patient(schema, **{schema.column(PATIENT, "Patient_MRN"): None})
+        result = writer.write_patient([bad, _info(schema)], self.UNAPPROVED)
+        assert not result.committed and result.no_longer_approved == () and not _lookup_statements(db)
+
+    def test_a_database_error_in_the_lookup_refuses_the_patient_by_class_name(self, writer, conn, db, schema):
+        db.fail(LOOKUP, pyodbc.ProgrammingError("SYNTHETIC_SECRET_VALUE"))
+        result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert not result.committed and result.reason == "database error: ProgrammingError"
+        assert result.no_longer_approved == () and conn.rollbacks == 1 and conn.commits == 0
+        assert "SYNTHETIC_SECRET_VALUE" not in str(result)
+
+    def test_a_lost_connection_in_the_lookup_raises_connection_lost(self, writer, db, schema):
+        db.fail(LOOKUP, pyodbc.OperationalError("08S01", "SYNTHETIC_SECRET_VALUE"))
+        with pytest.raises(O3ConnectionLost) as info:
+            writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        assert "SYNTHETIC_SECRET_VALUE" not in str(info.value)
+
+    def test_the_default_result_has_no_hits(self):
+        assert PatientResult(True, None, None, ()).no_longer_approved == ()

@@ -262,7 +262,7 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
             code = EXIT_FATAL
     if private_fh is not None:
         try:
-            write_private_report(private_fh, result.refused, result.skipped)
+            write_private_report(private_fh, result.refused, result.skipped, result.no_longer_approved)
         except OSError as exc:
             print(f"Error: cannot write the --private-report file ({type(exc).__name__})", file=sys.stderr)
             code = EXIT_FATAL

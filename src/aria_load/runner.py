@@ -2,8 +2,9 @@
 2026-12-04-aria-load.md 4, 7.3, 7.5, 7.6, 8).
 
 ``run_load`` takes a reader (``DwhReader``) and a writer (``O3Writer`` or ``DryRunWriter``), runs every patient
-through ``build_bundle_rows`` and ``write_patient``, and returns a ``RunResult``: the ``LoadReport`` plus the refused
-patients (MRN and reason) for the private report. A refusal is counted, not a failure; refusals with an
+through ``build_bundle`` and ``write_patient``, and returns a ``RunResult``: the ``LoadReport`` plus the refused
+patients (MRN and reason) for the private report. A patient whose prescription source rows are not unique is refused
+as ``ambiguous source row`` (``rules.AmbiguousSourceRow``, caught before the generic handler). A refusal is counted, not a failure; refusals with an
 ``internal error: ...`` reason are also counted in ``report.internal_errors``, those with a ``database error: ...``
 reason in ``report.database_errors``. A lost O3 connection, a failed DWH
 read, an unexpected error outside the read (fact aggregation, the progress ``emit``) or an interrupt stops the run
@@ -12,7 +13,8 @@ committed and every refusal was an internal or a database error.
 
 PHI: nothing here logs or prints a value. Only the exception *class name* of an unexpected error is kept (a
 ``ValueError`` message can carry a value, a pyodbc message carries data). Facts and unmapped labels of a patient
-enter the report only when the writer committed it. The orphan count (7.6) reads the ``AriaSourceKey`` table and
+enter the report only when the writer committed it; that includes the bundle-level prescription facts (status
+counts, several-courses count) and the spec 6 prescriptions that left Approved. The orphan count (7.6) reads the ``AriaSourceKey`` table and
 never writes or deletes.
 """
 from __future__ import annotations
@@ -26,20 +28,32 @@ from typing import Any
 from aria_load.dwh_reader import Cohort, DwhReadError
 from aria_load.maps import AriaMaps
 from aria_load.models import PatientBundle
-from aria_load.o3_writer import REFUSAL_DATABASE, SIDECAR_TABLE, O3ConnectionLost, PatientResult, TableCounts
+from aria_load.o3_writer import (
+    PRESCRIPTION_SOURCE_TABLE,
+    REFUSAL_DATABASE,
+    SIDECAR_TABLE,
+    O3ConnectionLost,
+    PatientResult,
+    TableCounts,
+)
 from aria_load.report import LoadReport, RefusedPatient, SkippedEntity
 from aria_load.rows import (
     PLAN,
+    PRESCRIPTION,
     WRITTEN_TABLES,
+    BuiltBundle,
     O3Row,
     RowRef,
     RowSchema,
-    build_bundle_rows,
+    build_bundle,
     missing_required_values,
 )
+from aria_load.rules import AmbiguousSourceRow
 
 PROGRESS_EVERY = 500
 REFUSAL_INTERNAL = "internal error: {error_class}"
+REFUSAL_AMBIGUOUS_SOURCE = "ambiguous source row"  # a prescription or anatomy source row is not unique (spec 3.1)
+NO_LONGER_APPROVED_REASON = "prescription no longer approved"  # spec 6: private report only, not an entity skip
 _INTERNAL_PREFIX = REFUSAL_INTERNAL.split("{", 1)[0]
 _DATABASE_PREFIX = REFUSAL_DATABASE.split("{", 1)[0]
 ABORT_INTERRUPTED = "interrupted"
@@ -73,13 +87,16 @@ class DryRunWriter:
         self._schema = schema
         self.counts: dict[str, TableCounts] = {table: TableCounts() for table in WRITTEN_TABLES}
 
-    def write_patient(self, rows: Iterable[O3Row]) -> PatientResult:
+    def write_patient(self, rows: Iterable[O3Row], unapproved: Iterable[tuple[str, int]] = ()) -> PatientResult:
         """Check one patient's rows and count them as would-insert.
 
         Parameters
         ----------
         rows : Iterable[O3Row]
-            The patient's rows from ``build_bundle_rows``.
+            The patient's rows from ``build_bundle``.
+        unapproved : Iterable[tuple[str, int]], optional
+            Accepted for the writer interface and ignored: a dry run reads no O3, so it cannot know which
+            unapproved prescriptions were loaded earlier (spec 6).
 
         Returns
         -------
@@ -119,11 +136,15 @@ class RunResult:
         Refused patients with MRN (PHI), for the owner-only private report only.
     skipped : list[SkippedEntity]
         Entity skips of committed patients with MRN (PHI) and Aria source key, for the private report only.
+    no_longer_approved : list[SkippedEntity]
+        Loaded prescriptions that are no longer Approved (spec 6) of committed patients, with MRN (PHI) and Aria
+        source key, for the private report only. Not entity skips: they are not in ``skipped`` or ``report.skips``.
     """
 
     report: LoadReport
     refused: list[RefusedPatient] = field(default_factory=list)
     skipped: list[SkippedEntity] = field(default_factory=list)
+    no_longer_approved: list[SkippedEntity] = field(default_factory=list)
 
 
 def count_orphans(connection: Any, run_start: datetime, refused_patients: set[str],
@@ -177,6 +198,13 @@ def _bump(counter: dict[str, int], key: str | None) -> None:
         counter[key] = counter.get(key, 0) + 1
 
 
+def _add_bundle_facts(report: LoadReport, built: BuiltBundle) -> None:
+    """Add the bundle-level prescription facts of a committed (or dry-run) patient (spec 8)."""
+    for label, n in built.status_counts:
+        report.prescriptions_not_loaded[label] = report.prescriptions_not_loaded.get(label, 0) + n
+    report.prescriptions_several_courses += built.several_courses
+
+
 def _add_facts(report: LoadReport, rows: Iterable[O3Row]) -> None:
     """Add the report facts and unmapped counts of a committed patient's rows."""
     for row in rows:
@@ -209,7 +237,7 @@ def run_load(
     orphan_connection: Any | None = None,
     emit: Callable[[str], None] | None = None,
     progress_every: int = PROGRESS_EVERY,
-    build_rows: Callable[..., tuple[O3Row, ...]] = build_bundle_rows,
+    build_rows: Callable[..., BuiltBundle | tuple[O3Row, ...]] = build_bundle,
 ) -> RunResult:
     """Run every cohort patient through the row builders and the writer, and count.
 
@@ -218,7 +246,7 @@ def run_load(
     reader : DwhReader
         Provides ``read_bundles(ids)``.
     writer : O3Writer or DryRunWriter
-        Provides ``write_patient(rows)`` and ``counts``.
+        Provides ``write_patient(rows, unapproved)`` and ``counts``.
     maps : AriaMaps
         The coded maps.
     schema : RowSchema
@@ -240,7 +268,7 @@ def run_load(
     progress_every : int, default 500
         Patients between progress lines.
     build_rows : Callable, optional
-        The row builder; ``build_bundle_rows`` unless a test replaces it.
+        The builder; ``build_bundle`` unless a test replaces it. It may return a ``BuiltBundle`` or just the rows.
 
     Returns
     -------
@@ -253,6 +281,7 @@ def run_load(
                         cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
     refused: list[RefusedPatient] = []
     skipped: list[SkippedEntity] = []
+    no_longer_approved: list[SkippedEntity] = []
     refused_patients: set[str] = set()
     skipped_entities: set[tuple[str, str, str]] = set()
 
@@ -272,16 +301,27 @@ def run_load(
             in_reader = False
             report.patients_read += 1
             try:
-                rows = build_rows(bundle, maps, schema, patids=patids)
-                result = writer.write_patient(rows)
+                built = build_rows(bundle, maps, schema, patids=patids)
+                if not isinstance(built, BuiltBundle):
+                    built = BuiltBundle(tuple(built))
+                result = writer.write_patient(built.rows, unapproved=built.unapproved)
             except (O3ConnectionLost, KeyboardInterrupt):
                 raise
+            except AmbiguousSourceRow:  # before the generic handler: a ValueError subclass with a fixed message
+                refuse(bundle, REFUSAL_AMBIGUOUS_SOURCE)
             except Exception as exc:  # noqa: BLE001 - class name only: the message can carry a value
                 refuse(bundle, REFUSAL_INTERNAL.format(error_class=type(exc).__name__))
             else:
                 if result.committed:
                     report.patients_committed += 1
-                    _add_facts(report, rows)
+                    _add_facts(report, built.rows)
+                    _add_bundle_facts(report, built)
+                    for label, source_key in result.no_longer_approved:
+                        report.prescriptions_no_longer_approved[label] = (
+                            report.prescriptions_no_longer_approved.get(label, 0) + 1)
+                        no_longer_approved.append(SkippedEntity(
+                            bundle.patient.patient_id, NO_LONGER_APPROVED_REASON, PRESCRIPTION,
+                            PRESCRIPTION_SOURCE_TABLE, source_key))
                     skipped_entities.update(result.skipped_keys)
                     for (_, reason), (table, source_table, source_key) in zip(result.skips, result.skipped_keys, strict=True):
                         report.skips[reason] = report.skips.get(reason, 0) + 1
@@ -311,7 +351,7 @@ def run_load(
             report.aborted = ABORT_INTERRUPTED  # the reports are still written
         except Exception as exc:  # noqa: BLE001 - class name only
             report.aborted = ABORT_ORPHANS.format(error_class=type(exc).__name__)
-    return RunResult(report, refused, skipped)
+    return RunResult(report, refused, skipped, no_longer_approved)
 
 
 if __name__ == "__main__":
