@@ -24,6 +24,8 @@ from aria_load.models import (
     PatientBundle,
     PatientRecord,
     PlanRecord,
+    PrescriptionAnatomyRecord,
+    PrescriptionRecord,
     TreatmentRecord,
 )
 
@@ -1183,3 +1185,509 @@ def test_unresolved_dominant_spelling_is_the_raw_trimmed_text(maps):
     top = rules.dominant_brachy_isotope([BrachyRecord(1, "Ir 192", 1)], maps)
     assert (top.name, top.resolved) == ("Ir-192", True)
     assert rules.dominant_brachy_isotope([], maps) is None
+
+
+# ---------------------------------------------------------------- prescription stage (spec 2026-12-09, 3, 4, 5)
+
+def rx(ser=100, courses=(1,), name="SYNTHETIC_RX", status="Approved", fx=5, technique=None,
+       approved=datetime(2026, 3, 1, 9, 30), dim_id=None):
+    return PrescriptionRecord(
+        dim_prescription_id=ser if dim_id is None else dim_id, ctr_prescription_ser=ser, ctr_course_sers=tuple(courses),
+        prescription_name=name, status=status, number_of_fractions=fx, technique=technique, approved_on=approved)
+
+
+def anat(ser=100, anatomy=500, item=900, role=2, name="SYNTHETIC_PTV", item_type="TOTAL DOSE", value="60",
+         unit="Gy"):
+    return PrescriptionAnatomyRecord(
+        ctr_prescription_ser=ser, ctr_prescription_anatomy_ser=anatomy, ctr_prescription_anatomy_item_ser=item,
+        anatomy_role=role, anatomy_name=name, item_type=item_type, item_value=value, item_value_unit=unit)
+
+
+def bundle_of(plans=(), records=(), courses=(), prescriptions=(), anatomies=(), brachy=()):
+    return PatientBundle(patient=patient(), courses=tuple(courses) or (course(),), plans=tuple(plans),
+                         treatment_records=tuple(records), brachy_records=tuple(brachy),
+                         prescriptions=tuple(prescriptions), anatomies=tuple(anatomies))
+
+
+def rrec(rx_ser, plan_ser=1, **kw):
+    r = rec(plan=plan_ser, **kw)
+    return dataclasses.replace(r, ctr_prescription_ser=rx_ser)
+
+
+# status ------------------------------------------------------------------
+
+@pytest.mark.parametrize("status, label", [
+    ("Approved", "Approved"), ("  approved ", "Approved"), ("APPROVED", "Approved"),
+    ("Retired", "Retired"), (" retired", "Retired"), ("Draft", "Draft"), ("draft", "Draft"),
+    ("ErrorOut", "ErrorOut"), ("ERROROUT", "ErrorOut"), ("Reviewed", "Reviewed"), ("reviewed ", "Reviewed"),
+    (None, "<null>"), ("", "<null>"), ("   ", "<null>"),
+    ("SYNTHETIC_STATUS", "<other>"), ("Approved2", "<other>"),
+])
+def test_status_label(status, label):
+    assert rules.status_label(status) == label
+
+
+def test_select_prescriptions_splits_approved_and_counts_the_rest():
+    a, b, c = rx(1, status=" approved"), rx(2, status="Retired"), rx(3, status="Retired")
+    d, e, f = rx(4, status=None), rx(5, status="SYNTHETIC_STATUS"), rx(6, status="Draft")
+    sel = rules.select_prescriptions(bundle_of(prescriptions=[c, a, f, b, d, e]))
+    assert sel.approved == (a,)
+    assert sel.status_counts == (("<null>", 1), ("<other>", 1), ("Draft", 1), ("Retired", 2))
+    assert sel.unapproved == (("<null>", 4), ("<other>", 5), ("Draft", 6), ("Retired", 2), ("Retired", 3))
+
+
+def test_select_prescriptions_without_prescriptions_is_empty():
+    sel = rules.select_prescriptions(bundle_of())
+    assert (sel.approved, sel.status_counts, sel.unapproved) == ((), (), ())
+
+
+def test_selection_keeps_input_order_of_approved():
+    a, b = rx(9), rx(3)
+    assert rules.select_prescriptions(bundle_of(prescriptions=[a, b])).approved == (a, b)
+
+
+# duplicate sources (spec 3.1 and the group-1 review W2) -----------------------
+
+def test_unambiguous_bundle_passes():
+    b = bundle_of(prescriptions=[rx(1), rx(2)], anatomies=[anat(1, 10, 20), anat(1, 10, 21, item_type="FX DOSE"),
+                                                           anat(2, 11, 22)])
+    rules.check_unambiguous_sources(b)
+
+
+def test_exact_repeat_rows_are_not_ambiguous():
+    rules.check_unambiguous_sources(bundle_of(prescriptions=[rx(1), rx(1)], anatomies=[anat(), anat()]))
+
+
+def test_two_prescription_rows_for_one_serial_are_ambiguous():
+    b = bundle_of(prescriptions=[rx(1, dim_id=10), rx(1, dim_id=11)])
+    with pytest.raises(rules.AmbiguousSourceRow):
+        rules.check_unambiguous_sources(b)
+
+
+def test_one_anatomy_under_two_prescriptions_is_ambiguous():
+    b = bundle_of(prescriptions=[rx(1), rx(2)], anatomies=[anat(ser=1, anatomy=7), anat(ser=2, anatomy=7, item=901)])
+    with pytest.raises(rules.AmbiguousSourceRow):
+        rules.check_unambiguous_sources(b)
+
+
+@pytest.mark.parametrize("change", [
+    dict(value="61"), dict(unit="cGy"), dict(name="SYNTHETIC_OTHER"), dict(unit=None), dict(value=None),
+    dict(item_type="FX DOSE"), dict(role=3),
+])
+def test_one_item_with_differing_fields_is_ambiguous(change):
+    b = bundle_of(prescriptions=[rx(1, dim_id=1)], anatomies=[anat(), anat(**change)])
+    with pytest.raises(rules.AmbiguousSourceRow):
+        rules.check_unambiguous_sources(b)
+
+
+def test_ambiguous_source_row_is_a_value_error_without_a_value():
+    b = bundle_of(prescriptions=[rx(123456, dim_id=1), rx(123456, dim_id=2, name="SYNTHETIC_SECRET")])
+    with pytest.raises(rules.AmbiguousSourceRow) as info:
+        rules.check_unambiguous_sources(b)
+    assert isinstance(info.value, ValueError)
+    text = f"{info.value} {info.value!r} {info.value.args}"
+    assert "123456" not in text and "SYNTHETIC_SECRET" not in text
+
+
+def test_ambiguous_anatomy_message_carries_no_value():
+    b = bundle_of(prescriptions=[rx(1)], anatomies=[anat(value="77.7", name="SYNTHETIC_SECRET"),
+                                                    anat(value="88.8", name="SYNTHETIC_SECRET")])
+    with pytest.raises(rules.AmbiguousSourceRow) as info:
+        rules.check_unambiguous_sources(b)
+    text = f"{info.value} {info.value!r} {info.value.args}"
+    assert not any(v in text for v in ("77.7", "88.8", "SYNTHETIC_SECRET", "500", "900"))
+
+
+def test_distinct_items_of_one_anatomy_are_fine_even_with_other_values():
+    b = bundle_of(prescriptions=[rx(1)], anatomies=[anat(item=1, value="60"), anat(item=2, value="2", item_type="X")])
+    rules.check_unambiguous_sources(b)
+
+
+# linked plans (spec 4) -----------------------------------------------------
+
+T1, T2, T3 = T0, T0 + timedelta(days=1), T0 + timedelta(days=2)
+
+
+def test_linked_plans_are_ordered_by_first_delivered_record_then_serial():
+    plans = [plan(ctr_plan_setup_ser=1), plan(ctr_plan_setup_ser=2), plan(ctr_plan_setup_ser=3),
+             plan(ctr_plan_setup_ser=4)]
+    records = [rrec(100, 1, t=T3), rrec(100, 2, t=T1), rrec(100, 3, t=T1), rrec(7, 4, t=T1)]
+    p = rx(100)
+    got = rules.linked_plans(bundle_of(plans, records), p)
+    assert [x.ctr_plan_setup_ser for x in got] == [2, 3, 1]
+
+
+def test_linked_plans_need_a_delivered_record_with_the_prescription():
+    plans = [plan(ctr_plan_setup_ser=1), plan(ctr_plan_setup_ser=2), plan(ctr_plan_setup_ser=3)]
+    records = [rrec(100, 1, status="Scheduled"), rrec(100, 2, t=None), rrec(100, 3, status="pt. treated")]
+    got = rules.linked_plans(bundle_of(plans, records), rx(100))
+    assert [x.ctr_plan_setup_ser for x in got] == [3]
+
+
+def test_linked_plans_use_the_records_own_prescription_not_the_plans():
+    plans = [plan(ctr_plan_setup_ser=1, ctr_prescription_ser=100)]
+    records = [rrec(55, 1)]
+    assert rules.linked_plans(bundle_of(plans, records), rx(100)) == ()
+
+
+def test_course_only_prescription_has_no_linked_plans():
+    plans = [plan()]
+    assert rules.linked_plans(bundle_of(plans, [rec()]), rx(100)) == ()
+
+
+def test_plan_order_uses_the_plans_first_delivered_record():
+    # plan 1 has an earlier delivered record of another prescription, plan 2 an earlier one of this prescription
+    plans = [plan(ctr_plan_setup_ser=1), plan(ctr_plan_setup_ser=2)]
+    records = [rrec(7, 1, t=T1), rrec(100, 1, t=T3), rrec(100, 2, t=T2)]
+    got = rules.linked_plans(bundle_of(plans, records), rx(100))
+    assert [x.ctr_plan_setup_ser for x in got] == [1, 2]
+
+
+# course choice (spec 3.3) ----------------------------------------------------
+
+def _two_courses():
+    cs = [course(ctr_course_ser=5), course(ctr_course_ser=3)]
+    ps = [plan(ctr_plan_setup_ser=1, ctr_course_ser=5), plan(ctr_plan_setup_ser=2, ctr_course_ser=3)]
+    return cs, ps
+
+
+def test_single_course():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=1), rec(plan=2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3,)))] == [3]
+
+
+def test_earliest_first_delivered_course_is_chosen():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=1, t=T1), rec(plan=2, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3, 5)))] == [5, 3]
+
+
+def test_course_tie_takes_lowest_course_serial():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=1, t=T1), rec(plan=2, t=T1)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(5, 3)))] == [3, 5]
+
+
+def test_course_choice_uses_delivered_records_only():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=1, t=T1, status="Scheduled"), rec(plan=1, t=T3), rec(plan=2, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3, 5)))] == [3, 5]
+
+
+def test_course_without_delivered_record_sorts_last_then_by_serial():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=2, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3, 5)))] == [3, 5]
+    b = bundle_of(ps, [rec(plan=1, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3, 5)))] == [5, 3]
+
+
+def test_courses_outside_the_bundle_are_ignored():
+    assert rules.placed_courses(bundle_of([plan()], [rec()]), rx(1, courses=(99,))) == ()
+    assert [c.ctr_course_ser for c in rules.placed_courses(bundle_of([plan()], [rec()]), rx(1, courses=(99, 1)))] == [1]
+
+
+# name, approval date, prescription-level skips (spec 3.4, 5) ------------------
+
+def test_name_is_the_trimmed_prescription_name():
+    assert rules.prescription_name(rx(name="  SYNTHETIC_RX "), [plan()]) == "SYNTHETIC_RX"
+
+
+def test_name_falls_back_to_the_first_nonblank_plan_id_in_order():
+    plans = [plan(plan_setup_id="   "), plan(plan_setup_id=" SYNTHETIC_P2 "), plan(plan_setup_id="SYNTHETIC_P3")]
+    assert rules.prescription_name(rx(name="  "), plans) == "SYNTHETIC_P2"
+    assert rules.prescription_name(rx(name=None), plans) == "SYNTHETIC_P2"
+
+
+def test_no_name_is_none():
+    assert rules.prescription_name(rx(name=" "), []) is None
+    assert rules.prescription_name(rx(name=None), [plan(plan_setup_id=" ")]) is None
+
+
+def test_approval_date_is_a_date():
+    assert rules.approval_date(rx(approved=datetime(2026, 3, 1, 23, 59))) == date(2026, 3, 1)
+    assert rules.approval_date(rx(approved=date(2026, 3, 1))) == date(2026, 3, 1)
+    assert type(rules.approval_date(rx(approved=datetime(2026, 3, 1)))) is date
+    assert rules.approval_date(rx(approved=None)) is None
+
+
+def test_prescription_skip_reasons_are_the_spec_strings():
+    assert rules.SKIP_NO_FRACTIONS == "prescription without fraction count"
+    assert rules.SKIP_NO_APPROVAL_DATE == "prescription without approval date"
+    assert rules.SKIP_NO_NAME == "prescription without name"
+    assert rules.SKIP_SEVERAL_TOTAL_DOSES == "anatomy with several total doses"
+    assert rules.SKIP_NO_DOSE_UNIT == "dose item without unit"
+    assert rules.SKIP_DOSE_NOT_NUMERIC == "dose item not numeric"
+
+
+@pytest.mark.parametrize("fx", [None, 0])
+def test_skip_without_fraction_count(fx):
+    assert rules.prescription_skip_reason(rx(fx=fx), []) == rules.SKIP_NO_FRACTIONS
+
+
+def test_skip_without_approval_date():
+    assert rules.prescription_skip_reason(rx(approved=None), []) == rules.SKIP_NO_APPROVAL_DATE
+
+
+def test_skip_without_name():
+    assert rules.prescription_skip_reason(rx(name=" "), [plan(plan_setup_id="")]) == rules.SKIP_NO_NAME
+    assert rules.prescription_skip_reason(rx(name=" "), [plan()]) is None
+
+
+def test_no_skip_for_a_complete_prescription():
+    assert rules.prescription_skip_reason(rx(), []) is None
+    assert rules.prescription_skip_reason(rx(fx=1), []) is None
+
+
+def test_prescription_skip_order_is_fractions_then_date_then_name():
+    assert rules.prescription_skip_reason(rx(fx=0, approved=None, name=None), []) == rules.SKIP_NO_FRACTIONS
+    assert rules.prescription_skip_reason(rx(approved=None, name=None), []) == rules.SKIP_NO_APPROVAL_DATE
+
+
+# target doses (spec 3.4, 5) ------------------------------------------------------
+
+def doses(*rows):
+    return rules.target_doses(rows)
+
+
+def test_total_dose_in_gy():
+    (d,) = doses(anat(value="60"))
+    assert (d.ctr_prescription_anatomy_ser, d.volume_name, d.dose, d.skip_reason) == (500, "SYNTHETIC_PTV", D("60"), None)
+    assert isinstance(d.dose, Decimal)
+
+
+def test_cgy_is_divided_by_100_exactly():
+    (d,) = doses(anat(value="6000", unit="cGy"))
+    assert d.dose == D("60") and isinstance(d.dose, Decimal)
+    (d,) = doses(anat(value="5040.5", unit=" cGy "))
+    assert d.dose == D("50.405")
+    (d,) = doses(anat(value="0.1", unit="cGy"))
+    assert d.dose == D("0.001")
+    (d,) = doses(anat(value="123456789012345678901234567890.123", unit="cGy"))
+    assert d.dose == D("1234567890123456789012345678.90123")
+
+
+def test_gy_value_keeps_its_digits():
+    (d,) = doses(anat(value=" 50.4 "))
+    assert d.dose == D("50.4")
+    (d,) = doses(anat(value="0"))
+    assert d.dose == D("0") and d.skip_reason is None
+
+
+@pytest.mark.parametrize("value", ["abc", "", "  ", None, "50,4", "1e2", "1E+2", "-5", "-0", "5 0", "NaN", "Infinity",
+                                   "+5", "0x10", ".", "5.5.5", "\u0665"])
+def test_value_not_plain_nonnegative_decimal_skips(value):
+    (d,) = doses(anat(value=value))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_NOT_NUMERIC)
+
+
+@pytest.mark.parametrize("value", ["60", "60.", ".5", "0.5", "00060", "60.000"])
+def test_plain_decimals_parse(value):
+    (d,) = doses(anat(value=value))
+    assert d.skip_reason is None and d.dose == D(value)
+
+
+@pytest.mark.parametrize("unit", [None, "", "  ", "gy", "GY", "CGY", "cgy", "Gy2", "mGy", "SYNTHETIC_UNIT", "G y"])
+def test_unit_not_exactly_gy_or_cgy_skips(unit):
+    (d,) = doses(anat(unit=unit))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_NO_DOSE_UNIT)
+
+
+def test_unit_is_checked_before_the_value():
+    (d,) = doses(anat(unit=None, value="abc"))
+    assert d.skip_reason == rules.SKIP_NO_DOSE_UNIT
+
+
+@pytest.mark.parametrize("item_type", ["TOTAL DOSE", "total dose", " Total Dose  "])
+def test_item_type_matches_trimmed_and_case_insensitive(item_type):
+    (d,) = doses(anat(item_type=item_type))
+    assert d.dose == D("60")
+
+
+def test_anatomy_without_total_dose_item_yields_nothing():
+    assert doses(anat(item_type="DOSE PER FRACTION")) == ()
+    assert doses(anat(item_type=None)) == ()
+    assert doses(anat(item_type="TOTAL DOSE X")) == ()
+
+
+def test_only_role_2_anatomies_count():
+    assert doses(anat(role=1), anat(anatomy=501, item=901, role=3), anat(anatomy=502, item=902, role=None)) == ()
+    got = doses(anat(role=1), anat(anatomy=501, item=901, role=2))
+    assert [x.ctr_prescription_anatomy_ser for x in got] == [501]
+
+
+def test_other_items_of_a_role_2_anatomy_are_ignored():
+    got = doses(anat(item=1, item_type="DOSE PER FRACTION", value="2"), anat(item=2), anat(item=3, item_type="NOTE"))
+    assert [(d.dose, d.skip_reason) for d in got] == [(D("60"), None)]
+
+
+def test_several_total_doses_skip_the_anatomy_only():
+    got = doses(anat(anatomy=500, item=1, value="60"), anat(anatomy=500, item=2, value="62"),
+                anat(anatomy=501, item=3, value="10"))
+    by = {d.ctr_prescription_anatomy_ser: d for d in got}
+    assert (by[500].dose, by[500].skip_reason) == (None, rules.SKIP_SEVERAL_TOTAL_DOSES)
+    assert (by[501].dose, by[501].skip_reason) == (D("10"), None)
+
+
+def test_several_total_doses_win_over_unit_and_value():
+    got = doses(anat(item=1, unit=None), anat(item=2, value="abc"))
+    assert got[0].skip_reason == rules.SKIP_SEVERAL_TOTAL_DOSES
+
+
+def test_repeated_item_serial_counts_once():
+    got = doses(anat(item=1), anat(item=1))
+    assert [(d.dose, d.skip_reason) for d in got] == [(D("60"), None)]
+
+
+def test_total_dose_items_without_a_serial_are_distinct_unless_identical():
+    got = doses(anat(item=None, value="60"), anat(item=None, value="62"))
+    assert got[0].skip_reason == rules.SKIP_SEVERAL_TOTAL_DOSES
+    got = doses(anat(item=None), anat(item=None))
+    assert got[0].skip_reason is None
+
+
+def test_target_doses_come_in_anatomy_serial_order():
+    got = doses(anat(anatomy=9, item=1), anat(anatomy=2, item=2), anat(anatomy=5, item=3))
+    assert [d.ctr_prescription_anatomy_ser for d in got] == [2, 5, 9]
+
+
+def test_volume_name_is_trimmed_and_may_be_none():
+    (d,) = doses(anat(name="  SYNTHETIC_PTV "))
+    assert d.volume_name == "SYNTHETIC_PTV"
+    (d,) = doses(anat(name=None))
+    assert d.volume_name is None
+    (d,) = doses(anat(name="   "))
+    assert d.volume_name is None
+
+
+def test_unit_is_always_gy_constant():
+    assert rules.TARGET_DOSE_UNIT == "Gy"
+
+
+def test_target_doses_of_a_prescription_through_the_bundle():
+    b = bundle_of(prescriptions=[rx(1), rx(2)], anatomies=[anat(1, 10, 20), anat(2, 11, 21)])
+    got = rules.target_doses(b.anatomies_of(b.prescriptions[0]))
+    assert [d.ctr_prescription_anatomy_ser for d in got] == [10]
+
+
+# modality and technique (spec 5) -----------------------------------------------
+
+def _linked(*specs):
+    """specs: (plan kwargs, record kwargs). Returns the bundle and the linked plans."""
+    plans, records = [], []
+    for i, (pk, rk) in enumerate(specs, start=1):
+        plans.append(plan(ctr_plan_setup_ser=i, **pk))
+        records.append(rrec(100, i, **rk))
+    b = bundle_of(plans, records)
+    return b, rules.linked_plans(b, rx(100))
+
+
+def test_modality_shared_when_every_plan_agrees(maps):
+    b, linked = _linked(({}, {}), ({}, {}))
+    assert rules.phase_modality(b, linked, maps) == "Photon"
+
+
+def test_modality_differing_is_none(maps):
+    b, linked = _linked(({}, {}), ({}, dict(rtype="E")))
+    assert rules.phase_modality(b, linked, maps) is None
+
+
+def test_modality_null_breaks_sharing(maps):
+    b, linked = _linked(({}, {}), ({}, dict(rtype=None)))
+    assert rules.phase_modality(b, linked, maps) is None
+
+
+def test_modality_without_linked_plans_is_none(maps):
+    assert rules.phase_modality(bundle_of(), [], maps) is None
+
+
+def test_modality_uses_the_plan_stage_function_incl_machine_override_and_brachy(maps):
+    b, linked = _linked(({}, dict(machine="Y-90", key=9)), ({}, dict(machine="Y-90", key=9)))
+    assert rules.phase_modality(b, linked, maps) == "RADPHARM"
+    b, linked = _linked(({}, {}), ({}, dict(machine="Y-90", key=9)))
+    assert rules.phase_modality(b, linked, maps) is None
+    b, linked = _linked(({}, dict(rtype="P")))
+    assert rules.phase_modality(b, linked, maps) == "Proton"
+    plans = [plan(ctr_plan_setup_ser=1, treatment_type="Brachy")]
+    b = bundle_of(plans, [rrec(100, 1)], brachy=[BrachyRecord(1, "Ir-192", 1)])
+    assert rules.phase_modality(b, rules.linked_plans(b, rx(100)), maps) == rules.plan_modality(
+        plans[0], b.records_of(plans[0]), b.brachy_of(plans[0]), maps) == "HDR"
+
+
+def test_technique_shared_by_ebrt_plans(maps):
+    b, linked = _linked(({"rt_treatment_technique": "ARC VMAT"}, {}), ({"rt_treatment_technique": "SRS VMAT"}, {}))
+    got = rules.phase_technique(b, linked, rx(100, technique="IMRT"), maps)
+    assert (got.technique, got.rx_unmapped) == ("VMAT", False)
+
+
+def test_technique_differing_plans_fall_back_to_the_rx_map(maps):
+    b, linked = _linked(({"rt_treatment_technique": "ARC VMAT"}, {}), ({"rt_treatment_technique": "STATIC IMRT"}, {}))
+    got = rules.phase_technique(b, linked, rx(100, technique="3D Conformal"), maps)
+    assert (got.technique, got.rx_unmapped) == ("3D", False)
+
+
+def test_technique_null_plan_breaks_sharing(maps):
+    b, linked = _linked(({"rt_treatment_technique": "ARC VMAT"}, {}), ({"rt_treatment_technique": "Mixed"}, {}))
+    got = rules.phase_technique(b, linked, rx(100, technique="IMRT"), maps)
+    assert got.technique == "IMRT"
+
+
+def test_technique_without_plans_uses_the_rx_map(maps):
+    got = rules.phase_technique(bundle_of(), [], rx(100, technique=" imrt "), maps)
+    assert (got.technique, got.rx_unmapped) == ("IMRT", False)
+    for label, out in (("conformal", "3D"), ("AP:PA", "2D"), ("2D Conformal", "2D")):
+        assert rules.phase_technique(bundle_of(), [], rx(100, technique=label), maps).technique == out
+
+
+def test_brachy_and_radpharm_plans_take_no_part_in_the_technique(maps):
+    plans = [plan(ctr_plan_setup_ser=1, rt_treatment_technique="ARC VMAT"),
+             plan(ctr_plan_setup_ser=2, treatment_type="Brachy", rt_treatment_technique="STATIC"),
+             plan(ctr_plan_setup_ser=3, rt_treatment_technique="STATIC")]
+    records = [rrec(100, 1), rrec(100, 2), rrec(100, 3, machine="Y-90", key=9)]
+    b = bundle_of(plans, records)
+    got = rules.phase_technique(b, rules.linked_plans(b, rx(100)), rx(100, technique="IMRT"), maps)
+    assert got.technique == "VMAT"
+
+
+def test_only_brachy_or_radpharm_plans_fall_back_to_the_rx_map(maps):
+    plans = [plan(ctr_plan_setup_ser=1, treatment_type="Brachy")]
+    b = bundle_of(plans, [rrec(100, 1)])
+    got = rules.phase_technique(b, rules.linked_plans(b, rx(100)), rx(100, technique="IMRT"), maps)
+    assert got.technique == "IMRT"
+
+
+def test_technique_machine_override_is_the_plan_stage_result(maps):
+    b, linked = _linked(({"rt_treatment_technique": "STATIC"}, dict(machine="Mobetron", key=6)))
+    got = rules.phase_technique(b, linked, rx(100, technique="IMRT"), maps)
+    assert got.technique == "IORT"
+
+
+def test_rx_label_on_the_map_with_null_output_is_not_unmapped(maps):
+    got = rules.phase_technique(bundle_of(), [], rx(100, technique="Stereotactic"), maps)
+    assert (got.technique, got.rx_unmapped) == (None, False)
+    got = rules.phase_technique(bundle_of(), [], rx(100, technique="TANGENTS"), maps)
+    assert (got.technique, got.rx_unmapped) == (None, False)
+
+
+def test_rx_label_off_the_map_is_unmapped(maps):
+    got = rules.phase_technique(bundle_of(), [], rx(100, technique="SYNTHETIC_TECH"), maps)
+    assert (got.technique, got.rx_unmapped) == (None, True)
+
+
+@pytest.mark.parametrize("label", [None, "", "   "])
+def test_blank_rx_label_is_not_unmapped(maps, label):
+    got = rules.phase_technique(bundle_of(), [], rx(100, technique=label), maps)
+    assert (got.technique, got.rx_unmapped) == (None, False)
+
+
+def test_unmapped_not_reported_when_the_plans_give_the_technique(maps):
+    b, linked = _linked(({"rt_treatment_technique": "ARC VMAT"}, {}))
+    got = rules.phase_technique(b, linked, rx(100, technique="SYNTHETIC_TECH"), maps)
+    assert (got.technique, got.rx_unmapped) == ("VMAT", False)
+
+
+def test_unmapped_reported_when_plans_disagree_and_rx_label_is_off_the_map(maps):
+    b, linked = _linked(({"rt_treatment_technique": "ARC VMAT"}, {}), ({"rt_treatment_technique": "STATIC"}, {}))
+    got = rules.phase_technique(b, linked, rx(100, technique="SYNTHETIC_TECH"), maps)
+    assert (got.technique, got.rx_unmapped) == (None, True)

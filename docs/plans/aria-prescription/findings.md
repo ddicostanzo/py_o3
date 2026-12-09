@@ -164,3 +164,64 @@ No BLOCKING. Integrated suite: 3897 passed, 64 skipped; ruff clean.
   check is the convention, accepted); --since misses anatomy-only edits (README note in task-08); DryRunWriter does not
   raise on an unknown parent. Accepted: the two --since parameter-count pins (3 -> 4) are extensions, not weakening.
 - PR gets the `integration` label so the new SQL runs against SQL Server.
+
+## task-04
+
+Prescription rules: pure functions at the end of `src/aria_load/rules.py`, tests at the end of
+`tests/aria_load/test_rules.py` (files as planned; no divergence). No row is built here.
+
+Signatures task-05 should call (all in `aria_load.rules`; `bundle: PatientBundle`, `rx: PrescriptionRecord`)
+- `check_unambiguous_sources(bundle) -> None`: raises `AmbiguousSourceRow` (a `ValueError` subclass, fixed message
+  `ambiguous source row`, no args, no value). Call first in `build_bundle`, over ALL statuses. Cases: two
+  `dim_prescription_id` for one `ctr_prescription_ser`; one anatomy serial under two prescriptions; one
+  `(anatomy_ser, item_ser)` (item serial not None) with ANY differing field (value, unit, name, item type, role, ...)
+  (W2, a superset of the three named fields). Exact repeats are fine.
+- `select_prescriptions(bundle) -> PrescriptionSelection(approved, status_counts, unapproved)`: `approved` in bundle
+  order; `status_counts` = `((label, n), ...)` of non-Approved, sorted by label; `unapproved` = `((label, ser), ...)`
+  sorted. Exactly the shape `BuiltBundle.status_counts` / `.unapproved` need. `status_label(status) -> str` is the
+  underlying label (`Approved`, `Retired`, `Draft`, `ErrorOut`, `Reviewed`, `<null>`, `<other>`).
+- `linked_plans(bundle, rx) -> tuple[PlanRecord, ...]` (spec 4).
+- `placed_courses(bundle, rx) -> tuple[CourseRecord, ...]`: best first; `[0]` is the course, `len > 1` means count
+  `prescriptions linked from several courses`. Empty only if the rx names no bundle course (reader never does that):
+  the builder should raise `ValueError`.
+- `prescription_skip_reason(rx, linked) -> str | None` (fractions, then approval date, then name);
+  `prescription_name(rx, linked) -> str | None`; `approval_date(rx) -> date | None` (DateOfRecord; feed it to
+  `age_years`).
+- `target_doses(bundle.anatomies_of(rx)) -> tuple[TargetDose, ...]`, `TargetDose(ctr_prescription_anatomy_ser,
+  volume_name, dose: Decimal | None, skip_reason)`, ordered by anatomy serial. Anatomies with no total-dose item are
+  absent (no rows, no skip). When `skip_reason` is set, emit skip rows for that anatomy's two target-dose rows.
+  `DoseUnitId` is `rules.TARGET_DOSE_UNIT` (`"Gy"`).
+- `phase_modality(bundle, linked, maps) -> str | None`.
+- `phase_technique(bundle, linked, rx, maps) -> PhaseTechnique(technique, rx_unmapped)`: when `rx_unmapped` is True
+  count `<other>` for `rx_technique` once (the rule already applies "column NULL, label non-blank, not on the
+  allowed list"). Never call `UnmappedCounter.record(maps.rx_technique, ...)` (it would count allowed-but-NULL labels).
+- Skip reason strings are `rules.SKIP_NO_FRACTIONS`, `SKIP_NO_APPROVAL_DATE`, `SKIP_NO_NAME`,
+  `SKIP_SEVERAL_TOTAL_DOSES`, `SKIP_NO_DOSE_UNIT`, `SKIP_DOSE_NOT_NUMERIC` (exact spec 3.4 text). They live in
+  rules.py because rows.py imports rules and the criterion says the rule returns the reasons. rows.py should
+  re-export them (`SKIP_X = rules.SKIP_X`): `tests/test_docs_commands.py` reads reasons from `vars(module)` for the
+  writer and runner, so a re-export is seen; if task-08 collects `rows.SKIP_*` by AST literals instead, write the
+  literals in rows.py and add an equality test against rules.
+
+Decisions
+- Status: matched trimmed, case-insensitive; NULL or blank gives `<null>`; any unknown text `<other>`.
+- Plan order (spec 4 "first delivered record"): the plan's first delivered record over ALL its records, not only
+  those carrying this prescription. A record counts only through its own `ctr_prescription_ser` (not
+  `PlanRecord.ctr_prescription_ser`).
+- Course order: first delivered record over all plans of the course; a course with no delivered record sorts after
+  those that have one, then lowest serial.
+- Unit check is case-sensitive ("exactly Gy or cGy" after trim): `gy` and `GY` are `dose item without unit`.
+- Value: trimmed, `[0-9]+(\.[0-9]*)?|\.[0-9]+` only (no sign, so `-0` and `+5` are rejected, no exponent, comma, NaN,
+  non-ASCII digits). cGy to Gy by editing the Decimal exponent by -2 (exact at any digit count; context-free).
+  Gy values keep their text digits (`60.000` stays `Decimal("60.000")`, equal to `60`).
+- Total-dose items without an item serial: each distinct row counts as a distinct item (so two different ones skip
+  as several total doses; identical repeats collapse). `check_unambiguous_sources` does not key them.
+- Volume name is the total-dose item's `AnatomyName` trimmed (None if blank; the required-value check refuses then).
+- Technique: EBRT = `classify_plan == "ebrt"`; plans disagreeing or any NULL fall back to the rx map. Modality is
+  over every linked plan (brachy and RADPHARM included; a RADPHARM override is the modality value).
+- No exception message carries a value: `AmbiguousSourceRow` takes no arguments.
+
+Gotchas
+- `check_unambiguous_sources` raises on the whole bundle, so a non-Approved prescription's duplicate also refuses the
+  patient (spec 3.1 reach is status-independent).
+- A frozen-record equality test is what de-duplicates exact repeats; two anatomies differing only in
+  `ctr_prescription_ser` for one anatomy serial are the "two prescriptions" case.
