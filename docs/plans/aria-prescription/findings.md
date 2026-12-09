@@ -65,3 +65,30 @@ Gotchas
   with one 60 Gy role-2 anatomy and its fact row. It names no delivered record, so no plan-record link changes.
   `VOCABULARY` in `test_queries_columns.py` gained `Approved`, `IMRT`, `TOTAL DOSE`, `Gy`, `60`. Task-07 extends the
   seed with the scenarios of spec 10; its container expectations may need the course-1 prescription counted.
+
+## task-02
+
+Files changed: `src/Resources/aria_maps/rx_technique.json` (new), `src/aria_load/maps.py`, `tests/aria_load/test_maps.py`
+(the task's `files`; no divergence).
+
+Decisions
+- `rx_technique.json` follows `xrt_technique.json` (`description`, `o3_column` = `RTPhase_Technique`, `entries`): the 17
+  labels of spec 5 (IMRT; 3D Conformal, Conformal -> 3D; 2D Conformal, AP:PA -> 2D; the 12 listed labels -> null).
+- `AriaMaps.rx_technique: CodedMap`, read by `load_maps` through the same `_coded` loader (so a missing, invalid or
+  mis-shaped file raises `MapError` naming the file; `TestMalformedMaps` already iterates `MAP_FILES`, now including
+  `rx_technique`).
+- Output validation against the O3 list: like every other coded map, it is a unit test against the Fixed schema
+  (`TestOutputsAreO3Values`, `rx_technique` -> `RTPhase_Technique`), not a load-time check; `maps.py` never reads the
+  O3 schema. This is the existing convention, kept.
+- No new CodedMap API was needed. To tell "allowed label that maps to NULL" from "label not on the map" the rules layer
+  calls the existing `maps.rx_technique.is_known(label)` (True for any allowed label, including those that map to
+  NULL; False for blank and for labels off the list). Together with `lookup(label)`: unmapped for spec 5 counting =
+  `label nonblank and not is_known(label) and lookup(label) is None`, reported as `report_label(label)` which is
+  `<other>` for such a label.
+
+Gotchas
+- `UnmappedCounter.record(cmap, value)` counts every nonblank label whose lookup is None, INCLUDING allowed labels that
+  map to NULL (it reports them under their map spelling). Spec 5 says `rx_technique` is counted only when the column
+  ends NULL from a label not on the allowed list, so the rules layer must NOT call `record` for a known label: guard
+  with `not maps.rx_technique.is_known(label)` (and only when the technique falls back to the rx map and ends NULL).
+- `test_no_second_delivery_device_map` pins the file list against `MAP_FILES`; `rx_technique` was added there.

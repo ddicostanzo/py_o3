@@ -1,0 +1,23 @@
+{
+  "description": "DimPrescription.Technique -> O3 RTPhase Technique (spec 2026-12-09-aria-prescription.md, section 5). Matching is case-insensitive. A label that maps to null is on the allowed list but has no O3 value.",
+  "o3_column": "RTPhase_Technique",
+  "entries": {
+    "IMRT": "IMRT",
+    "3D Conformal": "3D",
+    "Conformal": "3D",
+    "2D Conformal": "2D",
+    "AP:PA": "2D",
+    "Stereotactic": null,
+    "IMPT": null,
+    "TBI": null,
+    "Hybrid 3D/IMRT/VMAT": null,
+    "Electron field": null,
+    "Intracavitary": null,
+    "HIGH DOSE TREATMENT": null,
+    "Superficial": null,
+    "Interstitial and Intracavitary": null,
+    "Interstitial": null,
+    "MODULATED SCANNING": null,
+    "tangents": null
+  }
+}

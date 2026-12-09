@@ -1,4 +1,5 @@
-"""Coded-value maps of the Aria -> O3 loader (spec 2026-12-04-aria-load.md, 5.1, 5.3, 5.4, 5.6, 5.7, 5.9).
+"""Coded-value maps of the Aria -> O3 loader (spec 2026-12-04-aria-load.md, 5.1, 5.3, 5.4, 5.6, 5.7, 5.9;
+spec 2026-12-09-aria-prescription.md, 5 for ``rx_technique``).
 
 The maps are JSON files under ``src/Resources/aria_maps/``. ``load_maps`` reads and validates all of them and
 returns an ``AriaMaps``. The O3 standard values of each coded column are checked by a unit test against the
@@ -444,6 +445,7 @@ class AriaMaps:
     palliative_schedules: tuple[PalliativeSchedule, ...]
     xrt_technique: CodedMap
     brachy_technique: CodedMap
+    rx_technique: CodedMap
     machines: MachineMap
     facilities: FacilityMap
     dx_site: CodedMap
@@ -752,6 +754,7 @@ def load_maps(directory: Path | str | None = None, device_map_path: Path | str |
     intent, _ = _coded(folder, "course_intent")
     xrt, _ = _coded(folder, "xrt_technique")
     brachy, _ = _coded(folder, "brachy_technique")
+    rx, _ = _coded(folder, "rx_technique")
     return AriaMaps(
         sex=sex,
         race=race,
@@ -761,6 +764,7 @@ def load_maps(directory: Path | str | None = None, device_map_path: Path | str |
         palliative_schedules=_schedules(folder),
         xrt_technique=xrt,
         brachy_technique=brachy,
+        rx_technique=rx,
         machines=_machines(folder),
         facilities=_facilities(folder),
         dx_site=_site_classes(folder, "dx_site"),
