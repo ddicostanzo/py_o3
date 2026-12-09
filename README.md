@@ -132,7 +132,7 @@ writes no file; an I/O error while writing several step scripts can leave the ea
 uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
 ```
 
-Reads patients, courses and treated plans from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
+Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
 writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
 connection is the `AURA_*` keys of `.env`, the O3 connection the `O3_*` keys (see
 [Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and never deletes.
@@ -146,9 +146,11 @@ Data flow:
 3. Each patient is mapped to O3 rows with the hand-curated maps in `src/Resources/aria_maps/`. A value with no map
    entry writes NULL and is counted.
 4. Each patient is written in one transaction: `Patient`, `PatientInformation`, then per course `RTCourse`,
-   `RTTreatedPlan`, `RTTreatedPlanDetailsXRT` (or `...Brachytherapy`) and `RTTreatedPlanTargetDose`. Radiopharmaceutical
-   plans (the `Y-90` machine) get no details row. Prescriptions, phases, sessions, fractions, diagnoses and charges
-   are not loaded yet.
+   `RTTreatedPlan`, `RTTreatedPlanDetailsXRT` (or `...Brachytherapy`) and `RTTreatedPlanTargetDose`, then for each
+   Approved structured prescription of the course `RTPrescription`, `RTPhase` and their target doses (see
+   [Prescription and phase](#prescription-and-phase)). Radiopharmaceutical plans (the `Y-90` machine) get no details
+   row. Plans without a structured prescription, dose objectives, sessions, fractions, diagnoses and charges are not
+   loaded yet.
 5. A py_o3-owned table, `AriaSourceKey`, remembers which O3 row came from which Aria serial, so a re-run updates the
    same rows. Only columns whose value changed are updated, so an unchanged row gets no history row.
 
@@ -219,6 +221,53 @@ kept); on a trigger token they are not stripped, so `PTV_Rib6` stays unknown.
 `DoseCalculationVoxelSize`, `DicomDoseUID`, `DicomStructureSetUID` and `DicomImageSeriesUID` belong to
 `ingest-dicom`; the loader never writes them. `AnonPatID` and `PatientIdentifierHash` are not populated.
 
+### Prescription and phase
+
+For every patient the loader loads, each Approved structured Aria prescription of a loaded course (a course with a
+treated plan) becomes one `RTPrescription` and one `RTPhase` in that course, plus one `RTPrescriptionTargetDose` and one
+`RTPhaseTargetDose` per target anatomy (`DimPrescriptionAnatomy` role 2) that has a `TOTAL DOSE` item. The stage runs in
+the same per-patient transaction as the plans; a patient or course without a prescription is written exactly as before.
+Plans without a structured prescription are not covered (#226, #227), nor are dose objectives (#161), the link from a
+treated plan to its phase, or sessions per day and per week (both stay NULL).
+
+- **Which prescriptions.** A prescription is reached through the course link (`FactPatientPrescription`, one row per
+  anatomy or property, de-duplicated), not only through a delivered record: a prescription that no delivered record
+  names is loaded too. The placeholder prescription named `NA` is never reached. Only `Status` `Approved` (trimmed, case
+  insensitive) is loaded. Every other reached prescription is counted in the report by status
+  (`prescriptions not loaded by status`: `Retired`, `Draft`, `ErrorOut`, `Reviewed`, `<null>`, else `<other>`); that is
+  a filter, not an entity skip, and it is not listed in `--private-report`.
+- **Which course.** The rows hang from the prescription's loaded course. An Approved prescription tied to several loaded
+  courses is written once, in the course whose first delivered record is earliest (a tie goes to the lowest
+  `ctrCourseSer`). `prescriptions linked from several courses` counts these; it also counts a prescription that is then
+  skipped for one of the reasons below.
+- **Values.** `Name` is the prescription name, else the first non-blank plan id of the plans linked to it by a
+  delivered record (a prescription reached only by the course link has none). `NTxSessions` and `NumberOfFractions` are
+  the fraction count. `DateOfRecord` is the date of `ApprovedOn` and `AgeAtRecord` the age at that date. The flags are
+  `IsPhasePrescription` 1, `IsPlanPrescription` 0 and `IsCourseCumulativePrescription` 0. `RTPhase.Modality` is the
+  modality the plan stage resolves for the linked plans and `RTPhase.Technique` the technique it resolves for the linked
+  EBRT plans, each only when every linked plan agrees on a non-NULL value; otherwise the technique comes from
+  `src/Resources/aria_maps/rx_technique.json` (by `DimPrescription.Technique`) or is NULL. A label that is on the map's
+  allowed list but maps to NULL (`Stereotactic`, `IMPT`, ...) is not counted; a label off the list that leaves the
+  column NULL is counted once as `rx_technique` `<other>`.
+- **Dose.** The total dose is written in `Gy` for every prescription, protons included, because Aria stores the
+  prescription in Gy; a `cGy` item is divided by 100 exactly. The plan stage writes `CGE` for proton plans, so a proton
+  plan's `RTTreatedPlanTargetDose` and its prescription's target dose carry different units. This is a known
+  difference.
+- **Skips.** The reasons are in [Refusal reasons](#refusal-reasons). A skipped prescription writes nothing and is
+  counted once per O3 row it would have written (`RTPrescription`, `RTPhase` and each of its target-dose rows); a
+  skipped anatomy skips only its two target-dose rows. Each is listed in `--private-report`.
+- **A prescription that left Approved.** The loader never deletes. When a prescription loaded as Approved is later
+  revised (Retired) or set to ErrorOut, its O3 rows stay, and the new head of the revision chain is inserted as new rows,
+  so the course holds both the old and the new phase until the old rows are removed by hand. On a write run each such
+  prescription of a committed patient is counted as `loaded prescriptions no longer approved`, by status, and listed in
+  `--private-report` with the reason `prescription no longer approved`, table `RTPrescription`, source table
+  `DimPrescription` and its key, so the rows can be found. It is not an entity skip: on a full run these rows are also
+  counted as orphans. A dry run does not read O3 and cannot see them. A database error in this lookup refuses the
+  patient (`database error: <ClassName>`, counted on `RTPrescription`).
+- **Idempotence.** The four tables have no natural key in O3, so a row is found only through its `AriaSourceKey` row,
+  else inserted; the loader never adopts an existing row. `RTPrescription` has two parents (the course and the
+  patient), and a prescription whose course moved in Aria refuses the patient as `source row moved to another parent`.
+
 ### PHI requirement
 
 The target O3 database must be built with `--phi-allowed`. The loader stores the MRN (`DimPatient.PatientId`), date of
@@ -266,11 +315,14 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
 - `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
 - `--since YYYY-MM-DD`: best effort. It selects patients with a delivered record on or after DATE minus 7 days, or a
   `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no
-  such column). Map-file edits and DWH load lag are not detected, so run a periodic full load as well.
+  such column), or on a prescription reached from one of their courses (`DimPrescription.HstryDateTime`). An edit of
+  a prescription's anatomy or dose items alone does not change that column and is not detected. Map-file edits and DWH
+  load lag are not detected either, so run a periodic full load as well.
 - `--report PATH`: the run report as JSON. The folder must exist.
 - `--private-report PATH`: an owner-only CSV (`mrn,reason,table,source_table,source_key`): one line per refused
   patient (MRN and reason; the other columns empty), then one line per entity skip of a committed patient (MRN, reason,
-  O3 table, Aria source table and key), so a skipped row can be found and fixed by hand. See
+  O3 table, Aria source table and key), so a skipped row can be found and fixed by hand, then one line per loaded
+  prescription that is no longer Approved (see [Prescription and phase](#prescription-and-phase)). See
   [PHI output files](#phi-output-files) for how the file is protected; the run stops with exit 2 before any write if it
   cannot be.
 - `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`. It is set when a Patient is inserted and never
@@ -334,9 +386,17 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
 | Patient rolled back | `PatIDS differs from this run` | The Patient found by MRN (or through its `AriaSourceKey` row) holds a `PatIDS` that is not exactly this run's `--patids` value (case and trailing spaces count; a blank or NULL stored value also refuses). The loader sets `PatIDS` on insert only and never overwrites it. Re-run with the `--patids` the O3 was first loaded with. A dry run never reads O3, so it cannot predict this refusal. |
 | Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
-| Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. |
+| Patient rolled back | `ambiguous source row` | The DWH returned more than one `DimPrescription` row for one `ctrPrescriptionSer`, one `ctrPrescriptionAnatomySer` under two prescriptions, or one anatomy item serial with differing values. Not expected; guarded so a wrong dose is never written. It covers every reached prescription, whatever its status. No table is counted. |
+| Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. The lookup of prescriptions that left Approved can raise it too, counted on `RTPrescription`. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
 | Entity skipped | `details type conflict` | The plan already has a details row of the other type (XRT versus brachytherapy), for example after its class changed between EBRT and brachytherapy in Aria. The loader never deletes, so the skip repeats on every run until the old details row is removed by hand; each one is listed in `--private-report`. |
+| Entity skipped | `prescription without fraction count` | The prescription's `NumberOfFractions` is NULL, 0 or negative. `RTPrescription`, `RTPhase` and every target-dose row of the prescription are skipped. |
+| Entity skipped | `prescription without approval date` | `ApprovedOn` is NULL, so there is no `DateOfRecord`. Same rows skipped. |
+| Entity skipped | `prescription without name` | The prescription has no name and none of its linked plans has a plan id. Same rows skipped. |
+| Entity skipped | `anatomy with several total doses` | A target anatomy has more than one distinct total-dose item. Only its `RTPrescriptionTargetDose` and `RTPhaseTargetDose` rows are skipped. |
+| Entity skipped | `dose item without unit` | The total-dose item's unit, trimmed, is not exactly `Gy` or `cGy` (blank and NULL included). Only that anatomy's two target-dose rows are skipped. |
+| Entity skipped | `dose item not numeric` | The total-dose value, trimmed, is not a plain non-negative decimal number (no comma, no exponent, no sign). Only that anatomy's two target-dose rows are skipped. |
+| Listed only | `prescription no longer approved` | A prescription loaded as Approved is now Retired, ErrorOut or another status. Not a skip and not a refusal: it is counted in the report and listed in `--private-report` for a manual fix (see [Prescription and phase](#prescription-and-phase)). |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
 | Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |
 | Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. The current patient may already be committed. |
@@ -349,11 +409,17 @@ back and counted under its reason; the rest of the run continues. An entity skip
 `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `skips` (entity skip reason to count; the console prints an `entity skips` line when
 there are any), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
-`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans` and `aborted` (a fixed
-text, or null). A dry run counts every row as `inserted`.
+`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans`, `aborted` (a fixed
+text, or null) and three prescription counts: `prescriptions_not_loaded_by_status` (status label to count),
+`prescriptions_linked_from_several_courses` and `loaded_prescriptions_no_longer_approved` (status label to count). The
+console prints each of the three only when it is not zero (`prescriptions not loaded by status: Draft 1, Retired 2`,
+`prescriptions linked from several courses: N` and
+`loaded prescriptions no longer approved (listed in --private-report): Retired 1`). They are added for committed patients only, so a refused patient adds none; a dry run counts the first two
+and cannot count the third. A dry run counts every row as `inserted`.
 
 An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
-was not refused, and it is not the row of an entity this run skipped (a details type conflict). Orphans are counted
+was not refused, and it is not the row of an entity this run skipped (a details type conflict or a prescription skip; a prescription that is no
+longer Approved is not a skip, so its rows are orphans). Orphans are counted
 per table after a completed full write run only (not after an abort, in a dry run or in a partial run). They are never
 deleted.
 

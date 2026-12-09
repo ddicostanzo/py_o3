@@ -367,3 +367,24 @@ private-report row) so the AriaSourceKey lookup runs on SQL Server. N1/N3 -> tas
 RTPrescription can come from the spec 6 lookup; pin `ambiguous source row` and `prescription no longer approved`
 (runner.NO_LONGER_APPROVED_REASON) in the docs test. Deferred: N2 lookup not scoped by PatientSourceKey; N5 two
 docstring lines over 120 chars in runner.py.
+
+## task-08
+
+Docs. Files changed: `README.md`, `CLAUDE.md`, `tests/test_docs_commands.py` (as planned; no divergence).
+
+Decisions
+- `test_readme_lists_every_load_aria_reason_and_preflight_message` now also collects every `rows.SKIP_*` (the six
+  prescription skip reasons, re-exports of `rules.SKIP_*`, read from `vars(rows)`), `runner.REFUSAL_AMBIGUOUS_SOURCE`
+  and `runner.NO_LONGER_APPROVED_REASON` (names listed explicitly, so no new module-level `REASON_*` appears in src/).
+  Reason count 12 -> 20 (12 + 6 skips + 2 runner constants); message count stays 10. Seen failing first (the eight new
+  texts missing from the README), then passing.
+- README: new `### Prescription and phase` subsection (after the intro paragraphs, before PHI requirement); data-flow
+  step 4 and the intro sentence rewritten (the "prescriptions, phases ... not loaded" line); six skip rows,
+  `ambiguous source row` (patient rolled back) and a "Listed only" row for `prescription no longer approved` in the
+  Refusal reasons table; `database error` row notes the spec 6 lookup; Report contents lists the three new JSON keys and
+  console lines (and that `prescriptions linked from several courses` also counts prescriptions then skipped); the
+  orphan paragraph says a no-longer-approved prescription's rows are orphans; `--since` bullet names the
+  `DimPrescription.HstryDateTime` branch and that an anatomy-only edit is not detected; `--private-report` bullet
+  mentions the no-longer-approved lines; Gy-versus-CGE note for protons.
+- CLAUDE.md: only the aria_maps structure line gained `rx_technique` (reflowed to stay under 120 columns). The
+  aria_load structure line makes no statement that became false, so it is unchanged.
