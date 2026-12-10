@@ -1357,6 +1357,39 @@ class TestPrescriptionLevelSkips:
             assert rows.missing_required_values(r, schema) == (), r.table
 
 
+class TestSkippedPrescriptionCoveredKeys:
+    """#232: every anatomy of a skipped prescription is covered for the orphan count, but not counted as a skip."""
+
+    ANATOMIES = (
+        make_anat(anatomy=500, item=900),                                  # a target with a total dose
+        make_anat(anatomy=501, item=901, item_type="DOSE PER FRACTION"),   # a target that lost its total dose
+        make_anat(anatomy=502, item=902, role=1),                          # an OAR
+        make_anat(anatomy=502, item=903, role=1, item_type="MAX DOSE"),    # the same anatomy, another item
+    )
+
+    def test_a_skipped_prescription_covers_both_target_dose_tables_of_every_anatomy(self, maps, schema):
+        built = build(rx_bundle([make_rx(fx=0)], self.ANATOMIES), maps, schema)
+        assert built.covered_keys == tuple(
+            (table, "DimPrescriptionAnatomy", key) for key in ("500", "501", "502")
+            for table in (rows.PRESCRIPTION_TARGET_DOSE, rows.PHASE_TARGET_DOSE))
+
+    def test_skip_rows_stay_those_of_the_target_dose_decisions(self, maps, schema):
+        built = build(rx_bundle([make_rx(fx=0)], self.ANATOMIES), maps, schema)
+        skipped = [(r.table, r.source_key) for r in built.rows if r.skip_reason is not None]
+        assert skipped == [(rows.PRESCRIPTION, "100"), (rows.PHASE, "100"),
+                           (rows.PRESCRIPTION_TARGET_DOSE, "500"), (rows.PHASE_TARGET_DOSE, "500")]
+
+    def test_a_loaded_prescription_covers_nothing(self, maps, schema):
+        assert build(rx_bundle([make_rx()], self.ANATOMIES), maps, schema).covered_keys == ()
+
+    def test_an_unapproved_prescription_covers_nothing(self, maps, schema):
+        built = build(rx_bundle([make_rx(status="Retired", fx=0)], self.ANATOMIES), maps, schema)
+        assert built.covered_keys == ()
+
+    def test_the_default_is_empty(self):
+        assert rows.BuiltBundle(()).covered_keys == ()
+
+
 class TestAnatomyLevelSkips:
     CASES = (
         ("several", dict(), rows.SKIP_SEVERAL_TOTAL_DOSES),

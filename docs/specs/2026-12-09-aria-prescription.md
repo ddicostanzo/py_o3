@@ -138,12 +138,17 @@ O3's RTPhase Technique has no stereotactic, proton, TBI or total-skin value; the
 
 A prescription loaded as Approved and later revised (Retired) or set to ErrorOut keeps its O3 rows; the loader never
 deletes. On every write run, each reached prescription that is not Approved but has an `RTPrescription` sidecar row
-in `AriaSourceKey` is:
+of the same patient (`PatientSourceKey`, #232: a sidecar row of another O3 patient, for example after an Aria patient
+merge, is not listed) in `AriaSourceKey` is:
 - counted in the report as `loaded prescriptions no longer approved`, by status label;
 - listed in `--private-report` with the reason `prescription no longer approved`, the O3 table (`RTPrescription`) and
   the Aria source table and key, for a manual fix. Only for committed patients. It is not an entity skip: those rows
   still count as orphans.
-A dry run does not read O3 and cannot count these. On a full run its rows are also counted as orphans by §7.6. The
+A dry run does not read O3 and cannot count these. On a full run its rows are also counted as orphans by §7.6.
+
+A skipped Approved prescription covers, for the §7.6 orphan count, both target-dose tables of every anatomy serial it
+has (any role or item, #232): a target-dose row loaded earlier under an anatomy that has since lost its total-dose
+item is then not an orphan. These covered keys are not skips: they add no count and no `--private-report` line. The
 README documents that the course then holds both the old and the new phase until fixed by hand.
 
 ## 7. `--since`

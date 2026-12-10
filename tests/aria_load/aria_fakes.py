@@ -334,10 +334,10 @@ class MemoryO3(WriterFakeDb):
             target[params[-1]].update(dict(zip(names, params[:-1], strict=True)))
             return []
         if sql.startswith("SELECT SourceKey FROM AriaSourceKey WHERE O3Table"):
-            o3_table, source_table, *keys = params
+            o3_table, source_table, patient_key, *keys = params
             return [(row["SourceKey"],) for row in self.sidecar.values()
                     if row["O3Table"] == o3_table and row["SourceTable"] == source_table
-                    and row["SourceKey"] in keys]
+                    and row["PatientSourceKey"] == patient_key and row["SourceKey"] in keys]
         if sql.startswith("SELECT O3Table, PatientSourceKey"):
             return [(r["O3Table"], r["PatientSourceKey"], r["SourceTable"], r["SourceKey"])
                     for r in self.sidecar.values() if r["LastSeenAt"] < params[0]]

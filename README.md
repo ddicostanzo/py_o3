@@ -259,7 +259,8 @@ treated plan to its phase, or sessions per day and per week (both stay NULL).
 - **A prescription that left Approved.** The loader never deletes. When a prescription loaded as Approved is later
   revised (Retired) or set to ErrorOut, its O3 rows stay, and the new head of the revision chain is inserted as new rows,
   so the course holds both the old and the new phase until the old rows are removed by hand. On a write run each such
-  prescription of a committed patient is counted as `loaded prescriptions no longer approved`, by status, and listed in
+  prescription of a committed patient whose `RTPrescription` sidecar row belongs to the same patient is counted as
+  `loaded prescriptions no longer approved`, by status, and listed in
   `--private-report` with the reason `prescription no longer approved`, table `RTPrescription`, source table
   `DimPrescription` and its key, so the rows can be found. It is not an entity skip: on a full run these rows are also
   counted as orphans. A dry run does not read O3 and cannot see them. A database error in this lookup refuses the
@@ -422,7 +423,9 @@ and cannot count the third. A dry run counts every row as `inserted`.
 
 An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
 was not refused, and it is not the row of an entity this run skipped (a details type conflict or a prescription skip; a prescription that is no
-longer Approved is not a skip, so its rows are orphans). Orphans are counted
+longer Approved is not a skip, so its rows are orphans). A skipped prescription also covers the target-dose rows of
+every one of its anatomies, so a row loaded earlier under an anatomy that has since lost its total dose is not an
+orphan either; those rows are not counted as skips. Orphans are counted
 per table after a completed full write run only (not after an abort, in a dry run or in a partial run). They are never
 deleted.
 

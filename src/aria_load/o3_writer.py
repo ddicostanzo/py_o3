@@ -345,7 +345,7 @@ class O3Writer:
                     self._write_row(cursor, row, state)
                 if unapproved:
                     table = PRESCRIPTION  # a database error here is counted against the prescription table
-                    no_longer_approved = self._no_longer_approved(cursor, unapproved)
+                    no_longer_approved = self._no_longer_approved(cursor, rows[0].patient_source_key, unapproved)
                 self._conn.commit()
             except pyodbc.Error as exc:
                 if _is_connection_error(exc, self._conn):
@@ -438,10 +438,15 @@ class O3Writer:
         state.skipped_keys.append((row.table, row.source_table, row.source_key))
         state.count(row.table).skipped += 1
 
-    def _no_longer_approved(self, cursor: Any, unapproved: tuple[tuple[str, int], ...]) -> tuple[tuple[str, str], ...]:
-        """The unapproved prescriptions that already have an ``RTPrescription`` sidecar row (spec 6), in input order.
+    def _no_longer_approved(
+        self, cursor: Any, patient_source_key: str, unapproved: tuple[tuple[str, int], ...],
+    ) -> tuple[tuple[str, str], ...]:
+        """The unapproved prescriptions that already have an ``RTPrescription`` sidecar row of this patient (spec 6),
+        in input order.
 
-        One read-only SELECT per chunk of serials; the table, the source table and every serial are parameters.
+        One read-only SELECT per chunk of serials; the table, the source table, the patient source key and every
+        serial are parameters. The patient scope keeps a sidecar row of another O3 patient (for example after an Aria
+        patient merge) off this patient's list (#232).
         """
         q = self._q
         labels = {str(serial): label for label, serial in unapproved}
@@ -451,9 +456,9 @@ class O3Writer:
             chunk = keys[start:start + _LOOKUP_CHUNK]
             cursor.execute(
                 f"SELECT {q('SourceKey')} FROM {q(SIDECAR_TABLE)} WHERE {q('O3Table')} = {_VARCHAR64} "
-                f"AND {q('SourceTable')} = {_VARCHAR64} "
+                f"AND {q('SourceTable')} = {_VARCHAR64} AND {q('PatientSourceKey')} = {_VARCHAR64} "
                 f"AND {q('SourceKey')} IN ({', '.join([_VARCHAR64] * len(chunk))})",
-                PRESCRIPTION, PRESCRIPTION_SOURCE_TABLE, *chunk)
+                PRESCRIPTION, PRESCRIPTION_SOURCE_TABLE, patient_source_key, *chunk)
             found.update(str(row[0]) for row in cursor.fetchall())
         return tuple((labels[key], key) for key in keys if key in found)
 
