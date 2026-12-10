@@ -26,6 +26,9 @@ from collections.abc import Sequence
 from datetime import datetime
 
 MAX_PARAMETERS = 2100  # SQL Server's limit on parameters in one statement
+# Query hint for the --since cohort query (#238): a row goal (TOP, or a semi join's own goal of one row) lets SQL
+# Server evaluate the changed-patient set once per patient. A hint changes the plan, never the result.
+ROWGOAL_HINT = "DISABLE_OPTIMIZER_ROWGOAL"
 
 DELIVERED_STATUSES = ("Treated", "Pt. Treated")
 EXCLUDED_PLAN_INTENTS = ("VERIFICATION", "MACHINE_QA", "SERVICE")
@@ -170,7 +173,11 @@ def cohort_query(
     keeps the patients with a delivered record of a treated plan on or after it, or a ``HstryDateTime`` on or after
     it on their ``DimPatient`` row or a treated ``DimPlan`` row (``DimCourse`` has no ``HstryDateTime`` column), or a
     ``DimPrescription.HstryDateTime`` on or after it on a prescription reached from one of their loaded courses
-    (Prescription and Phase spec 7).
+    (Prescription and Phase spec 7). The four are one uncorrelated ``UNION`` of patient ids, so SQL Server builds the
+    set once; an ``OR`` of ``EXISTS`` correlated on each patient ran per patient and took minutes on the DWH (#238).
+    With a cutoff the query ends with ``OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))`` (``ROWGOAL_HINT``): a row goal
+    assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids. The hint changes
+    the plan, never the result.
     ``limit`` gives the first N by ``DimPatientID``.
 
     Parameters
@@ -210,23 +217,24 @@ def cohort_query(
         parts.append(f"  AND p.PatientId IN ({marks(len(mrns))})")
         params.extend(mrns)
     if since_cutoff is not None:
+        # One uncorrelated set of changed patients, built once (#238). Each branch has its own FROM; the patient
+        # branch re-declares p, so it never binds to the outer row.
         parts.append(
-            "  AND (EXISTS (SELECT 1 " + _COURSE_PLAN_FROM
+            "  AND p.DimPatientID IN (SELECT c.DimPatientID " + _COURSE_PLAN_FROM
             + " JOIN DWH.FactTreatmentHistory th ON th.DimPlanID = pl.DimPlanID"
-            + f" WHERE c.DimPatientID = p.DimPatientID AND {PLAN_INTENT_LOADED} AND {NOT_PLACEHOLDER}"
-            + f" AND {DELIVERED} AND th.TreatmentRecordDateTime >= ?)"
+            + f" WHERE {PLAN_INTENT_LOADED} AND {NOT_PLACEHOLDER} AND {DELIVERED} AND th.TreatmentRecordDateTime >= ?"
         )
-        parts.append("    OR p.HstryDateTime >= ?")
+        parts.append("    UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?")
         parts.append(
-            "    OR EXISTS (SELECT 1 " + _COURSE_PLAN_FROM
-            + f" WHERE c.DimPatientID = p.DimPatientID AND {TREATED_PLAN} AND pl.HstryDateTime >= ?)"
+            "    UNION SELECT c.DimPatientID " + _COURSE_PLAN_FROM + f" WHERE {TREATED_PLAN} AND pl.HstryDateTime >= ?"
         )
         parts.append(
-            "    OR EXISTS (SELECT 1 " + _RX_FROM
-            + f" WHERE c.DimPatientID = p.DimPatientID AND {_RX_REACHED} AND rx.HstryDateTime >= ?))"
+            "    UNION SELECT c.DimPatientID " + _RX_FROM + f" WHERE {_RX_REACHED} AND rx.HstryDateTime >= ?)"
         )
         params.extend([since_cutoff] * 4)
     parts.append("ORDER BY p.DimPatientID")
+    if since_cutoff is not None:
+        parts.append(f"OPTION (USE HINT('{ROWGOAL_HINT}'))")
     return "\n".join(parts), tuple(params)
 
 

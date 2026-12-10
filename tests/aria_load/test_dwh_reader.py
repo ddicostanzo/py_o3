@@ -739,6 +739,27 @@ class TestPrescriptionSql:
         fourth = sql.index("rx.HstryDateTime >= ?")
         assert first < second < third < fourth
 
+    def test_since_filter_is_one_uncorrelated_set_of_changed_patients(self):
+        """#238: the four branches are one UNION of patient ids, built once, not an OR evaluated per patient."""
+        sql, params = queries.cohort_query(limit=200, since_cutoff=T0)
+        start = sql.index("AND p.DimPatientID IN (SELECT ")
+        since = sql[start:sql.index("ORDER BY", start)]
+        assert since.count("\n    UNION SELECT ") == 3  # delivered record, patient, plan, prescription
+        assert " OR " not in since  # no per-patient OR
+        assert "= p.DimPatientID" not in since  # no branch is correlated on the outer patient
+        # Each branch has its own FROM; the patient branch re-declares p, so it cannot bind to the outer row.
+        assert since.count(" FROM DWH.") == 4 + since.count("EXISTS (SELECT 1 FROM DWH.")
+        assert "\n    UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?" in since
+        assert params == (200, T0, T0, T0, T0)
+
+    def test_since_disables_the_optimizer_row_goal(self):
+        """#238: with --since (with or without --limit, and in the MRN id chunks) no row goal may turn the set back
+        into a per-patient loop; without --since the query is unchanged."""
+        hint = "ORDER BY p.DimPatientID\nOPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))"
+        for kwargs in ({"limit": 200}, {}, {"ids": (1, 2)}):
+            assert queries.cohort_query(since_cutoff=T0, **kwargs)[0].endswith(hint), kwargs
+            assert "OPTION" not in queries.cohort_query(**kwargs)[0], kwargs
+
     def test_new_queries_use_only_parameters_for_ids(self):
         for sql in (queries.prescriptions_query(3), queries.prescription_anatomy_query(3)):
             assert sql.count("?") == 3
