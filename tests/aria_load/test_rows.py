@@ -1445,7 +1445,7 @@ class TestAnatomyLevelSkips:
         ("unit none", dict(unit=None), rows.SKIP_NO_DOSE_UNIT),
         ("not numeric", dict(value="6,0"), rows.SKIP_DOSE_NOT_NUMERIC),
         ("negative", dict(value="-5"), rows.SKIP_DOSE_NOT_NUMERIC),
-        ("out of range", dict(value="0.0000000001"), rows.SKIP_DOSE_OUT_OF_RANGE),
+        ("out of range", dict(value="1" + "0" * 10), rows.SKIP_DOSE_OUT_OF_RANGE),
         ("implausible", dict(value="6000"), rows.SKIP_DOSE_IMPLAUSIBLE),
     )
 

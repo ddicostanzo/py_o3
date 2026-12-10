@@ -802,7 +802,7 @@ by status: Draft 3, ErrorOut 2, Retired 20, Reviewed 2. Course intent NA 136, xU
 schedule 9, none 192). Unmapped: race `<other>` 97 (before the race map fix), xrt_technique Other 54, Mixed 21,
 `<other>` 12, delivery_device `<other>` 3. Stereotactic plans with an unknown site 13.
 
-Full dry run (`load-aria --dry-run --report dry.json`): pending.
+Full dry run (`load-aria --dry-run --report dry.json`): see the full dry run section below.
 
 ## #238 outcome: `--since` cohort query on the real DWH (2026-12-10)
 
@@ -822,3 +822,38 @@ Rendered `cohort_query` with the cutoff 2026-05-25 (`--since 2026-06-01`), run b
   predates the race map fix (#237).
 - Missing-index hint `DimPlan (DimCourseID, HstryDateTime) INCLUDE (PlanSetupId, PlanIntent)` not applied (vendor
   schema); not needed after the rewrite.
+
+## Full dry run on master (2026-12-10)
+
+`load-aria --dry-run --report dry.json` on master `0a0b3c9` (#237 and #240 merged); aggregate only.
+
+- Cohort 35,764: read, committed 35,764, refused 0; database and internal errors 0. Would insert: Patient and
+  PatientInformation 35,764, RTCourse 46,930, RTTreatedPlan 67,084 (EBRT 63,958, brachy 2,824, RADPHARM 302), XRT
+  details 63,958, brachy details 2,824, plan target doses 63,461, RTPrescription and RTPhase 18,594 each,
+  prescription and phase target doses 28,245 each with 158 skipped each.
+- Skips: `dose item out of range` 308, `dose item without unit` 6, `dose item implausible` 2. Not loaded by status:
+  Draft 355, ErrorOut 576, Retired 4,336, Reviewed 3.
+- Unmapped: race `NA` 780 and no race `<other>` (#237 holds on the full cohort); course intent `NA` 15,423,
+  `xUnknown` 1,317, `Other` 37, `zProtocol` 24, `zBenign` 18, `zConsult Only` 2; objectives intent 27,537, schedule
+  2,572, none 16,821. xrt_technique `Mixed` 7,079, `MODULAT_SCANNING` 1,859, `<other>` 1,134, `TOTAL` 430, `Other`
+  115, `HDTSE` 91 (O3 has only IMRT, VMAT, 3D, 2D, IORT). delivery_device `<other>` 1,923, sex `Other` 13, language
+  `UNDEFINED` 6, rx_technique `<other>` 3.
+- Dose delivery category paths: fractionation 44,687, stereotactic 11,806, unclassified 5,345, excluded 3,126,
+  site_unknown 1,294, machine_override 826. Facility sources: delivered 46,643, none 287.
+
+Follow-up queries (user, SSMS; counts and equipment names only):
+
+- Machines on delivered records (plans): the 20 mapped machines, plus `PB360_TR1` 894 and `PB360_TR2` 965 (protons;
+  1,859 equals xrt_technique `MODULAT_SCANNING`; O3's EBRT Delivery Device list has no proton value, so NULL as
+  designed), `TB_SD_2353` 107 (a TrueBeam missing from R14 and the map), `TB_SD_MODEL` 15 and `TB_HD_MODEL` 1
+  (commissioning machines: left NULL, user decision), `H64A067` 1,525 and `H651517` 1,012 (HDR afterloaders; brachy
+  device is NULL), `Y-90` 302 (RADPHARM, no XRT row), placeholder `NA` 287.
+- TOTAL DOSE items on target anatomies by unit, decimals and integer digits: every unit is `Gy` or NULL (6); 182
+  items have 12 to 14 decimals (179 with 2 integer digits): float residue such as `33.3333333333333`. All other
+  items have at most 3 decimals.
+
+Decisions (user, 2026-12-10): doses with more than 9 decimals are rounded half up to 9 (the `VolumeDose` scale)
+instead of skipped, so `dose item out of range` now means more than 10 integer digits only; `TB_SD_2353` maps to
+`Linac`; the `_MODEL` machines stay unmapped. Expected, no change: stereotactic unknown site 1,294 (diagnosis site
+`NA`, `Other Sites` or blank, no primary ICD code, and no site keyword in `VolumeId`), facility none 287 (only the
+placeholder machine), course intent and xrt_technique NULLs (no O3 value).
