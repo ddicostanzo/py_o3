@@ -1,5 +1,5 @@
 {
-  "description": "DimPatient.Race label -> O3 Patient Reported Race (spec 5.9). Hispanic gives no race; the ethnicity map sets Patient Reported Ethnicity instead (spec 5.1). Matching is case-insensitive.",
+  "description": "DimPatient.Race label -> O3 Patient Reported Race (spec 5.9). Hispanic gives no race; the ethnicity map sets Patient Reported Ethnicity instead (spec 5.1). NA is the DWH placeholder lookup row: no race, counted by name in the report. Matching is case-insensitive.",
   "o3_column": "Patient_Race",
   "entries": {
     "White": "White",
@@ -22,7 +22,9 @@
     "Unknown": "Indeterminate",
     "Patient does not know": "Indeterminate",
     "Patient asked but has not provided": "Indeterminate",
-    "Hispanic": null
+    "Patient asked, but has not provided": "Indeterminate",
+    "Hispanic": null,
+    "NA": null
   },
   "ethnicity_o3_column": "Patient_Ethnicity",
   "ethnicity_entries": {

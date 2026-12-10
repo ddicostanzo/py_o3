@@ -758,3 +758,48 @@ Decisions (interview 2026-12-09): course link; Approved only (others counted by 
 0 fractions are entity skips; a unitless dose item skips that target dose; `rx_technique.json` maps Technique only
 (IMRT, 3D Conformal/Conformal → 3D, 2D Conformal/AP:PA → 2D, rest NULL); linked plans = record-linked only;
 course-level rows only (no plan-to-phase link).
+
+## R24–R35 outcome: round 7 before the first real load (2026-12-10)
+
+Validation round 7 (`validation_queries_r7.sql`), run by the user against the real DWH; aggregate only. No code
+change followed: each result was checked against the loader and the real spellings run through its rules.
+
+- R24: `EnergyMode` is slash-joined keV tokens (`6000X / 10000X / ...`, `6000E`, `69000P`); no `FFF` text in the top
+  60. Only the last FFF fallback reads it; energies come from `NominalEnergy`.
+- R25: isotope spellings `Ir 192` 2,537 plans, `I-125` 233, `Pd-103 Model 200` 53, `I-125 Model: 2301` 1, two
+  `GammaMed Plus HDR source 0.9 mm` spellings 1 each. All resolve (Ir-192, I-125, Pd-103, I-125, Ir-192 via the
+  `gammamed plus hdr` map key). No pulsed (PDR) plans.
+- R26: Y-90 machine: TREATMENT / Linac only, 302 plans. RADPHARM comes from the `machines.json` override.
+- R27: primary diagnoses per course 1: 34,764 rows, 2: 5,266, 3: 534, 4: 36 (Active and Deleted). Deleted is
+  excluded, Active first, then the lowest `FactCourseDiagnosisID`; about 2.6k courses with two Active primaries take
+  that arbitrary tie-break (known limit).
+- R28: stereotactic charges credited 607 (ignored), NULL `ObjectStatus` 12 (kept, as `ISNULL(..., '') <> 'Deleted'`).
+- R29: delivered-record prescription links: real 20,070 plans, NULL 47,014; no placeholder and no dangling serial
+  (agrees with R39). The "plans linked to more than one prescription" part of the comment was never in the SQL.
+- R30: `TreatmentOrientation` HFS 56,911, HFP 5,959, FFS 3,748, HFDL 411, FFP 42, FFDL 3, HFDR 3, FFDR 2, NULL 5.
+  All DICOM codes; `position_to_o3` maps each (Supine / Prone / Decubitus).
+- Follow-up (1000X): `EnergyMode` starting `1000X` is Gamma Knife 718 plans and Y-90 302. Gamma Knife energy is the
+  `Co-60` override; RADPHARM plans get no XRT details row.
+- R35a: FFF is always `PrimaryFluenceMode` / `FFF`, actual slot 2 (218,538 records) or slot 1 (34); no other
+  `PrimaryFluenceMode` id exists, so the "other fluence" state does not occur. The reader scans all ten slots.
+- R35b: FFF on the TrueBeam HD/SD machines and STX1 at 6 and 10 MV only; TB_HD_2027, TB_HD_2040 and TB_HD_1164
+  deliver 10 MV only as FFF; no 15 MV FFF.
+- R35c: plan-energies FFF only 12,481 (12,478 plans), FFF mixed with none 5 (5 plans; FFF wins), none 57,787.
+- R35d: photon `NominalEnergy` is whole MV only: 1 (1,019 plans), 6 (40,028), 10 (18,173), 15 (11,025), 18 (4),
+  23 (24). Half-up rounding never applies.
+
+- Race labels (RO `FactPatient`, labels held by 10+ rows): White 170,173, Black or African American 31,440, NA
+  13,915, Other 13,526, Asian 2,224, Patient does not know 1,552, Black 795, Patient asked, but has not provided
+  553, Unknown 277, then fewer than 50 each. Two map gaps: the DWH spells `Patient asked, but has not provided`
+  with a comma (the map had it without), and `NA` (the placeholder lookup row) was counted as `<other>`. `race.json`
+  now maps both (Indeterminate; NULL counted as `race NA`).
+
+Dry-run smoke test (`--dry-run --limit 200`, the 200 lowest `DimPatientID`, so the oldest patients): 200 read, 200
+committed, 0 refused. Courses 275, treated plans 612 (XRT 588, brachy 24), plan target doses 434 (an EBRT plan with
+no `VolumeId` or dose gets no row), prescriptions 53, phases 53, prescription and phase target doses 53 each with 3
+skipped each (`dose item without unit`: 6 skips). `dose item out of range` and `dose item implausible` 0. Not loaded
+by status: Draft 3, ErrorOut 2, Retired 20, Reviewed 2. Course intent NA 136, xUnknown 56 (objectives: intent 74,
+schedule 9, none 192). Unmapped: race `<other>` 97 (before the race map fix), xrt_technique Other 54, Mixed 21,
+`<other>` 12, delivery_device `<other>` 3. Stereotactic plans with an unknown site 13.
+
+Full dry run (`load-aria --dry-run --report dry.json`): pending.

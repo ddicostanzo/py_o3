@@ -170,8 +170,10 @@ class TestRace:
         (["American Indian or Alaska Native", "American Indian"], "American Indian or Alaska Native"),
         (["Native Hawaiian or Other Pacific Islander"], "Native Hawaiian or Other Pacific Islander"),
         (["Other", "Mixed Race", "Middle Eastern Or North African"], "Other"),
-        (["Unknown", "Patient does not know", "Patient asked but has not provided"], "Indeterminate"),
+        (["Unknown", "Patient does not know", "Patient asked but has not provided",
+          "Patient asked, but has not provided"], "Indeterminate"),
         (["Hispanic"], None),
+        (["NA"], None),
     ])
     def test_spec_5_9(self, maps, labels, expected):
         for label in labels:
@@ -798,6 +800,7 @@ class TestLookupSemantics:
         assert maps.race.report_label("white") == "White"
         assert maps.race.report_label("SYNTHETIC_RACE") == "<other>"
         assert maps.race.report_label(None) == "<other>"
+        assert maps.race.report_label("NA") == "NA"  # the DWH placeholder lookup row, counted by name
 
     def test_counter_counts_every_null_outcome_of_a_nonblank_value(self, maps):
         counter = UnmappedCounter()
