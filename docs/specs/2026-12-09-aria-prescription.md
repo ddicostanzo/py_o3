@@ -35,10 +35,10 @@ prescription.
 1. **Reach:** the DISTINCT `DimPrescription` rows joined through `FactPatientPrescription.DimPrescriptionID`
    (`FactPatientPrescription` has one row per anatomy or property, so the join is de-duplicated) whose
    `FactPatientPrescription.DimCourseID`, joined to `DimCourse`, is a course of the patient's bundle (a loaded course:
-   one with a treated plan). The placeholder (`PrescriptionName` trimmed, case-insensitive, equal to `NA`) is never
-   reached. If the DWH returns more than one `DimPrescription` row for one `ctrPrescriptionSer`, or one
-   `ctrPrescriptionAnatomySer` under two prescriptions, the patient is refused as `ambiguous source row` (a new
-   §7.5 refusal; not expected, guarded).
+   one with a treated plan). The placeholder (`PrescriptionName` trimmed of spaces, tabs and line breaks,
+   case-insensitive, equal to `NA`) is never reached. If the DWH returns more than one `DimPrescription` row for one
+   `ctrPrescriptionSer`, or one `ctrPrescriptionAnatomySer` under two prescriptions, the patient is refused as
+   `ambiguous source row` (a new §7.5 refusal; not expected, guarded).
 2. **Status filter first:** only `Status` = `Approved` (trimmed, case-insensitive) goes further. Every other reached
    prescription is not loaded and is counted in the report under `prescriptions not loaded by status`, by label
    (`Retired`, `Draft`, `ErrorOut`, `Reviewed`, `<null>`, else `<other>`). This is a policy filter, not an entity skip:

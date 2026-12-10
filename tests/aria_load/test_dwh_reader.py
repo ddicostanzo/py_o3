@@ -676,13 +676,25 @@ class TestPrescriptionSql:
 
     def test_reach_excludes_the_placeholder_trimmed_and_case_insensitively(self):
         sql = queries.prescriptions_query(1)
-        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+        assert f"UPPER({queries._RX_NAME_TRIMMED}) <> 'NA'" in sql
         assert "rx.PrescriptionName IS NOT NULL" not in sql  # a NULL name is not the placeholder (name fallback)
 
     def test_reach_is_limited_to_loaded_courses(self):
         sql = queries.prescriptions_query(1)
         assert "EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND " in sql
         assert queries.TREATED_PLAN in sql
+
+    def test_reach_and_courses_share_the_loaded_course_predicate(self):
+        assert queries.LOADED_COURSE == "c.CourseId IS NOT NULL AND c.CourseId <> 'NA'"
+        for sql in (queries.courses_query(1), queries.prescriptions_query(1), queries.prescription_anatomy_query(1),
+                    queries.cohort_query(since_cutoff=T0)[0]):
+            assert queries.LOADED_COURSE in sql
+
+    def test_reach_trims_tabs_and_line_breaks_off_the_placeholder(self):
+        sql = queries.prescriptions_query(1)
+        for char in ("CHAR(9)", "CHAR(10)", "CHAR(13)"):
+            assert f"{char}, ' ')" in sql, char
+        assert "UPPER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(ISNULL(rx.PrescriptionName, ''), " in sql
 
     def test_anatomy_rows_are_those_of_the_reached_prescriptions(self):
         sql = queries.prescription_anatomy_query(2)
@@ -694,7 +706,7 @@ class TestPrescriptionSql:
         assert "rch.ctrPrescriptionSer = a.ctrPrescriptionSer" in sql
         assert "c.DimPatientID IN (?, ?)" in sql and sql.count("?") == 2
         assert queries.TREATED_PLAN in sql
-        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+        assert f"UPPER({queries._RX_NAME_TRIMMED}) <> 'NA'" in sql
 
     def test_anatomy_has_no_role_filter_all_roles_are_read(self):
         assert "AnatomyRole =" not in queries.prescription_anatomy_query(1)
@@ -716,7 +728,7 @@ class TestPrescriptionSql:
         sql, params = queries.cohort_query(since_cutoff=T0)
         assert "FROM DWH.FactPatientPrescription fpp" in sql and "rx.HstryDateTime >= ?" in sql
         assert sql.count("?") == len(params) == 4 and set(params) == {T0}
-        assert "UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> 'NA'" in sql
+        assert f"UPPER({queries._RX_NAME_TRIMMED}) <> 'NA'" in sql
         assert "c.DimPatientID = p.DimPatientID" in sql
 
     def test_existing_since_branches_are_unchanged_and_keep_their_parameter_positions(self):
@@ -797,7 +809,7 @@ class TestPrescriptionBundles:
         assert (objective.ctr_prescription_anatomy_item_ser, objective.anatomy_role, objective.item_type,
                 objective.item_value, objective.item_value_unit) == (None, 1, None, None, None)
 
-    @pytest.mark.parametrize("raw", [2, "2", " 2 ", "02", Decimal(2), 2.0])
+    @pytest.mark.parametrize("raw", [2, "2", " 2 ", "02", Decimal(2), 2.0, "2E0", "20E-1"])
     def test_anatomy_role_two_compares_equal_whatever_the_driver_returns(self, raw):
         bundle = self._bundle(anatomy=[anatomy_row(role=raw)])
         assert bundle.anatomies[0].anatomy_role == 2
@@ -806,6 +818,13 @@ class TestPrescriptionBundles:
     @pytest.mark.parametrize("raw", [None, "", "  ", "Target"])
     def test_a_missing_or_non_numeric_role_is_none_never_two(self, raw):
         assert self._bundle(anatomy=[anatomy_row(role=raw)]).anatomies[0].anatomy_role is None
+
+    @pytest.mark.parametrize("raw", ["Infinity", "-Infinity", "inf", "NaN", "sNaN", Decimal("Infinity"),
+                                     Decimal("sNaN"), float("inf"), float("nan"), "1E+" + "9" * 12,
+                                     "1" + "0" * 18])
+    def test_a_non_finite_or_huge_role_is_none_and_the_read_goes_on(self, raw):
+        bundle = self._bundle(anatomy=[anatomy_row(role=raw)])
+        assert bundle.anatomies[0].anatomy_role is None
 
     def test_prescriptions_and_anatomy_are_grouped_by_patient_and_anatomies_of_selects_by_serial(self):
         conn = FakeConnection(

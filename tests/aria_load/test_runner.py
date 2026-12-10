@@ -455,6 +455,31 @@ class TestDryRun:
         assert set(w.counts) == set(rows_mod.WRITTEN_TABLES)
         assert w.write_patient(()).committed is True
 
+    def test_an_unknown_parent_raises_like_the_writer_and_counts_nothing(self, maps, schema):
+        built = rows_mod.build_bundle_rows(bundle(1), maps, schema)
+        orphan = dataclasses.replace(built[-1], parents=(("PatientId", rows_mod.RowRef(PATIENT, "SYNTHETIC_9")),),
+                                     parent=None, parent_column=None, skip_reason=None)
+        w = DryRunWriter(schema)
+        with pytest.raises(ValueError, match="not an earlier row"):
+            w.write_patient((*built, orphan))
+        assert all(t.inserted == t.skipped == t.refused == 0 for t in w.counts.values())
+
+    def test_an_unknown_parent_is_an_internal_refusal_in_a_dry_run(self, maps, schema):
+        def with_orphan(*args, **kwargs):
+            built = rows_mod.build_bundle(*args, **kwargs)
+            first = built.rows[0]
+            orphan = dataclasses.replace(first, source_key="SYNTHETIC_ORPHAN", parent=None, parent_column=None,
+                                         parents=(("PatientId", rows_mod.RowRef(PATIENT, "SYNTHETIC_9")),))
+            return dataclasses.replace(built, rows=(*built.rows, orphan))
+
+        result, *_ = run(maps, schema, [bundle(1), bundle(2)], dry_run=True, build_rows=with_orphan)
+        assert result.report.refusals == {runner_mod.REFUSAL_INTERNAL.format(error_class="ValueError"): 2}
+        assert result.report.patients_committed == 0
+
+    def test_a_skipped_parent_still_skips_its_children_not_raises(self, maps, schema):
+        result = DryRunWriter(schema).write_patient(_skip_plan(bundle(1), maps, schema))
+        assert result.committed and result.skips
+
     def test_no_orphans_in_a_dry_run(self, maps, schema):
         result, *_ = run(maps, schema, [bundle(1)], dry_run=True)
         assert result.report.orphans is None

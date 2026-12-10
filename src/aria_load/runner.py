@@ -4,18 +4,18 @@
 ``run_load`` takes a reader (``DwhReader``) and a writer (``O3Writer`` or ``DryRunWriter``), runs every patient
 through ``build_bundle`` and ``write_patient``, and returns a ``RunResult``: the ``LoadReport`` plus the refused
 patients (MRN and reason) for the private report. A patient whose prescription source rows are not unique is refused
-as ``ambiguous source row`` (``rules.AmbiguousSourceRow``, caught before the generic handler). A refusal is counted, not a failure; refusals with an
-``internal error: ...`` reason are also counted in ``report.internal_errors``, those with a ``database error: ...``
-reason in ``report.database_errors``. A lost O3 connection, a failed DWH
-read, an unexpected error outside the read (fact aggregation, the progress ``emit``) or an interrupt stops the run
+as ``ambiguous source row`` (``rules.AmbiguousSourceRow``, caught before the generic handler). A refusal is counted,
+not a failure; refusals with an ``internal error: ...`` reason are also counted in ``report.internal_errors``, those
+with a ``database error: ...`` reason in ``report.database_errors``. A lost O3 connection, a failed DWH read, an
+unexpected error outside the read (fact aggregation, the progress ``emit``) or an interrupt stops the run
 (``report.aborted``) after the counts so far. The CLI also exits 1 when at least one patient was read, none was
 committed and every refusal was an internal or a database error.
 
 PHI: nothing here logs or prints a value. Only the exception *class name* of an unexpected error is kept (a
 ``ValueError`` message can carry a value, a pyodbc message carries data). Facts and unmapped labels of a patient
 enter the report only when the writer committed it; that includes the bundle-level prescription facts (status
-counts, several-courses count) and the spec 6 prescriptions that left Approved. The orphan count (7.6) reads the ``AriaSourceKey`` table and
-never writes or deletes.
+counts, several-courses count) and the spec 6 prescriptions that left Approved. The orphan count (7.6) reads the
+``AriaSourceKey`` table and never writes or deletes.
 """
 from __future__ import annotations
 
@@ -102,6 +102,12 @@ class DryRunWriter:
         -------
         PatientResult
             Committed (everything not skipped would be inserted) or refused for a missing required value.
+
+        Raises
+        ------
+        ValueError
+            A row's parent is not an earlier row of the bundle (a programming error, as ``O3Writer``); nothing of the
+            patient is counted.
         """
         rows = tuple(rows)
         for row in rows:
@@ -110,14 +116,23 @@ class DryRunWriter:
                 self.counts[row.table].refused += 1
                 return PatientResult(False, f"required value missing: {row.table}.{missing[0]}", row.table, ())
         skipped: dict[RowRef, str] = {}
+        known: set[RowRef] = set()
+        outcomes: list[tuple[O3Row, str | None]] = []
+        for row in rows:  # every row is checked before anything is counted
+            reason = row.skip_reason or next((skipped[p] for _, p in row.parents if p in skipped), None)
+            if reason is None:
+                if any(parent not in known for _, parent in row.parents):  # as O3Writer: a programming error
+                    raise ValueError("a row's parent is not an earlier row of the bundle")
+                known.add(row.ref)
+            else:
+                skipped[row.ref] = reason
+            outcomes.append((row, reason))
         skips: list[tuple[str, str]] = []
         skipped_keys: list[tuple[str, str, str]] = []
-        for row in rows:
-            reason = row.skip_reason or next((skipped[p] for _, p in row.parents if p in skipped), None)
+        for row, reason in outcomes:
             if reason is None:
                 self.counts[row.table].inserted += 1
                 continue
-            skipped[row.ref] = reason
             skips.append((row.table, reason))
             skipped_keys.append((row.table, row.source_table, row.source_key))
             self.counts[row.table].skipped += 1
