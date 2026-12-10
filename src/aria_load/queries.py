@@ -26,6 +26,9 @@ from collections.abc import Sequence
 from datetime import datetime
 
 MAX_PARAMETERS = 2100  # SQL Server's limit on parameters in one statement
+# Query hint for the --since cohort query (#238): a row goal (TOP, or a semi join's own goal of one row) lets SQL
+# Server evaluate the changed-patient set once per patient. A hint changes the plan, never the result.
+ROWGOAL_HINT = "DISABLE_OPTIMIZER_ROWGOAL"
 
 DELIVERED_STATUSES = ("Treated", "Pt. Treated")
 EXCLUDED_PLAN_INTENTS = ("VERIFICATION", "MACHINE_QA", "SERVICE")
@@ -172,6 +175,8 @@ def cohort_query(
     ``DimPrescription.HstryDateTime`` on or after it on a prescription reached from one of their loaded courses
     (Prescription and Phase spec 7). The four are one uncorrelated ``UNION`` of patient ids, so SQL Server builds the
     set once; an ``OR`` of ``EXISTS`` correlated on each patient ran per patient and took minutes on the DWH (#238).
+    With a cutoff the query ends with ``OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))`` (``ROWGOAL_HINT``): a row goal
+    assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids.
     ``limit`` gives the first N by ``DimPatientID``.
 
     Parameters
@@ -227,6 +232,8 @@ def cohort_query(
         )
         params.extend([since_cutoff] * 4)
     parts.append("ORDER BY p.DimPatientID")
+    if since_cutoff is not None:
+        parts.append(f"OPTION (USE HINT('{ROWGOAL_HINT}'))")
     return "\n".join(parts), tuple(params)
 
 

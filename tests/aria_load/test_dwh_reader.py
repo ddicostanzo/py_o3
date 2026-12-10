@@ -752,6 +752,14 @@ class TestPrescriptionSql:
         assert "\n    UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?" in since
         assert params == (200, T0, T0, T0, T0)
 
+    def test_since_disables_the_optimizer_row_goal(self):
+        """#238: with --since (with or without --limit, and in the MRN id chunks) no row goal may turn the set back
+        into a per-patient loop; without --since the query is unchanged."""
+        hint = "ORDER BY p.DimPatientID\nOPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))"
+        for kwargs in ({"limit": 200}, {}, {"ids": (1, 2)}):
+            assert queries.cohort_query(since_cutoff=T0, **kwargs)[0].endswith(hint), kwargs
+            assert "OPTION" not in queries.cohort_query(**kwargs)[0], kwargs
+
     def test_new_queries_use_only_parameters_for_ids(self):
         for sql in (queries.prescriptions_query(3), queries.prescription_anatomy_query(3)):
             assert sql.count("?") == 3
