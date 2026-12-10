@@ -44,7 +44,9 @@ prescription.
    (`Retired`, `Draft`, `ErrorOut`, `Reviewed`, `<null>`, else `<other>`). This is a policy filter, not an entity skip:
    it is not listed in `--private-report` (but see §6).
 3. **Course:** the rows hang from the prescription's loaded course. When an Approved prescription is tied to several
-   loaded courses, the course whose first delivered record is earliest is used (tie: lowest `ctrCourseSer`); the rows
+   loaded courses and all its linked plans (§4) sit in one of them, that course is used (#230: the phase's modality
+   and technique then come from plans of the same course); otherwise the course whose first delivered record is
+   earliest is used (tie: lowest `ctrCourseSer`); the rows
    are written once, and the case is counted in the report as `prescriptions linked from several courses` (a count,
    not a skip). This replaces the §7.5 skip `prescription linked from several courses`.
 4. **Entity skips** (§7.5; counted and listed in `--private-report`; the rest of the patient is committed). A skip is
@@ -61,6 +63,12 @@ prescription.
      included). Only that anatomy's two target-dose rows are skipped.
    - `dose item not numeric`: the total-dose item value, trimmed, is not a plain decimal number (`Decimal` parse; no
      comma decimals, no exponent) or is negative. Only that anatomy's two target-dose rows are skipped.
+   - `dose item out of range` (#230): the dose in Gy is not exact in O3's `decimal(19,9)` `VolumeDose`: more than 10
+     integer digits, or more than 9 decimals once trailing zeros are dropped. Only that anatomy's two target-dose rows
+     are skipped (before, the INSERT failed and the patient was refused as `internal error`).
+   - `dose item implausible` (#230): the dose in Gy is above 200 Gy (`rules.DOSE_MAX_GY`), above every EBRT, SRS and
+     LDR seed prescription; it catches a cGy value labelled `Gy`. Checked after `dose item out of range`. Only that
+     anatomy's two target-dose rows are skipped.
 
    A total-dose item is a `DimPrescriptionAnatomy` row with `AnatomyRole` = 2 and `ItemType`, trimmed and
    case-insensitive, equal to `TOTAL DOSE`.

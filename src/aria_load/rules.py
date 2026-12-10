@@ -882,11 +882,16 @@ SKIP_SEVERAL_TOTAL_DOSES = "anatomy with several total doses"
 SKIP_NO_TARGET_NAME = "target without name"
 SKIP_NO_DOSE_UNIT = "dose item without unit"
 SKIP_DOSE_NOT_NUMERIC = "dose item not numeric"
+SKIP_DOSE_OUT_OF_RANGE = "dose item out of range"
+SKIP_DOSE_IMPLAUSIBLE = "dose item implausible"
 
 TARGET_ANATOMY_ROLE = 2
 TOTAL_DOSE_ITEM_TYPE = "total dose"
 TARGET_DOSE_UNIT = "Gy"
 _DOSE_UNITS = frozenset({"Gy", "cGy"})
+DOSE_MAX_GY = Decimal("200")   # #230: above every EBRT, SRS and LDR seed prescription; catches cGy labelled Gy
+_DOSE_INTEGER_DIGITS = 10      # O3 VolumeDose is decimal(19,9)
+_DOSE_SCALE = 9
 _PLAIN_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 
 
@@ -1044,8 +1049,9 @@ def linked_plans(bundle: PatientBundle, prescription: PrescriptionRecord) -> tup
 def placed_courses(bundle: PatientBundle, prescription: PrescriptionRecord) -> tuple[CourseRecord, ...]:
     """The loaded courses a prescription is linked to, best first (spec 3.3).
 
-    Order: the course whose first delivered record (over all plans of the course) is earliest, a course without a
-    delivered record after those, ties by lowest ``ctrCourseSer``. The first element is the course the rows hang
+    Order: when every linked plan (``linked_plans``) sits in one course and that course is one of the
+    prescription's, that course first (#230); then the course whose first delivered record (over all plans of the
+    course) is earliest, a course without a delivered record after those, ties by lowest ``ctrCourseSer``. The first element is the course the rows hang
     from; more than one element means the prescription is "linked from several courses" (a count, not a skip).
 
     Parameters
@@ -1062,10 +1068,13 @@ def placed_courses(bundle: PatientBundle, prescription: PrescriptionRecord) -> t
         that; a builder should raise ``ValueError`` for it).
     """
     wanted = set(prescription.ctr_course_sers)
+    linked_courses = {plan.ctr_course_ser for plan in linked_plans(bundle, prescription)}
+    preferred = next(iter(linked_courses)) if len(linked_courses) == 1 and linked_courses <= wanted else None
 
-    def order(course: CourseRecord) -> tuple[bool, datetime, int]:
+    def order(course: CourseRecord) -> tuple[bool, bool, datetime, int]:
         first = first_delivered([r for plan in bundle.plans_of(course) for r in bundle.records_of(plan)])
-        return first is None, datetime.min if first is None else first.record_time, course.ctr_course_ser
+        return (course.ctr_course_ser != preferred, first is None,
+                datetime.min if first is None else first.record_time, course.ctr_course_ser)
 
     return tuple(sorted((c for c in bundle.courses if c.ctr_course_ser in wanted), key=order))
 
@@ -1142,8 +1151,8 @@ class TargetDose:
     dose : Decimal | None
         The total dose in Gy (a ``cGy`` value divided by 100 exactly); None when ``skip_reason`` is set.
     skip_reason : str | None
-        ``SKIP_SEVERAL_TOTAL_DOSES``, ``SKIP_NO_TARGET_NAME``, ``SKIP_NO_DOSE_UNIT``, ``SKIP_DOSE_NOT_NUMERIC`` or
-        None.
+        ``SKIP_SEVERAL_TOTAL_DOSES``, ``SKIP_NO_TARGET_NAME``, ``SKIP_NO_DOSE_UNIT``, ``SKIP_DOSE_NOT_NUMERIC``,
+        ``SKIP_DOSE_OUT_OF_RANGE``, ``SKIP_DOSE_IMPLAUSIBLE`` or None.
     """
 
     ctr_prescription_anatomy_ser: int
@@ -1164,6 +1173,18 @@ def _plain_dose(text: str | None, unit: str) -> Decimal | None:
     return dose
 
 
+def _fits_volume_dose(dose: Decimal) -> bool:
+    """Whether ``dose`` is exact in decimal(19,9): at most 10 integer digits and 9 decimals, trailing zeros aside."""
+    _, digits, exponent = dose.as_tuple()
+    if not any(digits):
+        return True
+    digits = list(digits)
+    while digits[-1] == 0 and exponent < 0:   # no context arithmetic: exact for any number of digits
+        digits.pop()
+        exponent += 1
+    return -exponent <= _DOSE_SCALE and len(digits) + exponent <= _DOSE_INTEGER_DIGITS
+
+
 def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[TargetDose, ...]:
     """The target-dose decisions of one prescription's anatomy rows (spec 3.4, 5).
 
@@ -1175,7 +1196,9 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
     is skipped rather than refusing the patient on the NOT NULL ``VolumeName``); a unit that, trimmed, is not exactly ``Gy`` or ``cGy`` (case-sensitive; NULL and
     blank included) gives ``SKIP_NO_DOSE_UNIT``; a value that, trimmed, is not a plain non-negative decimal
     (digits with an optional fraction: no sign, comma decimal, exponent, NaN or infinity) gives
-    ``SKIP_DOSE_NOT_NUMERIC``. Otherwise ``dose`` is a ``Decimal`` in Gy (``cGy`` divided by 100 exactly, no float
+    ``SKIP_DOSE_NOT_NUMERIC``; a dose in Gy that is not exact in O3's decimal(19,9) (more than 10 integer digits or
+    9 decimals, trailing zeros aside) gives ``SKIP_DOSE_OUT_OF_RANGE``; a dose above ``DOSE_MAX_GY`` gives
+    ``SKIP_DOSE_IMPLAUSIBLE`` (#230). Otherwise ``dose`` is a ``Decimal`` in Gy (``cGy`` divided by 100 exactly, no float
     anywhere); the O3 unit is always ``TARGET_DOSE_UNIT`` (``Gy``), proton included.
 
     Parameters
@@ -1213,6 +1236,10 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
         dose = _plain_dose(item.item_value, unit)
         if dose is None:
             decisions.append(TargetDose(serial, name, None, SKIP_DOSE_NOT_NUMERIC))
+        elif not _fits_volume_dose(dose):
+            decisions.append(TargetDose(serial, name, None, SKIP_DOSE_OUT_OF_RANGE))
+        elif dose > DOSE_MAX_GY:
+            decisions.append(TargetDose(serial, name, None, SKIP_DOSE_IMPLAUSIBLE))
         else:
             decisions.append(TargetDose(serial, name, dose))
     return tuple(decisions)
