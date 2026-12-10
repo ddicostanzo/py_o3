@@ -130,6 +130,9 @@ _FLUENCE_STATE = (
     + f") AND UPPER(LTRIM(RTRIM(ao.AddOnType))) = '{FLUENCE_ADDON_TYPE.upper()}'), 0)"
 )
 
+# A course that courses_query loads; the prescription reach uses the same predicate, so the two cannot disagree.
+LOADED_COURSE = f"c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'"
+
 _COURSE_PLAN_FROM = "FROM DWH.DimCourse c JOIN DWH.DimPlan pl ON pl.DimCourseID = c.DimCourseID"
 
 # A prescription is reached through FactPatientPrescription (one row per anatomy or property, so every reading of
@@ -140,8 +143,14 @@ _RX_FROM = (
     "JOIN DWH.DimPrescription rx ON rx.DimPrescriptionID = fpp.DimPrescriptionID "
     "JOIN DWH.DimCourse c ON c.DimCourseID = fpp.DimCourseID"
 )
+# The prescription name trimmed of spaces, tabs and line breaks (LTRIM/RTRIM trim spaces only), so 'NA' followed by a
+# tab or a line break is the placeholder too.
+_RX_NAME_TRIMMED = (
+    "LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(ISNULL(rx.PrescriptionName, ''), CHAR(9), ' '), CHAR(10), ' '), "
+    "CHAR(13), ' ')))"
+)
 _RX_REACHED = (
-    f"UPPER(LTRIM(RTRIM(ISNULL(rx.PrescriptionName, '')))) <> '{PLACEHOLDER}' "
+    f"UPPER({_RX_NAME_TRIMMED}) <> '{PLACEHOLDER}' AND {LOADED_COURSE} "
     f"AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})"
 )
 
@@ -261,7 +270,7 @@ OUTER APPLY (SELECT TOP 1 dd.DiagnosisCode, dd.DiagnosisCodeClsSchemeId
              ORDER BY CASE WHEN LTRIM(RTRIM(ds.LookupDescriptionENU)) = '{ACTIVE_STATUS}' THEN 0 ELSE 1 END,
                       cd.FactCourseDiagnosisID) dx
 WHERE c.DimPatientID IN ({marks(count)})
-  AND c.CourseId IS NOT NULL AND c.CourseId <> '{PLACEHOLDER}'
+  AND {LOADED_COURSE}
   AND EXISTS (SELECT 1 FROM DWH.DimPlan pl WHERE pl.DimCourseID = c.DimCourseID AND {TREATED_PLAN})
 ORDER BY c.DimPatientID, c.ctrCourseSer"""
 
@@ -319,10 +328,10 @@ def prescriptions_query(count: int) -> str:
     """The reached prescriptions of the patients' loaded courses, one row per prescription and course link.
 
     Reached (Prescription and Phase spec 3.1): ``DimPrescription`` joined through ``FactPatientPrescription`` to a
-    ``DimCourse`` of the patient that is a loaded course (has a treated plan), the placeholder name (``NA``, trimmed,
-    case-insensitive) excluded. All statuses are read. The fact table has one row per anatomy or property, so the
-    rows are DISTINCT; ``DimPrescriptionID`` is selected, so two ``DimPrescription`` rows of one ``ctrPrescriptionSer``
-    stay two rows for the builder to refuse.
+    ``DimCourse`` of the patient that is a loaded course (has a treated plan), the placeholder name (``NA``, trimmed
+    of spaces, tabs and line breaks, case-insensitive) excluded. All statuses are read. The fact table has one row
+    per anatomy or property, so the rows are DISTINCT; ``DimPrescriptionID`` is selected, so two ``DimPrescription``
+    rows of one ``ctrPrescriptionSer`` stay two rows for the builder to refuse.
     """
     return f"""SELECT DISTINCT c.DimPatientID, c.ctrCourseSer, rx.DimPrescriptionID, rx.ctrPrescriptionSer,
        rx.PrescriptionName, rx.Status, rx.NumberOfFractions, rx.Technique, rx.ApprovedOn

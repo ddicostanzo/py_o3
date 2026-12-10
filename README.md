@@ -418,8 +418,10 @@ text, or null) and three prescription counts: `prescriptions_not_loaded_by_statu
 `prescriptions_linked_from_several_courses` and `loaded_prescriptions_no_longer_approved` (status label to count). The
 console prints each of the three only when it is not zero (`prescriptions not loaded by status: Draft 1, Retired 2`,
 `prescriptions linked from several courses: N` and
-`loaded prescriptions no longer approved (listed in --private-report): Retired 1`). They are added for committed patients only, so a refused patient adds none; a dry run counts the first two
-and cannot count the third. A dry run counts every row as `inserted`.
+`loaded prescriptions no longer approved (listed in --private-report): Retired 1`). They are added for committed
+patients only, so a refused patient adds none; a dry run counts the first two and cannot count the third. A dry run
+reads no O3: it counts a row as `inserted` unless the builder skipped it or its parent (`skipped`) or its patient is
+refused for a missing required value (`refused`), and never counts `adopted`, `updated` or `unchanged`.
 
 An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
 was not refused, and it is not the row of an entity this run skipped (a details type conflict or a prescription skip; a prescription that is no

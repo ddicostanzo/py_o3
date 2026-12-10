@@ -532,6 +532,32 @@ def test_patids_refusal_on_sql_server_writes_nothing(runs, databases, tmp_path):
     assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
 
 
+def test_since_reaches_a_patient_through_a_changed_prescription_alone(runs, databases, dwh, tmp_path):
+    """#233: the ``--since`` prescription branch on SQL Server. Every seed date is in 2024, so ``--since 2025-01-01``
+    (cutoff 2024-12-25) selects nobody; a ``DimPrescription.HstryDateTime`` after the cutoff on prescription 3001
+    (patient A, course 1) then selects patient A alone, through that branch only. Patient A is already loaded, so
+    nothing is inserted or updated. The date is restored afterwards: the sections below read the seed."""
+    code, report, _ = _load_aria(databases, tmp_path, "since_none", "--since", "2025-01-01")
+    assert code == 0 and report["aborted"] is None
+    assert report["full_run"] is False and report["cohort_size"] == 0
+    dwh.execute("UPDATE DWH.DimPrescription SET HstryDateTime = '2025-01-02T00:00:00' WHERE ctrPrescriptionSer = 3001")
+    try:
+        before = _o3_state(databases)
+        code, report, out = _load_aria(databases, tmp_path, "since_rx", "--since", "2025-01-01")
+        after = _o3_state(databases)
+    finally:
+        dwh.execute(
+            "UPDATE DWH.DimPrescription SET HstryDateTime = '2024-02-20T00:00:00' WHERE ctrPrescriptionSer = 3001")
+    assert code == 0 and report["aborted"] is None
+    assert report["full_run"] is False and report["cohort_size"] == 1
+    assert report["patients"] == {"read": 1, "committed": 1, "refused": 0}
+    assert report["tables"]["RTPrescription"]["unchanged"] == 1
+    assert all(c["inserted"] == c["updated"] == c["refused"] == 0 for c in report["tables"].values())
+    assert report["orphans"] is None  # not a full run
+    assert after == before
+    assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+
+
 # --- a prescription that left Approved (spec 6; after the PatIDS refusal, before the last section: it changes the
 # seed) ----------------------------------------------------------------------------------------------------------
 

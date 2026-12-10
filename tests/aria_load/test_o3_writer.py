@@ -15,6 +15,8 @@ import pytest
 
 from api.data_model import O3DataModel
 from aria_load import o3_writer
+from aria_load import rows as rows_mod
+from aria_load.maps import load_maps
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult, TableCounts
 from aria_load.rows import (
     BRACHY_DETAILS,
@@ -43,6 +45,7 @@ from tests.aria_load.aria_fakes import (
     WriterFakeDb,
     skip_row,
 )
+from tests.aria_load.test_rows import make_anat, make_rx, rx_bundle
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FIXED_SCHEMA = ROOT / "src" / "Resources" / "O3_20261106_Fixed.json"
@@ -1158,6 +1161,43 @@ class TestSeveralParents:
         (sql, params), = db.sql("SELECT", f"FROM {PLAN} t ")
         assert f"t.{schema.parent_column(PLAN, COURSE)} = ?" in sql and "t.PatientId = ?" in sql
         assert params[:3] == (PLAN, 102, 101)
+
+
+class TestPrescriptionParentMovedEndToEnd:
+    """#233: the real builder's RTPrescription row (two parents, RTCourse and Patient) through the writer. A loaded
+    prescription whose stored PatientId is no longer the bundle's patient refuses the patient, as for one parent."""
+
+    @pytest.fixture(scope="class")
+    def maps(self):
+        return load_maps()
+
+    def _write(self, writer, db, schema, maps, *, moved_patient: bool):
+        built = rows_mod.build_bundle(rx_bundle([make_rx()], [make_anat()]), maps, schema, patids="Aria").rows
+        assert any(r.table == PRESCRIPTION and len(r.parents) == 2 for r in built)
+        ids = {r.ref: 10 + n for n, r in enumerate(built)}
+        TestParentMoved._known_all(db, [(r, ids[r.ref]) for r in built])
+        stored: dict[int, tuple[int, ...]] = {}
+        for r in built:
+            parent_ids = tuple(ids[ref] for _, ref in r.parents)
+            if r.table == PRESCRIPTION and moved_patient:
+                parent_ids = (*parent_ids[:-1], parent_ids[-1] + 1000)  # PatientId is the second parent
+            stored[ids[r.ref]] = parent_ids
+        for table in {r.table for r in built if r.parents}:
+            db.when(f"FROM {table} p WHERE", lambda p: [stored[p[0]]] if p[0] in stored else [])
+        return built, writer.write_patient(built)
+
+    def test_the_prescription_row_checks_both_parent_columns(self, writer, db, schema, maps):
+        built, result = self._write(writer, db, schema, maps, moved_patient=False)
+        assert result.committed
+        (sql, _), = db.sql("SELECT p.", f"FROM {PRESCRIPTION} p")
+        assert sql.startswith(f"SELECT p.{schema.parent_column(PRESCRIPTION, COURSE)}, p.PatientId FROM {PRESCRIPTION}")
+        assert writer.counts[PRESCRIPTION] == TableCounts(unchanged=1)
+
+    def test_a_prescription_moved_to_another_patient_refuses_the_patient(self, writer, conn, db, schema, maps):
+        _, result = self._write(writer, db, schema, maps, moved_patient=True)
+        assert result == PatientResult(False, o3_writer.REFUSAL_MOVED.format(table=PRESCRIPTION), PRESCRIPTION, ())
+        assert conn.rollbacks == 1 and conn.commits == 0 and not _updates(db, PRESCRIPTION)
+        assert writer.counts[PRESCRIPTION] == TableCounts(refused=1)
 
 
 class TestScopeNone:

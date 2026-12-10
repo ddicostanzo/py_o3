@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from aria_load import queries
@@ -122,14 +122,20 @@ def _int(value: Any) -> int | None:
 
 
 def _role(value: Any) -> int | None:
-    """An enum column as an int whether the driver returns a number or text; None when NULL or not a whole number."""
+    """An enum column as an int whether the driver returns a number or text; None when NULL or not a whole number.
+
+    Non-finite text (``Infinity``, ``NaN``, ``sNaN``) and a number of more than 18 integer digits (a huge exponent
+    would exhaust memory in ``int()``) are None too: they affect that row, never the run.
+    """
     if value is None:
         return None
     try:
         number = Decimal(str(value).strip())
-    except InvalidOperation:
+        if not number.is_finite() or number.adjusted() >= 18:
+            return None
+        return int(number) if number == number.to_integral_value() else None
+    except ArithmeticError:  # decimal.InvalidOperation is one
         return None
-    return int(number) if number == number.to_integral_value() else None
 
 
 def _decimal(value: Any) -> Decimal | None:

@@ -419,6 +419,8 @@ class O3Row:
         ``(foreign key column, parent ref)`` for every parent; the writer fills and checks each column. Pass either
         ``parents`` or ``parent`` plus ``parent_column`` (both None or both set); the other spelling is derived in
         ``__post_init__``, so ``parent`` / ``parent_column`` always equal the first pair (None when there is none).
+        A built row carries both spellings, so ``dataclasses.replace(row, parents=new)`` is refused when the first
+        pair changes; pass ``parent=None, parent_column=None`` with ``parents`` to replace them.
     skip_reason : str | None
         Set on a skip row: the builder's reason for not writing this entity (see the module docstring).
 
@@ -446,12 +448,13 @@ class O3Row:
 
     def __post_init__(self) -> None:
         if (self.parent is None) != (self.parent_column is None):
-            raise ValueError("parent and parent_column are given together")
+            raise ValueError("parent and parent_column must be given together")
         parents = tuple(self.parents)
         if self.parent is not None:
             single = ((self.parent_column, self.parent),)
             if parents and parents[:1] != single:
-                raise ValueError("parent and parent_column differ from the first of parents")
+                raise ValueError("parent and parent_column differ from the first of parents "
+                                 "(to replace parents, also pass parent=None and parent_column=None)")
             parents = parents or single
         object.__setattr__(self, "parents", parents)
         if parents:

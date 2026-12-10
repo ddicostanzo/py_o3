@@ -784,10 +784,24 @@ class TestO3RowParents:
             _bare(parent=COURSE_REF, parent_column="RTCourseId", parents=(("PatientId", PATIENT_REF),))
 
     def test_parent_without_column_is_refused(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="must be given together"):
             _bare(parent=COURSE_REF)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="must be given together"):
             _bare(parent_column="RTCourseId")
+
+    def test_replace_with_new_parents_needs_the_single_spelling_cleared(self):
+        row = _bare(parents=(("RTCourseId", COURSE_REF),))
+        with pytest.raises(ValueError, match="parent=None and parent_column=None"):
+            dataclasses.replace(row, parents=(("PatientId", PATIENT_REF),))
+        moved = dataclasses.replace(row, parents=(("PatientId", PATIENT_REF),), parent=None, parent_column=None)
+        assert moved.parents == (("PatientId", PATIENT_REF),)
+        assert (moved.parent, moved.parent_column) == (PATIENT_REF, "PatientId")
+
+    def test_replace_that_keeps_the_first_pair_needs_nothing_more(self):
+        row = _bare(parents=(("RTCourseId", COURSE_REF),))
+        wider = dataclasses.replace(row, parents=(("RTCourseId", COURSE_REF), ("PatientId", PATIENT_REF)))
+        assert wider.parents[1] == ("PatientId", PATIENT_REF)
+        assert dataclasses.replace(row, skip_reason="SYNTHETIC reason").parents == row.parents
 
     def test_the_error_carries_no_value(self):
         with pytest.raises(ValueError) as info:
@@ -1025,13 +1039,46 @@ class TestRxTableDeclarations:
         assert schema.parent_column(rows.PHASE_TARGET_DOSE, rows.PHASE) == "RTPhaseId"
 
 
+# The stage-1 rows of ``ebrt_bundle``, frozen before the Prescription and Phase stage (#229): a prescription-free
+# bundle must still build exactly these. Edit only for a deliberate stage-1 change.
+_P, _C, _PL = RowRef(rows.PATIENT, "101"), RowRef(rows.COURSE, "21"), RowRef(rows.PLAN, "11")
+STAGE_1_ROWS = (
+    (rows.PATIENT, "DimPatient", "101", "root", (), {"MRN": "SYNTHETIC_MRN_1"}, {
+        "MRN": "SYNTHETIC_MRN_1", "PatIDS": "Aria", "DateOfBirth": date(2000, 1, 1), "YearOfBirth": 2000,
+        "DateOfDeath": date(2004, 1, 1), "AgeAtDeath": Decimal("4.0000"), "CauseOfDeath": "SYNTHETIC cause",
+        "SexAtBirthId": "Male", "RaceId": "White", "EthnicityId": None}, {}),
+    ("PatientInformation", "DimPatient", "101", "parent", (("PatientId", _P),), {}, {
+        "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": Decimal("26.1629"), "VitalStatusId": "Dead",
+        "HasBeenOnAnyClinicalTrial": 1, "PostalCodeDomicile": "SYNTHETIC_ZIP", "LanguageSpokenAtHomeId": "English"},
+     {}),
+    (rows.COURSE, "DimCourse", "21", "parent", (("PatientId", _P),), {"Name": "SYNTHETIC_COURSE"}, {
+        "Name": "SYNTHETIC_COURSE", "DateOfRecord": date(2026, 3, 2), "AgeAtRecord": Decimal("26.1656"),
+        "Facility": "OSUCCC - James", "FacilityPostalCode": "43210", "FacilityAddress": "460 W 10th Ave, Columbus OH",
+        "ObjectiveId": "Definitive", "NSessionsInCourse": 2, "InvolvesReIrradiation": None}, {}),
+    (rows.PLAN, "DimPlan", "11", "patient_checked", (("RTCourseId", _C),), {"DicomPlanUID": "FAKE_UID_1"}, {
+        "Name": "SYNTHETIC_PLAN", "NFractionsIntended": 10, "NFractionsDelivered": 10, "ModalityId": "Photon",
+        "DoseDeliveryCategoryId": "Moderately Hypofractionated", "IsPlanSum": 0, "IsPlanRepCumulativePhase": 0,
+        "IsPlanRepCumulativeCourse": 0, "DicomPlanUID": "FAKE_UID_1", "AdaptationOrRevisionId": None,
+        "ReasonForAdaptationOrRevision": None}, {"PatientPositionId": "Supine"}),
+    (rows.XRT_DETAILS, "DimPlan", "11", "parent", (("RTTreatedPlanId", _PL),), {}, {
+        "TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "X06"}, {"DeliveryDeviceId": "Linac"}),
+    (rows.TARGET_DOSE, "DimPlan", "11", "parent", (("RTTreatedPlanId", _PL),), {"VolumeName": "SYNTHETIC_PTV"}, {
+        "VolumeName": "SYNTHETIC_PTV", "VolumeDose": Decimal("30"), "DoseUnitId": "Gy"}, {}),
+)
+
+
+def _shape(row):
+    return (row.table, row.source_table, row.source_key, row.natural_scope, row.parents, row.natural_key, row.owned,
+            row.shared)
+
+
 class TestBuiltBundleWithoutPrescriptions:
-    def test_the_rows_are_exactly_the_previous_rows(self, maps, schema):
-        b = ebrt_bundle()
-        built = build(b, maps, schema)
+    def test_the_rows_are_the_frozen_stage_1_rows(self, maps, schema):
+        built = build(ebrt_bundle(), maps, schema)
         assert isinstance(built, rows.BuiltBundle)
-        assert built.rows == rows.build_bundle_rows(b, maps, schema)
-        assert (built.status_counts, built.several_courses, built.unapproved) == ((), 0, ())
+        assert [_shape(r) for r in built.rows] == list(STAGE_1_ROWS)
+        assert all(r.patient_source_key == "101" and r.skip_reason is None for r in built.rows)
+        assert (built.status_counts, built.several_courses, built.unapproved, built.covered_keys) == ((), 0, (), ())
 
     def test_build_bundle_rows_is_the_wrapper_and_forwards_patids(self, maps, schema):
         b = rx_bundle([make_rx()], [make_anat()])
@@ -1492,4 +1539,20 @@ class TestRxBundleIsPhiFree:
         text = repr(built.status_counts) + repr(built.several_courses) + repr(built.unapproved)
         text += "".join(repr(r.facts) + repr(r.unmapped) + str(r.skip_reason) for r in built.rows)
         assert "SYNTHETIC" not in text
-        assert "SERIAL" not in text
+
+    def test_no_numeric_serial_in_facts_unmapped_or_skip_reasons(self, maps, schema):
+        # Distinctive serials, so a leak cannot hide among small numbers; rx 46813 is linked, 46814 is skipped
+        # (no fractions), 46815 is unapproved; the anatomy has a distinctive anatomy and item serial.
+        linked, skipped, unapproved, anatomy, item = 46813, 46814, 46815, 57924, 68035
+        b = rx_bundle([make_rx(ser=linked), make_rx(ser=skipped, fx=0), make_rx(ser=unapproved, status="Draft")],
+                      [make_anat(ser=linked, anatomy=anatomy, item=item),
+                       make_anat(ser=skipped, anatomy=anatomy + 1, item=item + 1)],
+                      records=(rec(t=T0, fx=1, rx=linked), rec(t=T0.replace(day=3), fx=2, rx=linked)))
+        built = build(b, maps, schema)
+        assert any(r.skip_reason for r in built.rows)  # the skip path is covered
+        serials = [linked, skipped, unapproved, anatomy, item, anatomy + 1, item + 1,
+                   *(ser + 7000 for ser in (linked, skipped, unapproved))]  # DimPrescriptionID of make_rx
+        text = "".join(repr(r.facts) + repr(r.unmapped) + str(r.skip_reason) for r in built.rows)
+        text += repr(built.status_counts) + repr(built.several_courses)
+        for serial in serials:
+            assert str(serial) not in text, serial
