@@ -237,8 +237,8 @@ treated plan to its phase, or sessions per day and per week (both stay NULL).
   (`prescriptions not loaded by status`: `Retired`, `Draft`, `ErrorOut`, `Reviewed`, `<null>`, else `<other>`); that is
   a filter, not an entity skip, and it is not listed in `--private-report`.
 - **Which course.** The rows hang from the prescription's loaded course. An Approved prescription tied to several loaded
-  courses is written once, in the course whose first delivered record is earliest (a tie goes to the lowest
-  `ctrCourseSer`). `prescriptions linked from several courses` counts these; it also counts a prescription that is then
+  courses is written once: in the course that holds all of its linked plans when there is one such course, else in the
+  course whose first delivered record is earliest (a tie goes to the lowest `ctrCourseSer`). `prescriptions linked from several courses` counts these; it also counts a prescription that is then
   skipped for one of the reasons below.
 - **Values.** `Name` is the prescription name, else the first non-blank plan id of the plans linked to it by a
   delivered record (a prescription reached only by the course link has none). `NTxSessions` and `NumberOfFractions` are
@@ -397,6 +397,8 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Entity skipped | `target without name` | The target anatomy's `AnatomyName` is NULL or blank (O3 `VolumeName` cannot be NULL). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item without unit` | The total-dose item's unit, trimmed, is not exactly `Gy` or `cGy` (blank and NULL included). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item not numeric` | The total-dose value, trimmed, is not a plain non-negative decimal number (no comma, no exponent, no sign). Only that anatomy's two target-dose rows are skipped. |
+| Entity skipped | `dose item out of range` | The total dose in Gy does not fit O3's `decimal(19,9)` `VolumeDose` exactly: more than 10 integer digits, or more than 9 decimals once trailing zeros are dropped. Only that anatomy's two target-dose rows are skipped. |
+| Entity skipped | `dose item implausible` | The total dose is above 200 Gy, usually a cGy value labelled `Gy`. Only that anatomy's two target-dose rows are skipped. |
 | Listed only | `prescription no longer approved` | A prescription loaded as Approved is now Retired, ErrorOut or another status. Not a skip and not a refusal: it is counted in the report and listed in `--private-report` for a manual fix (see [Prescription and phase](#prescription-and-phase)). |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
 | Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |

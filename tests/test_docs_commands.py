@@ -185,10 +185,10 @@ def test_readme_lists_every_load_aria_reason_and_preflight_message():
     reasons += [placeholders(getattr(runner, name))
                 for name in ("REFUSAL_INTERNAL", "REFUSAL_AMBIGUOUS_SOURCE", "NO_LONGER_APPROVED_REASON",
                              "ABORT_O3", "ABORT_READ", "ABORT_INTERNAL")]
-    # The six prescription skip reasons are built by rows.py (they equal rules.SKIP_*).
+    # The prescription skip reasons are built by rows.py (they equal rules.SKIP_*).
     reasons += [placeholders(v) for k, v in vars(rows_module).items() if k.startswith("SKIP_")]
     messages = [placeholders(v) for k, v in vars(preflight).items() if k.startswith("MSG_") and k != "MSG_CLOCK"]
-    assert len(reasons) == 21 and len(messages) == 10, (reasons, messages)
+    assert len(reasons) == 23 and len(messages) == 10, (reasons, messages)
     section = _readme_load_aria()
     rows = [line for line in section.splitlines() if line.startswith("| ")]
     missing = sorted(text for text in reasons + messages if not any(f"`{text}`" in row for row in rows))

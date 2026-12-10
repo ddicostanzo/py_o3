@@ -975,6 +975,8 @@ class TestSkipConstants:
         assert rows.SKIP_SEVERAL_TOTAL_DOSES == rules.SKIP_SEVERAL_TOTAL_DOSES == "anatomy with several total doses"
         assert rows.SKIP_NO_DOSE_UNIT == rules.SKIP_NO_DOSE_UNIT == "dose item without unit"
         assert rows.SKIP_DOSE_NOT_NUMERIC == rules.SKIP_DOSE_NOT_NUMERIC == "dose item not numeric"
+        assert rows.SKIP_DOSE_OUT_OF_RANGE == rules.SKIP_DOSE_OUT_OF_RANGE == "dose item out of range"
+        assert rows.SKIP_DOSE_IMPLAUSIBLE == rules.SKIP_DOSE_IMPLAUSIBLE == "dose item implausible"
 
 
 class TestRxTableDeclarations:
@@ -1363,6 +1365,8 @@ class TestAnatomyLevelSkips:
         ("unit none", dict(unit=None), rows.SKIP_NO_DOSE_UNIT),
         ("not numeric", dict(value="6,0"), rows.SKIP_DOSE_NOT_NUMERIC),
         ("negative", dict(value="-5"), rows.SKIP_DOSE_NOT_NUMERIC),
+        ("out of range", dict(value="0.0000000001"), rows.SKIP_DOSE_OUT_OF_RANGE),
+        ("implausible", dict(value="6000"), rows.SKIP_DOSE_IMPLAUSIBLE),
     )
 
     @pytest.mark.parametrize("label, kw, reason", CASES, ids=[c[0] for c in CASES])

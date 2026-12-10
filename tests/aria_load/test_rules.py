@@ -1401,6 +1401,34 @@ def test_course_without_delivered_record_sorts_last_then_by_serial():
     assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(1, courses=(3, 5)))] == [5, 3]
 
 
+def test_course_of_the_linked_plans_wins_over_earliest_delivery():
+    # #230: plan 1 (course 5) delivered first for another prescription; the prescription's records are on plan 2
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rrec(7, 1, t=T1), rrec(100, 2, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(100, courses=(3, 5)))] == [3, 5]
+
+
+def test_linked_plans_in_several_courses_fall_back_to_earliest_delivery():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rrec(100, 1, t=T1), rrec(100, 2, t=T2)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(100, courses=(3, 5)))] == [5, 3]
+
+
+def test_linked_plans_outside_the_tied_courses_fall_back_to_earliest_delivery():
+    cs = [course(ctr_course_ser=5), course(ctr_course_ser=3), course(ctr_course_ser=9)]
+    ps = [plan(ctr_plan_setup_ser=1, ctr_course_ser=5), plan(ctr_plan_setup_ser=2, ctr_course_ser=3),
+          plan(ctr_plan_setup_ser=3, ctr_course_ser=9)]
+    b = bundle_of(ps, [rrec(7, 1, t=T1), rrec(7, 2, t=T2), rrec(100, 3, t=T3)], cs)
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(100, courses=(3, 5)))] == [5, 3]
+
+
+def test_course_only_prescription_keeps_earliest_delivery():
+    cs, ps = _two_courses()
+    b = bundle_of(ps, [rec(plan=1, t=T1), rec(plan=2, t=T2)], cs)
+    assert rules.linked_plans(b, rx(100, courses=(3, 5))) == ()
+    assert [c.ctr_course_ser for c in rules.placed_courses(b, rx(100, courses=(3, 5)))] == [5, 3]
+
+
 def test_courses_outside_the_bundle_are_ignored():
     assert rules.placed_courses(bundle_of([plan()], [rec()]), rx(1, courses=(99,))) == ()
     assert [c.ctr_course_ser for c in rules.placed_courses(bundle_of([plan()], [rec()]), rx(1, courses=(99, 1)))] == [1]
@@ -1437,6 +1465,8 @@ def test_prescription_skip_reasons_are_the_spec_strings():
     assert rules.SKIP_SEVERAL_TOTAL_DOSES == "anatomy with several total doses"
     assert rules.SKIP_NO_DOSE_UNIT == "dose item without unit"
     assert rules.SKIP_DOSE_NOT_NUMERIC == "dose item not numeric"
+    assert rules.SKIP_DOSE_OUT_OF_RANGE == "dose item out of range"
+    assert rules.SKIP_DOSE_IMPLAUSIBLE == "dose item implausible"
 
 
 @pytest.mark.parametrize("fx", [None, 0, -1])
@@ -1482,8 +1512,6 @@ def test_cgy_is_divided_by_100_exactly():
     assert d.dose == D("50.405")
     (d,) = doses(anat(value="0.1", unit="cGy"))
     assert d.dose == D("0.001")
-    (d,) = doses(anat(value="123456789012345678901234567890.123", unit="cGy"))
-    assert d.dose == D("1234567890123456789012345678.90123")
 
 
 def test_gy_value_keeps_its_digits():
@@ -1504,6 +1532,51 @@ def test_value_not_plain_nonnegative_decimal_skips(value):
 def test_plain_decimals_parse(value):
     (d,) = doses(anat(value=value))
     assert d.skip_reason is None and d.dose == D(value)
+
+
+# #230: VolumeDose is decimal(19,9) and a dose above DOSE_MAX_GY is implausible -------------------------------
+
+@pytest.mark.parametrize("value, unit", [
+    ("0.0000000001", "Gy"),           # 10 decimals
+    ("60.0000000001", "Gy"),
+    ("0.00000001", "cGy"),            # 1E-10 Gy after the shift
+    ("1.23456789", "cGy"),            # 0.0123456789 Gy: 10 decimals
+])
+def test_dose_beyond_nine_decimals_skips_as_out_of_range(value, unit):
+    (d,) = doses(anat(value=value, unit=unit))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_OUT_OF_RANGE)
+
+
+@pytest.mark.parametrize("value, unit", [
+    ("12345678901", "Gy"),            # 11 integer digits: also above the bound, the range check comes first
+    ("123456789012345678901234567890.123", "cGy"),
+])
+def test_dose_beyond_ten_integer_digits_skips_as_out_of_range(value, unit):
+    (d,) = doses(anat(value=value, unit=unit))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_OUT_OF_RANGE)
+
+
+@pytest.mark.parametrize("value, unit, expected", [
+    ("60.000000000000", "Gy", "60"),  # trailing zeros do not count as decimals
+    ("0.000000000000", "Gy", "0"),
+    ("0.000000001", "Gy", "0.000000001"),
+    ("0.0000001", "cGy", "0.000000001"),
+    ("200", "Gy", "200"),             # the bound itself loads
+    ("20000", "cGy", "200"),
+])
+def test_dose_within_decimal_19_9_and_the_bound_loads(value, unit, expected):
+    (d,) = doses(anat(value=value, unit=unit))
+    assert d.skip_reason is None and d.dose == D(expected)
+
+
+@pytest.mark.parametrize("value, unit", [("200.000000001", "Gy"), ("6000", "Gy"), ("20001", "cGy"), ("9999999999", "Gy")])
+def test_dose_above_the_bound_skips_as_implausible(value, unit):
+    (d,) = doses(anat(value=value, unit=unit))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_IMPLAUSIBLE)
+
+
+def test_dose_bound_is_200_gy():
+    assert D("200") == rules.DOSE_MAX_GY
 
 
 @pytest.mark.parametrize("unit", [None, "", "  ", "gy", "GY", "CGY", "cgy", "Gy2", "mGy", "SYNTHETIC_UNIT", "G y"])
