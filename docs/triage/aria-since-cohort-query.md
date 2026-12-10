@@ -88,9 +88,11 @@ applies to both paths.
    branch a plain `SELECT <patient id> ...` with its cutoff, in the current parameter order (th, p, pl, rx). Same
    meaning as today (README `--since` bullet), no OR, no correlation on the outer patient, so the optimizer can
    build the set once (vault: UNION of plain SELECTs, never an aggregate over EXISTS).
-2. With both `--limit` and `--since`, add `OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))` (SQL Server 2016 SP1+;
-   the container is 2022), so TOP no longer assumes matches come early in `DimPatientID` order. Without `--since` the
-   query is unchanged: the oldest-first TOP is fast there.
+2. Whenever `--since` is given (with or without `--limit`, including the MRN id chunks), add
+   `OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))` (SQL Server 2016 SP1+; the container is 2022, the DWH 17.x). A
+   row goal, from TOP or a semi join's own goal of one row, can push the uncorrelated set back into a per-patient
+   apply (plan review). Without `--since` the query is unchanged: the oldest-first TOP is fast there. (The issue's
+   first draft proposed the hint for `--limit` with `--since` only.)
 3. No DWH index: the missing-index hint is noted but the DWH schema belongs to the vendor.
 
 ## advisor

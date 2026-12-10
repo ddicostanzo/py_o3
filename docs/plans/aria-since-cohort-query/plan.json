@@ -42,8 +42,7 @@
         "Each branch has its own FROM; branch B is exactly 'UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?' so the reused alias p cannot silently re-correlate to the outer patient (asserted in the RED test)",
         "Params stay (limit, ids..., mrns..., cutoff x4) and the ? count equals len(params); branch order th < p < pl < rx",
         "Without since_cutoff the SQL is byte-identical to master",
-        "cohort_query and DwhReader.select_cohort docstrings describe the set form and name all four branches (select_cohort's currently omits the prescription branch); lines <= 120",
-        "cohort_query and DwhReader.select_cohort docstrings describe the set form; lines <= 120"
+        "cohort_query and DwhReader.select_cohort docstrings describe the set form and name all four branches (select_cohort's currently omits the prescription branch); lines <= 120"
       ]
     },
     {

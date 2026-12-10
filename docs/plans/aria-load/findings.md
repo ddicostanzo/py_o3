@@ -770,5 +770,10 @@ Rendered `cohort_query` with the cutoff 2026-05-25 (`--since 2026-06-01`), run b
 - After (one uncorrelated UNION, `DISABLE_OPTIMIZER_ROWGOAL`), `--limit 200`: elapsed 1.33 s, CPU 6.2 s; DimPlan 36
   / 102,484; FactTreatmentHistory 13,252 / 2,328,739; DimPatient 18 / 54,994; other tables under 7.1k reads.
 - After, no limit (9,465 patients): elapsed 0.71 s, CPU 4.6 s, the same reads per table as with the limit.
+- Same cohort: `load-aria --dry-run --since 2026-06-01 --limit 200` on the fixed code gives the pre-fix summary on
+  every table (Patient 200, PatientInformation 200, RTCourse 305, RTTreatedPlan 421, XRT details 417, brachy details
+  3, plan target doses 417, RTPrescription 157, RTPhase 157, prescription and phase target doses 216 each; not loaded
+  by status Draft 1, ErrorOut 5, Retired 26). Race shows `<other>` 2 instead of `NA` 2 only because this branch
+  predates the race map fix (#237).
 - Missing-index hint `DimPlan (DimCourseID, HstryDateTime) INCLUDE (PlanSetupId, PlanIntent)` not applied (vendor
   schema); not needed after the rewrite.

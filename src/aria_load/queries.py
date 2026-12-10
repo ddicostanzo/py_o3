@@ -176,7 +176,8 @@ def cohort_query(
     (Prescription and Phase spec 7). The four are one uncorrelated ``UNION`` of patient ids, so SQL Server builds the
     set once; an ``OR`` of ``EXISTS`` correlated on each patient ran per patient and took minutes on the DWH (#238).
     With a cutoff the query ends with ``OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))`` (``ROWGOAL_HINT``): a row goal
-    assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids.
+    assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids. The hint changes
+    the plan, never the result.
     ``limit`` gives the first N by ``DimPatientID``.
 
     Parameters
