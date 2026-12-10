@@ -208,7 +208,9 @@ class DwhReader:
             Keep only the first N patients by ``DimPatientID``.
         since : date or datetime, optional
             Keep the patients with a delivered record on or after ``since`` minus 7 days, or a ``HstryDateTime`` on
-            or after it on their ``DimPatient`` or a treated ``DimPlan`` row (best effort, spec 4).
+            or after it on their ``DimPatient`` or a treated ``DimPlan`` row, or on a ``DimPrescription`` reached from
+            one of their loaded courses (best effort, spec 4). The four are one uncorrelated ``UNION`` of patient ids
+            in ``queries.cohort_query``, built once rather than per patient (#238).
         mrns : Iterable[str], optional
             Keep only these MRNs.
 

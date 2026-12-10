@@ -1,0 +1,125 @@
+{
+  "metadata": {
+    "title": "load-aria --since cohort query: one uncorrelated set, no row goal with --limit (#238)",
+    "spec": "GitHub issue #238 (root cause, TDD plan, acceptance criteria); investigation docs/triage/aria-since-cohort-query.md",
+    "branch": "fix/aria-since-cohort-query",
+    "target": "master",
+    "created": "2026-12-10",
+    "out_of_scope": "DWH indexes (vendor schema); the base cohort filter without --since; any other query; README --since meaning",
+    "guardrails": [
+      "Same --since meaning as README: delivered record, DimPatient, treated DimPlan or reached DimPrescription HstryDateTime on or after the cutoff; options intersect",
+      "Parameter order unchanged: limit, ids, mrns, then 4 cutoffs (th, p, pl, rx); every value a ? parameter",
+      "Vault [[aggregate-over-exists-or-subquery-msg-130]]: build the set from a UNION of plain SELECTs, never an aggregate over EXISTS",
+      "Never weaken or delete an existing test; existing text pins must keep passing or change only where the issue says the text changes",
+      "Tests and fixtures use SYNTHETIC_/FAKE_ values only; DWH evidence aggregate only; no MRN or long digit runs in commands",
+      "PR gets the integration label (DWH SQL and the container test change); do not merge until the user confirms"
+    ],
+    "findings": "docs/plans/aria-since-cohort-query/findings.md (run notes); real-DWH results go to docs/plans/aria-load/findings.md",
+    "decisions": [
+      "Row-goal hint applies whenever --since is given (plan review: an uncorrelated IN can still become a per-patient apply under any row goal); issue #238 cycle 2 proposed --limit+--since only"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Build the --since filter as one uncorrelated UNION of changed patient ids",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/queries.py",
+        "tests/aria_load/test_dwh_reader.py",
+        "docs/triage/aria-since-cohort-query.md",
+        "src/aria_load/dwh_reader.py"
+      ],
+      "file_ops": {
+        "src/aria_load/queries.py": "modify",
+        "tests/aria_load/test_dwh_reader.py": "modify",
+        "docs/triage/aria-since-cohort-query.md": "create",
+        "src/aria_load/dwh_reader.py": "modify"
+      },
+      "test_approach": "RED: test_since_filter_is_one_uncorrelated_set_of_changed_patients from issue #238 cycle 1 fails on today's OR block. GREEN: replace the OR block in cohort_query with AND p.DimPatientID IN (A UNION B UNION C UNION D). Run tests/aria_load/test_dwh_reader.py, then the full suite.",
+      "criteria": [
+        "With since_cutoff, cohort_query adds exactly one AND p.DimPatientID IN (SELECT ... ) block of four UNION'd branches (delivered record, DimPatient, treated DimPlan, reached prescription), with no OR and no correlation on the outer patient",
+        "Each branch has its own FROM; branch B is exactly 'UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?' so the reused alias p cannot silently re-correlate to the outer patient (asserted in the RED test)",
+        "Params stay (limit, ids..., mrns..., cutoff x4) and the ? count equals len(params); branch order th < p < pl < rx",
+        "Without since_cutoff the SQL is byte-identical to master",
+        "cohort_query and DwhReader.select_cohort docstrings describe the set form and name all four branches (select_cohort's currently omits the prescription branch); lines <= 120"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Disable the optimizer row goal whenever --since is given",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/aria_load/queries.py",
+        "tests/aria_load/test_dwh_reader.py"
+      ],
+      "file_ops": {
+        "src/aria_load/queries.py": "modify",
+        "tests/aria_load/test_dwh_reader.py": "modify"
+      },
+      "test_approach": "RED: cohort_query(since_cutoff=T) with or without limit, and with ids (MRN stage 2), ends with OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL')); without a cutoff there is no OPTION. GREEN: append the hint after ORDER BY when since_cutoff is given.",
+      "criteria": [
+        "cohort_query(since_cutoff=T) ends with OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL')) with or without limit and with ids (MRN stage 2): an uncorrelated IN can still be pushed into a per-patient apply under a row goal (TOP, or the semi join's own row goal of 1)",
+        "No OPTION clause without since_cutoff (the oldest-first --limit query and the full run are unchanged)",
+        "The docstring says why; the hint changes no result"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Container tests: each --since branch alone, and --limit with --since",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Container-only (skipped locally; runs in CI integration). Dry-run load-aria with --since 2025-01-01 after moving one seed date past the cutoff, read back and restore the exact seed value in finally.",
+      "criteria": [
+        "A dry run with --since 2025-01-01 selects patient 1 alone (cohort_size 1) when only DimPlanID 1 (its treated plan) HstryDateTime, only its DimPatient.HstryDateTime, or only one delivered FactTreatmentHistory record's TreatmentRecordDateTime is moved past the cutoff",
+        "Negative cases select nobody: only patient 1's MACHINE_QA plan HstryDateTime moved, or only its Active (not delivered) record's TreatmentRecordDateTime moved",
+        "--since with --limit 1 after moving patients 1 and 3 (C, brachy) selects one patient and it is patient 1: RTTreatedPlanDetailsBrachytherapy inserted 0 and RTTreatedPlanDetailsXRT inserted > 0",
+        "Seed values are read before and restored after each case in finally; the existing prescription-branch test is unchanged",
+        "Tests skip cleanly without the container (local suite shows them skipped); PR carries the integration label and CI integration passes"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Real-DWH before/after check and findings (user-run; merge gate)",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "docs/plans/aria-load/findings.md",
+        "docs/triage/aria-since-cohort-query.md"
+      ],
+      "file_ops": {
+        "docs/plans/aria-load/findings.md": "modify",
+        "docs/triage/aria-since-cohort-query.md": "modify"
+      },
+      "test_approach": "Give the user the rendered new cohort query (limit=200, since 2026-06-01) for SSMS with STATISTICS IO, TIME, plus the same query without limit, and the dry run --since 2026-06-01 --limit 200. The user pastes aggregate output only.",
+      "criteria": [
+        "The dry-run summary for --since 2026-06-01 --limit 200 equals the pre-fix one (Patient 200, RTCourse 305, RTTreatedPlan 421, RTPrescription 157, RTPrescriptionTargetDose 216, ...)",
+        "Elapsed time and per-table logical reads before (724.9 s; DimPlan 1,203,979,664) and after are recorded aggregate-only in docs/plans/aria-load/findings.md, for --since with and without --limit",
+        "The PR is not merged until the user has seen these results and confirms"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02"
+    ],
+    [
+      "task-03",
+      "task-04"
+    ]
+  ]
+}

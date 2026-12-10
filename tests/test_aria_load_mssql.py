@@ -558,6 +558,62 @@ def test_since_reaches_a_patient_through_a_changed_prescription_alone(runs, data
     assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
 
 
+# (table, date column, key column, key) of one seed row whose date a --since test moves past the cutoff (#238)
+_SINCE_ROWS = {
+    "patient": ("DWH.DimPatient", "HstryDateTime", "DimPatientID", 1),
+    "treated_plan": ("DWH.DimPlan", "HstryDateTime", "DimPlanID", 1),  # patient A's treated plan
+    "delivered_record": ("DWH.FactTreatmentHistory", "TreatmentRecordDateTime", "FactTreatmentHistoryID", 3),
+    "qa_plan": ("DWH.DimPlan", "HstryDateTime", "DimPlanID", 2),  # patient A's MACHINE_QA plan: never loaded
+    "active_record": ("DWH.FactTreatmentHistory", "TreatmentRecordDateTime", "FactTreatmentHistoryID", 5),  # Active
+    "patient_c": ("DWH.DimPatient", "HstryDateTime", "DimPatientID", 3),  # the brachy patient
+}
+
+
+@contextlib.contextmanager
+def _moved_past_cutoff(dwh, *names):
+    """Move the dates of the named ``_SINCE_ROWS`` to 2025-01-02 (after the 2024 seed) and restore the read values."""
+    saved = []
+    try:
+        for name in names:
+            table, column, key, value = _SINCE_ROWS[name]
+            old = _scalar(dwh, f"SELECT {column} FROM {table} WHERE {key} = ?", value)
+            saved.append((table, column, key, value, old))
+            dwh.execute(f"UPDATE {table} SET {column} = '2025-01-02T00:00:00' WHERE {key} = ?", value)
+        yield
+    finally:
+        for table, column, key, value, old in reversed(saved):
+            dwh.execute(f"UPDATE {table} SET {column} = ? WHERE {key} = ?", old, value)
+
+
+@pytest.mark.parametrize(("moved", "cohort"), [
+    ("patient", 1), ("treated_plan", 1), ("delivered_record", 1),
+    ("qa_plan", 0), ("active_record", 0),
+])
+def test_since_reaches_a_patient_through_each_branch_alone(runs, databases, dwh, tmp_path, moved, cohort):
+    """#238: the --since set on SQL Server. Each branch alone selects patient A: its DimPatient row, its treated plan,
+    or one delivered record changed after the cutoff. A MACHINE_QA plan or an Active (not delivered) record selects
+    nobody. A dry run: nothing is written."""
+    with _moved_past_cutoff(dwh, moved):
+        code, report, out = _load_aria(databases, tmp_path, f"since_{moved}", "--dry-run", "--since", "2025-01-01")
+    assert code == 0 and report["aborted"] is None
+    assert report["mode"] == "dry-run" and report["cohort_size"] == cohort
+    assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+
+
+def test_since_with_limit_takes_the_lowest_changed_patient(runs, databases, dwh, tmp_path):
+    """#238: --since and --limit intersect, lowest DimPatientID first, with the row-goal hint in place. Patients A
+    (EBRT) and C (brachy) changed; --limit 1 reads A alone, so the run has an XRT plan and no brachy plan."""
+    with _moved_past_cutoff(dwh, "patient", "patient_c"):
+        code, both, _ = _load_aria(databases, tmp_path, "since_two", "--dry-run", "--since", "2025-01-01")
+        code_one, one, _ = _load_aria(
+            databases, tmp_path, "since_limit", "--dry-run", "--since", "2025-01-01", "--limit", "1")
+    assert code == code_one == 0 and both["aborted"] is None and one["aborted"] is None
+    assert both["cohort_size"] == 2
+    assert one["cohort_size"] == 1 and one["patients"]["read"] == 1
+    assert one["tables"]["RTTreatedPlanDetailsXRT"]["inserted"] > 0
+    assert one["tables"]["RTTreatedPlanDetailsBrachytherapy"]["inserted"] == 0
+
+
 # --- a prescription that left Approved (spec 6; after the PatIDS refusal, before the last section: it changes the
 # seed) ----------------------------------------------------------------------------------------------------------
 

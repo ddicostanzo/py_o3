@@ -803,3 +803,22 @@ schedule 9, none 192). Unmapped: race `<other>` 97 (before the race map fix), xr
 `<other>` 12, delivery_device `<other>` 3. Stereotactic plans with an unknown site 13.
 
 Full dry run (`load-aria --dry-run --report dry.json`): pending.
+
+## #238 outcome: `--since` cohort query on the real DWH (2026-12-10)
+
+Rendered `cohort_query` with the cutoff 2026-05-25 (`--since 2026-06-01`), run by the user in SSMS with
+`SET STATISTICS IO, TIME ON`; counts and timings only.
+
+- Before (OR of four EXISTS correlated on each patient), `--limit 200`: elapsed 724.9 s, CPU 5,733.5 s; DimPlan
+  49,298 scans / 1,203,979,664 logical reads; FactTreatmentHistory 413,675 / 23,428,308; FactPatient 34,094 scans
+  (the TOP walked almost the whole cohort).
+- After (one uncorrelated UNION, `DISABLE_OPTIMIZER_ROWGOAL`), `--limit 200`: elapsed 1.33 s, CPU 6.2 s; DimPlan 36
+  / 102,484; FactTreatmentHistory 13,252 / 2,328,739; DimPatient 18 / 54,994; other tables under 7.1k reads.
+- After, no limit (9,465 patients): elapsed 0.71 s, CPU 4.6 s, the same reads per table as with the limit.
+- Same cohort: `load-aria --dry-run --since 2026-06-01 --limit 200` on the fixed code gives the pre-fix summary on
+  every table (Patient 200, PatientInformation 200, RTCourse 305, RTTreatedPlan 421, XRT details 417, brachy details
+  3, plan target doses 417, RTPrescription 157, RTPhase 157, prescription and phase target doses 216 each; not loaded
+  by status Draft 1, ErrorOut 5, Retired 26). Race shows `<other>` 2 instead of `NA` 2 only because this branch
+  predates the race map fix (#237).
+- Missing-index hint `DimPlan (DimCourseID, HstryDateTime) INCLUDE (PlanSetupId, PlanIntent)` not applied (vendor
+  schema); not needed after the rewrite.
