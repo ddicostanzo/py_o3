@@ -758,3 +758,17 @@ Decisions (interview 2026-12-09): course link; Approved only (others counted by 
 0 fractions are entity skips; a unitless dose item skips that target dose; `rx_technique.json` maps Technique only
 (IMRT, 3D Conformal/Conformal → 3D, 2D Conformal/AP:PA → 2D, rest NULL); linked plans = record-linked only;
 course-level rows only (no plan-to-phase link).
+
+## #238 outcome: `--since` cohort query on the real DWH (2026-12-10)
+
+Rendered `cohort_query` with the cutoff 2026-05-25 (`--since 2026-06-01`), run by the user in SSMS with
+`SET STATISTICS IO, TIME ON`; counts and timings only.
+
+- Before (OR of four EXISTS correlated on each patient), `--limit 200`: elapsed 724.9 s, CPU 5,733.5 s; DimPlan
+  49,298 scans / 1,203,979,664 logical reads; FactTreatmentHistory 413,675 / 23,428,308; FactPatient 34,094 scans
+  (the TOP walked almost the whole cohort).
+- After (one uncorrelated UNION, `DISABLE_OPTIMIZER_ROWGOAL`), `--limit 200`: elapsed 1.33 s, CPU 6.2 s; DimPlan 36
+  / 102,484; FactTreatmentHistory 13,252 / 2,328,739; DimPatient 18 / 54,994; other tables under 7.1k reads.
+- After, no limit (9,465 patients): elapsed 0.71 s, CPU 4.6 s, the same reads per table as with the limit.
+- Missing-index hint `DimPlan (DimCourseID, HstryDateTime) INCLUDE (PlanSetupId, PlanIntent)` not applied (vendor
+  schema); not needed after the rewrite.
