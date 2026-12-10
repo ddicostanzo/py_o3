@@ -800,6 +800,36 @@ class TestNoLongerApprovedInTheRun:
         assert not [x for x in SERIALS if x in text] and "SYNTHETIC" not in text
 
 
+class TestCoveredKeysAndOrphans:
+    """#232: target-dose rows of a skipped prescription's anatomies are not orphans, and not skips either."""
+
+    def stale(self, patient_key="101"):
+        return [(rows_mod.PRESCRIPTION_TARGET_DOSE, patient_key, "DimPrescriptionAnatomy", "4242502"),
+                (rows_mod.PHASE_TARGET_DOSE, patient_key, "DimPrescriptionAnatomy", "4242502")]
+
+    def skipped_bundle(self):
+        lost = anatomy(number=4242502, item_type="DOSE PER FRACTION")   # loaded earlier; no total dose any more
+        return rx_patient([approved(fx=0)], [anatomy(), lost])
+
+    def test_a_committed_patients_covered_keys_are_not_orphans(self, maps, schema):
+        result, *_ = run(maps, schema, [self.skipped_bundle()],
+                         orphan_connection=FakeConnection(o3_answers(orphan_rows=self.stale())))
+        assert result.report.orphans[rows_mod.PRESCRIPTION_TARGET_DOSE] == 0
+        assert result.report.orphans[rows_mod.PHASE_TARGET_DOSE] == 0
+
+    def test_without_the_skip_the_same_rows_are_orphans(self, maps, schema):
+        loaded = rx_patient([approved()], [anatomy(), anatomy(number=4242502, item_type="DOSE PER FRACTION")])
+        result, *_ = run(maps, schema, [loaded],
+                         orphan_connection=FakeConnection(o3_answers(orphan_rows=self.stale())))
+        assert result.report.orphans[rows_mod.PRESCRIPTION_TARGET_DOSE] == 1
+        assert result.report.orphans[rows_mod.PHASE_TARGET_DOSE] == 1
+
+    def test_covered_keys_are_not_skips_or_private_report_lines(self, maps, schema):
+        result, *_ = run(maps, schema, [self.skipped_bundle()], dry_run=True)   # DryRunWriter reports skips
+        assert result.report.skips == {"prescription without fraction count": 4}   # RX, phase, 2 rows of ANAT
+        assert sorted({e.source_key for e in result.skipped}) == [str(SER_APPROVED), str(ANAT_APPROVED)]
+
+
 class TestPrescriptionReportKeys:
     def make(self) -> LoadReport:
         return LoadReport(mode="write", full_run=True, cohort_size=1)

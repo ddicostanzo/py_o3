@@ -1261,10 +1261,17 @@ class TestNoLongerApprovedLookup:
         writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
         (sql, params), = _lookup_statements(db)
         assert sql.startswith("SELECT ") and "AriaSourceKey" in sql
-        assert params == ("RTPrescription", "DimPrescription", "4242002", "4242001", "4242003")
+        assert params == ("RTPrescription", "DimPrescription", "5001", "4242002", "4242001", "4242003")
         assert "4242" not in sql and sql.count("?") == len(params)  # every value is a parameter
         assert db.events.index("SELECT", db.events.index("INSERT")) < db.events.index("COMMIT")
         assert db.events[-1] == "COMMIT" and conn.commits == 1
+
+    def test_the_lookup_is_scoped_to_the_patients_source_key(self, writer, db, schema):
+        # #232: a sidecar row of another patient (e.g. after an Aria patient merge) is not listed under this one
+        db.when(LOOKUP, [])
+        writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
+        (sql, params), = _lookup_statements(db)
+        assert "PatientSourceKey = " in sql and params[2] == "5001"
 
     def test_no_unapproved_prescription_means_no_lookup(self, writer, db, schema):
         result = writer.write_patient(_full_bundle(schema))
@@ -1274,9 +1281,10 @@ class TestNoLongerApprovedLookup:
 
     def test_a_long_list_is_chunked(self, writer, db, schema, monkeypatch):
         monkeypatch.setattr(o3_writer, "_LOOKUP_CHUNK", 2)
-        db.when(LOOKUP, lambda p: [(k,) for k in p[2:] if k in ("4242001", "4242003")])
+        db.when(LOOKUP, lambda p: [(k,) for k in p[3:] if k in ("4242001", "4242003")])
         result = writer.write_patient(_full_bundle(schema), self.UNAPPROVED)
-        assert [len(p) for _, p in _lookup_statements(db)] == [4, 3]
+        assert [len(p) for _, p in _lookup_statements(db)] == [5, 4]
+        assert all(p[2] == "5001" for _, p in _lookup_statements(db))
         assert sorted(result.no_longer_approved) == [("Retired", "4242001"), ("Retired", "4242003")]
 
     def test_a_hit_does_not_change_the_counts(self, writer, db, schema):

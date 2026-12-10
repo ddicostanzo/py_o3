@@ -323,6 +323,7 @@ def run_load(
                             bundle.patient.patient_id, NO_LONGER_APPROVED_REASON, PRESCRIPTION,
                             PRESCRIPTION_SOURCE_TABLE, source_key))
                     skipped_entities.update(result.skipped_keys)
+                    skipped_entities.update(built.covered_keys)   # #232: not orphans, and not skips either
                     for (_, reason), (table, source_table, source_key) in zip(result.skips, result.skipped_keys, strict=True):
                         report.skips[reason] = report.skips.get(reason, 0) + 1
                         skipped.append(SkippedEntity(bundle.patient.patient_id, reason, table, source_table,

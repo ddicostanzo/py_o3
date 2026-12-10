@@ -997,12 +997,17 @@ class BuiltBundle:
     unapproved : tuple[tuple[str, int], ...]
         ``(status label, ctrPrescriptionSer)`` of each reached non-Approved prescription, sorted; the spec 6 lookup of
         loaded prescriptions that left Approved. Serials are for a parameterized query only, never for the report.
+    covered_keys : tuple[tuple[str, str, str], ...]
+        ``(O3Table, SourceTable, SourceKey)`` of both target-dose tables for every anatomy serial (any role or item)
+        of each skipped Approved prescription (#232). A row loaded in an earlier run under such an anatomy is then
+        not an orphan; these keys are not skips (no count, no ``--private-report`` line). Committed patients only.
     """
 
     rows: tuple[O3Row, ...]
     status_counts: tuple[tuple[str, int], ...] = ()
     several_courses: int = 0
     unapproved: tuple[tuple[str, int], ...] = ()
+    covered_keys: tuple[tuple[str, str, str], ...] = ()
 
 
 def build_bundle(
@@ -1056,6 +1061,7 @@ def build_bundle(
         several += len(placed) > 1
         by_course.setdefault(placed[0].ctr_course_ser, []).append(prescription)
     built = [build_patient_row(bundle, maps, schema, patids), build_patient_information_row(bundle, maps, schema)]
+    covered: list[tuple[str, str, str]] = []
     for course in bundle.courses:
         built.append(build_course_row(bundle, course, maps, schema))
         for plan in bundle.plans_of(course):
@@ -1065,9 +1071,14 @@ def build_bundle(
                 if row is not None:
                     built.append(row)
         for prescription in by_course.get(course.ctr_course_ser, ()):
-            built.extend(build_prescription_rows(bundle, prescription, course, maps, schema))
+            prescription_rows = build_prescription_rows(bundle, prescription, course, maps, schema)
+            built.extend(prescription_rows)
+            if prescription_rows[0].skip_reason is not None:
+                for serial in sorted({a.ctr_prescription_anatomy_ser for a in bundle.anatomies_of(prescription)}):
+                    covered.extend((table, "DimPrescriptionAnatomy", str(serial))
+                                   for table in (PRESCRIPTION_TARGET_DOSE, PHASE_TARGET_DOSE))
     return BuiltBundle(rows=tuple(built), status_counts=selection.status_counts, several_courses=several,
-                       unapproved=selection.unapproved)
+                       unapproved=selection.unapproved, covered_keys=tuple(dict.fromkeys(covered)))
 
 
 def build_bundle_rows(
