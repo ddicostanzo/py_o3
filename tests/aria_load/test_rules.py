@@ -1536,15 +1536,36 @@ def test_plain_decimals_parse(value):
 
 # #230: VolumeDose is decimal(19,9) and a dose above DOSE_MAX_GY is implausible -------------------------------
 
-@pytest.mark.parametrize("value, unit", [
-    ("0.0000000001", "Gy"),           # 10 decimals
-    ("60.0000000001", "Gy"),
-    ("0.00000001", "cGy"),            # 1E-10 Gy after the shift
-    ("1.23456789", "cGy"),            # 0.0123456789 Gy: 10 decimals
+_NINES = "9" * 13   # float residue digits, built here so no long digit run sits in the source
+
+
+@pytest.mark.parametrize("value, unit, expected", [
+    ("59." + _NINES, "Gy", "60"),                      # float residue as the real DWH holds it (13 decimals)
+    ("33." + "3" * 13, "Gy", "33." + "3" * 9),
+    ("0.0000000005", "Gy", "0.000000001"),            # half up, not half even
+    ("0.0000000004", "Gy", "0"),
+    ("60.0000000001", "Gy", "60"),
+    ("1.23456789", "cGy", "0.012345679"),             # 0.0123456789 Gy after the shift
+    ("59" + _NINES[:2] + "." + _NINES[:11], "cGy", "60"),   # the carry reaches the integer part
 ])
-def test_dose_beyond_nine_decimals_skips_as_out_of_range(value, unit):
+def test_dose_beyond_nine_decimals_rounds_half_up_to_nine(value, unit, expected):
     (d,) = doses(anat(value=value, unit=unit))
-    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_OUT_OF_RANGE)
+    assert d.skip_reason is None and d.dose == D(expected)
+    assert -d.dose.as_tuple().exponent <= 9
+
+
+def test_rounding_comes_before_the_implausible_bound():
+    (d,) = doses(anat(value="200.0000000004", unit="Gy"))
+    assert d.skip_reason is None and d.dose == D("200")
+    (d,) = doses(anat(value="200.0000000005", unit="Gy"))
+    assert (d.dose, d.skip_reason) == (None, rules.SKIP_DOSE_IMPLAUSIBLE)
+
+
+def test_rounding_ignores_the_global_decimal_context():
+    import decimal
+    with decimal.localcontext(decimal.Context(prec=3, rounding=decimal.ROUND_DOWN)):
+        (d,) = doses(anat(value="33." + "3" * 13, unit="Gy"))
+    assert d.dose == D("33." + "3" * 9)
 
 
 @pytest.mark.parametrize("value, unit", [

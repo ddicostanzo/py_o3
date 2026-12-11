@@ -22,7 +22,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Literal
 
 from aria_load.maps import OTHER_LABEL, AriaMaps, Facility, MachineOverride
@@ -892,6 +892,8 @@ _DOSE_UNITS = frozenset({"Gy", "cGy"})
 DOSE_MAX_GY = Decimal("200")   # #230: above every EBRT, SRS and LDR seed prescription; catches cGy labelled Gy
 _DOSE_INTEGER_DIGITS = 10      # O3 VolumeDose is decimal(19,9)
 _DOSE_SCALE = 9
+_DOSE_QUANTUM = Decimal(1).scaleb(-_DOSE_SCALE)
+_DOSE_CONTEXT = Context(prec=_DOSE_INTEGER_DIGITS + _DOSE_SCALE + 1)   # 19 digits plus a carry
 _PLAIN_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 
 
@@ -1173,16 +1175,25 @@ def _plain_dose(text: str | None, unit: str) -> Decimal | None:
     return dose
 
 
-def _fits_volume_dose(dose: Decimal) -> bool:
-    """Whether ``dose`` is exact in decimal(19,9): at most 10 integer digits and 9 decimals, trailing zeros aside."""
+def _to_volume_dose(dose: Decimal) -> Decimal | None:
+    """``dose`` in O3's decimal(19,9), or None when it has more than 10 integer digits.
+
+    More than 9 decimals (trailing zeros aside) are rounded half up to 9: the real DWH holds float residue such as
+    ``59.9999999999999`` Gy, stored as ``60.000000000`` (182 items with 12 to 14 decimals, full dry run 2026-12-10);
+    rounding at the column's own scale changes a dose by less than 1E-9 Gy.
+    """
     _, digits, exponent = dose.as_tuple()
     if not any(digits):
-        return True
+        return dose
     digits = list(digits)
     while digits[-1] == 0 and exponent < 0:   # no context arithmetic: exact for any number of digits
         digits.pop()
         exponent += 1
-    return -exponent <= _DOSE_SCALE and len(digits) + exponent <= _DOSE_INTEGER_DIGITS
+    if len(digits) + exponent > _DOSE_INTEGER_DIGITS:
+        return None
+    if -exponent <= _DOSE_SCALE:
+        return dose
+    return dose.quantize(_DOSE_QUANTUM, rounding=ROUND_HALF_UP, context=_DOSE_CONTEXT)
 
 
 def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[TargetDose, ...]:
@@ -1196,10 +1207,11 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
     is skipped rather than refusing the patient on the NOT NULL ``VolumeName``); a unit that, trimmed, is not exactly ``Gy`` or ``cGy`` (case-sensitive; NULL and
     blank included) gives ``SKIP_NO_DOSE_UNIT``; a value that, trimmed, is not a plain non-negative decimal
     (digits with an optional fraction: no sign, comma decimal, exponent, NaN or infinity) gives
-    ``SKIP_DOSE_NOT_NUMERIC``; a dose in Gy that is not exact in O3's decimal(19,9) (more than 10 integer digits or
-    9 decimals, trailing zeros aside) gives ``SKIP_DOSE_OUT_OF_RANGE``; a dose above ``DOSE_MAX_GY`` gives
-    ``SKIP_DOSE_IMPLAUSIBLE`` (#230). Otherwise ``dose`` is a ``Decimal`` in Gy (``cGy`` divided by 100 exactly, no float
-    anywhere); the O3 unit is always ``TARGET_DOSE_UNIT`` (``Gy``), proton included.
+    ``SKIP_DOSE_NOT_NUMERIC``; a dose in Gy with more than 10 integer digits (O3's decimal(19,9)) gives
+    ``SKIP_DOSE_OUT_OF_RANGE``; more than 9 decimals (trailing zeros aside) are rounded half up to 9; a dose, after
+    that rounding, above ``DOSE_MAX_GY`` gives ``SKIP_DOSE_IMPLAUSIBLE`` (#230). Otherwise ``dose`` is a ``Decimal`` in
+    Gy (``cGy`` divided by 100 exactly, no float anywhere); the O3 unit is always ``TARGET_DOSE_UNIT`` (``Gy``), proton
+    included.
 
     Parameters
     ----------
@@ -1236,7 +1248,7 @@ def target_doses(anatomies: Iterable[PrescriptionAnatomyRecord]) -> tuple[Target
         dose = _plain_dose(item.item_value, unit)
         if dose is None:
             decisions.append(TargetDose(serial, name, None, SKIP_DOSE_NOT_NUMERIC))
-        elif not _fits_volume_dose(dose):
+        elif (dose := _to_volume_dose(dose)) is None:
             decisions.append(TargetDose(serial, name, None, SKIP_DOSE_OUT_OF_RANGE))
         elif dose > DOSE_MAX_GY:
             decisions.append(TargetDose(serial, name, None, SKIP_DOSE_IMPLAUSIBLE))
