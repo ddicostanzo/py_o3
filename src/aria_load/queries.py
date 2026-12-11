@@ -46,7 +46,7 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
     "DimPatient": (
         "DimPatientID", "ctrPatientSer", "PatientId", "PatientDateOfBirth", "PatientDeathDate",
         "PatientDeathStatus", "PatientDeathCause", "PatientLanguage", "ClinicalTrial", "HstryDateTime",
-        "IsMOTestPatient",
+        "IsMOTestPatient", "PatientLastName", "PatientFirstName", "PatientType", "HstryUserName",
     ),
     "FactPatient": ("FactPatientID", "DimPatientID", "MOROIndicator", "DimLookupID_Gender", "DimLookupID_Race", "DimLocationID"),
     "DimLocation": ("DimLocationID", "PostalCode"),
@@ -159,6 +159,12 @@ _RX_REACHED = (
 
 
 # ---------------------------------------------------------------------------------------------- cohort (4)
+# The columns of a cohort row, in order: the id, the MRN and the patient-class inputs (#162).
+COHORT_COLUMNS: tuple[str, ...] = (
+    "DimPatientID", "ctrPatientSer", "PatientId", "PatientLastName", "PatientFirstName", "PatientType", "HstryUserName",
+)
+
+
 def cohort_query(
     *,
     limit: int | None = None,
@@ -194,7 +200,9 @@ def cohort_query(
     Returns
     -------
     tuple[str, tuple]
-        The SQL text and the parameters, in marker order. The query returns one ``DimPatientID`` per row.
+        The SQL text and the parameters, in marker order. Each row is ``DimPatientID``, ``ctrPatientSer``,
+        ``PatientId``, ``PatientLastName``, ``PatientFirstName``, ``PatientType`` and ``HstryUserName``, in that
+        order (the inputs of the patient classifier, #162).
     """
     params: list = []
     top = ""
@@ -202,7 +210,7 @@ def cohort_query(
         top = "TOP (?) "
         params.append(limit)
     parts = [
-        f"SELECT {top}p.DimPatientID",
+        f"SELECT {top}" + ", ".join(f"p.{column}" for column in COHORT_COLUMNS),
         "FROM DWH.DimPatient p",
         "WHERE ISNULL(p.IsMOTestPatient, 0) <> 1",
         f"  AND p.PatientId IS NOT NULL AND LTRIM(RTRIM(p.PatientId)) NOT IN ('', '{PLACEHOLDER}')",

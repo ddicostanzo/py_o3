@@ -113,6 +113,39 @@ def test_dwh_columns_exist_in_the_committed_schema_export():
     assert {(t, c) for t, cols in queries.DWH_COLUMNS.items() for c in cols} <= exported
 
 
+COHORT_COLUMNS = ("DimPatientID", "ctrPatientSer", "PatientId", "PatientLastName", "PatientFirstName", "PatientType",
+                  "HstryUserName")
+
+
+def test_dwh_columns_list_the_patient_class_columns_of_dim_patient():
+    """The classifier's inputs (#162) are read, so DWH_COLUMNS and the fixture DDL carry them."""
+    assert set(COHORT_COLUMNS) <= set(queries.DWH_COLUMNS["DimPatient"])
+
+
+def test_the_cohort_select_returns_the_cohort_columns_in_order():
+    sql, _ = queries.cohort_query()
+    select = sql.split("\nFROM ", 1)[0]
+    assert select == "SELECT " + ", ".join(f"p.{c}" for c in COHORT_COLUMNS)
+    sql_top, params = queries.cohort_query(limit=4)
+    assert sql_top.split("\nFROM ", 1)[0] == "SELECT TOP (?) " + ", ".join(f"p.{c}" for c in COHORT_COLUMNS)
+    assert params == (4,)
+
+
+def test_the_cohort_select_columns_are_all_declared_in_dwh_columns():
+    select = queries.cohort_query()[0].split("\nFROM ", 1)[0]
+    read = {c.strip().removeprefix("p.") for c in select.removeprefix("SELECT ").split(",")}
+    assert read <= set(queries.DWH_COLUMNS["DimPatient"])
+
+
+def test_the_fixture_ddl_types_the_patient_class_columns(schema):
+    """PatientLastName, PatientType and HstryUserName are NOT NULL in the export; the seed must fill them."""
+    patient = schema["DimPatient"]
+    assert {c: patient[c]["nullable"] for c in COHORT_COLUMNS[3:]} == {
+        "PatientLastName": False, "PatientFirstName": True, "PatientType": False, "HstryUserName": False}
+    ddl = SCHEMA_SQL.read_text(encoding="utf-8")
+    assert re.search(r"^\s*HstryUserName nvarchar\(64\) NOT NULL", ddl, re.MULTILINE)
+
+
 def test_fixture_holds_exactly_the_tables_and_columns_of_dwh_columns(schema):
     assert {t: set(cols) for t, cols in schema.items()} == {t: set(c) for t, c in queries.DWH_COLUMNS.items()}
     assert list(schema) == list(queries.DWH_COLUMNS)
