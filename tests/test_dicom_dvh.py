@@ -171,15 +171,26 @@ class TestContourValidity:
 # --------------------------------------------------------------------------------------------
 
 class _CountingGrid:
-    """Wraps a DoseGrid and counts the sample points tested for coverage."""
+    """Wraps a DoseGrid and records the distinct in-plane (x, y) points tested for coverage.
+
+    rt_dvh 0.2.0 tests coverage per plane and per blended gap (z sampling and shape interpolation), so the number of
+    ``contains`` calls depends on the sub-slab layout; the distinct (x, y) lattice is what ``sample_mm`` sets. Other
+    attributes are forwarded, because rt_dvh's sampler reads the grid's axes and dose directly.
+    """
 
     def __init__(self, grid):
         self._grid = grid
-        self.z = grid.z
-        self.points = 0
+        self.xy = set()
+
+    def __getattr__(self, name):
+        return getattr(self._grid, name)
+
+    @property
+    def points(self):
+        return len(self.xy)
 
     def contains(self, pts, **kw):
-        self.points += len(pts)
+        self.xy.update(map(tuple, np.round(np.asarray(pts)[:, :2], 6).tolist()))
         return self._grid.contains(pts, **kw)
 
     def sample(self, pts, **kw):
