@@ -79,7 +79,9 @@ class TestMapFiles:
             json.loads(raw)
 
     def test_no_second_delivery_device_map(self, maps):
-        assert sorted(p.stem for p in MAPS_DIR.glob("*.json")) == sorted(MAP_FILES)
+        # patient_class_rules.json is not a coded map (load_maps does not read it); aria_load.patient_class loads it
+        shipped = [p.stem for p in MAPS_DIR.glob("*.json") if p.name != "patient_class_rules.json"]
+        assert sorted(shipped) == sorted(MAP_FILES)
         assert maps.delivery_devices == load_delivery_device_map()
 
     def test_site_machines_are_in_the_shared_device_map(self, maps):

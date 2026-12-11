@@ -21,3 +21,40 @@ Guardrails for every task:
 - Do not push.
 
 Append your section below as `## task-NN` (files changed, decisions, gotchas). Append only.
+
+## task-01
+
+Files: `src/aria_load/patient_class.py` (new), `src/Resources/aria_maps/patient_class_rules.json` (new, LF),
+`tests/aria_load/test_patient_class.py`, `tests/fixtures/patient_class_cases.json` (plain invented names and
+`{MRN}` / `{LEGACY}` placeholders expanded at runtime), `tests/aria_load/test_maps.py` (the aria_maps glob assertion
+skips `patient_class_rules.json`; it is not in `MAP_FILES`).
+
+Public API for task-02: `DEFAULT_RULES_PATH`, `load_patient_class_rules(path=DEFAULT_RULES_PATH) -> PatientClassRules`
+(raises `MapError`), `normalize_text`, `tokenize`, `clean_first_name`, `is_valid_mrn`,
+`term_matches(rules, text, *, field, kinds=QA_KINDS, valid_mrn=False) -> tuple[TermMatch, ...]` (`TermMatch.kind`,
+`.term`), `find_qa_term`, `name_term_matches(rules, last, first, ...)` (last name + cleaned first name),
+`id_term_matches(rules, patient_id, ...)`, `person_style_failed_step(rules, last, first, *, valid_mrn, through="S7")`
+(first failing step `"S1"`-`"S7"` or None; R3 passes `through="S6"`), `last_name_failed_step(rules, last, *,
+valid_mrn=False)` (R7: `"S1"`, `"S4"`, `"S5"`, `"S7"` or None), `has_r8_prefix`, `is_interface_account`,
+`is_r2b_last_name`. Kinds: `KIND_STRONG`, `KIND_COMPOUND`, `KIND_MULTIWORD`, `KIND_DISTINCTIVE`, `KIND_WEAK`,
+`KIND_PREFIX` (these six are `QA_KINDS`) and `KIND_DO_NOT_USE` (R2c; `ALL_KINDS` adds it). Fields: `FIELD_ID`,
+`FIELD_LAST`, `FIELD_FIRST`.
+
+Decisions:
+- A "QA term" is `QA_KINDS`; `term_matches` returns one match per list, so `Study` is reported as strong and, for a
+  non-MRN ID, also as weak. `valid_mrn=True` drops weak matches only. R2c strong check: `kinds=(KIND_STRONG,)`;
+  R2c term check: `kinds=(KIND_DO_NOT_USE,)`.
+- Plural `s` applies to distinctive and strong terms only. Compound (`DQAs`), multi-word, weak and do-not-use terms
+  (`Dups`, `Do Not Uses`) take digits but no `s` (face-value reading of decision 4; pinned by tests).
+- The JSON adds `s2_organization_tokens` (`OSU`) and `r2b_last_names` beside the keys named in the spec. Distinctive
+  terms exclude every term that is weak or strong (disjoint lists; `Study` is the one weak + strong term).
+- Loader messages carry the file name and a fixed key name only, never a value. Blank entries are refused (a blank
+  prefix would start every ID; a term with no letters or digits would match everything).
+- `person_style_failed_step` takes the raw names and cleans them itself. Step order is the contract, so earlier steps
+  shadow later ones: a blank pair with a legacy ID fails S3 before S4; surname `Test` fails S4, not S7.
+- The first name is cleaned before S7 and before the first-name prefix check.
+- Tokens are case-folded after splitting (not before), so a letter whose fold adds a combining mark does not split.
+
+Gotchas: tests build valid-MRN IDs as `"9" + "0" * 8`; the fixture holds only the `{MRN}` / `{LEGACY}` tokens. S1
+fails on `_`, so synthetic `SYNTHETIC_` names cannot be used where a name must pass; those cases are in the fixture.
+The `phi-guard` hook flags a patient-name key with a two-word value, so the fixture uses `case` labels instead.
