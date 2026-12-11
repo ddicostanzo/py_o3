@@ -196,3 +196,12 @@ Decisions:
 
 Tests: tests/aria_load + line endings + hygiene: 2194 passed, 2 skipped, 12 failed (the 11 known test_dwh_reader.py
 failures plus test_the_seed_supplies_every_required_column; none new).
+
+## review-group-2
+
+No BLOCKING. Fixed: W1 valid-MRN weak-term suppression at R5 now pinned (valid MRN + surname with a digit + first
+name Lucy is R6; the same with a legacy ID is R5; valid MRN + Doe + Lucy is R10); W2 module docstring matches the
+multi-word plural. Deferred for the user: N3 `ZZ` prefix is case-insensitive per decision 3, so a valid-MRN surname
+starting `Zz` is R5 (confirm intent); N4 preflight rules message repeats "patient class rules file"; N5 combining
+marks NFC cannot compose fail S1 (valid MRN -> R6). Spec-order consequences for the user: a 9-digit date-plus-digit ID
+loads at R11 before R13.

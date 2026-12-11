@@ -20,7 +20,8 @@ Terms (decision 4)
 A value is split into tokens on every character that is neither a letter nor an ASCII digit; tokens never split on
 case. A term is tokenized the same way and matches a run of consecutive tokens. The last token of the term may be
 followed by digits (``TEST3``) and, for distinctive and strong terms only, by one ``s`` before the digits
-(``PHANTOMS2``). Compound, multi-word, weak and do-not-use terms take digits but no ``s``. Prefix forms are raw
+(``PHANTOMS2``); a multi-word term takes both on its last token. Compound, weak and do-not-use terms take digits
+but no ``s``. Prefix forms are raw
 string checks: ``ZZ`` (last name, ID), ``QA_`` (ID), lowercase ``z`` + uppercase letter (last name, first name, ID).
 
 Classifier (decisions 2 and 8)
