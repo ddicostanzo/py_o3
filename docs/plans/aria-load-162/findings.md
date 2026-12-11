@@ -271,3 +271,13 @@ Decisions:
 
 Gotchas: `PrivateOutputError()` takes no arguments (fixed message). The script lives outside the wheel; it imports
 `aria_load`, `dicom_ingest`, `helpers` and `sql.connection` as `site_keyword_counts.py` does, so run it with `uv run`.
+
+## review-group-3
+
+No BLOCKING. Fixed: W1 `ExcludedPatient.ctr_patient_ser` is `str(int(row[1]))`, the `AriaSourceKey.PatientSourceKey`
+form (a driver `Decimal("7.0")` became `"7.0"` and would miss decision 14's lookup); W2 the parity CSV is closed on the
+success path so a failed final flush exits 2. For task-08: N3 cli.py still handles only `DwhReadError` around
+`select_cohort` and does not pass `overrides`; N6 build the report from `cohort.exclusion_summary` explicitly, never
+`dataclasses.asdict(cohort)` (asdict ignores `repr=False` and would carry MRNs). Deferred for the user: N4
+`unknown_mrn_count` counts DimPatientIDs, so one MRN on two cohort rows under-counts unknowns (pre-existing); N5 the
+`--mrn-file` SQL match uses server collation and trailing-space rules while overrides use Python strip + casefold.

@@ -581,6 +581,12 @@ class TestClassification:
         assert cohort.excluded == (ExcludedPatient("SYNTHETIC_MRN_12", "7", "qa", "R10", False),)
         assert isinstance(cohort.excluded[0].ctr_patient_ser, str)
 
+    def test_ctr_patient_ser_key_matches_the_sidecar_form_for_a_decimal_serial(self):
+        # PatientSourceKey is str(int(ctrPatientSer)); a driver Decimal must not become '7.0' or 'Decimal(...)'
+        from decimal import Decimal
+        cohort = select(FakeConnection(cohort=[cohort_row(12, ser=Decimal("7.0"))]))
+        assert cohort.excluded[0].ctr_patient_ser == "7"
+
     def test_null_columns_classify_without_error(self):
         cohort = select(FakeConnection(cohort=[cohort_row(12, last=None, first=None, ptype=None, user=None)]))
         assert [(p.group, p.rule) for p in cohort.excluded] == [("qa", "R10")]

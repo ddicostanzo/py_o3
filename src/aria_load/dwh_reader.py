@@ -411,7 +411,7 @@ class DwhReader:
                 counts["exclude"] += 1
             if file_excludes or (not real and not file_includes):
                 excluded.append(ExcludedPatient(
-                    (patient_id or "").strip(), str(row[1]), result.group,
+                    (patient_id or "").strip(), str(int(row[1])), result.group,
                     OVERRIDE_RULE if file_excludes else result.rule, valid))
             else:
                 included.append(dim_id)

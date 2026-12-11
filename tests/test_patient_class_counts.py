@@ -227,3 +227,21 @@ class TestErrors:
             script.main(["--help"])
         assert exit_info.value.code == 0
         assert "activity" in capsys.readouterr().out.lower()
+
+
+def test_a_failed_csv_close_exits_2(capsys, tmp_path, monkeypatch):
+    class FailingClose:
+        def __init__(self):
+            self.attempts = 0
+
+        def write(self, text):
+            return len(text)
+
+        def close(self):
+            self.attempts += 1
+            raise OSError("flush failed")
+
+    handle = FailingClose()
+    monkeypatch.setattr(script, "open_private", lambda path: handle)
+    code, out, err, _ = _run(capsys, ["--private-csv", str(tmp_path / "out.csv")])
+    assert code == 2 and "counting failed (OSError)" in err and handle.attempts >= 1

@@ -187,6 +187,9 @@ def main(argv: list[str] | None = None, connect: Callable[[], Any] | None = None
         lines = [f"rules_version: {rules.rules_version}", f"total: {total}"]
         lines += [f"group {group}: {n}" for group, n in by_group.items()]
         lines += [f"rule {rule}: {n}" for rule, n in by_rule.items()]
+        if handle is not None:  # closed here so a failed final flush exits 2 instead of leaving a short CSV silently
+            closing, handle = handle, None
+            closing.close()
     except Exception as exc:  # noqa: BLE001 - the message could quote a name, an ID, a path or the connection string
         label = type(exc).__name__
     finally:
