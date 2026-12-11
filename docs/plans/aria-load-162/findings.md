@@ -125,3 +125,13 @@ Known failures this task leaves for the owning tasks (not edited here, by instru
   `p.DimPatientID\nFROM DWH.DimPatient p` (line 49) and one test asserts `startswith("SELECT TOP (?) p.DimPatientID")`
   with 1-tuple rows; the SELECT now lists seven columns. Task-05 owns that file: change the classifier to match
   `\nFROM DWH.DimPatient p\nWHERE ISNULL(p.IsMOTestPatient` (or the `p.HstryUserName\nFROM` ending) and feed 7-tuples.
+
+## review-group-1
+
+No BLOCKING. Fixed in 43dd891: W1 multi-word terms take the plural `s` on the last token (spec decision 4 sentence);
+W4 a repeated key in the override JSON is malformed (last value would silently win); W7 `term_matches` field error is
+fixed text. Deferred for the user: W2 POSIX `_verify` now also requires `st_uid == geteuid()` for ingest-dicom outputs
+(new behaviour on squashed-uid mounts); N3 combining marks (Mn) are not letters in S1/tokens; N5 import-cycle risk
+`exclusions` -> `dwh_reader` (task-05: use a TYPE_CHECKING import or move `normalize_mrns`); N6 README icacls must be
+given for PowerShell (`$env:USERNAME`) or say cmd.exe (task-11); N8 owner-before-parse proven only on POSIX; N9 `field`
+parameter shadows `dataclasses.field`.
