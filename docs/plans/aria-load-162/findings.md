@@ -248,3 +248,26 @@ Decisions:
 Tests: real rows use valid-MRN IDs built at runtime (`mrn_for`) with `Hartwell` / `Fionn` (also used by the
 task-02 fixture and not flagged by the hook); excluded rows use `SYNTHETIC_MRN_<n>` with no names (qa, R10) or
 `DeletedPatient` (archived, R2a).
+
+## task-09
+
+Files: `scripts/patient_class_counts.py` (new), `tests/test_patient_class_counts.py` (new, 17 tests).
+
+Run: `uv run python scripts/patient_class_counts.py [--rules PATH] [--private-csv PATH] [--batch N]` (needs the `AURA_*`
+keys in `.env`; `--batch` default 5000).
+
+Decisions:
+- Connection: `MSSQLConnection.create_connection(ServerToConnect.Aura).connection()`, the same call preflight uses.
+  `main(argv, connect=None)` takes a zero-argument callable returning a DB-API connection (the test seam).
+- One statement: `QUERY` (parameterless `SELECT` of the six columns `FROM DWH.DimPatient`), fetched with `fetchmany`;
+  cursor closed and `rollback()` (read transaction) in `finally`, then `connection.close()`. Nothing is committed.
+- stdout: `rules_version`, `total`, `group <g>` for all four groups, `rule <label>` for all 19 labels (zeros
+  included). Nothing else; the test checks each line against a fixed-label pattern.
+- `--private-csv`: `open_private`, header `DimPatientID,group,rule`, LF line ends. The file is opened before the
+  connection, so a refusal exits 2 with nothing read; a failure later leaves a partly written owner-only file.
+- Errors: a bare `Exception` handler prints `Error: counting failed (<ClassName>)` and exits 2 (also for a bad rules
+  file, refused CSV, connection failure); argument errors use a quiet parser (`Error: bad arguments (see --help)`).
+  `--help` exits 0 and states the activity-true assumption (also in the module docstring).
+
+Gotchas: `PrivateOutputError()` takes no arguments (fixed message). The script lives outside the wheel; it imports
+`aria_load`, `dicom_ingest`, `helpers` and `sql.connection` as `site_keyword_counts.py` does, so run it with `uv run`.
