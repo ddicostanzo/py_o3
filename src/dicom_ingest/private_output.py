@@ -87,12 +87,50 @@ def _restrict(path: str, fd: int) -> None:
 
 def _verify(path: str, fd: int) -> None:
     """Raise ``PrivateOutputError`` unless the file behind ``fd`` is owner-only."""
-    if os.name == "nt":
-        ok = _win_is_owner_only(fd)
-    else:
-        ok = os.fstat(fd).st_mode & 0o077 == 0  # also catches CIFS/noperm mounts where chmod is a silent no-op
-    if not ok:
+    if not is_owner_only(fd):
         raise PrivateOutputError()
+
+
+def is_owner_only(file: int | str | os.PathLike) -> bool:
+    """Whether a file can be read and rewritten by its owner only, and the owner is the running user.
+
+    One rule for the PHI outputs (checked before the first byte is written) and for local input files that must
+    not be readable by others (the ``load-aria`` override file).
+
+    POSIX: no group or other mode bits (``st_mode & 0o077 == 0``, which also catches CIFS or ``noperm`` mounts where
+    ``chmod`` is a silent no-op) and the file is owned by the current uid. Windows: the DACL is protected and holds
+    exactly one allow ACE, for the owner, and the owner is the running token's user.
+
+    Parameters
+    ----------
+    file : int or str or os.PathLike
+        An open file descriptor (preferred: the check then covers the file that is read or written), or a path,
+        which is opened read-only for the check and closed again.
+
+    Returns
+    -------
+    bool
+        True when the file passes the rule for the platform.
+
+    Raises
+    ------
+    OSError
+        A path could not be opened, or the platform could not report the file's security information.
+    """
+    if isinstance(file, int):
+        return _is_owner_only_fd(file)
+    fd = os.open(os.fspath(file), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        return _is_owner_only_fd(fd)
+    finally:
+        os.close(fd)
+
+
+def _is_owner_only_fd(fd: int) -> bool:
+    if os.name == "nt":
+        return _win_is_owner_only(fd)
+    st = os.fstat(fd)
+    return st.st_mode & 0o077 == 0 and st.st_uid == os.geteuid()
 
 
 # --- Windows (ctypes) --------------------------------------------------------------------------------------------

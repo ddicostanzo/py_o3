@@ -1,12 +1,14 @@
 """Tests for dicom_ingest.private_output (owner-only PHI output files)."""
 import contextlib
 import os
+import subprocess
 
 import pytest
 
 from dicom_ingest import private_output
-from dicom_ingest.private_output import PrivateOutputError, open_private
+from dicom_ingest.private_output import PrivateOutputError, is_owner_only, open_private
 from tests.owner_only import assert_not_owner_only, assert_owned_by_current_user, assert_owner_only
+from tests.owner_only_commands import owner_only_argvs
 
 
 def _loosen(path):
@@ -120,6 +122,101 @@ class TestRefusal:
     def test_missing_directory_is_an_ordinary_os_error(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             open_private(tmp_path / "missing" / "r.csv")
+
+
+class TestIsOwnerOnly:
+    """The public check shared by the output verification and the ``load-aria`` override file reader."""
+
+    def _plain(self, tmp_path):
+        """A file made the ordinary way: mode 644 from the umask, or the folder's inherited ACL on Windows."""
+        p = tmp_path / "SYNTHETIC_plain.txt"
+        p.write_text("SYNTHETIC")
+        if os.name != "nt":
+            p.chmod(0o644)
+        return p
+
+    def _fd(self, path):
+        return os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
+    def test_open_private_file_passes_by_fd_and_by_path(self, tmp_path):
+        p = tmp_path / "SYNTHETIC_private.txt"
+        open_private(p).close()
+        fd = self._fd(p)
+        try:
+            assert is_owner_only(fd) is True
+        finally:
+            os.close(fd)
+        assert is_owner_only(p) is True
+        assert is_owner_only(str(p)) is True
+
+    def test_a_normally_created_file_fails(self, tmp_path):
+        p = self._plain(tmp_path)
+        fd = self._fd(p)
+        try:
+            assert is_owner_only(fd) is False
+        finally:
+            os.close(fd)
+        assert is_owner_only(p) is False
+
+    def test_missing_path_is_an_os_error(self, tmp_path):
+        with pytest.raises(OSError):
+            is_owner_only(tmp_path / "missing.txt")
+
+    def test_verify_uses_the_public_check(self, tmp_path, monkeypatch):
+        p = tmp_path / "r.csv"
+        p.write_text("x")
+        fd = self._fd(p)
+        try:
+            monkeypatch.setattr(private_output, "is_owner_only", lambda _fd: False)
+            with pytest.raises(PrivateOutputError):
+                private_output._verify(str(p), fd)
+            monkeypatch.setattr(private_output, "is_owner_only", lambda _fd: True)
+            private_output._verify(str(p), fd)
+        finally:
+            os.close(fd)
+
+    def test_the_shared_command_sequence_makes_a_plain_file_pass(self, tmp_path):
+        # tmp_path is on local disk or a share, whichever pytest is given; a plain file fails first, then passes
+        p = self._plain(tmp_path)
+        assert is_owner_only(p) is False
+        for argv in owner_only_argvs(p):
+            subprocess.run(argv, capture_output=True, check=True)
+        assert is_owner_only(p) is True
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    @pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o606, 0o644, 0o777])
+    def test_posix_group_or_other_bits_fail(self, tmp_path, mode):
+        p = tmp_path / "SYNTHETIC_mode.txt"
+        p.write_text("x")
+        p.chmod(mode)
+        assert is_owner_only(p) is False
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    @pytest.mark.parametrize("mode", [0o600, 0o400, 0o700])
+    def test_posix_owner_only_modes_pass(self, tmp_path, mode):
+        p = tmp_path / "SYNTHETIC_mode.txt"
+        p.write_text("x")
+        p.chmod(mode)
+        assert is_owner_only(p) is True
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX owner check")
+    def test_posix_file_owned_by_another_uid_fails(self, tmp_path, monkeypatch):
+        p = tmp_path / "SYNTHETIC_owner.txt"
+        p.write_text("x")
+        p.chmod(0o600)
+        monkeypatch.setattr(os, "geteuid", lambda: os.stat(p).st_uid + 1)
+        assert is_owner_only(p) is False
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows DACL rule")
+    def test_windows_inherited_acl_and_extra_aces_fail(self, tmp_path):
+        p = self._plain(tmp_path)
+        assert is_owner_only(p) is False  # inherited, unprotected DACL
+        for argv in owner_only_argvs(p):
+            subprocess.run(argv, capture_output=True, check=True)
+        assert is_owner_only(p) is True
+        # a second explicit ACE (read for Users) breaks the one-ACE rule
+        subprocess.run(["icacls", str(p), "/grant", "*S-1-5-32-545:R"], capture_output=True, check=True)
+        assert is_owner_only(p) is False
 
 
 _USERS_SID = "S-1-5-32-545"  # BUILTIN\Users: a SID that is in every token but never the file's owner here

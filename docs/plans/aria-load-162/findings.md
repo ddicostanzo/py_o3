@@ -58,3 +58,45 @@ Decisions:
 Gotchas: tests build valid-MRN IDs as `"9" + "0" * 8`; the fixture holds only the `{MRN}` / `{LEGACY}` tokens. S1
 fails on `_`, so synthetic `SYNTHETIC_` names cannot be used where a name must pass; those cases are in the fixture.
 The `phi-guard` hook flags a patient-name key with a two-word value, so the fixture uses `case` labels instead.
+
+## task-03
+
+Files: `src/dicom_ingest/private_output.py` (modified), `src/aria_load/exclusions.py` (new),
+`tests/aria_load/test_exclusions.py` (new), `tests/test_private_output.py` (modified), `tests/owner_only_commands.py` (new,
+the shared command constants).
+
+Decisions:
+- `is_owner_only(file)` is public in `dicom_ingest.private_output`. It takes an open fd (preferred) or a path (opened
+  read-only, closed again). POSIX: `st_mode & 0o077 == 0` and `st_uid == os.geteuid()`. Windows: the unchanged
+  `_win_is_owner_only` (protected DACL, one allow ACE, owner == token user == ACE SID). `_verify(path, fd)` keeps its
+  signature and now only calls `is_owner_only(fd)`. New side effect on POSIX: the output check also requires ownership
+  by the current uid (a file owned by another user, e.g. written as root, is refused).
+- `read_exclusions(path) -> Exclusions(exclude: frozenset[str], include: frozenset[str])` (frozen dataclass). Entries are
+  `normalize_mrns` output, then `casefold()`ed, so callers match `PatientId.strip().casefold()`.
+- Order inside one open: `os.open` (O_RDONLY|O_BINARY|O_NONBLOCK, so a FIFO cannot block) -> `fstat` regular-file check
+  -> `is_owner_only(fd)` -> read through `os.dup(fd)` (same open file) -> parse. A loose file is therefore never parsed:
+  its content cannot influence which error is shown. An `OSError` from the owner check (cannot read the ACL) counts as
+  not owner-only. A UTF-8 BOM is tolerated; a non-UTF-8 file is "malformed".
+- Four fixed messages (`MSG_UNREADABLE`, `MSG_MALFORMED`, `MSG_OVERLAP`, `MSG_NOT_OWNER_ONLY`). The parser error is
+  replaced with `from None` (a JSONDecodeError message can quote content). The not-owner-only message says
+  "as the README describes (section on excluding test and QA patients)"; the README section itself is a later task, and
+  the docs test must check that wording against the real heading.
+
+The sequence that works on Windows (verified on a local-disk tmp_path and on the U: SMB share; user name is the real
+`%USERNAME%`, filled in at runtime in `tests/owner_only_commands.py`):
+
+    icacls <file> /inheritance:r /grant:r "%USERNAME%:F"
+    icacls <file> /setowner "%USERNAME%"
+
+POSIX: `chmod 600 <file>` (not runnable on this machine; the POSIX half is covered by CI on ubuntu).
+
+Gotchas:
+- After the sequence `icacls` lists exactly one ACE, `(F)` for the user, and the DACL is protected: that is what
+  `_win_is_owner_only` accepts. `/grant:r` alone is not enough on an elevated shell when the file is owned by
+  Administrators; hence `/setowner`.
+- On the U: SMB share the new Windows tests pass. The existing `TestWindowsOwner::test_refuses_when_the_owner_cannot_be_set`
+  FAILS there at baseline too (the share lets the owner be set to BUILTIN\Users, so nothing is refused); it passes
+  on local disk. Not caused by this task. Run the suite with `--basetemp` on a local disk.
+- pytest param ids of a 100000-char string overflow the 32767-char environment variable limit on Windows
+  (`PYTEST_CURRENT_TEST`); the deep-nesting case is a separate test, not a parametrize value.
+- Windows has no `os.geteuid`; the POSIX branch only runs on POSIX.

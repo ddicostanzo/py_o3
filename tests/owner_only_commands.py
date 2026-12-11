@@ -1,0 +1,33 @@
+"""The commands that make a file owner-only, shared by the tests that run them and the docs test that checks the README.
+
+Windows: remove inheritance and grant the current user full control (the grant replaces any other explicit entry),
+then make that user the owner (a new file made by an elevated session is owned by Administrators, who keep implicit
+rights to read and change the ACL). POSIX: mode 600.
+"""
+from __future__ import annotations
+
+import getpass
+import os
+
+# Command templates as the README shows them: ``{file}`` is the path, ``%USERNAME%`` the Windows user variable.
+WINDOWS_COMMANDS = (
+    'icacls {file} /inheritance:r /grant:r "%USERNAME%:F"',
+    'icacls {file} /setowner "%USERNAME%"',
+)
+POSIX_COMMANDS = ("chmod 600 {file}",)
+
+
+def current_user() -> str:
+    """The account name the Windows commands grant and own (``%USERNAME%``)."""
+    return os.environ.get("USERNAME") or getpass.getuser()
+
+
+def owner_only_argvs(path: str | os.PathLike) -> list[list[str]]:
+    """The argv lists for this platform that make ``path`` owner-only, with the real user name filled in."""
+    file = os.fspath(path)
+    if os.name == "nt":
+        return [
+            ["icacls", file, "/inheritance:r", "/grant:r", f"{current_user()}:F"],
+            ["icacls", file, "/setowner", current_user()],
+        ]
+    return [["chmod", "600", file]]
