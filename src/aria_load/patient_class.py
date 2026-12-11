@@ -1,9 +1,10 @@
 """Patient class rules of ``load-aria``: term matching and the person-style name test
 (spec 2026-12-11-aria-load-test-patients.md, decisions 3-5, 7 and 8; issue #162).
 
-This module holds the pure building blocks that the classifier ``classify`` (R0-R15) is made of: the rules file
-loader, text normalization, the tokenizer, whole-token term matching, the valid-MRN shape, the person-style test
-S1-S7 and a few list lookups (R2b names, R8 prefixes, interface accounts). It reads no database and writes nothing.
+This module holds the classifier ``classify`` (rules R0-R15, decision 8) and the pure building blocks it is made of:
+the rules file loader, text normalization, the tokenizer, whole-token term matching, the valid-MRN shape, the
+person-style test S1-S7 and a few list lookups (R2b names, R8 prefixes, interface accounts). It reads no database and
+writes nothing.
 
 Names and IDs are PHI. They are read from the arguments, compared in memory and never stored, logged or put in an
 exception message by this module.
@@ -22,9 +23,19 @@ followed by digits (``TEST3``) and, for distinctive and strong terms only, by on
 (``PHANTOMS2``). Compound, multi-word, weak and do-not-use terms take digits but no ``s``. Prefix forms are raw
 string checks: ``ZZ`` (last name, ID), ``QA_`` (ID), lowercase ``z`` + uppercase letter (last name, first name, ID).
 
-Public API for the classifier
------------------------------
-``load_patient_class_rules``, ``PatientClassRules``, ``DEFAULT_RULES_PATH``, ``normalize_text``, ``tokenize``,
+Classifier (decisions 2 and 8)
+------------------------------
+``classify(record, rules)`` takes a ``PatientRecord`` and returns a ``Classification(group, rule)``. The rules run in
+the order R0, R1, R2a, R2b, R2c, R3, R4, ..., R15 and the first one that matches decides; the order is part of the
+contract. Only ``real`` (R4, R11) is loaded. ``unsure`` is kept as a group and rule label but no record reaches it:
+after R4 and R10 every remaining record has a non-MRN ID and a person-style name, which R15 takes. ``classify`` never
+prints, logs or puts a name or an ID in an exception message, and ``PatientRecord`` keeps names and IDs out of its
+``repr`` for the same reason.
+
+Public API
+----------
+``classify``, ``PatientRecord``, ``Classification``, the ``GROUP_*`` / ``RULE_*`` constants, ``RULE_LABELS``,
+``EXCLUDING_RULE_LABELS``, ``load_patient_class_rules``, ``PatientClassRules``, ``DEFAULT_RULES_PATH``, ``normalize_text``, ``tokenize``,
 ``clean_first_name``, ``is_valid_mrn``, ``term_matches`` / ``find_qa_term``, ``name_term_matches``,
 ``id_term_matches``, ``person_style_failed_step`` (R3 passes ``through="S6"``), ``last_name_failed_step`` (R7),
 ``has_r8_prefix``, ``is_interface_account``, ``is_r2b_last_name`` and the ``KIND_*`` / ``FIELD_*`` constants.
@@ -72,6 +83,59 @@ _ASCII_DIGITS = "0123456789"
 _S1_PUNCTUATION = frozenset("'\u2019\u2018-.,()\"*`")
 _VALID_MRN = re.compile(r"9[0-8][0-9]{7}")
 _X_RUN = re.compile(r"x+")
+
+# Groups and rule labels of ``classify`` (decisions 1, 2, 8, 9).
+GROUP_REAL = "real"
+GROUP_QA = "qa"
+GROUP_ARCHIVED = "archived"
+GROUP_UNSURE = "unsure"
+GROUPS = (GROUP_REAL, GROUP_QA, GROUP_ARCHIVED, GROUP_UNSURE)
+
+RULE_R0 = "R0"
+RULE_R1 = "R1"
+RULE_R2A = "R2a"
+RULE_R2B = "R2b"
+RULE_R2C = "R2c"
+RULE_R3 = "R3"
+RULE_R4 = "R4"
+RULE_R5 = "R5"
+RULE_R6 = "R6"
+RULE_R7 = "R7"
+RULE_R8 = "R8"
+RULE_R9 = "R9"
+RULE_R10 = "R10"
+RULE_R11 = "R11"
+RULE_R12 = "R12"
+RULE_R13 = "R13"
+RULE_R14 = "R14"
+RULE_R15 = "R15"
+RULE_UNSURE = "unsure"
+# In rule order (the order is part of the contract).
+RULE_LABELS = (
+    RULE_R0, RULE_R1, RULE_R2A, RULE_R2B, RULE_R2C, RULE_R3, RULE_R4, RULE_R5, RULE_R6, RULE_R7, RULE_R8, RULE_R9,
+    RULE_R10, RULE_R11, RULE_R12, RULE_R13, RULE_R14, RULE_R15, RULE_UNSURE,
+)
+# The rules that can exclude a patient: every rule but the two that load one (R4, R11).
+EXCLUDING_RULE_LABELS = tuple(label for label in RULE_LABELS if label not in (RULE_R4, RULE_R11))
+
+_DELETED_PATIENT = "deletedpatient"
+_NOT_AVAILABLE = "na"
+_TWENTY_DIGITS = re.compile(r"[0-9]{20}")
+_NINE_DIGITS = re.compile(r"[0-9]{9}")
+_ONE_TO_EIGHT_DIGITS = re.compile(r"[0-9]{1,8}")
+_DIGIT_RUN_OF_SIX = re.compile(r"[0-9]{6}")
+# A valid-MRN-shaped run of exactly 9 digits: no digit directly before or after it (R7).
+_EMBEDDED_MRN = re.compile(r"(?<![0-9])9[0-8][0-9]{7}(?![0-9])")
+# Dates inside an ID (R9): month-day-year, and year-month-day with a 4-digit year. One separator kind per date.
+_DATE_MDY = re.compile(r"(?<![0-9])([0-9]{1,2})([_\-/.])([0-9]{1,2})\2([0-9]{4}|[0-9]{2})(?![0-9])")
+_DATE_YMD = re.compile(r"(?<![0-9])([0-9]{4})([_\-/.])([0-9]{1,2})\2([0-9]{1,2})(?![0-9])")
+# Date IDs (R13): MMDDYYYY, YYYYMMDD and 00YYYYMMDD, each optionally followed by 1-3 letters or digits.
+_DATE_ID_FORMS = (
+    (re.compile(r"([0-9]{2})([0-9]{2})([0-9]{4})"), (0, 1, 2)),      # month, day, year
+    (re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})"), (1, 2, 0)),
+    (re.compile(r"00([0-9]{4})([0-9]{2})([0-9]{2})"), (1, 2, 0)),
+)
+_MAX_DATE_SUFFIX = 3
 
 _REQUIRED_LISTS = (
     "distinctive_terms", "weak_terms", "strong_terms", "compound_terms", "multiword_terms", "do_not_use_terms",
@@ -629,6 +693,179 @@ def is_r2b_last_name(rules: PatientClassRules, last_name: str | None) -> bool:
     """
     value = normalize_text(last_name).casefold()
     return bool(value) and value in rules._folded["r2b"]
+
+
+# -- classify (decision 8) ---------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PatientRecord:
+    """The ``DimPatient`` columns the classifier reads.
+
+    Names, the ID and the modifier name are PHI, so they are left out of ``repr`` (a traceback or a test diff
+    must not print them).
+
+    Attributes
+    ----------
+    dim_patient_id:
+        ``DimPatientID``.
+    patient_id:
+        ``PatientId`` (the MRN or a legacy ID); ``None`` is the empty string.
+    last_name, first_name:
+        ``PatientLastName`` and ``PatientFirstName``; ``None`` is the empty string.
+    patient_type:
+        ``PatientType`` (``DeletedPatient`` is R2a).
+    hstry_user_name:
+        ``HstryUserName``, the DWH's last modifier (R12 interface accounts).
+    """
+
+    dim_patient_id: int
+    patient_id: str | None = field(repr=False)
+    last_name: str | None = field(repr=False)
+    first_name: str | None = field(repr=False)
+    patient_type: str | None
+    hstry_user_name: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Classification:
+    """The outcome of ``classify``: ``group`` (a ``GROUP_*`` constant) and the ``rule`` that decided it.
+
+    Attributes
+    ----------
+    group:
+        ``real``, ``qa``, ``archived`` or ``unsure``. Only ``real`` is loaded.
+    rule:
+        One of ``RULE_LABELS``.
+    """
+
+    group: str
+    rule: str
+
+
+def _month_day_ok(month: int, day: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= 31
+
+
+def _year_ok(year: int) -> bool:
+    return 1900 <= year <= 2099
+
+
+def _has_embedded_date(text: str) -> bool:
+    """R9: a month-day-year or year-month-day date with no digit directly before or after it.
+
+    Every start offset is tried, because a candidate that fails the range check must not hide a later valid one.
+    """
+    for start in range(len(text)):
+        found = _DATE_MDY.match(text, start)
+        if found:
+            month, day, year = int(found.group(1)), int(found.group(3)), found.group(4)
+            if _month_day_ok(month, day) and (len(year) == 2 or _year_ok(int(year))):
+                return True
+        found = _DATE_YMD.match(text, start)
+        if found and _year_ok(int(found.group(1))) and _month_day_ok(int(found.group(3)), int(found.group(4))):
+            return True
+    return False
+
+
+def _is_date_id(text: str) -> bool:
+    """R13: the ID is a date (MMDDYYYY, YYYYMMDD or 00YYYYMMDD) with at most 3 letters or digits after it."""
+    for pattern, (month_at, day_at, year_at) in _DATE_ID_FORMS:
+        found = pattern.match(text)
+        if not found:
+            continue
+        rest = text[found.end():]
+        if len(rest) > _MAX_DATE_SUFFIX or not all(_is_word_char(char) for char in rest):
+            continue
+        groups = [int(group) for group in found.groups()]
+        if _month_day_ok(groups[month_at], groups[day_at]) and _year_ok(groups[year_at]):
+            return True
+    return False
+
+
+def classify(record: PatientRecord, rules: PatientClassRules) -> Classification:
+    """Sort a ``DimPatient`` row into real, qa, archived or unsure by rules R0-R15 (decision 8).
+
+    The rules run in order and the first one that matches decides. "Name" is the last name and the cleaned first
+    name. The function is pure: it reads nothing but its arguments, prints and logs nothing, and no exception
+    message holds a name or an ID.
+
+    Parameters
+    ----------
+    record:
+        The row's ``DimPatientID``, ``PatientId``, names, ``PatientType`` and ``HstryUserName``.
+    rules:
+        The loaded rules (``load_patient_class_rules``).
+
+    Returns
+    -------
+    Classification
+        The group and the rule that decided it. ``real`` comes only from R4 and R11; ``unsure`` is returned only if
+        no rule matches, which cannot happen today (decision 2).
+    """
+    patient_id = normalize_text(record.patient_id)
+    last = normalize_text(record.last_name)
+    first = clean_first_name(record.first_name)
+    valid = is_valid_mrn(patient_id)
+
+    def has_qa_term(*, kinds: Iterable[str] = QA_KINDS, in_id: bool = True) -> bool:
+        kinds = tuple(kinds)
+        return bool(
+            (in_id and id_term_matches(rules, patient_id, kinds=kinds, valid_mrn=valid))
+            or name_term_matches(rules, last, first, kinds=kinds, valid_mrn=valid)
+        )
+
+    if record.dim_patient_id == 0 or patient_id.casefold() == _NOT_AVAILABLE:                       # R0
+        return Classification(GROUP_QA, RULE_R0)
+    if _TWENTY_DIGITS.fullmatch(patient_id):                                                         # R1
+        return Classification(GROUP_QA if has_qa_term(in_id=False) else GROUP_ARCHIVED, RULE_R1)
+
+    style_failed = person_style_failed_step(rules, last, first, valid_mrn=valid)
+    if normalize_text(record.patient_type).casefold() == _DELETED_PATIENT:                          # R2a
+        person_style = style_failed is None
+        id_has_qa_term = bool(id_term_matches(rules, patient_id, valid_mrn=valid))
+        return Classification(GROUP_ARCHIVED if person_style and not id_has_qa_term else GROUP_QA, RULE_R2A)
+    if is_r2b_last_name(rules, last):                                                                # R2b
+        return Classification(GROUP_QA, RULE_R2B)
+    if has_qa_term(kinds=(KIND_DO_NOT_USE,)):                                                        # R2c
+        strong = has_qa_term(kinds=(KIND_STRONG,))
+        return Classification(GROUP_QA if strong else GROUP_ARCHIVED, RULE_R2C)
+    if (
+        valid                                                                                        # R3
+        and name_term_matches(rules, last, first, kinds=(KIND_STRONG,), valid_mrn=True)
+        and person_style_failed_step(rules, last, first, valid_mrn=True, through="S6") is None
+    ):
+        return Classification(GROUP_QA, RULE_R3)
+    if valid and style_failed is None:                                                               # R4
+        return Classification(GROUP_REAL, RULE_R4)
+    if has_qa_term():                                                                                # R5
+        return Classification(GROUP_QA, RULE_R5)
+    if valid and style_failed == "S1":                                                               # R6
+        return Classification(GROUP_ARCHIVED, RULE_R6)
+    if (
+        not valid                                                                                    # R7
+        and _EMBEDDED_MRN.search(patient_id)
+        and last_name_failed_step(rules, last, valid_mrn=False) is None
+    ):
+        return Classification(GROUP_ARCHIVED, RULE_R7)
+    if has_r8_prefix(rules, patient_id):                                                             # R8
+        return Classification(GROUP_QA, RULE_R8)
+    if _has_embedded_date(patient_id):                                                               # R9
+        return Classification(GROUP_QA, RULE_R9)
+    if style_failed is not None:                                                                     # R10
+        return Classification(GROUP_QA, RULE_R10)
+    if _NINE_DIGITS.fullmatch(patient_id) and not valid and patient_id[0] != "0" and len(set(patient_id)) > 1:
+        return Classification(GROUP_REAL, RULE_R11)                                                  # R11
+    if is_interface_account(rules, record.hstry_user_name) and (
+        "@" in patient_id or _ONE_TO_EIGHT_DIGITS.fullmatch(patient_id)
+    ):
+        return Classification(GROUP_ARCHIVED, RULE_R12)                                              # R12
+    if _is_date_id(patient_id) or patient_id[:1] in ("z", "Z"):                                      # R13
+        return Classification(GROUP_QA, RULE_R13)
+    if any(char.isalpha() for char in patient_id) and not _DIGIT_RUN_OF_SIX.search(patient_id):     # R14
+        return Classification(GROUP_QA, RULE_R14)
+    if not valid and style_failed is None:                                                           # R15
+        return Classification(GROUP_ARCHIVED, RULE_R15)
+    return Classification(GROUP_UNSURE, RULE_UNSURE)
 
 
 if __name__ == "__main__":

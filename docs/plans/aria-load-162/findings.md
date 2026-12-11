@@ -135,3 +135,43 @@ fixed text. Deferred for the user: W2 POSIX `_verify` now also requires `st_uid 
 `exclusions` -> `dwh_reader` (task-05: use a TYPE_CHECKING import or move `normalize_mrns`); N6 README icacls must be
 given for PowerShell (`$env:USERNAME`) or say cmd.exe (task-11); N8 owner-before-parse proven only on POSIX; N9 `field`
 parameter shadows `dataclasses.field`.
+
+## task-02
+
+Files: `src/aria_load/patient_class.py` (classify and friends), `tests/aria_load/test_patient_class.py`,
+`tests/fixtures/patient_class_cases.json` (new `classify` section: 230 records, each tagged `rule` + `role`).
+
+Public API for task-05 / task-09: `classify(record: PatientRecord, rules: PatientClassRules) -> Classification`;
+`PatientRecord(dim_patient_id, patient_id, last_name, first_name, patient_type, hstry_user_name)` (frozen, positional in
+that order; `patient_id`, names and `hstry_user_name` are `repr=False`, so a traceback or pytest diff never prints them);
+`Classification(group, rule)` (frozen); `GROUP_REAL/QA/ARCHIVED/UNSURE`, `GROUPS`; `RULE_R0 ... RULE_R15` (`RULE_R2A`,
+`RULE_R2B`, `RULE_R2C`), `RULE_UNSURE`, `RULE_LABELS` (rule order, 19 labels), `EXCLUDING_RULE_LABELS` (every label but R4 and R11; exactly the decision 12 `by_rule` keys R0, R1, R2a, R2b, R2c, R3, R5-R10, R12-R15, unsure). Only R4 and R11 give `real`.
+
+Decisions and readings of decision 8 (all pinned by fixture cases):
+- `NA` (R0) and `DeletedPatient` (R2a) are compared trimmed and case-insensitively (decision 3).
+- R2a: person-style uses the ID's valid-MRN flag (weak terms ignored for a valid MRN); "QA term in the ID" is any QA
+  kind incl. prefixes, `valid_mrn` applied. R1 uses the name only (a 20-digit ID is never a valid MRN).
+- R2c: do-not-use term in ID or name; strong term in ID or name -> qa. R3: strong term in the name AND
+  `person_style_failed_step(..., through="S6")` is None, valid MRN only.
+- R6 is "S1 failed" (the first failing step is S1). R7 uses `last_name_failed_step(valid_mrn=False)`, so only the last
+  name matters (first name `Unknown` still gives R7).
+- R9: month-day-year and year-month-day (4-digit year, 1-2 digit month and day), one back-referenced separator out of
+  `_ - / .`; every start offset is tried, so an out-of-range candidate does not hide a later valid date; digits are
+  `[0-9]` only. A 2-digit year is any 00-99; month 1-12, day 1-31 with no per-month check; a 4-digit year 1900-2099.
+- R12: the ID rule is `@` anywhere or `[0-9]{1,8}`; the account check is `is_interface_account` (case-insensitive).
+- R13: full ID = one of the three date shapes plus 0-3 further characters that are Unicode letters or ASCII digits
+  (`01022020e-acute` matches); or the first character is `z`/`Z`. No explicit all-zero guard is needed: an all-zero ID
+  fails the year range in every shape (pinned for 8 and 10 digits).
+- R14: a letter (`str.isalpha`) and no run of 6 ASCII digits.
+- Consequences of the specified order that look odd but are what decision 8 says (each is a fixture case): a date plus
+  one digit with a nonzero first digit is 9 digits and loads at R11; a date ID starting `1112` is R8; an 8-digit date
+  ID with an interface modifier is R12; a valid-shape ID with the last R8 prefix and an S2/S4/S5 name is R8.
+- `unsure` is unreachable: the final fall-through is coded but cannot be hit (the R15 test pins that an R0-R14
+  exhausting record is R15). `classify` computes `person_style_failed_step` once per record and reuses it for R2a, R4,
+  R6, R10 and R15.
+- Test placeholders added: `{ID19}`, `{ID20}`, `{ID21}`, `{MRN_R8}`, `{SAME9}`, `{LEAD0_9}`, `{DATE9}`; the fixture holds
+  no 9-digit literal (asserted). Mutation spot checks (R3 through S7, R7 without the non-MRN condition, R9 year/offset
+  loop, month range, R11 same-digit and leading-0, R12 case, R6 step, R2c strong, R1 qa, R14 run length, date suffix
+  length) each fail at least one test.
+
+Known failures left to later tasks: the 11 `test_dwh_reader.py` tests and `test_the_seed_supplies_every_required_column`.

@@ -5,7 +5,9 @@ runtime (``MRN``) so no such literal is committed. Every negative case asserts t
 """
 from __future__ import annotations
 
+import ast
 import json
+import re
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +23,17 @@ CASES_PATH = ROOT / "tests" / "fixtures" / "patient_class_cases.json"
 
 MRN = "9" + "0" * 8          # a valid MRN: 9 digits, first 9, second 0-8
 LEGACY = "5" + "0" * 8       # 9 digits, not a valid MRN
-PLACEHOLDERS = {"{MRN}": MRN, "{LEGACY}": LEGACY}
+PLACEHOLDERS = {
+    "{MRN}": MRN,
+    "{LEGACY}": LEGACY,
+    "{MRN_R8}": "987654" + "0" * 3,   # a valid MRN that starts with an R8 prefix
+    "{ID19}": "7" * 19,
+    "{ID20}": "7" * 20,
+    "{ID21}": "7" * 21,
+    "{SAME9}": "7" * 9,               # 9 digits, all the same
+    "{LEAD0_9}": "0" + "5" * 8,       # 9 digits with a leading 0
+    "{DATE9}": "12022020" + "1",      # MMDDYYYY plus one digit, first digit not 0
+}
 
 LIST_KEYS = (
     "distinctive_terms", "weak_terms", "strong_terms", "compound_terms", "multiword_terms", "do_not_use_terms",
@@ -34,7 +46,9 @@ TERM_KEYS = (
 )
 
 
-def _expand(text: str) -> str:
+def _expand(text: str | None) -> str | None:
+    if text is None:
+        return None
     for token, value in PLACEHOLDERS.items():
         text = text.replace(token, value)
     return text
@@ -455,3 +469,208 @@ class TestOtherHelpers:
         assert pc.is_r2b_last_name(rules, " ZZPublic ")
         assert not pc.is_r2b_last_name(rules, "Publican")
         assert not pc.is_r2b_last_name(rules, None)
+
+
+# -- classify (decision 8) ---------------------------------------------------------------------------------------
+
+GROUP_CASES = _cases("classify")
+DEFAULT_RECORD = {
+    "id": MRN, "last": LAST, "first": FIRST, "type": "Patient", "user": "SYNTHETIC_user", "dim": 1,
+}
+
+
+def _record(case: dict) -> pc.PatientRecord:
+    fields = {**DEFAULT_RECORD, **{key: value for key, value in case.items() if key in DEFAULT_RECORD}}
+    return pc.PatientRecord(
+        dim_patient_id=fields["dim"], patient_id=_expand(fields["id"]), last_name=fields["last"],
+        first_name=fields["first"], patient_type=fields["type"], hstry_user_name=fields["user"],
+    )
+
+
+def _make(**overrides) -> pc.PatientRecord:
+    case = {**DEFAULT_RECORD, **overrides}
+    return _record(case)
+
+
+class TestClassifyTable:
+    @pytest.mark.parametrize("case", GROUP_CASES, ids=lambda c: c["case"])
+    def test_case(self, rules, case):
+        result = pc.classify(_record(case), rules)
+        assert (result.group, result.rule) == tuple(case["expect"]), case["case"]
+        if case["role"] == "paired":
+            # the condition of the rule under test is removed, so another rule decides (no vacuous green)
+            assert result.rule != case["rule"], case["case"]
+        else:
+            assert result.rule == case["rule"], case["case"]
+
+    def test_every_rule_has_a_positive_case_and_a_paired_case(self):
+        roles: dict[str, set[str]] = {}
+        for case in GROUP_CASES:
+            roles.setdefault(case["rule"], set()).add("paired" if case["role"] == "paired" else "positive")
+        for label in pc.RULE_LABELS:
+            if label == pc.RULE_UNSURE:
+                continue
+            assert roles.get(label) == {"positive", "paired"}, label
+        assert set(roles) <= set(pc.RULE_LABELS)
+
+    def test_the_documented_outcomes_of_each_rule_are_covered(self):
+        positives = {(c["rule"], tuple(c["expect"])) for c in GROUP_CASES if c["role"] != "paired"}
+        for pair in (
+            ("R1", ("qa", "R1")), ("R1", ("archived", "R1")), ("R2a", ("qa", "R2a")), ("R2a", ("archived", "R2a")),
+            ("R2b", ("qa", "R2b")), ("R2c", ("qa", "R2c")), ("R2c", ("archived", "R2c")), ("R3", ("qa", "R3")),
+            ("R4", ("real", "R4")), ("R11", ("real", "R11")),
+        ):
+            assert pair in positives, pair
+
+    def test_each_paired_case_expects_a_rule_other_than_its_own(self):
+        for case in GROUP_CASES:
+            if case["role"] == "paired":
+                assert case["expect"][1] != case["rule"], case["case"]
+
+    def test_the_fixture_holds_no_nine_digit_literal(self):
+        raw = CASES_PATH.read_text(encoding="utf-8")
+        assert re.search(r"(?<![0-9])[0-9]{9}(?![0-9])", raw) is None
+
+
+class TestClassifyOrder:
+    """The rule order is part of the contract (decision 2); each case names the rule that wins."""
+
+    def test_study_first_name_with_a_person_style_surname_is_r3_not_r4(self, rules):
+        result = pc.classify(_make(first="Study"), rules)
+        assert (result.group, result.rule) == ("qa", "R3")
+
+    def test_a_qa_term_in_a_non_person_style_valid_mrn_name_is_r5_not_r10(self, rules):
+        result = pc.classify(_make(last="Doe", first="Phantom"), rules)
+        assert (result.group, result.rule) == ("qa", "R5")
+        assert pc.person_style_failed_step(rules, "Doe", "Phantom", valid_mrn=True) == "S4"
+
+    @pytest.mark.parametrize(
+        ("patient_id", "user", "later"),
+        [(LEGACY, "SYNTHETIC_user", "R11"), ("42", "acIntf", "R12"), ("zabc", "SYNTHETIC_user", "R13"),
+         ("abc", "SYNTHETIC_user", "R14"), ("", "SYNTHETIC_user", "R15")],
+        ids=["R11", "R12", "R13", "R14", "R15"],
+    )
+    def test_a_failing_name_with_a_non_mrn_id_is_r10_not_r11_to_r15(self, rules, patient_id, user, later):
+        failing = pc.classify(_make(id=patient_id, user=user, last="Doe"), rules)
+        passing = pc.classify(_make(id=patient_id, user=user), rules)
+        assert (failing.group, failing.rule) == ("qa", "R10")
+        assert passing.rule == later
+
+    def test_a_record_exhausting_r0_to_r14_with_a_person_style_name_is_r15(self, rules):
+        record = _make(id="ABC123456")
+        assert pc.person_style_failed_step(rules, LAST, FIRST, valid_mrn=False) is None
+        result = pc.classify(record, rules)
+        assert (result.group, result.rule) == ("archived", "R15")
+        assert result.group != pc.GROUP_UNSURE and result.rule != pc.RULE_UNSURE
+
+    def test_blank_pid_with_valid_names_is_r15_and_never_unsure(self, rules):
+        for patient_id in ("", None, "   "):
+            result = pc.classify(_make(id=patient_id), rules)
+            assert (result.group, result.rule) == ("archived", "R15")
+
+    def test_weak_terms_follow_the_id_shape(self, rules):
+        for name in ({"first": "Lucy"}, {"last": "Couch"}, {"first": "Aria"}):
+            assert pc.classify(_make(id=MRN, **name), rules) == pc.Classification("real", "R4")
+            assert pc.classify(_make(id=LEGACY, **name), rules) == pc.Classification("qa", "R5")
+
+    def test_a_legacy_id_does_not_get_the_valid_mrn_protections(self, rules):
+        # S3 and S6 are skipped, and weak terms ignored, for a valid MRN only
+        assert pc.classify(_make(id=MRN, last=SHORT_LAST, first=SHORT_FIRST), rules).rule == "R4"
+        assert pc.classify(_make(id=LEGACY, last=SHORT_LAST, first=SHORT_FIRST), rules).rule == "R10"
+
+    def test_a_surname_with_a_term_inside_stays_real(self, rules):
+        for last in ("TESTA", "ISHAQ", "RANDOLPH"):
+            assert pc.classify(_make(id=MRN, last=last), rules) == pc.Classification("real", "R4"), last
+
+    def test_the_first_name_is_cleaned_before_the_rules_read_it(self, rules):
+        assert pc.classify(_make(first="J."), rules).rule == "R4"
+        assert pc.classify(_make(first="2024"), rules).rule == "R10"
+        assert pc.clean_first_name("J.") == "J"
+        assert pc.clean_first_name("2024") == ""
+
+    def test_r12_reads_the_history_user_case_insensitively(self, rules):
+        for user in ("acIntf", "ACINTF", "txintf", " TxIntf "):
+            assert pc.classify(_make(id="42", user=user), rules) == pc.Classification("archived", "R12"), user
+        for user in ("", None, "acIntf2", "SYNTHETIC_user"):
+            assert pc.classify(_make(id="42", user=user), rules).rule == "R15", user
+
+    def test_r12_id_conditions(self, rules):
+        for patient_id in ("1", "42424242", "a@b", "@"):
+            assert pc.classify(_make(id=patient_id, user="acIntf"), rules).rule == "R12", patient_id
+        for patient_id in (PLACEHOLDERS["{SAME9}"], "a1", "ab"):
+            assert pc.classify(_make(id=patient_id, user="acIntf"), rules).rule != "R12", patient_id
+
+
+class TestClassifyRecord:
+    def test_record_and_result_are_frozen(self, rules):
+        record = _make()
+        with pytest.raises(AttributeError):
+            record.patient_id = "x"  # type: ignore[misc]
+        result = pc.classify(record, rules)
+        with pytest.raises(AttributeError):
+            result.group = "real"  # type: ignore[misc]
+
+    def test_record_field_order(self):
+        names = [f.name for f in pc.PatientRecord.__dataclass_fields__.values()]
+        assert names == ["dim_patient_id", "patient_id", "last_name", "first_name", "patient_type", "hstry_user_name"]
+
+    def test_repr_holds_no_name_or_id(self):
+        record = pc.PatientRecord(7, "SYNTHETIC_ID_LEAK", "SYNTHETIC_LAST_LEAK", "SYNTHETIC_FIRST_LEAK", "T", "SYNTHETIC_USER_LEAK")
+        text = repr(record)
+        assert "LEAK" not in text and "SYNTHETIC" not in text
+
+    def test_result_is_comparable(self):
+        assert pc.Classification("real", "R4") == pc.Classification(pc.GROUP_REAL, pc.RULE_R4)
+
+    def test_null_fields_are_empty_strings(self, rules):
+        record = pc.PatientRecord(1, None, None, None, None, None)
+        assert pc.classify(record, rules) == pc.Classification("qa", "R10")  # blank surname fails S4 (R15 needs S4 to pass)
+
+    def test_constants(self):
+        assert (pc.GROUP_REAL, pc.GROUP_QA, pc.GROUP_ARCHIVED, pc.GROUP_UNSURE) == ("real", "qa", "archived", "unsure")
+        assert pc.GROUPS == ("real", "qa", "archived", "unsure")
+        assert pc.RULE_LABELS == (
+            "R0", "R1", "R2a", "R2b", "R2c", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+            "R14", "R15", "unsure",
+        )
+        assert pc.RULE_UNSURE == "unsure"
+        assert tuple(label for label in pc.RULE_LABELS if label not in ("R4", "R11")) == pc.EXCLUDING_RULE_LABELS
+
+    def test_every_result_uses_a_known_group_and_rule(self, rules):
+        for case in GROUP_CASES:
+            result = pc.classify(_record(case), rules)
+            assert result.group in pc.GROUPS and result.rule in pc.RULE_LABELS
+
+    def test_only_r4_and_r11_load(self, rules):
+        loaded = {pc.classify(_record(case), rules).rule for case in GROUP_CASES
+                  if pc.classify(_record(case), rules).group == pc.GROUP_REAL}
+        assert loaded == {"R4", "R11"}
+
+    def test_classify_does_not_touch_the_rules_or_the_record(self, rules):
+        record = _make(last="Phantom")
+        before = (record, rules)
+        pc.classify(record, rules)
+        assert (record, rules) == before
+
+
+class TestClassifyPrivacy:
+    def test_nothing_is_printed_or_logged(self, rules, capsys, caplog):
+        with caplog.at_level("DEBUG"):
+            for case in GROUP_CASES:
+                pc.classify(_record(case), rules)
+        captured = capsys.readouterr()
+        assert captured.out == "" and captured.err == ""
+        assert caplog.records == []
+
+    def test_the_module_never_prints_or_logs(self):
+        tree = ast.parse(Path(pc.__file__).read_text(encoding="utf-8"))
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        assert "print" not in names and "logging" not in imported and "logging" not in names
+
+    def test_a_bad_rules_object_raises_without_the_record_text(self):
+        record = pc.PatientRecord(1, "SYNTHETIC_ID_LEAK", "SYNTHETIC_LAST_LEAK", "SYNTHETIC_FIRST_LEAK", "T", "u")
+        with pytest.raises(Exception) as exc:
+            pc.classify(record, None)  # type: ignore[arg-type]
+        assert "LEAK" not in str(exc.value)
+
