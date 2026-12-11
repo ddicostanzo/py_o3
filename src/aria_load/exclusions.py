@@ -106,9 +106,20 @@ def read_exclusions(path: str | os.PathLike) -> Exclusions:
     return _parse(raw)
 
 
+class _RepeatedKey(ValueError):
+    """A JSON object repeats a key: the last value would silently win."""
+
+
+def _no_repeated_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise _RepeatedKey
+    return dict(pairs)
+
+
 def _parse(raw: bytes) -> Exclusions:
     try:
-        data = json.loads(raw.decode("utf-8-sig"))
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_no_repeated_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ExclusionsError(MSG_MALFORMED) from None
     if not isinstance(data, dict) or set(data) - set(ALLOWED_KEYS):

@@ -109,6 +109,7 @@ class TestMalformed:
         '{"include": [null]}',
         '{"exclude": [true]}',
         '{"exclude": [["SYNTHETIC_A"]]}',
+        '{"exclude": ["SYNTHETIC_A"], "exclude": []}',  # repeated key: the last would silently win
     ])
     def test_malformed(self, tmp_path, content):
         _refused(_write(tmp_path, content), MSG_MALFORMED)

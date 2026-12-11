@@ -53,8 +53,8 @@ KIND_DO_NOT_USE = "do_not_use"
 KIND_PREFIX = "prefix"
 QA_KINDS = (KIND_STRONG, KIND_COMPOUND, KIND_MULTIWORD, KIND_DISTINCTIVE, KIND_WEAK, KIND_PREFIX)
 ALL_KINDS = (*QA_KINDS, KIND_DO_NOT_USE)
-# Kinds whose terms also match with one trailing ``s`` (decision 4).
-_PLURAL_KINDS = frozenset({KIND_STRONG, KIND_DISTINCTIVE})
+# Kinds whose terms also match with one trailing ``s`` (decision 4; a multi-word term on its last token only).
+_PLURAL_KINDS = frozenset({KIND_STRONG, KIND_DISTINCTIVE, KIND_MULTIWORD})
 
 # Fields a value can come from: they decide which prefix forms apply.
 FIELD_ID = "id"
@@ -371,7 +371,7 @@ def term_matches(
         once per list.
     """
     if field not in _FIELDS:
-        raise ValueError(f"unknown field {field!r}")
+        raise ValueError("unknown field")
     wanted = set(kinds)
     unknown = wanted - set(ALL_KINDS)
     if unknown:

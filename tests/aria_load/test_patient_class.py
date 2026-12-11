@@ -300,14 +300,14 @@ class TestTermMatching:
         found = pc.term_matches(rules, case["text"], field=case["field"], kinds=pc.ALL_KINDS, valid_mrn=case["valid_mrn"])
         assert sorted((m.kind, m.term) for m in found) == sorted(tuple(pair) for pair in case["expect"])
 
-    def test_plural_s_only_for_distinctive_and_strong(self, rules):
+    def test_plural_s_only_for_distinctive_strong_and_multiword(self, rules):
         plural = {kind: bool(pc.term_matches(rules, text, field=pc.FIELD_LAST, kinds=(kind,)))
                   for kind, text in (
                       (pc.KIND_STRONG, "TESTS"), (pc.KIND_DISTINCTIVE, "Varians"), (pc.KIND_WEAK, "Waters"),
                       (pc.KIND_COMPOUND, "DQAs"), (pc.KIND_MULTIWORD, "Winston Lutzs"),
                       (pc.KIND_DO_NOT_USE, "Dups"))}
         assert plural == {pc.KIND_STRONG: True, pc.KIND_DISTINCTIVE: True, pc.KIND_WEAK: False,
-                          pc.KIND_COMPOUND: False, pc.KIND_MULTIWORD: False, pc.KIND_DO_NOT_USE: False}
+                          pc.KIND_COMPOUND: False, pc.KIND_MULTIWORD: True, pc.KIND_DO_NOT_USE: False}
 
     def test_digits_follow_every_kind(self, rules):
         for kind, text in ((pc.KIND_STRONG, "TEST3"), (pc.KIND_DISTINCTIVE, "Varian3"), (pc.KIND_WEAK, "Water3"),
