@@ -167,7 +167,6 @@ COHORT_COLUMNS: tuple[str, ...] = (
 
 def cohort_query(
     *,
-    limit: int | None = None,
     ids: Sequence[int] = (),
     mrns: Sequence[str] = (),
     since_cutoff: datetime | None = None,
@@ -184,12 +183,10 @@ def cohort_query(
     With a cutoff the query ends with ``OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))`` (``ROWGOAL_HINT``): a row goal
     assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids. The hint changes
     the plan, never the result.
-    ``limit`` gives the first N by ``DimPatientID``.
+    There is no row limit: ``--limit`` is applied after the patient classifier has run, in ``select_cohort`` (#162).
 
     Parameters
     ----------
-    limit : int or None
-        ``TOP (?)`` count, ordered by ``DimPatientID``.
     ids : Sequence[int]
         Restrict to these ``DimPatientID`` values.
     mrns : Sequence[str]
@@ -205,12 +202,8 @@ def cohort_query(
         order (the inputs of the patient classifier, #162).
     """
     params: list = []
-    top = ""
-    if limit is not None:
-        top = "TOP (?) "
-        params.append(limit)
     parts = [
-        f"SELECT {top}" + ", ".join(f"p.{column}" for column in COHORT_COLUMNS),
+        "SELECT " + ", ".join(f"p.{column}" for column in COHORT_COLUMNS),
         "FROM DWH.DimPatient p",
         "WHERE ISNULL(p.IsMOTestPatient, 0) <> 1",
         f"  AND p.PatientId IS NOT NULL AND LTRIM(RTRIM(p.PatientId)) NOT IN ('', '{PLACEHOLDER}')",

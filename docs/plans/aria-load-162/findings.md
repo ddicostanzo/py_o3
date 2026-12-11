@@ -205,3 +205,46 @@ multi-word plural. Deferred for the user: N3 `ZZ` prefix is case-insensitive per
 starting `Zz` is R5 (confirm intent); N4 preflight rules message repeats "patient class rules file"; N5 combining
 marks NFC cannot compose fail S1 (valid MRN -> R6). Spec-order consequences for the user: a 9-digit date-plus-digit ID
 loads at R11 before R13.
+
+## task-05
+
+Files: `src/aria_load/dwh_reader.py`, `src/aria_load/queries.py` (`cohort_query` has no `limit`/`TOP`),
+`src/aria_load/cli.py` (passes `rules=pre.patient_class_rules`, nothing else; task-08 wires the rest),
+`tests/aria_load/test_dwh_reader.py` (11 failing tests fixed, new classes `TestClassification`, `TestOverrides`,
+`TestPhi`), `tests/aria_load/test_queries_columns.py` (the `limit` assertion), `tests/aria_load/test_cli.py` (the
+no-options test drops `rules` before comparing). `aria_fakes.py` needed no change: the cohort rows live in the local
+`FakeConnection` of `test_dwh_reader.py` (its classifier now matches `SELECT p.DimPatientID, p.ctrPatientSer, ` plus
+`\nFROM DWH.DimPatient p\nWHERE ISNULL(`), and `FakeReader.select_cohort(**kwargs)` already takes `rules`/`overrides`.
+
+API for task-07 / task-08 (all in `aria_load.dwh_reader`):
+- `DwhReader.select_cohort(*, rules, limit=None, since=None, mrns=None, overrides: Exclusions | None = None) -> Cohort`.
+  `rules` is a required keyword. `overrides=None` means no file was read (`override_file` False); an empty
+  `Exclusions()` still gives `override_file` True.
+- `Cohort(dim_patient_ids: tuple[int, ...], unknown_mrn_count: int = 0, excluded: tuple[ExcludedPatient, ...] = ()
+  [repr=False], exclusion_summary: ExclusionSummary = ExclusionSummary.empty())`.
+- `ExcludedPatient(mrn: str [repr=False], ctr_patient_ser: str, group: str, rule: str, valid_mrn: bool)`, frozen.
+  `rule` is a rule label (`R0` ... `R15`, `unsure`) or `OVERRIDE_RULE == "override"`. `mrn` is `PatientId` stripped.
+- `ExclusionSummary(by_group, by_rule, excluded_valid_mrn, overrides, rules_version, override_file)`, frozen, dict
+  fields zero-filled: `by_group` keys `qa`, `archived`, `unsure`; `by_rule` and `excluded_valid_mrn` keys are exactly
+  `patient_class.EXCLUDING_RULE_LABELS`; `overrides` keys `exclude`, `include`, `include_unneeded`, `not_in_cohort`
+  (also `dwh_reader.OVERRIDE_KEYS`). `ExclusionSummary.empty(rules_version="", override_file=False)` builds the zero one.
+  `already_in_o3` (decision 14) is not here; task-07/09 add it to the report.
+
+Decisions:
+- Group/rule counts use rule exclusions the file does not lift. A file `exclude` of a rule-excluded patient is listed
+  with `rule="override"` and keeps the rules' `group` (so `group` is `real` only for a real patient the file excludes);
+  it counts in `by_group`/`by_rule`/`excluded_valid_mrn` as the rule exclusion, not in `overrides.exclude`.
+- A file `include` of a rule-excluded patient: loaded, not in `excluded`, counted `overrides.include` only (not in
+  by_group/by_rule/excluded_valid_mrn). `overrides.*` count rows (patients); `not_in_cohort` counts distinct file MRNs
+  that match no fetched row. If an `Exclusions` ever lists an MRN in both sets (the reader refuses that), exclude wins.
+- Rows are deduplicated by `DimPatientID` (first row wins) and sorted ascending in Python, so the MRN-file chunks and
+  the `--since` second stage give the same order. The `--mrn-file` + `--since` path classifies the stage-2 rows (the
+  window); `unknown_mrn_count` is still `requested - found before the window`, floored at 0 (unchanged).
+- `limit` is validated first, applied to the included list after classification; SQL gets no row limit.
+- An empty `--mrn-file` list still returns a summary (zero counts, `rules_version`, `not_in_cohort` from the file).
+- Import cycle: `dwh_reader` imports `Exclusions` under `TYPE_CHECKING` only (`exclusions` imports `normalize_mrns`).
+- `ExcludedPatient.mrn` is `repr=False` as well, so a pytest diff of the tuple never prints an MRN.
+
+Tests: real rows use valid-MRN IDs built at runtime (`mrn_for`) with `Hartwell` / `Fionn` (also used by the
+task-02 fixture and not flagged by the hook); excluded rows use `SYNTHETIC_MRN_<n>` with no names (qa, R10) or
+`DeletedPatient` (archived, R2a).

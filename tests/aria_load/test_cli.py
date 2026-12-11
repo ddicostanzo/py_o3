@@ -383,7 +383,10 @@ class TestIntersection:
     def test_no_options_selects_the_whole_cohort(self, monkeypatch, capsys):
         world = World(monkeypatch, [bundle(1)])
         code, out, _ = run(["--yes"], capsys)
-        assert code == 0 and world.reader.cohort_args == {"limit": None, "since": None, "mrns": None}
+        args = dict(world.reader.cohort_args)
+        rules = args.pop("rules")  # the preflight's patient class rules (wired fully in task-08)
+        assert code == 0 and args == {"limit": None, "since": None, "mrns": None}
+        assert rules.rules_version
         assert "full" in out
 
 

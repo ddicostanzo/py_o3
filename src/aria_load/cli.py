@@ -226,7 +226,8 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
 
     reader = DwhReader(pre.aura_connection)
     try:
-        cohort = reader.select_cohort(limit=args.limit, since=args.since, mrns=mrns)
+        cohort = reader.select_cohort(
+            limit=args.limit, since=args.since, mrns=mrns, rules=pre.patient_class_rules)
     except DwhReadError as exc:
         print(f"Error: cannot select the cohort: {exc}", file=sys.stderr)
         return EXIT_USAGE

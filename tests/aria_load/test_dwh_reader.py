@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
+import inspect
 import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -10,8 +12,13 @@ from pathlib import Path
 import pytest
 
 from aria_load import dwh_reader, queries
-from aria_load.dwh_reader import Cohort, DwhReader, DwhReadError
+from aria_load.dwh_reader import Cohort, DwhReader, DwhReadError, ExcludedPatient, ExclusionSummary
+from aria_load.exclusions import Exclusions
 from aria_load.models import BillingDay
+from aria_load.patient_class import (
+    EXCLUDING_RULE_LABELS,
+    load_patient_class_rules,
+)
 
 SCHEMA_COLUMNS = Path(__file__).resolve().parents[2] / "docs" / "resources" / "schema_columns.csv"
 ALIASES = {
@@ -46,7 +53,7 @@ def _kind(sql: str) -> str:
         return "billing"
     if "MIN(hd.HospitalName)" in sql:
         return "machines"
-    if sql.lstrip().startswith("SELECT") and "p.DimPatientID\nFROM DWH.DimPatient p" in sql:
+    if sql.startswith("SELECT p.DimPatientID, p.ctrPatientSer, ") and "\nFROM DWH.DimPatient p\nWHERE ISNULL(" in sql:
         return "cohort"
     raise AssertionError("unknown query")
 
@@ -130,15 +137,52 @@ def anatomy_row(pid=101, ser=8001, anatomy=6001, item=6101, role=2, name="SYNTHE
 MACHINE_ROWS = [(301, "TB_SD_2022", "SYNTHETIC_HOSPITAL"), (302, "NA", None)]
 
 
+RULES = load_patient_class_rules()
+REAL_LAST, REAL_FIRST = "Hartwell", "Fionn"   # a plain name that passes the person-style test (the rule tests use it)
+
+
+def mrn_for(pid: int) -> str:
+    """A valid-MRN-shaped ID built at runtime (9 digits, first 9, second 0-8), so no such literal is committed."""
+    return "9" + f"{pid % 10 ** 8:08d}"
+
+
+def cohort_row(pid, mrn=None, last="", first="", ptype="Real Patient", user="SYNTHETIC_USER", ser=None):
+    """One cohort row of the seven columns. The defaults (SYNTHETIC_ ID, no names) classify as qa, R10."""
+    return (pid, 5000 + pid if ser is None else ser, f"SYNTHETIC_MRN_{pid}" if mrn is None else mrn, last, first,
+            ptype, user)
+
+
+def real_row(pid, **kw):
+    """A row the rules load (R4: valid MRN, plain name)."""
+    kw.setdefault("mrn", mrn_for(pid))
+    kw.setdefault("last", REAL_LAST)
+    kw.setdefault("first", REAL_FIRST)
+    return cohort_row(pid, **kw)
+
+
+def archived_row(pid, **kw):
+    """A row the rules exclude as archived (R2a: DeletedPatient with a person-style name)."""
+    kw.setdefault("last", REAL_LAST)
+    kw.setdefault("first", REAL_FIRST)
+    kw.setdefault("ptype", "DeletedPatient")
+    return cohort_row(pid, **kw)
+
+
 def reader_for(conn, chunk=1000):
     return DwhReader(conn, chunk_size=chunk)
+
+
+def select(conn, **kw):
+    """``select_cohort`` with the committed rules unless a test passes its own."""
+    kw.setdefault("rules", RULES)
+    return reader_for(conn).select_cohort(**kw)
 
 
 # ------------------------------------------------------------------------------------------- SQL structure
 def _all_sql() -> dict[str, str]:
     ids = (1, 2)
     return {
-        "cohort": queries.cohort_query(limit=3, ids=ids, mrns=("X",), since_cutoff=T0)[0],
+        "cohort": queries.cohort_query(ids=ids, mrns=("X",), since_cutoff=T0)[0],
         "patients": queries.patients_query(2),
         "courses": queries.courses_query(2),
         "plans": queries.plans_query(2),
@@ -297,9 +341,15 @@ class TestSqlText:
         assert set(slots) <= set(queries.DWH_COLUMNS["FactTreatmentHistory"])
 
     def test_markers_match_parameter_counts(self):
-        sql, params = queries.cohort_query(limit=3, ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
-        assert sql.count("?") == len(params) == 1 + 2 + 3 + 4
-        assert params[0] == 3
+        sql, params = queries.cohort_query(ids=(1, 2), mrns=("A", "B", "C"), since_cutoff=T0)
+        assert sql.count("?") == len(params) == 2 + 3 + 4
+        assert params[:2] == (1, 2)
+
+    def test_cohort_query_takes_no_limit_and_has_no_top(self):
+        with pytest.raises(TypeError):
+            queries.cohort_query(limit=3)
+        for kwargs in ({}, {"ids": (1,)}, {"mrns": ("A",)}, {"since_cutoff": T0}):
+            assert "TOP" not in queries.cohort_query(**kwargs)[0], kwargs
 
     def test_empty_in_list_is_rejected(self):
         with pytest.raises(ValueError):
@@ -312,13 +362,13 @@ class TestParameters:
         ids = [918273645, 918273646]
         mrns = ["SYNTHETIC_MRN_X1", "SYNTHETIC_MRN_X2"]
         conn = FakeConnection(
-            cohort=[(918273645,), (918273646,)],
+            cohort=[real_row(i) for i in ids],
             patients=[patient_row(918273645), patient_row(918273646, 5002, "SYNTHETIC_MRN_X2")],
         )
         reader = reader_for(conn)
-        cohort = reader.select_cohort(limit=4177, since=date(2031, 5, 6), mrns=mrns)
+        cohort = reader.select_cohort(limit=4177, since=date(2031, 5, 6), mrns=mrns, rules=RULES)
         list(reader.read_bundles(ids))
-        list(reader.select_cohort(limit=4177, since=date(2031, 5, 6)).dim_patient_ids)
+        list(reader.select_cohort(limit=4177, since=date(2031, 5, 6), rules=RULES).dim_patient_ids)
         assert cohort.dim_patient_ids
         for sql, params in conn.executed:
             assert sql.count("?") == len(params)
@@ -362,7 +412,7 @@ class TestChunking:
     def test_mrn_lookups_are_chunked_too(self):
         conn = FakeConnection()
         mrns = [f"SYNTHETIC_MRN_{i}" for i in range(4500)]
-        reader_for(conn, chunk=2000).select_cohort(mrns=mrns)
+        reader_for(conn, chunk=2000).select_cohort(mrns=mrns, rules=RULES)
         sizes = [len(p) for _, p in conn.of("cohort")]
         assert sizes == [2000, 2000, 500]
         assert max(sizes) < 2100
@@ -376,27 +426,32 @@ class TestChunking:
 # ------------------------------------------------------------------------------------------ cohort options
 class TestCohort:
     def test_default_is_the_whole_cohort_ordered_by_id(self):
-        conn = FakeConnection(cohort=[(11,), (12,), (15,)])
-        cohort = reader_for(conn).select_cohort()
-        assert cohort == Cohort((11, 12, 15), 0)
+        conn = FakeConnection(cohort=[real_row(11), real_row(12), real_row(15)])
+        cohort = select(conn)
+        assert (cohort.dim_patient_ids, cohort.unknown_mrn_count, cohort.excluded) == ((11, 12, 15), 0, ())
         (sql, params), = conn.of("cohort")
         assert params == () and "TOP" not in sql and sql.rstrip().endswith("ORDER BY p.DimPatientID")
 
-    def test_limit_takes_the_first_n_by_dim_patient_id(self):
-        conn = FakeConnection(cohort=[(11,), (12,)])
-        reader_for(conn).select_cohort(limit=2)
+    def test_the_cohort_select_returns_the_seven_cohort_columns(self):
+        conn = FakeConnection(cohort=[real_row(11)])
+        select(conn)
+        (sql, _), = conn.of("cohort")
+        assert sql.split("\nFROM ", 1)[0] == "SELECT " + ", ".join(f"p.{c}" for c in queries.COHORT_COLUMNS)
+
+    def test_limit_is_not_sent_to_sql(self):
+        conn = FakeConnection(cohort=[real_row(11), real_row(12)])
+        cohort = select(conn, limit=2)
         (sql, params), = conn.of("cohort")
-        assert sql.startswith("SELECT TOP (?) p.DimPatientID") and params == (2,)
-        assert sql.rstrip().endswith("ORDER BY p.DimPatientID")
+        assert "TOP" not in sql and params == () and cohort.dim_patient_ids == (11, 12)
 
     @pytest.mark.parametrize("bad", [0, -3, True, "5", 2.5])
     def test_limit_must_be_a_positive_integer(self, bad):
         with pytest.raises(ValueError):
-            reader_for(FakeConnection()).select_cohort(limit=bad)
+            select(FakeConnection(), limit=bad)
 
     def test_since_applies_seven_days_overlap_to_delivery_and_hstry_dates(self):
-        conn = FakeConnection(cohort=[(11,)])
-        reader_for(conn).select_cohort(since=date(2026, 6, 15))
+        conn = FakeConnection(cohort=[real_row(11)])
+        select(conn, since=date(2026, 6, 15))
         (sql, params), = conn.of("cohort")
         cutoff = datetime(2026, 6, 8)
         assert params == (cutoff, cutoff, cutoff, cutoff)  # the prescription branch is the fourth, spec 7
@@ -406,49 +461,61 @@ class TestCohort:
         assert "rx.HstryDateTime >= ?" in sql
         assert dwh_reader.since_cutoff(datetime(2026, 6, 15, 13, 30)) == cutoff
 
-    def test_since_without_mrns_is_one_query(self):
-        conn = FakeConnection(cohort=[(11,)])
-        reader_for(conn).select_cohort(since=date(2026, 6, 15), limit=5)
+    def test_since_without_mrns_is_one_query_and_limit_is_not_a_parameter(self):
+        conn = FakeConnection(cohort=[real_row(11)])
+        select(conn, since=date(2026, 6, 15), limit=5)
         assert len(conn.of("cohort")) == 1
-        assert conn.of("cohort")[0][1][0] == 5
+        assert 5 not in conn.of("cohort")[0][1]
 
     def test_mrn_file_counts_unknown_mrns_without_echoing_them(self):
-        conn = FakeConnection(cohort=[(21,), (23,)])
+        conn = FakeConnection(cohort=[real_row(21), real_row(23)])
         mrns = ["SYNTHETIC_MRN_1", "SYNTHETIC_MRN_2", "SYNTHETIC_MRN_3", "SYNTHETIC_MRN_4"]
-        cohort = reader_for(conn).select_cohort(mrns=mrns)
-        assert cohort == Cohort((21, 23), 2)
+        cohort = select(conn, mrns=mrns)
+        assert (cohort.dim_patient_ids, cohort.unknown_mrn_count) == ((21, 23), 2)
         assert "SYNTHETIC_MRN" not in repr(cohort)
         (sql, params), = conn.of("cohort")
         assert params == tuple(mrns) and "p.PatientId IN (?, ?, ?, ?)" in sql
         assert "SYNTHETIC_MRN" not in sql
 
     def test_mrns_are_stripped_deduplicated_and_blanks_skipped(self):
-        conn = FakeConnection(cohort=[(21,)])
-        cohort = reader_for(conn).select_cohort(mrns=[" SYNTHETIC_A ", "synthetic_a", "", "  ", "SYNTHETIC_B"])
+        conn = FakeConnection(cohort=[real_row(21)])
+        cohort = select(conn, mrns=[" SYNTHETIC_A ", "synthetic_a", "", "  ", "SYNTHETIC_B"])
         (_, params), = conn.of("cohort")
         assert params == ("SYNTHETIC_A", "SYNTHETIC_B")
         assert cohort.unknown_mrn_count == 1
 
     def test_empty_mrn_list_selects_nobody_without_a_query(self):
         conn = FakeConnection()
-        assert reader_for(conn).select_cohort(mrns=[]) == Cohort((), 0)
+        cohort = select(conn, mrns=[])
+        assert (cohort.dim_patient_ids, cohort.unknown_mrn_count, cohort.excluded) == ((), 0, ())
+        assert cohort.exclusion_summary == ExclusionSummary(
+            by_group={"qa": 0, "archived": 0, "unsure": 0},
+            by_rule=dict.fromkeys(EXCLUDING_RULE_LABELS, 0),
+            excluded_valid_mrn=dict.fromkeys(EXCLUDING_RULE_LABELS, 0),
+            overrides={"exclude": 0, "include": 0, "include_unneeded": 0, "not_in_cohort": 0},
+            rules_version=RULES.rules_version, override_file=False)
         assert conn.executed == []
 
+    def test_an_empty_mrn_list_still_counts_override_mrns_as_not_in_cohort(self):
+        cohort = select(FakeConnection(), mrns=[], overrides=Exclusions(include=frozenset({"synthetic_x"})))
+        assert cohort.exclusion_summary.overrides["not_in_cohort"] == 1
+        assert cohort.exclusion_summary.override_file is True
+
     def test_mrn_and_limit_intersect_after_ordering(self):
-        conn = FakeConnection(cohort=[(35,), (31,), (33,)])
-        cohort = reader_for(conn).select_cohort(mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3"], limit=2)
+        conn = FakeConnection(cohort=[real_row(35), real_row(31), real_row(33)])
+        cohort = select(conn, mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3"], limit=2)
         assert cohort.dim_patient_ids == (31, 33)
 
     def test_mrn_and_since_intersect_and_unknown_ignores_the_window(self):
         def respond(sql, params):
             if "PatientId IN" in sql:
-                return [(31,), (33,), (35,)]
-            return [(33,)] if all(i in (31, 33, 35) for i in params[:3]) else []
+                return [real_row(31), real_row(33), real_row(35)]
+            return [real_row(33)] if all(i in (31, 33, 35) for i in params[:3]) else []
 
         conn = FakeConnection(cohort=respond)
-        cohort = reader_for(conn).select_cohort(mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3", "SYNTHETIC_4"],
-                                                since=date(2026, 6, 15))
-        assert cohort == Cohort((33,), 1)
+        cohort = select(conn, mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3", "SYNTHETIC_4"],
+                        since=date(2026, 6, 15))
+        assert (cohort.dim_patient_ids, cohort.unknown_mrn_count) == ((33,), 1)
         stage2 = conn.of("cohort")[1]
         assert stage2[1][:3] == (31, 33, 35) and "p.DimPatientID IN (?, ?, ?)" in stage2[0]
 
@@ -461,11 +528,303 @@ class TestCohort:
 
         conn = FakeConnection(cohort=boom)
         with pytest.raises(DwhReadError) as info:
-            reader_for(conn).select_cohort(mrns=["SYNTHETIC_MRN_SECRET"])
+            select(conn, mrns=["SYNTHETIC_MRN_SECRET"])
         text = str(info.value)
         assert "SYNTHETIC" not in text and "SyntheticDriverError" in text and "cohort_mrn" in text
         assert info.value.__cause__ is None and info.value.__context__ is None
         assert conn.cursors == conn.closed_cursors
+
+
+# ------------------------------------------------------------------------------------ classification (#162)
+def _summary(cohort):
+    return cohort.exclusion_summary
+
+
+MIXED_ROWS = [
+    real_row(11),                                        # R4 real
+    cohort_row(12),                                      # no names: qa, R10
+    archived_row(13),                                    # DeletedPatient, person-style: archived, R2a
+    real_row(14),                                        # R4 real
+    real_row(15, first="Fake"),                          # valid MRN, QA term in the first name: qa, R3
+    archived_row(16, mrn=mrn_for(16)),                   # archived, R2a, valid MRN
+]
+
+
+class TestClassification:
+    def test_full_mode_returns_only_the_real_patients_and_lists_the_rest(self):
+        cohort = select(FakeConnection(cohort=MIXED_ROWS))
+        assert cohort.dim_patient_ids == (11, 14)
+        assert cohort.excluded == (
+            ExcludedPatient("SYNTHETIC_MRN_12", "5012", "qa", "R10", False),
+            ExcludedPatient("SYNTHETIC_MRN_13", "5013", "archived", "R2a", False),
+            ExcludedPatient(mrn_for(15), "5015", "qa", "R3", True),
+            ExcludedPatient(mrn_for(16), "5016", "archived", "R2a", True),
+        )
+
+    def test_the_summary_counts_groups_rules_and_valid_mrn_review_aid(self):
+        summary = _summary(select(FakeConnection(cohort=MIXED_ROWS)))
+        assert summary.by_group == {"qa": 2, "archived": 2, "unsure": 0}
+        assert summary.by_rule == {**dict.fromkeys(EXCLUDING_RULE_LABELS, 0), "R10": 1, "R2a": 2, "R3": 1}
+        assert summary.excluded_valid_mrn == {**dict.fromkeys(EXCLUDING_RULE_LABELS, 0), "R2a": 1, "R3": 1}
+        assert summary.overrides == {"exclude": 0, "include": 0, "include_unneeded": 0, "not_in_cohort": 0}
+        assert summary.rules_version == RULES.rules_version == "v5"
+        assert summary.override_file is False
+
+    def test_by_group_and_by_rule_keys_are_the_documented_ones(self):
+        summary = _summary(select(FakeConnection(cohort=[])))
+        assert list(summary.by_group) == ["qa", "archived", "unsure"]
+        assert tuple(summary.by_rule) == EXCLUDING_RULE_LABELS == tuple(summary.excluded_valid_mrn)
+        assert "R4" not in summary.by_rule and "R11" not in summary.by_rule and "unsure" in summary.by_rule
+
+    def test_ctr_patient_ser_is_kept_as_text_and_the_mrn_is_stripped(self):
+        cohort = select(FakeConnection(cohort=[cohort_row(12, mrn="  SYNTHETIC_MRN_12 ", ser=7)]))
+        assert cohort.excluded == (ExcludedPatient("SYNTHETIC_MRN_12", "7", "qa", "R10", False),)
+        assert isinstance(cohort.excluded[0].ctr_patient_ser, str)
+
+    def test_null_columns_classify_without_error(self):
+        cohort = select(FakeConnection(cohort=[cohort_row(12, last=None, first=None, ptype=None, user=None)]))
+        assert [(p.group, p.rule) for p in cohort.excluded] == [("qa", "R10")]
+
+    def test_rows_are_ordered_by_id_and_a_repeated_id_counts_once(self):
+        rows = [real_row(35), cohort_row(33), cohort_row(31), real_row(34), cohort_row(33)]
+        cohort = select(FakeConnection(cohort=rows))
+        assert cohort.dim_patient_ids == (34, 35)
+        assert [p.ctr_patient_ser for p in cohort.excluded] == ["5031", "5033"]
+        assert _summary(cohort).by_rule["R10"] == 2
+
+    def test_a_group_unsure_result_is_counted_under_unsure(self, monkeypatch):
+        monkeypatch.setattr(dwh_reader.patient_class, "classify",
+                            lambda record, rules: dwh_reader.patient_class.Classification("unsure", "unsure"))
+        cohort = select(FakeConnection(cohort=[real_row(11)]))
+        assert cohort.dim_patient_ids == ()
+        assert _summary(cohort).by_group == {"qa": 0, "archived": 0, "unsure": 1}
+        assert _summary(cohort).by_rule["unsure"] == 1
+        assert cohort.excluded[0].group == "unsure" and cohort.excluded[0].rule == "unsure"
+
+    def test_rules_is_a_required_keyword(self):
+        parameter = inspect.signature(DwhReader.select_cohort).parameters["rules"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is inspect.Parameter.empty
+        with pytest.raises(TypeError):
+            reader_for(FakeConnection(cohort=[real_row(11)])).select_cohort()
+        with pytest.raises(TypeError):
+            reader_for(FakeConnection(cohort=[real_row(11)])).select_cohort(overrides=None)
+
+    def test_since_mode_excludes_and_counts_the_rows_the_query_returned(self):
+        conn = FakeConnection(cohort=MIXED_ROWS)
+        cohort = select(conn, since=date(2026, 6, 15))
+        assert len(conn.of("cohort")) == 1
+        assert cohort.dim_patient_ids == (11, 14) and len(cohort.excluded) == 4
+        assert _summary(cohort).by_group == {"qa": 2, "archived": 2, "unsure": 0}
+
+    def test_mrn_file_mode_excludes_and_counts_the_excluded_patient_as_found(self):
+        conn = FakeConnection(cohort=[real_row(31), cohort_row(33), real_row(35)])
+        cohort = select(conn, mrns=["SYNTHETIC_A", "SYNTHETIC_B", "SYNTHETIC_C"])
+        assert cohort.dim_patient_ids == (31, 35)
+        assert cohort.unknown_mrn_count == 0
+        assert [(p.ctr_patient_ser, p.rule) for p in cohort.excluded] == [("5033", "R10")]
+
+    def test_mrn_file_mode_still_counts_a_missing_mrn_as_unknown(self):
+        conn = FakeConnection(cohort=[real_row(31), cohort_row(33)])
+        cohort = select(conn, mrns=["SYNTHETIC_A", "SYNTHETIC_B", "SYNTHETIC_C"])
+        assert cohort.unknown_mrn_count == 1 and cohort.dim_patient_ids == (31,)
+
+    def test_mrn_file_with_since_counts_the_rows_inside_the_window_only(self):
+        def respond(sql, params):
+            if "PatientId IN" in sql:
+                return [real_row(31), cohort_row(32), cohort_row(33), real_row(35)]
+            assert "p.DimPatientID IN (?, ?, ?, ?)" in sql
+            return [cohort_row(33), real_row(35)]  # 31 and 32 changed before the window
+
+        cohort = select(FakeConnection(cohort=respond), mrns=["SYNTHETIC_A", "SYNTHETIC_B", "SYNTHETIC_C",
+                                                              "SYNTHETIC_D", "SYNTHETIC_E"],
+                        since=date(2026, 6, 15))
+        assert cohort.dim_patient_ids == (35,)
+        assert cohort.unknown_mrn_count == 1  # five requested, four found before the window
+        assert [p.ctr_patient_ser for p in cohort.excluded] == ["5033"]
+        assert _summary(cohort).by_rule["R10"] == 1
+
+    def test_limit_takes_the_first_n_included_and_counts_every_fetched_row(self):
+        rows = [cohort_row(11), real_row(12), real_row(13), cohort_row(14), real_row(15)]
+        cohort = select(FakeConnection(cohort=rows), limit=2)
+        assert cohort.dim_patient_ids == (12, 13)
+        assert [p.ctr_patient_ser for p in cohort.excluded] == ["5011", "5014"]  # 14 is past the slice, still listed
+        assert _summary(cohort).by_rule["R10"] == 2
+
+    def test_limit_returns_n_included_when_at_least_n_exist(self):
+        rows = [cohort_row(i) for i in range(1, 6)] + [real_row(i) for i in range(6, 12)]
+        cohort = select(FakeConnection(cohort=rows), limit=4)
+        assert cohort.dim_patient_ids == (6, 7, 8, 9)
+        assert len(cohort.excluded) == 5
+
+    def test_limit_larger_than_the_included_returns_all_of_them(self):
+        cohort = select(FakeConnection(cohort=[cohort_row(1), real_row(2)]), limit=50)
+        assert cohort.dim_patient_ids == (2,)
+
+    def test_limit_with_the_mrn_file_counts_before_the_slice(self):
+        conn = FakeConnection(cohort=[real_row(35), cohort_row(31), real_row(33)])
+        cohort = select(conn, mrns=["SYNTHETIC_1", "SYNTHETIC_2", "SYNTHETIC_3"], limit=1)
+        assert cohort.dim_patient_ids == (33,)
+        assert [p.ctr_patient_ser for p in cohort.excluded] == ["5031"]
+        assert cohort.unknown_mrn_count == 0
+
+
+class TestOverrides:
+    ROWS = [real_row(11), cohort_row(12), real_row(13)]  # real, qa (R10), real
+
+    @staticmethod
+    def over(exclude=(), include=()):
+        return Exclusions(exclude=frozenset(s.casefold() for s in exclude),
+                          include=frozenset(s.casefold() for s in include))
+
+    def test_exclude_removes_a_real_patient_and_counts_overrides_exclude(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=self.over(exclude=[mrn_for(11)]))
+        assert cohort.dim_patient_ids == (13,)
+        assert cohort.excluded == (
+            ExcludedPatient(mrn_for(11), "5011", "real", "override", True),
+            ExcludedPatient("SYNTHETIC_MRN_12", "5012", "qa", "R10", False),
+        )
+        summary = _summary(cohort)
+        assert summary.overrides == {"exclude": 1, "include": 0, "include_unneeded": 0, "not_in_cohort": 0}
+        assert summary.by_group == {"qa": 1, "archived": 0, "unsure": 0}
+        assert summary.by_rule["R10"] == 1 and sum(summary.by_rule.values()) == 1
+        assert summary.override_file is True
+
+    def test_include_loads_a_rule_excluded_patient_and_counts_overrides_include(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=self.over(include=["SYNTHETIC_MRN_12"]))
+        assert cohort.dim_patient_ids == (11, 12, 13)
+        assert cohort.excluded == ()
+        summary = _summary(cohort)
+        assert summary.overrides == {"exclude": 0, "include": 1, "include_unneeded": 0, "not_in_cohort": 0}
+        assert sum(summary.by_group.values()) == 0 and sum(summary.by_rule.values()) == 0
+        assert sum(summary.excluded_valid_mrn.values()) == 0
+
+    def test_an_included_valid_mrn_patient_is_not_in_excluded_valid_mrn(self):
+        rows = [real_row(15, first="Fake")]  # valid MRN, qa R3
+        plain = select(FakeConnection(cohort=rows))
+        assert _summary(plain).excluded_valid_mrn["R3"] == 1
+        lifted = select(FakeConnection(cohort=rows), overrides=self.over(include=[mrn_for(15)]))
+        assert lifted.dim_patient_ids == (15,)
+        assert _summary(lifted).excluded_valid_mrn["R3"] == 0 and _summary(lifted).overrides["include"] == 1
+
+    def test_include_of_a_real_patient_is_include_unneeded(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=self.over(include=[mrn_for(11)]))
+        assert cohort.dim_patient_ids == (11, 13)
+        assert [p.ctr_patient_ser for p in cohort.excluded] == ["5012"]
+        assert _summary(cohort).overrides == {"exclude": 0, "include": 0, "include_unneeded": 1, "not_in_cohort": 0}
+
+    def test_exclude_of_a_rule_excluded_patient_counts_as_a_rule_exclusion_not_an_override(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=self.over(exclude=["SYNTHETIC_MRN_12"]))
+        assert cohort.dim_patient_ids == (11, 13)
+        assert cohort.excluded == (ExcludedPatient("SYNTHETIC_MRN_12", "5012", "qa", "override", False),)
+        summary = _summary(cohort)
+        assert summary.overrides["exclude"] == 0
+        assert summary.by_group["qa"] == 1 and summary.by_rule["R10"] == 1
+
+    def test_valid_mrn_review_aid_still_counts_a_rule_exclusion_the_file_also_excludes(self):
+        rows = [real_row(15, first="Fake")]
+        cohort = select(FakeConnection(cohort=rows), overrides=self.over(exclude=[mrn_for(15)]))
+        assert cohort.excluded == (ExcludedPatient(mrn_for(15), "5015", "qa", "override", True),)
+        assert _summary(cohort).excluded_valid_mrn["R3"] == 1 and _summary(cohort).by_rule["R3"] == 1
+
+    def test_file_mrns_matching_no_fetched_row_are_not_in_cohort(self):
+        overrides = self.over(exclude=["SYNTHETIC_MRN_NOPE_1"], include=["SYNTHETIC_MRN_NOPE_2", mrn_for(11)])
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=overrides)
+        assert cohort.dim_patient_ids == (11, 13)
+        summary = _summary(cohort)
+        assert summary.overrides["not_in_cohort"] == 2 and summary.overrides["include_unneeded"] == 1
+        assert "NOPE" not in repr(cohort) and all("NOPE" not in p.mrn for p in cohort.excluded)
+
+    def test_not_in_cohort_is_relative_to_the_rows_the_query_returned(self):
+        def respond(sql, params):
+            return [real_row(35)] if "DimPatientID IN" in sql else [real_row(31), real_row(35)]
+
+        cohort = select(FakeConnection(cohort=respond), mrns=["SYNTHETIC_A", "SYNTHETIC_B"], since=date(2026, 6, 15),
+                        overrides=self.over(include=[mrn_for(31)]))
+        assert cohort.dim_patient_ids == (35,)
+        assert _summary(cohort).overrides["not_in_cohort"] == 1  # 31 was found by MRN but is outside the window
+
+    def test_not_in_cohort_is_not_cut_by_limit(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), limit=1, overrides=self.over(include=[mrn_for(13)]))
+        assert cohort.dim_patient_ids == (11,)
+        assert _summary(cohort).overrides["not_in_cohort"] == 0 and _summary(cohort).overrides["include_unneeded"] == 1
+
+    def test_override_mrns_match_patient_id_trimmed_and_case_insensitively(self):
+        rows = [cohort_row(12, mrn="  Synthetic_Mrn_12 "), real_row(13, mrn=f"  {mrn_for(13)}\t")]
+        overrides = self.over(include=["synthetic_mrn_12"], exclude=[mrn_for(13)])
+        cohort = select(FakeConnection(cohort=rows), overrides=overrides)
+        assert cohort.dim_patient_ids == (12,)
+        assert cohort.excluded == (ExcludedPatient(mrn_for(13), "5013", "real", "override", True),)
+        assert _summary(cohort).overrides == {"exclude": 1, "include": 1, "include_unneeded": 0, "not_in_cohort": 0}
+
+    def test_an_mrn_applies_to_every_cohort_row_with_that_patient_id(self):
+        rows = [cohort_row(12, mrn="SYNTHETIC_SHARED"), cohort_row(14, mrn="synthetic_shared ")]
+        cohort = select(FakeConnection(cohort=rows), overrides=self.over(include=["SYNTHETIC_SHARED"]))
+        assert cohort.dim_patient_ids == (12, 14)
+        assert _summary(cohort).overrides == {"exclude": 0, "include": 2, "include_unneeded": 0, "not_in_cohort": 0}
+
+    def test_every_counter_in_one_run(self):
+        rows = [
+            real_row(1), real_row(2), real_row(3),                     # real: 1 excluded by file, 2 include_unneeded
+            cohort_row(4), cohort_row(5), cohort_row(6),               # qa R10: 4 included, 5 excluded by file, 6 plain
+            archived_row(7),                                           # archived R2a, plain
+        ]
+        overrides = self.over(
+            exclude=[mrn_for(1), "SYNTHETIC_MRN_5", "SYNTHETIC_GONE_A"],
+            include=[mrn_for(2), "SYNTHETIC_MRN_4", "SYNTHETIC_GONE_B"])
+        cohort = select(FakeConnection(cohort=rows), overrides=overrides)
+        assert cohort.dim_patient_ids == (2, 3, 4)
+        assert [(p.ctr_patient_ser, p.rule) for p in cohort.excluded] == [
+            ("5001", "override"), ("5005", "override"), ("5006", "R10"), ("5007", "R2a")]
+        summary = _summary(cohort)
+        assert summary.overrides == {"exclude": 1, "include": 1, "include_unneeded": 1, "not_in_cohort": 2}
+        assert summary.by_group == {"qa": 2, "archived": 1, "unsure": 0}  # 5 and 6 are rule exclusions the file keeps
+        assert summary.by_rule["R10"] == 2 and summary.by_rule["R2a"] == 1
+        assert summary.override_file is True
+
+    def test_an_empty_override_file_is_still_an_override_file(self):
+        cohort = select(FakeConnection(cohort=self.ROWS), overrides=Exclusions())
+        assert _summary(cohort).override_file is True
+        assert cohort.dim_patient_ids == (11, 13)
+
+    def test_no_overrides_means_override_file_false(self):
+        assert _summary(select(FakeConnection(cohort=self.ROWS), overrides=None)).override_file is False
+
+
+class TestPhi:
+    def test_excluded_holds_mrns_but_repr_of_the_cohort_shows_none(self):
+        cohort = select(FakeConnection(cohort=MIXED_ROWS))
+        assert cohort.excluded and any(p.mrn == "SYNTHETIC_MRN_12" for p in cohort.excluded)
+        text = repr(cohort)
+        assert "SYNTHETIC_MRN" not in text and mrn_for(15) not in text and "excluded=" not in text
+        assert "dim_patient_ids=(11, 14)" in text
+        assert not [p for p in cohort.excluded if p.mrn in repr(p)]  # the MRN is out of the entry's repr too
+
+    def test_the_excluded_field_is_repr_false_and_documented_as_phi(self):
+        field = {f.name: f for f in dataclasses.fields(Cohort)}["excluded"]
+        assert field.repr is False
+        doc = " ".join((Cohort.__doc__ or "").split())
+        assert "excluded" in doc and "MRN" in doc and "PHI" in doc and "private report" in doc
+
+    def test_no_name_is_kept_anywhere(self):
+        for cls in (Cohort, ExcludedPatient, ExclusionSummary):
+            names = {f.name for f in dataclasses.fields(cls)}
+            assert not {n for n in names if "name" in n or "last" in n or "first" in n}, cls
+        assert {f.name for f in dataclasses.fields(ExcludedPatient)} == {
+            "mrn", "ctr_patient_ser", "group", "rule", "valid_mrn"}
+        cohort = select(FakeConnection(cohort=[real_row(11, last="Zzqxlast", first="Zzqxfirst"),
+                                               cohort_row(12, last="Zzqxlast", first="Zzqxfirst")]))
+        assert "Zzqx" not in repr(cohort) and "Zzqx" not in repr(cohort.excluded)
+        assert "Zzqx" not in repr(_summary(cohort))
+
+    def test_the_module_docstring_names_excluded_as_the_only_mrn_holder(self):
+        doc = " ".join((dwh_reader.__doc__ or "").split())
+        assert "never returned" not in doc
+        assert "excluded" in doc and "only" in doc
+
+    def test_override_mrns_never_reach_the_cohort_repr(self):
+        overrides = Exclusions(exclude=frozenset({"synthetic_override_secret"}))
+        cohort = select(FakeConnection(cohort=[real_row(11)]), overrides=overrides)
+        assert "secret" not in repr(cohort).lower() and "secret" not in repr(_summary(cohort)).lower()
 
 
 # ---------------------------------------------------------------------------------------- bundle grouping
@@ -741,7 +1100,7 @@ class TestPrescriptionSql:
 
     def test_since_filter_is_one_uncorrelated_set_of_changed_patients(self):
         """#238: the four branches are one UNION of patient ids, built once, not an OR evaluated per patient."""
-        sql, params = queries.cohort_query(limit=200, since_cutoff=T0)
+        sql, params = queries.cohort_query(since_cutoff=T0)
         start = sql.index("AND p.DimPatientID IN (SELECT ")
         since = sql[start:sql.index("ORDER BY", start)]
         assert since.count("\n    UNION SELECT ") == 3  # delivered record, patient, plan, prescription
@@ -750,13 +1109,13 @@ class TestPrescriptionSql:
         # Each branch has its own FROM; the patient branch re-declares p, so it cannot bind to the outer row.
         assert since.count(" FROM DWH.") == 4 + since.count("EXISTS (SELECT 1 FROM DWH.")
         assert "\n    UNION SELECT p.DimPatientID FROM DWH.DimPatient p WHERE p.HstryDateTime >= ?" in since
-        assert params == (200, T0, T0, T0, T0)
+        assert params == (T0, T0, T0, T0)
 
     def test_since_disables_the_optimizer_row_goal(self):
         """#238: with --since (with or without --limit, and in the MRN id chunks) no row goal may turn the set back
         into a per-patient loop; without --since the query is unchanged."""
         hint = "ORDER BY p.DimPatientID\nOPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))"
-        for kwargs in ({"limit": 200}, {}, {"ids": (1, 2)}):
+        for kwargs in ({}, {"ids": (1, 2)}):
             assert queries.cohort_query(since_cutoff=T0, **kwargs)[0].endswith(hint), kwargs
             assert "OPTION" not in queries.cohort_query(**kwargs)[0], kwargs
 

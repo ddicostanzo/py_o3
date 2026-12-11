@@ -126,9 +126,8 @@ def test_the_cohort_select_returns_the_cohort_columns_in_order():
     sql, _ = queries.cohort_query()
     select = sql.split("\nFROM ", 1)[0]
     assert select == "SELECT " + ", ".join(f"p.{c}" for c in COHORT_COLUMNS)
-    sql_top, params = queries.cohort_query(limit=4)
-    assert sql_top.split("\nFROM ", 1)[0] == "SELECT TOP (?) " + ", ".join(f"p.{c}" for c in COHORT_COLUMNS)
-    assert params == (4,)
+    assert "TOP" not in select
+    assert tuple(queries.COHORT_COLUMNS) == COHORT_COLUMNS
 
 
 def test_the_cohort_select_columns_are_all_declared_in_dwh_columns():
