@@ -3,6 +3,8 @@
 ``run_preflight`` fails with a ``PreflightError`` (CLI exit 2) when any of these does not hold:
 
 * the map files validate;
+* the patient class rules file (``patient_class_rules.json``) validates (spec 2026-12-11-aria-load-test-patients.md
+  decision 9);
 * the DWH (Aura) and O3 connections open;
 * the DWH has every table and column of ``queries.DWH_COLUMNS`` (one ``INFORMATION_SCHEMA.COLUMNS`` query for schema
   ``DWH``, the name bound as a parameter, run once the Aura connection is open, also in a dry run);
@@ -35,6 +37,7 @@ from typing import Any
 
 from api.data_model import O3DataModel
 from aria_load.maps import AriaMaps, MapError, load_maps
+from aria_load.patient_class import DEFAULT_RULES_PATH, PatientClassRules, load_patient_class_rules
 from aria_load.queries import DWH_COLUMNS
 from aria_load.rows import RowSchema
 from helpers.enums import ServerToConnect
@@ -44,6 +47,7 @@ SCHEMA_FILE = Path(__file__).resolve().parent.parent / "Resources" / "O3_2026110
 PHI_FLAG = "phi_allowed"
 
 MSG_MAPS = "the Aria map files do not validate: {detail}"
+MSG_PATIENT_CLASS = "the patient class rules file does not validate: {detail}"
 MSG_SCHEMA = "the packaged O3 schema file cannot be read or parsed ({error_class})"
 MSG_AURA = "cannot open the DWH (Aura) connection ({error_class})"
 MSG_DWH = "the DWH lacks {table}.{column}, which load-aria reads"
@@ -100,6 +104,9 @@ class Preflight:
         The target server and database names from the connection config (not PHI), or None in a dry run.
     run_start : datetime
         ``SYSUTCDATETIME()`` of the O3 server (naive UTC); the local UTC clock in a dry run, where it is unused.
+    patient_class_rules : PatientClassRules | None
+        The validated rules of the patient classifier (``patient_class_rules.json``); ``run_preflight`` always sets it.
+        The default None keeps a positional construction without it working.
     """
 
     maps: AriaMaps
@@ -109,6 +116,7 @@ class Preflight:
     o3_server: str | None
     o3_database: str | None
     run_start: datetime
+    patient_class_rules: PatientClassRules | None = None
 
     def close(self) -> None:
         """Close both connections, ignoring errors."""
@@ -213,6 +221,7 @@ def run_preflight(
     create_connection: Callable[[ServerToConnect], Any] | None = None,
     schema_file: str | Path = SCHEMA_FILE,
     maps_dir: str | Path | None = None,
+    patient_class_rules_path: str | Path = DEFAULT_RULES_PATH,
 ) -> Preflight:
     """Run every preflight check; nothing is written.
 
@@ -227,6 +236,8 @@ def run_preflight(
         The O3 schema file the database must have been built from (tests only; the packaged Fixed file).
     maps_dir : str or Path, optional
         The map folder (tests only).
+    patient_class_rules_path : str or Path, optional
+        The patient class rules file (tests only; the packaged ``patient_class_rules.json``).
 
     Returns
     -------
@@ -246,6 +257,12 @@ def run_preflight(
         detail = str(exc)  # names the file only, never a value from it
     if detail is not None:
         raise PreflightError(MSG_MAPS.format(detail=detail))
+    try:
+        patient_class_rules = load_patient_class_rules(patient_class_rules_path)
+    except MapError as exc:
+        detail = str(exc)  # names the file and a fixed key only, never a value from it
+    if detail is not None:
+        raise PreflightError(MSG_PATIENT_CLASS.format(detail=detail))
     label = None
     try:
         expected = expected_schema_sha256(schema_file)
@@ -264,11 +281,12 @@ def run_preflight(
         _dwh_checks(aura)
         if dry_run:
             return Preflight(maps, schema, aura, None, None, None,
-                             datetime.now(timezone.utc).replace(tzinfo=None))
+                             datetime.now(timezone.utc).replace(tzinfo=None), patient_class_rules)
         o3_config, o3 = _open(create, ServerToConnect.O3, MSG_O3)
         opened.append(o3)
         run_start = _o3_checks(o3, expected)
-        return Preflight(maps, schema, aura, o3, str(o3_config.host), str(o3_config.database), run_start)
+        return Preflight(maps, schema, aura, o3, str(o3_config.host), str(o3_config.database), run_start,
+                         patient_class_rules)
     except BaseException:
         for connection in opened:
             with contextlib.suppress(Exception):

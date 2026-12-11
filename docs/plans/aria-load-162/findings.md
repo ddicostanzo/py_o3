@@ -175,3 +175,24 @@ Decisions and readings of decision 8 (all pinned by fixture cases):
   length) each fail at least one test.
 
 Known failures left to later tasks: the 11 `test_dwh_reader.py` tests and `test_the_seed_supplies_every_required_column`.
+
+## task-06
+
+Files: `src/aria_load/preflight.py`, `tests/aria_load/test_preflight.py`, `README.md` (preflight table row),
+`tests/test_docs_commands.py` (preflight message count 10 -> 11).
+
+Decisions:
+- `run_preflight(..., patient_class_rules_path=DEFAULT_RULES_PATH)` loads the rules right after the maps (a bad maps
+  dir wins over a bad rules file) and before any connection is opened, in a dry run too. A `MapError` becomes
+  `PreflightError(MSG_PATIENT_CLASS.format(detail=str(exc)))`; `MSG_PATIENT_CLASS = "the patient class rules file does
+  not validate: {detail}"`. The detail is the loader's text (file name plus a fixed key name, never a value); the
+  `MapError` is not chained (raised outside the except block, as for `MSG_MAPS`).
+- `Preflight.patient_class_rules: PatientClassRules | None = None` is the last field, with a default so every existing
+  positional construction still works (only `run_preflight` constructs it; it always sets it). task-07 reads
+  `preflight.patient_class_rules`.
+- The DWH column check needed no change: `DWH_COLUMNS["DimPatient"]` already lists ctrPatientSer, PatientLastName,
+  PatientFirstName, PatientType and HstryUserName (task-04); a parametrized test drops each and expects `MSG_DWH`.
+- README row: `the patient class rules file does not validate: <file>` (the docs test maps `{detail}` to `<file>`).
+
+Tests: tests/aria_load + line endings + hygiene: 2194 passed, 2 skipped, 12 failed (the 11 known test_dwh_reader.py
+failures plus test_the_seed_supplies_every_required_column; none new).

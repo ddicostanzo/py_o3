@@ -288,6 +288,7 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | Check | Message |
 |---|---|
 | The map files validate | `the Aria map files do not validate: <file>` |
+| The patient class rules file (`patient_class_rules.json`) validates (a missing key, a non-list or a non-string entry fails; the message names the file and the key, never a value) | `the patient class rules file does not validate: <file>` |
 | The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
 | The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
 | The DWH has every table and column the loader reads (schema `DWH`; names compared without case; the first missing column is named, then ` (and N more)`) | `the DWH lacks <Table>.<Column>, which load-aria reads` |
