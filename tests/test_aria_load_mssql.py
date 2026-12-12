@@ -427,9 +427,10 @@ def test_prescription_skip_and_status_counts_are_reported(runs):
 def test_first_runs_private_report_lists_the_entity_skips(runs):
     with open(runs.first_private_report, newline="", encoding="utf-8") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key", "valid_mrn"]
     assert len(rows) - 1 == len(PRIVATE_SKIPS)
-    assert {tuple(r) for r in rows[1:]} == PRIVATE_SKIPS  # the Retired and Draft prescriptions are not entity skips
+    assert all(r[5] == "" for r in rows[1:])  # valid_mrn is for excluded-patient rows only
+    assert {tuple(r[:5]) for r in rows[1:]} == PRIVATE_SKIPS  # the Retired and Draft prescriptions are not entity skips
 
 
 # --- the second run ----------------------------------------------------------------------------------------------
@@ -620,8 +621,9 @@ def test_since_with_limit_takes_the_lowest_changed_patient(runs, databases, dwh,
 def _read_private_report(path):
     with open(path, newline="", encoding="utf-8") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
-    return {tuple(r) for r in rows[1:]}
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key", "valid_mrn"]
+    assert all(r[5] == "" for r in rows[1:])  # valid_mrn is for excluded-patient rows only
+    return {tuple(r[:5]) for r in rows[1:]}
 
 
 def test_a_loaded_prescription_that_was_revised_is_reported_and_its_new_head_loaded(runs, databases, dwh, o3, tmp_path):

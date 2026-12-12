@@ -281,3 +281,43 @@ success path so a failed final flush exits 2. For task-08: N3 cli.py still handl
 `dataclasses.asdict(cohort)` (asdict ignores `repr=False` and would carry MRNs). Deferred for the user: N4
 `unknown_mrn_count` counts DimPatientIDs, so one MRN on two cohort rows under-counts unknowns (pre-existing); N5 the
 `--mrn-file` SQL match uses server collation and trailing-space rules while overrides use Python strip + casefold.
+
+## task-07
+
+Files: `src/aria_load/report.py`, `src/aria_load/runner.py`, `tests/aria_load/test_report.py` (new),
+`tests/aria_load/test_runner.py` (new `TestExclusions`, header and key-set assertions), `tests/aria_load/test_cli.py`
+(header and row assertions), `tests/test_aria_load_mssql.py` (container tests: header and 5-column compare).
+
+API for task-08 (CLI):
+- `run_load(...)` parameters are unchanged. It copies `cohort.exclusion_summary` (dict copies, field by field) into
+  `report.exclusions` and puts `cohort.excluded` on `RunResult.excluded`.
+- `RunResult(report, refused, skipped, no_longer_approved, excluded, excluded_in_o3)`: `excluded` and
+  `excluded_in_o3` are `list[ExcludedPatient]` (MRNs: private report only). `excluded_in_o3` is non-empty only after a
+  completed full write run whose orphan count ran.
+- `write_private_report(handle, refused, skipped=(), no_longer_approved=(), excluded=(), already_in_o3=())`; call it
+  with `excluded=result.excluded, already_in_o3=result.excluded_in_o3`.
+- `count_orphans(connection, run_start, refused_patients, skipped_entities, excluded_patients) -> (orphans,
+  AlreadyInO3)`; `AlreadyInO3(patients, rows, patient_keys[repr=False])`, `.as_report()` is the report object.
+- `LoadReport.exclusions: ExclusionSummary` (default zero summary) and `LoadReport.already_in_o3: dict | None`;
+  `to_dict()["exclusions"]` has by_group, by_rule, excluded_valid_mrn, overrides, rules_version, override_file (bool),
+  already_in_o3 (None, or `{"patients", "rows": {every WRITTEN_TABLES table}}`). `REPORT_SCHEMA_VERSION` stays 1.
+- `summary_lines()` always carries `excluded patients by group: archived N, qa N, unsure N` and
+  `exclusion overrides: exclude N, include N, include_unneeded N, not_in_cohort N` (labels sorted), before the
+  course-objectives line. The header cohort line (included and excluded counts) is task-08's.
+
+Decisions:
+- Reason texts are `report.EXCLUDED_REASON` (`excluded: {group} ({rule})`), `EXCLUDED_OVERRIDE_REASON`,
+  `EXCLUDED_IN_O3_REASON`. They are deliberately not named `REASON_*`: `tests/test_docs_commands.py::
+  test_readme_lists_every_ingest_reason` scans every `src/**/*.py` for `REASON_*` and checks the INGEST table ("Plan
+  outcomes and reasons"), so a `REASON_*` name in report.py would fail it. Task-11: add the three texts to the load-aria
+  README table (the "Load Aria data into O3" section; the template shows as `excluded: {group} ({rule})`) and to the
+  names list in `test_readme_lists_every_load_aria_reason_and_preflight_message` (reasons count is 23 now).
+- `valid_mrn` is also filled (`yes`/`no`) on the `excluded patient already in O3` row.
+- A rule-excluded patient the file also excludes has rule `override`, so its row reads `excluded: override file`.
+- Excluded keys take precedence over the refused/skipped checks in `count_orphans`. already_in_o3 counts only rows with
+  `LastSeenAt < run_start` (all of an excluded patient's rows, since it is never written).
+- `already_in_o3` is None whenever `report.orphans` is None (dry, partial, aborted, failed orphan query).
+- The private-report row order: refused, skipped, no longer approved, excluded, already in O3.
+
+Tests: tests/aria_load + docs, hygiene, line endings: 2551 passed, 2 skipped, 1 failed (task-10's
+`test_the_seed_supplies_every_required_column`). A mutation (excluded branch disabled in `count_orphans`) fails 6 tests.

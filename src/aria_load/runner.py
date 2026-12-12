@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from aria_load.dwh_reader import Cohort, DwhReadError
+from aria_load.dwh_reader import Cohort, DwhReadError, ExcludedPatient, ExclusionSummary
 from aria_load.maps import AriaMaps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import (
@@ -154,22 +154,55 @@ class RunResult:
     no_longer_approved : list[SkippedEntity]
         Loaded prescriptions that are no longer Approved (spec 6) of committed patients, with MRN (PHI) and Aria
         source key, for the private report only. Not entity skips: they are not in ``skipped`` or ``report.skips``.
+    excluded : list[ExcludedPatient]
+        The patients the rules or the override file left out (``cohort.excluded``), with MRN (PHI), for the private
+        report only.
+    excluded_in_o3 : list[ExcludedPatient]
+        The members of ``excluded`` that already have ``AriaSourceKey`` rows (decision 14), in ``excluded`` order;
+        empty unless the orphan count ran (full write run that completed). For the private report only.
     """
 
     report: LoadReport
     refused: list[RefusedPatient] = field(default_factory=list)
     skipped: list[SkippedEntity] = field(default_factory=list)
     no_longer_approved: list[SkippedEntity] = field(default_factory=list)
+    excluded: list[ExcludedPatient] = field(default_factory=list)
+    excluded_in_o3: list[ExcludedPatient] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AlreadyInO3:
+    """Excluded patients that already have ``AriaSourceKey`` rows (spec decision 14).
+
+    Attributes
+    ----------
+    patients : int
+        Distinct excluded patients with at least one such row.
+    rows : dict[str, int]
+        Those rows per O3 table; every written table is present (0 when none).
+    patient_keys : frozenset[str]
+        Their ``PatientSourceKey`` values (``str(ctrPatientSer)``). Not in ``repr``.
+    """
+
+    patients: int
+    rows: dict[str, int]
+    patient_keys: frozenset[str] = field(repr=False)
+
+    def as_report(self) -> dict[str, Any]:
+        """The ``already_in_o3`` object of the report: counts only."""
+        return {"patients": self.patients, "rows": dict(self.rows)}
 
 
 def count_orphans(connection: Any, run_start: datetime, refused_patients: set[str],
-                  skipped_entities: set[tuple[str, str, str]]) -> dict[str, int]:
+                  skipped_entities: set[tuple[str, str, str]],
+                  excluded_patients: set[str]) -> tuple[dict[str, int], AlreadyInO3]:
     """Count the sidecar rows not seen in this run, per O3 table (spec 7.6). Reads only; never deletes.
 
     A sidecar row is an orphan when its ``LastSeenAt`` is before ``run_start``, its ``PatientSourceKey`` was not
     refused in this run, and its ``(O3Table, SourceTable, SourceKey)`` is not a row the run skipped (a skipped details
     row keeps its old ``LastSeenAt``). Only the skipped row is excluded: other stale rows of the same table and patient
-    still count.
+    still count. A row of an excluded patient (``PatientSourceKey`` in ``excluded_patients``) is never an orphan: the
+    loader leaves it as it is and counts it as already in O3 (patients and rows per table).
 
     Parameters
     ----------
@@ -181,13 +214,18 @@ def count_orphans(connection: Any, run_start: datetime, refused_patients: set[st
         ``PatientSourceKey`` of every patient refused in this run.
     skipped_entities : set[tuple[str, str, str]]
         ``(O3Table, SourceTable, SourceKey)`` of every row skipped in this run.
+    excluded_patients : set[str]
+        ``str(ctrPatientSer)`` of every patient the rules or the override file excluded (the ``PatientSourceKey``
+        form).
 
     Returns
     -------
-    dict[str, int]
-        Orphans per table; every written table is present (0 when none).
+    tuple[dict[str, int], AlreadyInO3]
+        Orphans per table (every written table is present, 0 when none), and the excluded patients already in O3.
     """
     counts = dict.fromkeys(WRITTEN_TABLES, 0)
+    in_o3_rows = dict.fromkeys(WRITTEN_TABLES, 0)
+    in_o3_keys: set[str] = set()
     cursor = connection.cursor()
     try:
         cursor.execute(f"SELECT O3Table, PatientSourceKey, SourceTable, SourceKey FROM {SIDECAR_TABLE} "
@@ -197,6 +235,10 @@ def count_orphans(connection: Any, run_start: datetime, refused_patients: set[st
             if not batch:
                 break
             for table, patient_key, source_table, source_key in batch:
+                if patient_key in excluded_patients:  # left as it is: not an orphan, counted as already in O3
+                    in_o3_keys.add(patient_key)
+                    in_o3_rows[table] = in_o3_rows.get(table, 0) + 1
+                    continue
                 if patient_key in refused_patients or (table, source_table, source_key) in skipped_entities:
                     continue
                 counts[table] = counts.get(table, 0) + 1
@@ -205,7 +247,7 @@ def count_orphans(connection: Any, run_start: datetime, refused_patients: set[st
             cursor.close()
         with contextlib.suppress(Exception):
             connection.rollback()  # ends the read transaction
-    return counts
+    return counts, AlreadyInO3(len(in_o3_keys), in_o3_rows, frozenset(in_o3_keys))
 
 
 def _bump(counter: dict[str, int], key: str | None) -> None:
@@ -267,7 +309,10 @@ def run_load(
     schema : RowSchema
         The column resolver for the row builders.
     cohort : Cohort
-        The selected patients (and the unknown-MRN count).
+        The selected patients, the unknown-MRN count and the exclusions. ``cohort.exclusion_summary`` is copied into
+        ``report.exclusions``; ``cohort.excluded`` goes to ``RunResult.excluded``. Excluded patients are never read or
+        written; in a completed full write run their ``AriaSourceKey`` rows are counted as already in O3, not as
+        orphans.
     dry_run : bool
         Report mode only; the writer decides what is written.
     full_run : bool
@@ -292,8 +337,15 @@ def run_load(
         exits 1); the counts so far are still complete. The caller also exits 1 when at least one patient was read,
         none was committed and ``report.internal_errors + report.database_errors`` equals ``report.patients_read``.
     """
+    summary = cohort.exclusion_summary  # read field by field: never dataclasses.asdict(cohort) (it would carry MRNs)
     report = LoadReport(mode="dry-run" if dry_run else "write", full_run=full_run,
-                        cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count)
+                        cohort_size=len(cohort.dim_patient_ids), unknown_mrns=cohort.unknown_mrn_count,
+                        exclusions=ExclusionSummary(
+                            by_group=dict(summary.by_group), by_rule=dict(summary.by_rule),
+                            excluded_valid_mrn=dict(summary.excluded_valid_mrn), overrides=dict(summary.overrides),
+                            rules_version=summary.rules_version, override_file=summary.override_file))
+    excluded = list(cohort.excluded)
+    excluded_in_o3: list[ExcludedPatient] = []
     refused: list[RefusedPatient] = []
     skipped: list[SkippedEntity] = []
     no_longer_approved: list[SkippedEntity] = []
@@ -362,12 +414,15 @@ def run_load(
     report.tables = {table: writer.counts[table] for table in WRITTEN_TABLES}
     if report.aborted is None and full_run and orphan_connection is not None:
         try:
-            report.orphans = count_orphans(orphan_connection, run_start, refused_patients, skipped_entities)
+            report.orphans, in_o3 = count_orphans(orphan_connection, run_start, refused_patients, skipped_entities,
+                                                  {p.ctr_patient_ser for p in excluded})
+            report.already_in_o3 = in_o3.as_report()
+            excluded_in_o3 = [p for p in excluded if p.ctr_patient_ser in in_o3.patient_keys]
         except KeyboardInterrupt:
             report.aborted = ABORT_INTERRUPTED  # the reports are still written
         except Exception as exc:  # noqa: BLE001 - class name only
             report.aborted = ABORT_ORPHANS.format(error_class=type(exc).__name__)
-    return RunResult(report, refused, skipped, no_longer_approved)
+    return RunResult(report, refused, skipped, no_longer_approved, excluded, excluded_in_o3)
 
 
 if __name__ == "__main__":
