@@ -402,3 +402,32 @@ NOT verified (no Docker): the container run itself: the seed loading on SQL Serv
 19/45), the cohort SQL picking Q up, owner-only file creation on the CI runner, the private-report row, `already_in_o3`
 zeros after the real orphan query. The `--since` tests were reasoned through (Q's dates are 2024, so no cutoff selects
 it) but not run.
+
+## task-11
+
+Files: `README.md` (new subsection "Excluding test and QA patients" in the load-aria section, plus edits to the cohort
+step, the `--exclusions` and `--private-report` option bullets, the different-files paragraph, the header paragraph,
+the refusal table and the report contents), `tests/test_docs_commands.py`, `.gitignore`,
+`docs/specs/2026-12-04-aria-load.md` (Deferred line), `docs/specs/2026-12-11-aria-load-test-patients.md` (decision 13),
+`docs/plans/aria-load/findings.md` (2026-12-11 re-run note), `AGENTS.md` (project structure and the load-aria command
+comment).
+
+Decisions:
+- The README heading is `### Excluding test and QA patients`, matching `MSG_NOT_OWNER_ONLY` unchanged; a docs test
+  extracts the phrase from the message and checks a heading of that title exists.
+- Owner-only commands: the cmd.exe block equals `tests/owner_only_commands.py` with the file name filled in; the
+  PowerShell block is the same lines with `%USERNAME%` written `${env:USERNAME}` (checked by hand in PowerShell: both
+  icacls calls succeed and leave one `(F)` entry). The docs test derives the PowerShell form from the constants and also
+  fails on any other `icacls` / `chmod` line in the README code blocks.
+- The three reasons are listed in the Refusal reasons table as `excluded: <group> (<rule>)`, `excluded: override file`
+  and `excluded patient already in O3`; the docs test maps `{group}` and `{rule}` to `<group>` / `<rule>` (reason count
+  23 -> 26). A new test checks that the four `exclusions.MSG_*` texts are in README table rows.
+- Spec decision 17 already said nameless fixtures are excluded as qa (R10); unchanged. Decision 13 reworded (N2); the
+  option bullet reworded (N3, "before the preflight, and before any output file is created").
+
+Gotcha: `docs/plans/aria-load/findings.md` is LF in the working tree and in the index (`.gitattributes`: `* text=auto
+eol=lf`; no CRLF byte in it before or after), not CRLF as the task said. The note was appended with LF, so the file
+stays uniformly LF.
+
+Tests: tests/aria_load + docs, hygiene, line endings: 2603 passed, 2 skipped, 1 failed (task-10's
+`test_the_seed_supplies_every_required_column`).

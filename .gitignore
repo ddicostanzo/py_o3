@@ -323,3 +323,6 @@ src/Resources/crosswalk.json
 .grepai/
 .worktrees/
 .serena/
+
+# load-aria override file: MRNs (PHI), local only (#162)
+aria_exclusions.json

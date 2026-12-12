@@ -183,7 +183,8 @@ practical for a full run of about 35.8k patients and does not stop the next full
     placeholder or untreated patient; file MRNs that match no cohort row are counted (`not_in_cohort`), never echoed.
     A run is refused (exit 2, nothing written, before the preflight) when the file cannot be read, is not valid JSON of
     that shape, has an MRN in both lists, or is not readable by its owner only. That applies to the default file too
-    (user): a non-owner-only `./aria_exclusions.json` blocks every run until fixed. The owner-only check is a new public
+    (user): a non-owner-only default file blocks every run that uses it (an explicit `--exclusions` path wins over the
+    default file), until it is fixed. The owner-only check is a new public
     function in `dicom_ingest.private_output` that the existing output check and this input check share (POSIX: no
     group or other mode bits; Windows: the same DACL rule as the outputs). The README gives the `icacls` and `chmod`
     commands that make the file pass. Messages are fixed, distinct per cause (unreadable or missing; malformed; an MRN in both lists; not owner-only, pointing to the README) and never echo the path or an MRN. The file is opened once; the owner check and the read use the same handle; a non-regular file is refused. The file is read after the `--mrn-file` read and before the `--report` folder check and the private-report claim, so a refused run creates no file. The file joins the

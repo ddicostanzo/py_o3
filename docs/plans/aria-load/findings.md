@@ -857,3 +857,8 @@ instead of skipped, so `dose item out of range` now means more than 10 integer d
 `Linac`; the `_MODEL` machines stay unmapped. Expected, no change: stereotactic unknown site 1,294 (diagnosis site
 `NA`, `Other Sites` or blank, no primary ICD code, and no site keyword in `VolumeId`), facility none 287 (only the
 placeholder machine), course intent and xrt_technique NULLs (no O3 value).
+
+Re-run 2026-12-11 on `56aad28` (DWH refreshed overnight): cohort 35,764 -> 35,774; 35,774 committed, 0 refused;
+`dose item out of range` 308 -> 0; prescription and phase target doses 28,424 each with 4 skipped each (6 without
+unit, 2 implausible); RTPrescription / RTPhase 18,611; delivery_device `<other>` 1,923 -> 1,876 (= protons 1,861 + 15
+`_MODEL` commissioning plans, both NULL by decision). Everything else moved only with the 10 new patients.

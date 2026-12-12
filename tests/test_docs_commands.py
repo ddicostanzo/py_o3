@@ -175,21 +175,74 @@ def test_readme_lists_every_load_aria_reason_and_preflight_message():
     writer = _load_aria_module("aria_load.o3_writer")
     runner = _load_aria_module("aria_load.runner")
     rows_module = _load_aria_module("aria_load.rows")
+    report_module = _load_aria_module("aria_load.report")
     preflight = _load_aria_module("aria_load.preflight")
 
     def placeholders(text: str) -> str:
         return (text.replace("{table}", "<Table>").replace("{column}", "<Column>")
-                .replace("{error_class}", "<ClassName>").replace("{detail}", "<file>"))
+                .replace("{error_class}", "<ClassName>").replace("{detail}", "<file>")
+                .replace("{group}", "<group>").replace("{rule}", "<rule>"))
 
     reasons = [placeholders(v) for k, v in vars(writer).items() if k.startswith(("REFUSAL_", "SKIP_"))]
     reasons += [placeholders(getattr(runner, name))
                 for name in ("REFUSAL_INTERNAL", "REFUSAL_AMBIGUOUS_SOURCE", "NO_LONGER_APPROVED_REASON",
                              "ABORT_O3", "ABORT_READ", "ABORT_INTERNAL")]
+    # The patient exclusion reasons of the private report (#162).
+    reasons += [placeholders(getattr(report_module, name))
+                for name in ("EXCLUDED_REASON", "EXCLUDED_OVERRIDE_REASON", "EXCLUDED_IN_O3_REASON")]
     # The prescription skip reasons are built by rows.py (they equal rules.SKIP_*).
     reasons += [placeholders(v) for k, v in vars(rows_module).items() if k.startswith("SKIP_")]
     messages = [placeholders(v) for k, v in vars(preflight).items() if k.startswith("MSG_") and k != "MSG_CLOCK"]
-    assert len(reasons) == 23 and len(messages) == 11, (reasons, messages)
+    assert len(reasons) == 26 and len(messages) == 11, (reasons, messages)
     section = _readme_load_aria()
     rows = [line for line in section.splitlines() if line.startswith("| ")]
     missing = sorted(text for text in reasons + messages if not any(f"`{text}`" in row for row in rows))
+    assert not missing, f"README 'Load Aria data into O3' tables miss: {missing}"
+
+
+def _readme_code_lines() -> set[str]:
+    """Every line of a fenced code block in the README load-aria section."""
+    blocks = re.findall(r"^```[a-z]*\n(.*?)^```", _readme_load_aria(), re.MULTILINE | re.DOTALL)
+    return {line.strip() for block in blocks for line in block.splitlines()}
+
+
+def test_readme_owner_only_commands_equal_the_tested_constants():
+    """The README icacls and chmod lines are the ones tests/owner_only_commands.py runs (#162).
+
+    The cmd.exe form is the constant with the file name filled in; the PowerShell form is the same line with the
+    ``%USERNAME%`` variable written as ``${env:USERNAME}``.
+    """
+    sys.path.insert(0, str(ROOT / "tests"))
+    try:
+        constants = __import__("owner_only_commands", fromlist=["_"])
+    finally:
+        sys.path.remove(str(ROOT / "tests"))
+    lines = _readme_code_lines()
+    name = "aria_exclusions.json"
+    expected = [template.format(file=name) for template in constants.WINDOWS_COMMANDS + constants.POSIX_COMMANDS]
+    expected += [template.format(file=name).replace("%USERNAME%", "${env:USERNAME}")
+                 for template in constants.WINDOWS_COMMANDS]
+    assert len(expected) == 5 and len(set(expected)) == 5, expected
+    missing = [line for line in expected if line not in lines]
+    assert not missing, f"README code blocks miss: {missing}"
+    stray = sorted(line for line in lines if line.startswith(("icacls ", "chmod ")) and line not in expected)
+    assert not stray, f"README owner-only commands that the tests do not run: {stray}"
+
+
+def test_readme_has_the_section_the_not_owner_only_message_names():
+    """MSG_NOT_OWNER_ONLY points to a README section; a heading with that title must exist (#162)."""
+    exclusions = _load_aria_module("aria_load.exclusions")
+    named = re.search(r"\(section on ([^)]+)\)", exclusions.MSG_NOT_OWNER_ONLY)
+    assert named, exclusions.MSG_NOT_OWNER_ONLY
+    headings = re.findall(r"^### (.+)$", _readme_load_aria(), re.MULTILINE)
+    assert named.group(1).casefold() in [heading.casefold() for heading in headings], (named.group(1), headings)
+
+
+def test_readme_lists_every_exclusions_file_error_message():
+    """Each distinct --exclusions refusal text is in a README table row (#162); the four causes stay distinct."""
+    exclusions = _load_aria_module("aria_load.exclusions")
+    messages = [v for k, v in vars(exclusions).items() if k.startswith("MSG_")]
+    assert len(messages) == 4 and len(set(messages)) == 4, messages
+    rows = [line for line in _readme_load_aria().splitlines() if line.startswith("| ")]
+    missing = [text for text in messages if not any(f"`{text}`" in row for row in rows)]
     assert not missing, f"README 'Load Aria data into O3' tables miss: {missing}"
