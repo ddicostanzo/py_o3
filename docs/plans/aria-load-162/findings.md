@@ -360,3 +360,10 @@ Tests: `test_cli.py` gets an autouse `monkeypatch.chdir(tmp_path)`; new classes 
 
 Gotchas: the loose-file tests skip when files made by the platform default are already owner-only (umask 077). The
 container tests (`tests/test_aria_load_mssql.py`) still pass no `--exclusions` file: task-10 (review-group-4 W1).
+
+## review-group-5
+
+No BLOCKING, no WARNING. For task-11: N2 reword spec decision 13 to "a non-owner-only default file blocks every run
+that uses it" (an explicit `--exclusions` wins, plan criterion); N3 README option bullet: "exits 2 before the
+preflight, and before any output file is created". Deferred: N1 no CLI test passes overrides together with
+`--mrn-file` / `--since` / `--limit` (wiring is unconditional today).
