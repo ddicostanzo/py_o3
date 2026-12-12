@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--exclusions", metavar="PATH",
                    help="Owner-only JSON of MRNs to exclude and include (PHI file; default: ./aria_exclusions.json "
                         "when it exists).")
-    p.add_argument("--limit", type=_positive_int, metavar="N", help="Load only the first N cohort patients.")
+    p.add_argument("--limit", type=_positive_int, metavar="N", help="Load only the first N loadable patients (after exclusion).")
     p.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD",
                    help="Best effort: patients with a delivered record or a DWH change on or after DATE minus 7 days.")
     p.add_argument("--dry-run", action="store_true",

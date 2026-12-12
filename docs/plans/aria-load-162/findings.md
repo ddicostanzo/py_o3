@@ -431,3 +431,20 @@ stays uniformly LF.
 
 Tests: tests/aria_load + docs, hygiene, line endings: 2603 passed, 2 skipped, 1 failed (task-10's
 `test_the_seed_supplies_every_required_column`).
+
+## review-integration
+
+Final verification on the merged branch: build OK, ruff clean (tracked files), full suite 4987 passed, 93 skipped
+(container tests skip: no Docker locally). Bug review (whole branch, cross-module seams) and spec-axis review (plan.json
+criteria, spec AC1-18): no BLOCKING; every criterion MET or MET in substance.
+
+## review-loop-pass-1
+
+No BLOCKING findings, so no verification pass. Doc fixes made: `--limit` help and README say N loadable patients after
+exclusion; README R2a/R2b/R2c summary corrected (R2c is qa only with a strong term). Deferred (listed for the user, not
+filed: public repo, user decides): header label "M excluded: test/QA, archived or unsure" also counts file-excluded real
+patients and covers the whole cohort under `--limit`; collision message names `--exclusions` for the default file;
+override match key not NFC-normalized; rules-file error message carries a key name and exception class besides the
+file; when rules and file both exclude, the private-report reason is `override file` (rule label lost there, kept in
+`by_rule`); seed patient Q's surname is not person-style (R5 still fires first); the handoff's "findings.md is CRLF"
+was wrong (LF); plus the per-group deferred items above.

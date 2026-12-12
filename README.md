@@ -321,7 +321,8 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
   missing (when named), unreadable, malformed, lists an MRN twice across the lists or is readable by others exits 2
   before the preflight, and before any output file is created. See
   [Excluding test and QA patients](#excluding-test-and-qa-patients).
-- `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
+- `--limit N`: the first N loadable patients (after the test/QA exclusion), ordered by `DimPatientID`. The whole
+  cohort is still read and classified, and the exclusion counts cover it.
 - `--since YYYY-MM-DD`: best effort. It selects patients with a delivered record on or after DATE minus 7 days, or a
   `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no
   such column), or on a prescription reached from one of their courses (`DimPrescription.HstryDateTime`). An edit of
@@ -365,9 +366,10 @@ The rules R0 to R15 run in order and the first match decides; the rule list, the
 names are in `src/Resources/aria_maps/patient_class_rules.json` (rules version `v5`, checked at preflight). In short:
 
 - R0, R1: the `NA` placeholder or `DimPatientID` 0, and 20-digit IDs, are `qa` (or `archived`).
-- R2a to R2c: a `DeletedPatient` record or a "do not use", archived, merged or duplicate marker in the ID or name is
-  `archived` (`qa` when a QA term or a name that is not person-style goes with it); a `PUBLIC` or `ZZPUBLIC` surname
-  is `qa`.
+- R2a: a `DeletedPatient` record is `archived`, or `qa` when its name is not person-style or its ID holds a QA term.
+- R2b: a `PUBLIC` or `ZZPUBLIC` surname is `qa`.
+- R2c: a "do not use", archived, merged or duplicate marker in the ID or name is `archived`, or `qa` when a strong
+  term (test, phantom, QA, teaching, training, demo, physics, dummy, fake, study, resident) is also there.
 - R3, R5: a QA term (test, phantom, QA, teaching, physics, dummy, fake and similar, matched as whole words) in the name
   (R3, valid MRN) or in the ID or name (R5) is `qa`. Common-name terms (weak terms) are ignored for a valid MRN.
 - R4: a valid MRN with a person-style name is `real`. R11: a 9-digit legacy ID (not a valid MRN, no leading 0, not all
