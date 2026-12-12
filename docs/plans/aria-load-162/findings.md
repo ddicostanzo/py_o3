@@ -328,3 +328,35 @@ No BLOCKING. For task-10: W1 tests/test_aria_load_mssql.py asserts every private
 and a fixed row count; once the CLI writes excluded rows, the container runs need the include `--exclusions` file (or
 filter `excluded` rows). Deferred for the user: N1 `count_orphans` lets an excluded key win over a loaded key sharing
 one ctrPatientSer (unlikely); N3 private-report CSV does not escape formula-leading characters (pre-existing).
+
+## task-08
+
+Files: `src/aria_load/cli.py`, `tests/aria_load/test_cli.py`, `README.md` (the synopsis line and the `--exclusions` option
+bullet only; task-11 writes the section).
+
+Behaviour:
+- `--exclusions PATH`. `_effective_exclusions_path`: the explicit path, else `Path.cwd() / aria_exclusions.json` when
+  `os.path.lexists` (a directory or dangling link named like the default is refused as unreadable, not ignored), else
+  none. `_run` stores the effective path back in `args.exclusions`, so `_first_collision` (pair order: report, private,
+  mrn-file, exclusions) sees it and a default file named by `--report` collides.
+- `--exclusions` joins the empty-path (`Error: --exclusions needs a file path`) and NUL (`Error: --exclusions is not a
+  valid file path`) checks. Order in `_run`: empty, NUL, effective path, collision, `--mrn-file` read,
+  `read_exclusions`, `--report` folder check, private-report claim, preflight. `ExclusionsError` prints
+  `Error: <fixed MSG_*>` and exits 2 (a non-owner-only default file too).
+- `select_cohort(limit, since, mrns, rules=pre.patient_class_rules, overrides=<Exclusions or None>)`. New handler for any
+  other `Exception`: `Error: cannot select the cohort (<ClassName>)`, exit 2; the `DwhReadError` handler is unchanged.
+- Header cohort line: `cohort: N patient(s) (M excluded: test/QA, archived or unsure)`, M = `len(cohort.excluded)` (rule
+  exclusions and file exclusions of real patients; counts only).
+- `write_private_report(..., result.excluded, result.excluded_in_o3)`. The report gets `exclusions` through `run_load`
+  (task-07); nothing in cli.py touches `dataclasses.asdict(cohort)`.
+
+Tests: `test_cli.py` gets an autouse `monkeypatch.chdir(tmp_path)`; new classes `TestExclusionsOption`,
+`TestExclusionsRefusals` (11 failure kinds, explicit and default, each: exit 2, exact stderr, preflight spy not called, no
+`--report` or `--private-report` file), `TestExclusionsPathChecks`, `TestCohortLineAndReports`,
+`TestCohortSelectionFailures`, `TestTheRealReaderWithOverrides` (real `DwhReader.select_cohort` on the
+`test_dwh_reader.FakeConnection`; only `read_bundles` is replaced by a subclass; include, exclude, rule exclusions and
+`not_in_cohort` in one run). tests/aria_load + docs, hygiene, line endings: 2600 passed, 2 skipped, 1 failed (task-10's
+`test_the_seed_supplies_every_required_column`).
+
+Gotchas: the loose-file tests skip when files made by the platform default are already owner-only (umask 077). The
+container tests (`tests/test_aria_load_mssql.py`) still pass no `--exclusions` file: task-10 (review-group-4 W1).

@@ -129,7 +129,7 @@ writes no file; an I/O error while writing several step scripts can leave the ea
 ## Load Aria data into O3
 
 ```bash
-uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
+uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
 ```
 
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
@@ -314,6 +314,9 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
   O3-side refusal such as `PatIDS differs from this run`.
 - `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
   echoed. An unreadable or empty file exits 2 without printing its contents.
+- `--exclusions PATH`: an owner-only JSON file of MRNs to exclude and to include (`{"exclude": [...], "include": [...]}`;
+  a PHI file). Without it, `./aria_exclusions.json` is used when it exists. A file that is missing (when named),
+  unreadable, malformed or readable by others exits 2 before anything is read or written.
 - `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
 - `--since YYYY-MM-DD`: best effort. It selects patients with a delivered record on or after DATE minus 7 days, or a
   `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no

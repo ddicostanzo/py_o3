@@ -15,9 +15,16 @@ import pytest
 
 import aria_load.cli as load_cli
 import cli as top_cli
-from aria_load.dwh_reader import Cohort, DwhReadError
+from aria_load.dwh_reader import Cohort, DwhReader, DwhReadError, ExcludedPatient, ExclusionSummary
+from aria_load.exclusions import (
+    MSG_MALFORMED,
+    MSG_NOT_OWNER_ONLY,
+    MSG_OVERLAP,
+    MSG_UNREADABLE,
+    Exclusions,
+)
 from aria_load.o3_writer import O3ConnectionLost, PatientResult
-from dicom_ingest.private_output import PrivateOutputError
+from dicom_ingest.private_output import PrivateOutputError, is_owner_only, open_private
 from helpers.enums import ServerToConnect
 from sql.connection.mssql import MSSQLConnection
 from tests.aria_load.aria_fakes import (
@@ -29,6 +36,8 @@ from tests.aria_load.aria_fakes import (
     dwh_answers,
     o3_answers,
 )
+from tests.aria_load.test_dwh_reader import FakeConnection as CohortConnection
+from tests.aria_load.test_dwh_reader import archived_row, cohort_row, mrn_for, real_row
 from tests.aria_load.test_runner import SER_RETIRED, bundle, mixed_bundle
 
 LEAK = "SYNTHETIC_SECRET_IN_AN_EXCEPTION_MESSAGE"
@@ -78,6 +87,12 @@ def run(argv, capsys):
 
 
 @pytest.fixture(autouse=True)
+def _in_tmp_path(monkeypatch, tmp_path):
+    """Every test runs in its own folder: a developer's real ./aria_exclusions.json is never read."""
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_input(monkeypatch):
     def refuse(*_a, **_k):
         raise AssertionError("input() called without a TTY test")
@@ -91,13 +106,15 @@ class TestParser:
         args = load_cli.build_parser().parse_args([])
         assert (args.patids, args.dry_run, args.yes, args.limit, args.since) == ("Aria", False, False, None, None)
         assert args.mrn_file is None and args.report is None and args.private_report is None
+        assert args.exclusions is None
 
     def test_every_option(self):
         args = load_cli.build_parser().parse_args(
             ["--mrn-file", "m.txt", "--limit", "5", "--since", "2026-01-31", "--dry-run", "--report", "r.json",
-             "--private-report", "p.csv", "--patids", "FAKE", "--yes"])
+             "--private-report", "p.csv", "--patids", "FAKE", "--yes", "--exclusions", "e.json"])
         assert args.limit == 5 and str(args.since) == "2026-01-31" and args.dry_run and args.yes
         assert (args.mrn_file, args.report, args.private_report, args.patids) == ("m.txt", "r.json", "p.csv", "FAKE")
+        assert args.exclusions == "e.json"
 
     @pytest.mark.parametrize("bad", [["--limit", "0"], ["--limit", "-3"], ["--limit", "x"], ["--since", "2026-13-01"],
                                      ["--since", "20261204"], ["--since", "2026-1-1"], ["--since", "yesterday"],
@@ -116,7 +133,7 @@ class TestParser:
         out = capsys.readouterr().out
         assert "usage: py-o3 load-aria" in out
         for flag in ("--mrn-file", "--limit", "--since", "--dry-run", "--report", "--private-report", "--patids",
-                     "--yes"):
+                     "--yes", "--exclusions"):
             assert flag in out
 
 
@@ -384,8 +401,8 @@ class TestIntersection:
         world = World(monkeypatch, [bundle(1)])
         code, out, _ = run(["--yes"], capsys)
         args = dict(world.reader.cohort_args)
-        rules = args.pop("rules")  # the preflight's patient class rules (wired fully in task-08)
-        assert code == 0 and args == {"limit": None, "since": None, "mrns": None}
+        rules = args.pop("rules")  # the preflight's patient class rules
+        assert code == 0 and args == {"limit": None, "since": None, "mrns": None, "overrides": None}
         assert rules.rules_version
         assert "full" in out
 
@@ -841,3 +858,426 @@ class TestPrescriptionsNoLongerApproved:
         assert list(csv.reader(private.read_text(encoding="utf-8").splitlines())) == [
             ["mrn", "reason", "table", "source_table", "source_key", "valid_mrn"]]
         assert "no longer approved" not in out
+
+
+# ------------------------------------------------------------------ the override file (#162, spec 2026-12-11)
+
+def owner_only_file(path, content):
+    """An owner-only file made by ``open_private``, as the real outputs are."""
+    with open_private(path) as handle:
+        handle.write(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+def loose_file(path, content="{}"):
+    """A file made the ordinary way: not owner-only (skipped when the platform default already is)."""
+    path.write_text(content, encoding="utf-8")
+    if is_owner_only(path):
+        pytest.skip("files made here are owner-only already (umask 077)")
+    return path
+
+
+def excluded(n, group="qa", rule="R10", valid=False):
+    return ExcludedPatient(f"SYNTHETIC_MRN_{n}", str(5000 + n), group, rule, valid)
+
+
+def summary(**fields):
+    return dataclasses.replace(ExclusionSummary.empty(rules_version="SYNTHETIC_VERSION", override_file=True), **fields)
+
+
+def zero_overrides(**counts):
+    return {"exclude": 0, "include": 0, "include_unneeded": 0, "not_in_cohort": 0, **counts}
+
+
+@pytest.fixture
+def preflight_calls(monkeypatch):
+    calls: list[dict] = []
+    real = load_cli.run_preflight
+    monkeypatch.setattr(load_cli, "run_preflight", lambda **kw: calls.append(kw) or real(**kw))
+    return calls
+
+
+class TestExclusionsOption:
+    def test_a_default_file_in_the_working_directory_is_used(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        owner_only_file(tmp_path / "aria_exclusions.json",
+                        {"exclude": [" SYNTHETIC_MRN_E "], "include": ["SYNTHETIC_MRN_I"]})
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0
+        assert world.reader.cohort_args["overrides"] == Exclusions(
+            exclude=frozenset({"synthetic_mrn_e"}), include=frozenset({"synthetic_mrn_i"}))
+        assert "SYNTHETIC_MRN" not in out + err
+
+    def test_the_explicit_path_wins_over_the_default_file(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        owner_only_file(tmp_path / "aria_exclusions.json", {"exclude": ["SYNTHETIC_MRN_DEFAULT"]})
+        other = owner_only_file(tmp_path / "other.json", {"include": ["SYNTHETIC_MRN_OTHER"]})
+        code, *_ = run(["--yes", "--exclusions", str(other)], capsys)
+        assert code == 0
+        assert world.reader.cohort_args["overrides"] == Exclusions(include=frozenset({"synthetic_mrn_other"}))
+
+    def test_a_missing_default_file_is_ignored(self, monkeypatch, capsys):
+        world = World(monkeypatch, [bundle(1)])
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0 and err == "" and world.reader.cohort_args["overrides"] is None
+
+    def test_an_empty_file_is_an_override_file_with_nothing_in_it(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        code, *_ = run(["--yes", "--exclusions", str(owner_only_file(tmp_path / "e.json", {}))], capsys)
+        assert code == 0 and world.reader.cohort_args["overrides"] == Exclusions()
+
+    def test_rules_come_from_the_preflight(self, monkeypatch, capsys):
+        world = World(monkeypatch, [bundle(1)])
+        run(["--yes"], capsys)
+        assert world.reader.cohort_args["rules"].rules_version
+
+    def test_a_dry_run_reads_the_file_too(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)])
+        code, *_ = run(["--dry-run", "--exclusions", str(owner_only_file(tmp_path / "e.json", {}))], capsys)
+        assert code == 0 and world.reader.cohort_args["overrides"] == Exclusions()
+
+
+class TestExclusionsRefusals:
+    """AC11: each failure exits 2 with a fixed message before run_preflight, and a refused run creates no file."""
+
+    def made(self, kind, tmp_path):
+        """(path argument or None, expected message) of one failure kind; the default file when the path is None."""
+        path = tmp_path / ("aria_exclusions.json" if kind.endswith("default") else "SYNTHETIC_PATH_e.json")
+        name = kind.removesuffix("_default")
+        if name == "missing":
+            return str(path), MSG_UNREADABLE, kind
+        if name == "directory":
+            path.mkdir()
+            return str(path), MSG_UNREADABLE, kind
+        if name == "malformed":
+            owner_only_file(path, '{"exclude": ["SYNTHETIC_MRN_SECRET"], "other": []}')
+            return str(path), MSG_MALFORMED, kind
+        if name == "not_json":
+            owner_only_file(path, "{SYNTHETIC_MRN_SECRET")
+            return str(path), MSG_MALFORMED, kind
+        if name == "overlap":
+            owner_only_file(path, {"exclude": ["SYNTHETIC_MRN_SECRET"], "include": ["synthetic_mrn_secret"]})
+            return str(path), MSG_OVERLAP, kind
+        assert name == "loose"
+        loose_file(path, '{"exclude": ["SYNTHETIC_MRN_SECRET"]}')
+        return str(path), MSG_NOT_OWNER_ONLY, kind
+
+    @pytest.mark.parametrize("kind", ["missing", "directory", "malformed", "not_json", "overlap", "loose",
+                                      "directory_default", "malformed_default", "not_json_default",
+                                      "overlap_default", "loose_default"])
+    def test_every_failure_exits_2_before_the_preflight_and_creates_no_file(
+            self, monkeypatch, capsys, tmp_path, preflight_calls, kind):
+        world = World(monkeypatch, [bundle(1)])
+        path, message, kind = self.made(kind, tmp_path)
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        argv = ["--yes", "--report", str(report), "--private-report", str(private)]
+        if not kind.endswith("default"):
+            argv += ["--exclusions", path]
+        code, out, err = run(argv, capsys)
+        assert code == 2 and err == f"Error: {message}\n" and out == ""
+        assert preflight_calls == [] and world.requested == [] and world.writers == []
+        assert world.reader.cohort_args is None
+        assert not report.exists() and not private.exists()
+        assert "SYNTHETIC" not in out + err and str(tmp_path) not in out + err
+
+    def test_an_explicit_missing_path_is_refused_even_when_a_default_file_exists(self, monkeypatch, capsys, tmp_path,
+                                                                               preflight_calls):
+        World(monkeypatch, [bundle(1)])
+        owner_only_file(tmp_path / "aria_exclusions.json", {})
+        code, out, err = run(["--yes", "--exclusions", str(tmp_path / "nope.json")], capsys)
+        assert code == 2 and err == f"Error: {MSG_UNREADABLE}\n" and preflight_calls == []
+
+    def test_a_directory_named_like_the_default_file_is_refused_not_ignored(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        (tmp_path / "aria_exclusions.json").mkdir()
+        code, out, err = run(["--yes"], capsys)
+        assert code == 2 and err == f"Error: {MSG_UNREADABLE}\n"
+
+    def test_the_file_is_read_after_the_mrn_file_and_before_the_report_folder_and_the_private_claim(
+            self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        events: list[str] = []
+        real_read, real_claim = load_cli.read_exclusions, load_cli.open_private
+        real_mrn = load_cli._read_mrn_file
+        monkeypatch.setattr(load_cli, "_read_mrn_file", lambda path: events.append("mrn") or real_mrn(path))
+        monkeypatch.setattr(load_cli, "read_exclusions", lambda path: events.append("exclusions") or real_read(path))
+        monkeypatch.setattr(load_cli, "open_private", lambda path, **kw: events.append("claim") or real_claim(path, **kw))
+        mrns = tmp_path / "m.txt"
+        mrns.write_text("SYNTHETIC_MRN_1\n", encoding="utf-8")
+        good = owner_only_file(tmp_path / "e.json", {})
+        code, *_ = run(["--yes", "--mrn-file", str(mrns), "--exclusions", str(good),
+                        "--private-report", str(tmp_path / "p.csv")], capsys)
+        assert code == 0 and events == ["mrn", "exclusions", "claim"]
+
+    def test_a_bad_mrn_file_is_reported_before_a_bad_exclusions_file(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        events: list[str] = []
+        real_read = load_cli.read_exclusions
+        monkeypatch.setattr(load_cli, "read_exclusions", lambda path: events.append("exclusions") or real_read(path))
+        code, out, err = run(["--yes", "--mrn-file", str(tmp_path / "missing.txt"),
+                              "--exclusions", str(tmp_path / "missing.json")], capsys)
+        assert code == 2 and "--mrn-file" in err and events == []
+
+    def test_a_bad_exclusions_file_is_reported_before_the_report_folder_check(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        code, out, err = run(["--yes", "--report", str(tmp_path / "nope" / "r.json"),
+                              "--exclusions", str(tmp_path / "missing.json")], capsys)
+        assert code == 2 and err == f"Error: {MSG_UNREADABLE}\n"
+
+    def test_a_bad_exclusions_file_leaves_an_existing_private_report_untouched(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        private = owner_only_file(tmp_path / "p.csv", "SYNTHETIC_OLD_CONTENT")
+        code, *_ = run(["--yes", "--private-report", str(private), "--exclusions", str(tmp_path / "missing.json")],
+                       capsys)
+        assert code == 2 and private.read_text(encoding="utf-8") == "SYNTHETIC_OLD_CONTENT"
+
+    def test_the_mrn_file_is_read_even_though_the_exclusions_file_fails_later(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        mrns = tmp_path / "m.txt"
+        mrns.write_text("SYNTHETIC_MRN_1\n", encoding="utf-8")
+        code, out, err = run(["--yes", "--mrn-file", str(mrns), "--exclusions", str(tmp_path / "missing.json")], capsys)
+        assert code == 2 and err == f"Error: {MSG_UNREADABLE}\n"
+        assert mrns.read_text(encoding="utf-8") == "SYNTHETIC_MRN_1\n"
+
+
+class TestExclusionsPathChecks:
+    @pytest.fixture
+    def spies(self, monkeypatch):
+        world = World(monkeypatch, [bundle(1)])
+        seen: dict[str, list] = {"claim": [], "mrn": [], "exclusions": []}
+        real_claim, real_mrn, real_read = load_cli.open_private, load_cli._read_mrn_file, load_cli.read_exclusions
+        monkeypatch.setattr(load_cli, "open_private", lambda p, **kw: seen["claim"].append(p) or real_claim(p, **kw))
+        monkeypatch.setattr(load_cli, "_read_mrn_file", lambda p: seen["mrn"].append(p) or real_mrn(p))
+        monkeypatch.setattr(load_cli, "read_exclusions", lambda p: seen["exclusions"].append(p) or real_read(p))
+        return world, seen
+
+    def assert_refused(self, spies, capsys, argv, a, b):
+        world, seen = spies
+        code, out, err = run(argv, capsys)
+        assert code == 2 and err == COLLISION.format(a=a, b=b) and out == ""
+        assert world.requested == [] and seen == {"claim": [], "mrn": [], "exclusions": []}
+
+    @pytest.mark.parametrize("flag", ["--report", "--private-report", "--mrn-file"])
+    def test_the_exclusions_file_must_differ_from_every_other_file(self, spies, capsys, tmp_path, flag):
+        shared = owner_only_file(tmp_path / "shared.json", {})
+        before = shared.read_bytes()
+        self.assert_refused(spies, capsys, ["--yes", flag, str(shared), "--exclusions", str(shared)],
+                            flag, "--exclusions")
+        assert shared.read_bytes() == before
+
+    def test_a_different_spelling_of_the_same_file_collides(self, spies, capsys, tmp_path):
+        shared = owner_only_file(tmp_path / "shared.json", {})
+        (tmp_path / "sub").mkdir()
+        respelled = str(tmp_path / "sub" / ".." / "shared.json")
+        self.assert_refused(spies, capsys, ["--yes", "--report", respelled, "--exclusions", str(shared)],
+                            "--report", "--exclusions")
+
+    def test_an_existing_default_file_joins_the_check(self, spies, capsys, tmp_path):
+        owner_only_file(tmp_path / "aria_exclusions.json", {})
+        self.assert_refused(spies, capsys, ["--yes", "--report", "aria_exclusions.json"], "--report", "--exclusions")
+        self.assert_refused(spies, capsys, ["--yes", "--private-report", str(tmp_path / "aria_exclusions.json")],
+                            "--private-report", "--exclusions")
+
+    def test_a_missing_default_file_does_not_join_the_check(self, monkeypatch, capsys, tmp_path):
+        World(monkeypatch, [bundle(1)])
+        code, out, err = run(["--yes", "--report", str(tmp_path / "aria_exclusions.json")], capsys)
+        assert code == 0 and "must be different files" not in err
+
+    def test_the_first_collision_in_pair_order_is_reported(self, spies, capsys, tmp_path):
+        shared = owner_only_file(tmp_path / "shared.json", {})
+        argv = ["--yes", "--report", str(shared), "--private-report", str(shared), "--exclusions", str(shared)]
+        self.assert_refused(spies, capsys, argv, "--report", "--private-report")
+
+    def test_collision_is_checked_before_the_file_is_read(self, spies, capsys, tmp_path):
+        missing = str(tmp_path / "missing.json")  # unreadable, yet the collision message wins
+        self.assert_refused(spies, capsys, ["--yes", "--report", missing, "--exclusions", missing],
+                            "--report", "--exclusions")
+
+    def test_blank_path_exits_2(self, spies, capsys):
+        world, seen = spies
+        code, out, err = run(["--yes", "--exclusions", "  "], capsys)
+        assert code == 2 and err == "Error: --exclusions needs a file path\n" and world.requested == []
+        assert seen["exclusions"] == []
+
+    def test_empty_path_exits_2(self, spies, capsys):
+        code, out, err = run(["--yes", "--exclusions", ""], capsys)
+        assert code == 2 and err == "Error: --exclusions needs a file path\n"
+
+    def test_an_embedded_nul_exits_2_without_echoing_the_path(self, spies, capsys, tmp_path):
+        world, seen = spies
+        bad = str(tmp_path / "a") + chr(0) + "SYNTHETIC_MRN_1"
+        code, out, err = run(["--yes", "--exclusions", bad], capsys)
+        assert code == 2 and err == "Error: --exclusions is not a valid file path\n"
+        assert world.requested == [] and seen["exclusions"] == [] and "SYNTHETIC" not in err
+
+    def test_each_collision_is_found_with_the_default_file_spelled_absolute_or_relative(self, spies, capsys, tmp_path):
+        owner_only_file(tmp_path / "aria_exclusions.json", {})
+        self.assert_refused(spies, capsys, ["--yes", "--mrn-file", "aria_exclusions.json"],
+                            "--mrn-file", "--exclusions")
+
+
+class TestCohortLineAndReports:
+    """The header cohort line and the reports receive the exclusions."""
+
+    def cohort(self, **kw):
+        listed = (excluded(2), excluded(3, "archived", "R2a", True))
+        return Cohort((1,), excluded=listed, exclusion_summary=summary(
+            by_group={"qa": 1, "archived": 1, "unsure": 0},
+            by_rule={**ExclusionSummary.empty().by_rule, "R10": 1, "R2a": 1}, **kw))
+
+    def test_the_header_cohort_line_has_included_and_excluded_counts(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1)], cohort=self.cohort())
+        code, out, err = run(["--yes"], capsys)
+        assert code == 0
+        assert "cohort: 1 patient (2 excluded: test/QA, archived or unsure)\n" in out
+
+    def test_the_line_is_plural_and_shows_zero_excluded(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1), bundle(2)])
+        code, out, err = run(["--yes"], capsys)
+        assert "cohort: 2 patients (0 excluded: test/QA, archived or unsure)\n" in out
+
+    def test_the_header_is_printed_before_the_confirmation_and_names_no_patient(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1)], cohort=self.cohort())
+        monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+        code, out, err = run([], capsys)
+        assert code == 2 and "(2 excluded: test/QA, archived or unsure)" in out
+        assert "SYNTHETIC" not in out + err
+
+    def test_the_report_and_the_private_report_receive_the_exclusions(self, monkeypatch, capsys, tmp_path):
+        world = World(monkeypatch, [bundle(1)], cohort=self.cohort(), o3=o3_answers(
+            orphan_rows=[("RTCourse", "5003", "DimCourse", "1")]))
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 0 and world.written == 1
+        data = json.loads(report.read_text(encoding="utf-8"))["exclusions"]
+        assert data["by_group"] == {"qa": 1, "archived": 1, "unsure": 0}
+        assert data["by_rule"]["R10"] == 1 and data["by_rule"]["R2a"] == 1
+        assert data["override_file"] is True and data["rules_version"] == "SYNTHETIC_VERSION"
+        assert data["already_in_o3"]["patients"] == 1 and data["already_in_o3"]["rows"]["RTCourse"] == 1
+        rows = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
+        assert rows[1:] == [
+            ["SYNTHETIC_MRN_2", "excluded: qa (R10)", "", "", "", "no"],
+            ["SYNTHETIC_MRN_3", "excluded: archived (R2a)", "", "", "", "yes"],
+            ["SYNTHETIC_MRN_3", "excluded patient already in O3", "", "", "", "yes"]]
+        assert "SYNTHETIC_MRN" not in out + err + report.read_text(encoding="utf-8")
+
+    def test_a_dry_run_lists_the_excluded_patients_and_reports_already_in_o3_as_null(self, monkeypatch, capsys,
+                                                                                    tmp_path):
+        World(monkeypatch, [bundle(1)], cohort=self.cohort())
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--dry-run", "--report", str(report), "--private-report", str(private)], capsys)
+        assert code == 0
+        assert json.loads(report.read_text(encoding="utf-8"))["exclusions"]["already_in_o3"] is None
+        rows = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
+        assert [r[1] for r in rows[1:]] == ["excluded: qa (R10)", "excluded: archived (R2a)"]
+
+
+class TestCohortSelectionFailures:
+    """AC15 (decision 16): any other exception from cohort selection exits 2 with the class name only."""
+
+    def test_a_non_dwh_read_error_prints_the_class_name_only(self, monkeypatch, capsys, caplog):
+        caplog.set_level(logging.DEBUG)
+        world = World(monkeypatch, [bundle(1)])
+        leaked = "SYNTHETIC_PATIENT_NAME_IN_A_MESSAGE"
+
+        def boom(**_):
+            raise RuntimeError(f"{leaked} {LEAK}")
+        world.reader.select_cohort = boom
+        code, out, err = run(["--yes"], capsys)
+        assert code == 2 and err == "Error: cannot select the cohort (RuntimeError)\n"
+        assert leaked not in out + err + caplog.text and LEAK not in out + err and out == ""
+        assert world.writers == [] and world.o3_conn.closed and world.aura_cfg._connection.closed
+
+    @pytest.mark.parametrize("error", [KeyError("SYNTHETIC_KEY"), ValueError("SYNTHETIC_VALUE"),
+                                       UnicodeDecodeError("utf-8", b"\xff", 0, 1, "SYNTHETIC_REASON")])
+    def test_other_exception_classes_are_named(self, monkeypatch, capsys, error):
+        world = World(monkeypatch, [bundle(1)])
+
+        def boom(**_):
+            raise error
+        world.reader.select_cohort = boom
+        code, out, err = run(["--yes"], capsys)
+        assert code == 2 and err == f"Error: cannot select the cohort ({type(error).__name__})\n"
+        assert "SYNTHETIC" not in out + err
+
+    def test_a_dwh_read_error_keeps_its_own_message(self, monkeypatch, capsys):
+        world = World(monkeypatch, [bundle(1)])
+
+        def boom(**_):
+            raise DwhReadError("DWH query failed: cohort (ProgrammingError)")
+        world.reader.select_cohort = boom
+        code, out, err = run(["--yes"], capsys)
+        assert code == 2 and err == "Error: cannot select the cohort: DWH query failed: cohort (ProgrammingError)\n"
+
+
+class TestTheRealReaderWithOverrides:
+    """The real ``DwhReader.select_cohort`` on fake rows: an include override loads a rule-excluded SYNTHETIC patient."""
+
+    NAME = "Hartwell"
+
+    class BundleReader(DwhReader):
+        """The real cohort selection; the bundles are the mocked ones."""
+
+        def __init__(self, connection, bundles):
+            super().__init__(connection)
+            self.bundles = bundles
+            self.read_ids = None
+
+        def read_bundles(self, ids):
+            self.read_ids = tuple(ids)
+            yield from (b for b in self.bundles if b.patient.dim_patient_id in self.read_ids)
+
+    def setup_world(self, monkeypatch, rows):
+        world = World(monkeypatch, [])
+        connection = CohortConnection(cohort=rows)
+        reader = self.BundleReader(connection, [bundle(1)])
+        monkeypatch.setattr(load_cli, "DwhReader", lambda _connection: reader)
+        return world, reader, connection
+
+    def test_include_loads_an_excluded_patient_and_the_reports_reflect_it(self, monkeypatch, capsys, tmp_path):
+        valid = mrn_for(4)
+        rows = [cohort_row(1),                       # qa (R10), lifted by the include
+                cohort_row(2),                       # qa (R10), left out
+                archived_row(3),                     # archived (R2a), left out
+                real_row(4)]                         # real (R4), kept out by the exclude
+        world, reader, connection = self.setup_world(monkeypatch, rows)
+        overrides = owner_only_file(tmp_path / "e.json", {
+            "include": ["SYNTHETIC_MRN_1", "SYNTHETIC_NOT_IN_THE_COHORT"], "exclude": [valid]})
+        report, private = tmp_path / "r.json", tmp_path / "p.csv"
+        code, out, err = run(["--yes", "--exclusions", str(overrides), "--report", str(report),
+                              "--private-report", str(private)], capsys)
+        assert code == 0 and world.written == 1 and reader.read_ids == (1,)
+        assert world.writers[0].written[0][0].owned["MRN"] == "SYNTHETIC_MRN_1"
+        assert "cohort: 1 patient (3 excluded: test/QA, archived or unsure)" in out
+
+        data = json.loads(report.read_text(encoding="utf-8"))
+        exclusions = data["exclusions"]
+        assert exclusions["by_group"] == {"qa": 1, "archived": 1, "unsure": 0}
+        assert exclusions["by_rule"]["R10"] == 1 and exclusions["by_rule"]["R2a"] == 1
+        assert exclusions["overrides"] == zero_overrides(exclude=1, include=1, not_in_cohort=1)
+        assert exclusions["override_file"] is True and data["patients"]["committed"] == 1
+        assert "excluded patients by group: archived 1, qa 1, unsure 0" in out
+
+        rows_out = list(csv.reader(private.read_text(encoding="utf-8").splitlines()))
+        assert rows_out[1:] == [["SYNTHETIC_MRN_2", "excluded: qa (R10)", "", "", "", "no"],
+                                ["SYNTHETIC_MRN_3", "excluded: archived (R2a)", "", "", "", "no"],
+                                [valid, "excluded: override file", "", "", "", "yes"]]
+        # the include is never listed as excluded; no MRN or name reaches the public outputs
+        public = out + err + report.read_text(encoding="utf-8")
+        for secret in ("SYNTHETIC", valid, self.NAME, "Fionn"):
+            assert secret not in public, secret
+
+    def test_without_the_file_the_rule_excluded_patients_stay_out(self, monkeypatch, capsys, tmp_path):
+        world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1), cohort_row(2)])
+        report = tmp_path / "r.json"
+        code, out, err = run(["--yes", "--report", str(report)], capsys)
+        assert code == 0 and world.written == 0 and reader.read_ids == ()
+        data = json.loads(report.read_text(encoding="utf-8"))["exclusions"]
+        assert data["by_group"]["qa"] == 2 and data["override_file"] is False
+        assert "cohort: 0 patients (2 excluded: test/QA, archived or unsure)" in out
+        assert "SYNTHETIC" not in out + err
+
+    def test_the_cohort_query_reads_only_the_dwh(self, monkeypatch, capsys, tmp_path):
+        world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1)])
+        run(["--dry-run"], capsys)
+        assert all(sql.lstrip().startswith("SELECT") for sql, _ in connection.executed)
