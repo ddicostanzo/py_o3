@@ -321,3 +321,10 @@ Decisions:
 
 Tests: tests/aria_load + docs, hygiene, line endings: 2551 passed, 2 skipped, 1 failed (task-10's
 `test_the_seed_supplies_every_required_column`). A mutation (excluded branch disabled in `count_orphans`) fails 6 tests.
+
+## review-group-4
+
+No BLOCKING. For task-10: W1 tests/test_aria_load_mssql.py asserts every private-report row has an empty `valid_mrn`
+and a fixed row count; once the CLI writes excluded rows, the container runs need the include `--exclusions` file (or
+filter `excluded` rows). Deferred for the user: N1 `count_orphans` lets an excluded key win over a loaded key sharing
+one ctrPatientSer (unlikely); N3 private-report CSV does not escape formula-leading characters (pre-existing).
