@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from aria_load import queries
+from aria_load import patient_class, queries
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = ROOT / "tests" / "fixtures" / "aria_dwh"
@@ -39,7 +39,7 @@ VOCABULARY = frozenset({
 })
 DATETIME_LITERAL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 SYNTHETIC_PREFIXES = ("SYNTHETIC_", "FAKE_")
-EXPECTED_MRNS = {f"SYNTHETIC_MRN_{s}" for s in ("A", "B", "C", "D", "E", "F", "G", "MO", "TEST")}
+EXPECTED_MRNS = {f"SYNTHETIC_MRN_{s}" for s in ("A", "B", "C", "D", "E", "F", "G", "MO", "TEST", "Q")}
 
 _TOKEN = re.compile(r"'(?:[^']|'')*'|NULL|-?\d+(?:\.\d+)?|[(),]")
 _CREATE = re.compile(r"CREATE TABLE DWH\.(\w+) \(\n(.*?)\n\);", re.DOTALL)
@@ -185,6 +185,27 @@ def test_the_seed_supplies_every_required_column(schema, seed):
             if not schema[table][column]["nullable"]:
                 index = columns.index(column)
                 assert all(row[index] is not None for row in rows), f"{table}.{column} is NULL in a row"
+
+
+def test_the_seed_patients_classify_as_the_container_test_expects(seed):
+    """#162: patients A to G (placeholder SYNTHETIC_ names) are qa / R10, which the container test lifts with an include
+    file; the synthetic QA patient is qa / R5 (a phantom-style term in the name) and is not lifted."""
+    inserts, _, _ = seed
+    columns, rows = next((c, r) for t, c, r in inserts if t == "DimPatient")
+    rules = patient_class.load_patient_class_rules()
+    got = {}
+    for row in rows:
+        values = dict(zip(columns, row, strict=True))
+        if values["DimPatientID"] == 0:
+            continue
+        record = patient_class.PatientRecord(
+            values["DimPatientID"], values["PatientId"], values["PatientLastName"], values["PatientFirstName"],
+            values["PatientType"], values["HstryUserName"])
+        verdict = patient_class.classify(record, rules)
+        got[values["PatientId"]] = (verdict.group, verdict.rule)
+    for letter in "ABCDEFG":
+        assert got[f"SYNTHETIC_MRN_{letter}"] == (patient_class.GROUP_QA, patient_class.RULE_R10)
+    assert got["SYNTHETIC_MRN_Q"] == (patient_class.GROUP_QA, patient_class.RULE_R5)
 
 
 def test_identity_insert_brackets_every_identity_table_and_only_those(schema, seed):

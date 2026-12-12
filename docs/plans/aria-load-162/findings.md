@@ -367,3 +367,38 @@ No BLOCKING, no WARNING. For task-11: N2 reword spec decision 13 to "a non-owner
 that uses it" (an explicit `--exclusions` wins, plan criterion); N3 README option bullet: "exits 2 before the
 preflight, and before any output file is created". Deferred: N1 no CLI test passes overrides together with
 `--mrn-file` / `--since` / `--limit` (wiring is unconditional today).
+
+## task-10
+
+Files: `tests/fixtures/aria_dwh/seed_synthetic.sql`, `tests/test_aria_load_mssql.py`,
+`tests/aria_load/test_queries_columns.py` (`EXPECTED_MRNS` gains `SYNTHETIC_MRN_Q`; new offline test
+`test_the_seed_patients_classify_as_the_container_test_expects`). `scripts/mssql_integration.sh` needed no change.
+
+Seed: every DimPatient row fills PatientLastName, PatientType and HstryUserName (and PatientFirstName). Patients A to G,
+MO and TEST carry `SYNTHETIC_LAST_x` / `SYNTHETIC_FIRST_x` / `SYNTHETIC_TYPE` / `SYNTHETIC_USER` (the underscore fails S1,
+so A to G classify qa / R10); the placeholder row uses `NA`. All values are SYNTHETIC_ or `NA`, so the seed vocabulary
+test needed no new entries. New QA patient Q: DimPatientID 10, ctrPatientSer 110, `SYNTHETIC_MRN_Q`, last name
+`SYNTHETIC_SURNAME`, first name `SYNTHETIC_PHANTOM`; FactPatient 11 (RO), course 18, treated plan 19
+(`SYNTHETIC_PLAN_Q`, `SYNTHETIC_UID_Q`, dated 2024-03-01), delivered record 45. Classification: qa / R5 (the token
+PHANTOM is a strong term in the first name; the ID `SYNTHETIC_MRN_Q` holds no QA term, so the name alone decides).
+
+Container test: `_load_aria` writes an owner-only `include_fixture_patients.json` (`open_private`, `{"include":
+[MRN_A..MRN_G]}`) in its `tmp_path` and always passes `--exclusions`. New test
+`test_the_synthetic_qa_patient_is_excluded_at_r5_...` asserts, for both full runs, `by_rule` R5 == 1 (sum 1), `by_group`
+qa 1, `excluded_valid_mrn` all 0, `overrides` include 7 / others 0, `override_file` True, `already_in_o3` zeros.
+`test_only_the_cohort_is_loaded` also asserts Q's MRN, course and plan UID are absent from O3. Review-group-4 W1: the
+first-run private report separates `excluded` rows (exactly one: `[SYNTHETIC_MRN_Q, "excluded: qa (R5)", "", "", "",
+"no"]`) from the skip rows (valid_mrn still empty, count and set still exact); `_read_private_report` (revision test)
+does the same and returns the skip tuples, so those assertions are unchanged. No existing assertion was weakened; the
+loaded counts (`LOADED`, cohort_size 7, patients read 7) are unchanged.
+
+Verified offline: the seed-required-columns test and the rest of `test_queries_columns.py`, `test_gen_dwh_fixture_ddl.py`,
+collection of `tests/test_aria_load_mssql.py` (35 skipped); ruff clean. A throwaway script fed the parsed seed's cohort
+rows (DimPatient 1-7 and 10) to the real `DwhReader.select_cohort` (fake connection) with the include set A to G:
+`dim_patient_ids == (1..7)`, `excluded == (ctr 110, qa, R5, valid_mrn False)`, by_group qa 1, by_rule R5 1 only,
+overrides include 7, override_file True.
+
+NOT verified (no Docker): the container run itself: the seed loading on SQL Server (new row syntax, explicit ids 10/11/18/
+19/45), the cohort SQL picking Q up, owner-only file creation on the CI runner, the private-report row, `already_in_o3`
+zeros after the real orphan query. The `--since` tests were reasoned through (Q's dates are 2024, so no cutoff selects
+it) but not run.
