@@ -174,16 +174,14 @@ class _CountingGrid:
     """Wraps a DoseGrid and records the distinct in-plane (x, y) points tested for coverage.
 
     rt_dvh 0.2.0 tests coverage per plane and per blended gap (z sampling and shape interpolation), so the number of
-    ``contains`` calls depends on the sub-slab layout; the distinct (x, y) lattice is what ``sample_mm`` sets. Other
-    attributes are forwarded, because rt_dvh's sampler reads the grid's axes and dose directly.
+    ``contains`` calls depends on the sub-slab layout; the distinct (x, y) lattice is what ``sample_mm`` sets. It has
+    only ``z``, ``contains`` and ``sample``, the duck-typed grid contract rt_dvh 0.2.1 accepts again (rt_dvh #28).
     """
 
     def __init__(self, grid):
         self._grid = grid
+        self.z = grid.z
         self.xy = set()
-
-    def __getattr__(self, name):
-        return getattr(self._grid, name)
 
     @property
     def points(self):
