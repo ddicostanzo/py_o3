@@ -340,7 +340,8 @@ class PatientClassRules:
 
 
 def _read_failure(name: str, problem: str) -> MapError:
-    return MapError(f"patient class rules file {name} {problem}")
+    """The file name and a fixed problem text (the preflight message already says "patient class rules file")."""
+    return MapError(f"{name} {problem}")
 
 
 def load_patient_class_rules(path: Path | str = DEFAULT_RULES_PATH) -> PatientClassRules:

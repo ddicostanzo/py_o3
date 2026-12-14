@@ -646,6 +646,14 @@ class TestExclusions:
         result, _ = self.orphans(maps, schema, stale, [_excluded(1)])
         assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 1
 
+    def test_a_loaded_patient_sharing_a_ctr_patient_ser_with_an_excluded_one_keeps_its_orphans(self, maps, schema):
+        # bundle(1) is read with ctrPatientSer 1001; an excluded cohort row carries the same serial
+        shared = ExcludedPatient("SYNTHETIC_MRN_X1", "1001", "qa", "R10", False)
+        result, _ = self.orphans(maps, schema, [_stale("RTCourse", "1001", "9")], [shared])
+        assert result.report.orphans["RTCourse"] == 1
+        assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 0
+        assert result.excluded_in_o3 == [] and result.excluded == [shared]
+
     def test_a_non_excluded_patient_keeps_counting_as_an_orphan(self, maps, schema):
         result, _ = self.orphans(maps, schema, [_stale("RTCourse", "5001")], [_excluded(9)])
         assert result.report.orphans["RTCourse"] == 1
@@ -653,9 +661,9 @@ class TestExclusions:
         assert result.excluded_in_o3 == []
 
     def test_the_key_is_the_ctr_patient_ser_text(self, maps, schema):
-        # 1001 is the loaded patient (bundle(1)); an excluded patient with serial "1001" is matched by its text
-        result, _ = self.orphans(maps, schema, [_stale("RTCourse", "1001")],
-                                 [ExcludedPatient("SYNTHETIC_MRN_Y", "1001", "qa", "R10", False)])
+        # an excluded patient with serial "1002" (no patient read has it) is matched by its text
+        result, _ = self.orphans(maps, schema, [_stale("RTCourse", "1002")],
+                                 [ExcludedPatient("SYNTHETIC_MRN_Y", "1002", "qa", "R10", False)])
         assert result.report.orphans["RTCourse"] == 0
         assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 1
 

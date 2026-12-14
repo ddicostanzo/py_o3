@@ -26,7 +26,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from aria_load.dwh_reader import DwhReader, DwhReadError
+from aria_load.dwh_reader import Cohort, DwhReader, DwhReadError
 from aria_load.exclusions import DEFAULT_EXCLUSIONS_FILE, ExclusionsError, read_exclusions
 from aria_load.o3_writer import O3Writer
 from aria_load.preflight import PreflightError, run_preflight
@@ -43,6 +43,7 @@ _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INVALID_ARGUMENTS = "Error: invalid arguments (see --help)"
 SAME_FILE = "Error: {a} and {b} must be different files"
 NOT_A_PATH = "Error: {flag} is not a valid file path"
+DEFAULT_EXCLUSIONS_LABEL = f"the default exclusions file (./{DEFAULT_EXCLUSIONS_FILE})"  # no --exclusions was given
 ALL_FAILED = "Error: every patient was refused with an internal or database error"
 PRIVATE_REFUSAL = ("Error: cannot make the --private-report file readable by its owner only; "
                    "nothing was written to it")
@@ -158,11 +159,12 @@ def _effective_exclusions_path(explicit: str | None) -> str | None:
     return str(default) if os.path.lexists(default) else None
 
 
-def _first_collision(args: argparse.Namespace) -> tuple[str, str] | None:
+def _first_collision(args: argparse.Namespace, exclusions_label: str = "--exclusions") -> tuple[str, str] | None:
     """The flag names of the first colliding pair, in the order (report, private), (report, mrn), (private, mrn), then
-    each of those three with the exclusions file (``args.exclusions`` is the effective path)."""
+    each of those three with the exclusions file (``args.exclusions`` is the effective path; ``exclusions_label``
+    names it, ``DEFAULT_EXCLUSIONS_LABEL`` when it is the default file)."""
     named = (("--report", args.report), ("--private-report", args.private_report), ("--mrn-file", args.mrn_file),
-             ("--exclusions", args.exclusions))
+             (exclusions_label, args.exclusions))
     given = [(flag, value) for flag, value in named if value]
     for i, (flag_a, value_a) in enumerate(given):
         for flag_b, value_b in given[i + 1:]:
@@ -171,7 +173,22 @@ def _first_collision(args: argparse.Namespace) -> tuple[str, str] | None:
     return None
 
 
-def _header(args: argparse.Namespace, pre, cohort_size: int, excluded_count: int, full_run: bool) -> list[str]:
+def _cohort_line(cohort: Cohort, limited: bool) -> str:
+    """The header cohort line: loaded patients, then the rule and the override-file exclusions (counts only).
+
+    The exclusion counts cover every row the cohort query returned, so with ``--limit`` they reach past the N loaded
+    patients; the line says so.
+    """
+    size = len(cohort.dim_patient_ids)
+    summary = cohort.exclusion_summary
+    by_rules = sum(summary.by_group.values())
+    by_file = summary.overrides.get("exclude", 0)
+    scope = ", counted before --limit" if limited else ""
+    return (f"cohort: {size} patient{'' if size == 1 else 's'} "
+            f"(excluded: {by_rules} by the rules, {by_file} by the override file{scope})")
+
+
+def _header(args: argparse.Namespace, pre, cohort: Cohort, full_run: bool) -> list[str]:
     scope = "full cohort" if full_run else "partial (" + ", ".join(
         flag for flag, given in (("--mrn-file", args.mrn_file), ("--limit", args.limit),
                                  ("--since", args.since)) if given is not None) + ")"
@@ -180,8 +197,7 @@ def _header(args: argparse.Namespace, pre, cohort_size: int, excluded_count: int
             f"target O3 (server / database): {target}",
             "mode: " + ("dry-run (nothing is written)" if args.dry_run else "write"),
             f"run: {scope}",
-            f"cohort: {cohort_size} patient{'' if cohort_size == 1 else 's'} "
-            f"({excluded_count} excluded: test/QA, archived or unsure)"]
+            _cohort_line(cohort, args.limit is not None)]
 
 
 def _stdout_is_terminal() -> bool:
@@ -214,8 +230,10 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         if value is not None and "\x00" in value:  # the path is not echoed: it may hold an MRN
             print(NOT_A_PATH.format(flag=flag), file=sys.stderr)
             return EXIT_USAGE
+    exclusions_label = "--exclusions" if args.exclusions is not None else DEFAULT_EXCLUSIONS_LABEL
     args.exclusions = _effective_exclusions_path(args.exclusions)  # the default file joins the collision check
-    collision = _first_collision(args)  # before the MRN file is read and before the private report is claimed
+    # before the MRN file is read and before the private report is claimed
+    collision = _first_collision(args, exclusions_label)
     if collision is not None:
         print(SAME_FILE.format(a=collision[0], b=collision[1]), file=sys.stderr)
         return EXIT_USAGE
@@ -262,7 +280,7 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         return EXIT_USAGE
 
     full_run = mrns is None and args.limit is None and args.since is None
-    for line in _header(args, pre, len(cohort.dim_patient_ids), len(cohort.excluded), full_run):
+    for line in _header(args, pre, cohort, full_run):
         print(line)
     if not args.dry_run and not args.yes and not _confirmed():
         print("Error: not confirmed (no terminal for the header and prompt and no --yes, or the answer was no); "

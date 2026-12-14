@@ -75,6 +75,9 @@ class ExcludedPatient:
         file excludes the patient (also when the rules exclude it too; ``group`` then still holds the rules' group).
     valid_mrn : bool
         Whether ``PatientId`` has the valid-MRN shape (the review aid for the private report).
+    rules_rule : str | None
+        With ``rule == "override"``: the rule that excludes the patient as well, or ``None`` when the rules load it.
+        ``None`` for a rule exclusion.
     """
 
     mrn: str = field(repr=False)
@@ -82,6 +85,7 @@ class ExcludedPatient:
     group: str
     rule: str
     valid_mrn: bool
+    rules_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,9 +148,10 @@ class Cohort:
     dim_patient_ids : tuple[int, ...]
         ``DimPatientID`` of each selected (loaded) patient, ascending.
     unknown_mrn_count : int
-        With ``--mrn-file``: the number of distinct requested MRNs that match no cohort patient. The MRNs
-        themselves are never kept. Zero without an MRN list. A requested patient the rules exclude is found, not
-        unknown.
+        With ``--mrn-file``: the number of distinct requested MRNs that match no cohort patient (requested MRNs minus
+        the distinct ``PatientId`` values the query returned, so one MRN on two cohort rows counts once). The match
+        itself is the SQL ``IN`` under the DWH collation. The MRNs themselves are never kept. Zero without an MRN
+        list. A requested patient the rules exclude is found, not unknown.
     excluded : tuple[ExcludedPatient, ...]
         The patients left out, ascending by ``DimPatientID``. It holds MRNs, which are PHI, for the private report
         only; it is ``repr=False`` so no repr, log line or traceback shows them. Names are not kept.
@@ -373,13 +378,15 @@ class DwhReader:
         else:
             requested = normalize_mrns(mrns)
             found: set[int] = set()
+            found_mrns: set[str] = set()  # one MRN on two cohort rows is one found MRN, not two
             rows = []
             for chunk in _chunks(requested, self._chunk_size):
                 sql, params = queries.cohort_query(mrns=chunk)
                 chunk_rows = self._fetch("cohort_mrn", sql, params)
                 found.update(int(row[0]) for row in chunk_rows)
+                found_mrns.update(override_key(None if row[2] is None else str(row[2])) for row in chunk_rows)
                 rows.extend(chunk_rows)
-            unknown = max(len(requested) - len(found), 0)
+            unknown = max(len(requested) - len(found_mrns), 0)
             if cutoff is not None:
                 rows = []
                 for chunk in _chunks(sorted(found), self._chunk_size):
@@ -437,7 +444,8 @@ class DwhReader:
             if file_excludes or (not real and not file_includes):
                 excluded.append(ExcludedPatient(
                     (patient_id or "").strip(), str(int(row[1])), result.group,
-                    OVERRIDE_RULE if file_excludes else result.rule, valid))
+                    OVERRIDE_RULE if file_excludes else result.rule, valid,
+                    result.rule if file_excludes and not real else None))
             else:
                 included.append(dim_id)
                 summary.loaded_by_rule["include" if not real else result.rule] += 1

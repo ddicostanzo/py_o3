@@ -175,8 +175,11 @@ practical for a full run of about 35.8k patients and does not stop the next full
     file does not include, whether or not the file also excludes them; `overrides.exclude` counts file exclusions of
     patients the rules would load; `overrides.include` counts rule exclusions the file lifted. The console summary
     gains one line of per-group counts and one of override counts; the header's cohort line shows included and
-    excluded counts. `--private-report` gains a `valid_mrn` column (`yes`/`no`, empty on existing row kinds) and one
-    row per excluded patient: reason `excluded: <group> (<rule>)` or `excluded: override file`, table columns empty.
+    excluded counts (rule and override-file exclusions apart, noted as counted before `--limit` when it is given).
+    `--private-report` gains a `valid_mrn` column (`yes`/`no`, empty on existing row kinds) and one row per excluded
+    patient: reason `excluded: <group> (<rule>)`, `excluded: override file`, or `excluded: override file (rules:
+    <group> (<rule>))` when a rule excludes the patient as well, table columns empty. A cell that would start a
+    spreadsheet formula gets a leading apostrophe.
 13. **Local override file** (user: both a committed rule and a local file; exclude + include; option + default).
     `--exclusions PATH`; without it, `aria_exclusions.json` in the working directory is used when it exists (added to
     `.gitignore`). JSON `{"exclude": [MRN, ...], "include": [MRN, ...]}`, both keys optional, no other keys, every

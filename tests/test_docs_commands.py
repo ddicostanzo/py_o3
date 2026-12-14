@@ -189,11 +189,12 @@ def test_readme_lists_every_load_aria_reason_and_preflight_message():
                              "ABORT_O3", "ABORT_READ", "ABORT_INTERNAL")]
     # The patient exclusion reasons of the private report (#162).
     reasons += [placeholders(getattr(report_module, name))
-                for name in ("EXCLUDED_REASON", "EXCLUDED_OVERRIDE_REASON", "EXCLUDED_IN_O3_REASON")]
+                for name in ("EXCLUDED_REASON", "EXCLUDED_OVERRIDE_REASON", "EXCLUDED_OVERRIDE_AND_RULE_REASON",
+                             "EXCLUDED_IN_O3_REASON")]
     # The prescription skip reasons are built by rows.py (they equal rules.SKIP_*).
     reasons += [placeholders(v) for k, v in vars(rows_module).items() if k.startswith("SKIP_")]
     messages = [placeholders(v) for k, v in vars(preflight).items() if k.startswith("MSG_") and k != "MSG_CLOCK"]
-    assert len(reasons) == 26 and len(messages) == 11, (reasons, messages)
+    assert len(reasons) == 27 and len(messages) == 11, (reasons, messages)
     section = _readme_load_aria()
     rows = [line for line in section.splitlines() if line.startswith("| ")]
     missing = sorted(text for text in reasons + messages if not any(f"`{text}`" in row for row in rows))

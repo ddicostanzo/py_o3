@@ -484,6 +484,13 @@ class TestCohort:
         assert params == ("SYNTHETIC_A", "SYNTHETIC_B")
         assert cohort.unknown_mrn_count == 1
 
+    def test_one_mrn_on_two_cohort_rows_is_one_found_mrn(self):
+        # SYNTHETIC_MRN_B matches two DimPatient rows (two DimPatientIDs); SYNTHETIC_MRN_C matches none
+        conn = FakeConnection(cohort=[real_row(21, mrn="SYNTHETIC_MRN_A"), real_row(22, mrn="SYNTHETIC_MRN_B"),
+                                      real_row(23, mrn="synthetic_mrn_b ")])
+        cohort = select(conn, mrns=["SYNTHETIC_MRN_A", "SYNTHETIC_MRN_B", "SYNTHETIC_MRN_C"])
+        assert cohort.unknown_mrn_count == 1
+
     def test_empty_mrn_list_selects_nobody_without_a_query(self):
         conn = FakeConnection()
         cohort = select(conn, mrns=[])
@@ -734,7 +741,7 @@ class TestOverrides:
     def test_exclude_of_a_rule_excluded_patient_counts_as_a_rule_exclusion_not_an_override(self):
         cohort = select(FakeConnection(cohort=self.ROWS), overrides=self.over(exclude=["SYNTHETIC_MRN_12"]))
         assert cohort.dim_patient_ids == (11, 13)
-        assert cohort.excluded == (ExcludedPatient("SYNTHETIC_MRN_12", "5012", "qa", "override", False),)
+        assert cohort.excluded == (ExcludedPatient("SYNTHETIC_MRN_12", "5012", "qa", "override", False, "R10"),)
         summary = _summary(cohort)
         assert summary.overrides["exclude"] == 0
         assert summary.by_group["qa"] == 1 and summary.by_rule["R10"] == 1
@@ -742,7 +749,7 @@ class TestOverrides:
     def test_valid_mrn_review_aid_still_counts_a_rule_exclusion_the_file_also_excludes(self):
         rows = [real_row(15, first="Fake")]
         cohort = select(FakeConnection(cohort=rows), overrides=self.over(exclude=[mrn_for(15)]))
-        assert cohort.excluded == (ExcludedPatient(mrn_for(15), "5015", "qa", "override", True),)
+        assert cohort.excluded == (ExcludedPatient(mrn_for(15), "5015", "qa", "override", True, "R3"),)
         assert _summary(cohort).excluded_valid_mrn["R3"] == 1 and _summary(cohort).by_rule["R3"] == 1
 
     def test_override_key_is_nfc_trimmed_and_case_folded(self):
@@ -844,7 +851,7 @@ class TestPhi:
             names = {f.name for f in dataclasses.fields(cls)}
             assert not {n for n in names if "name" in n or "last" in n or "first" in n}, cls
         assert {f.name for f in dataclasses.fields(ExcludedPatient)} == {
-            "mrn", "ctr_patient_ser", "group", "rule", "valid_mrn"}
+            "mrn", "ctr_patient_ser", "group", "rule", "valid_mrn", "rules_rule"}
         cohort = select(FakeConnection(cohort=[real_row(11, last="Zzqxlast", first="Zzqxfirst"),
                                                cohort_row(12, last="Zzqxlast", first="Zzqxfirst")]))
         assert "Zzqx" not in repr(cohort) and "Zzqx" not in repr(cohort.excluded)
