@@ -12,7 +12,8 @@ exception message by this module.
 Text (decision 3)
 -----------------
 Every value is NFC-normalized and trimmed; ``None`` is the empty string. A letter is any Unicode letter
-(``str.isalpha``); a digit is an ASCII digit ``0``-``9`` only. Comparisons are case-insensitive (``casefold``)
+(``str.isalpha``); a combining mark (category ``M*``) that NFC cannot compose counts with the letter it follows
+(S1, tokens). A digit is an ASCII digit ``0``-``9`` only. Comparisons are case-insensitive (``casefold``)
 unless a rule says otherwise (the ``z`` + uppercase prefix).
 
 Terms (decision 4)
@@ -171,6 +172,11 @@ def _is_word_char(char: str) -> bool:
     return char.isalpha() or char in _ASCII_DIGITS
 
 
+def _is_mark(char: str) -> bool:
+    """A Unicode combining mark (category ``M*``). NFC leaves one standing when no precomposed letter exists."""
+    return unicodedata.category(char).startswith("M")
+
+
 def tokenize(text: str | None) -> list[str]:
     """Split a value into case-folded tokens of letters and ASCII digits (decision 4).
 
@@ -178,7 +184,8 @@ def tokenize(text: str | None) -> list[str]:
     ----------
     text:
         Any value; it is normalized first. Every character that is not a Unicode letter or an ASCII digit
-        separates tokens (``_``, ``-``, ``'``, whitespace, non-ASCII digits). Case changes do not.
+        separates tokens (``_``, ``-``, ``'``, whitespace, non-ASCII digits), except a combining mark after a letter,
+        which stays in that letter's token. Case changes do not.
 
     Returns
     -------
@@ -188,8 +195,8 @@ def tokenize(text: str | None) -> list[str]:
     tokens: list[str] = []
     current: list[str] = []
     for char in normalize_text(text):
-        if _is_word_char(char):
-            current.append(char)
+        if _is_word_char(char) or (_is_mark(char) and current and current[-1] not in _ASCII_DIGITS):
+            current.append(char)  # a mark after a letter stays in the letter's token
         elif current:
             tokens.append("".join(current).casefold())
             current = []
@@ -537,7 +544,15 @@ def id_term_matches(
 # -- person-style test (decision 7) ------------------------------------------------------------------------------
 
 def _s1_ok(text: str) -> bool:
-    return all(char.isalpha() or char.isspace() or char in _S1_PUNCTUATION for char in text)
+    previous = ""
+    for char in text:
+        if _is_mark(char):
+            if not (previous.isalpha() or (previous and _is_mark(previous))):  # a mark is allowed after a letter
+                return False
+        elif not (char.isalpha() or char.isspace() or char in _S1_PUNCTUATION):
+            return False
+        previous = char
+    return True
 
 
 def _s2_ok(rules: PatientClassRules, first: str) -> bool:

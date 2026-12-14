@@ -18,7 +18,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from aria_load.dwh_reader import normalize_mrns
+from aria_load.dwh_reader import normalize_mrns, override_key
 from dicom_ingest.private_output import is_owner_only
 
 DEFAULT_EXCLUSIONS_FILE = "aria_exclusions.json"
@@ -42,7 +42,7 @@ class ExclusionsError(Exception):
 
 @dataclass(frozen=True)
 class Exclusions:
-    """The MRNs of an override file, stripped and case-folded for matching against ``PatientId``.
+    """The MRNs of an override file as ``override_key`` values (NFC, trimmed, case-folded).
 
     Attributes
     ----------
@@ -67,8 +67,8 @@ def read_exclusions(path: str | os.PathLike) -> Exclusions:
     Returns
     -------
     Exclusions
-        The ``exclude`` and ``include`` MRNs, each ``normalize_mrns`` output case-folded; an absent key gives an
-        empty set.
+        The ``exclude`` and ``include`` MRNs, each ``normalize_mrns`` output as an ``override_key`` (NFC, trimmed,
+        case-folded); an absent key gives an empty set.
 
     Raises
     ------
@@ -129,7 +129,7 @@ def _parse(raw: bytes) -> Exclusions:
         entries = data.get(key, [])
         if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
             raise ExclusionsError(MSG_MALFORMED)
-        sets[key] = frozenset(m.casefold() for m in normalize_mrns(entries))
+        sets[key] = frozenset(override_key(m) for m in normalize_mrns(entries))
     if sets["exclude"] & sets["include"]:
         raise ExclusionsError(MSG_OVERLAP)
     return Exclusions(exclude=sets["exclude"], include=sets["include"])

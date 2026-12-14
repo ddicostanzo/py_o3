@@ -450,6 +450,48 @@ class TestPersonStyle:
         assert pc.person_style_failed_step(custom, "Brain", FIRST, valid_mrn=True) is None
 
 
+class TestCombiningMarks:
+    """A combining mark NFC cannot compose counts with the letter it follows (decision 3, follow-up to #162)."""
+
+    MARKED_LAST = LAST + "q\u0301"          # q + combining acute: no precomposed letter exists
+    STACKED_LAST = LAST + "q\u0331\u0301"   # two marks on one letter, in canonical (NFC) order
+
+    def test_nfc_leaves_the_mark_standing(self):
+        assert pc.normalize_text(self.MARKED_LAST) == self.MARKED_LAST
+        assert pc.normalize_text(self.STACKED_LAST) == self.STACKED_LAST
+        assert unicodedata.category(self.MARKED_LAST[-1]).startswith("M")
+
+    def test_a_mark_after_a_letter_stays_in_its_token(self):
+        assert pc.tokenize(f"{self.MARKED_LAST} x") == [self.MARKED_LAST.casefold(), "x"]
+        assert pc.tokenize(self.STACKED_LAST) == [self.STACKED_LAST.casefold()]
+
+    def test_a_mark_after_a_digit_or_a_separator_is_a_separator(self):
+        assert pc.tokenize("ab9\u0301cd") == ["ab9", "cd"]
+        assert pc.tokenize("ab \u0301cd") == ["ab", "cd"]
+        assert pc.tokenize("\u0301ab") == ["ab"]
+
+    def test_a_marked_term_is_not_the_term(self, rules):
+        assert pc.term_matches(rules, "PHANTOM\u0331", field=pc.FIELD_LAST) == ()
+
+    def test_s1_allows_a_mark_after_a_letter(self, rules):
+        for last in (self.MARKED_LAST, self.STACKED_LAST):
+            assert pc.person_style_failed_step(rules, last, FIRST, valid_mrn=True) is None
+            assert pc.person_style_failed_step(rules, LAST, last, valid_mrn=True) is None
+            assert pc.last_name_failed_step(rules, last) is None
+
+    @pytest.mark.parametrize("last", ["\u0301" + LAST, LAST + " \u0301", LAST + "-\u0301", LAST + "9\u0301"])
+    def test_s1_refuses_a_mark_that_follows_no_letter(self, rules, last):
+        assert pc.person_style_failed_step(rules, last, FIRST, valid_mrn=True) == "S1"
+        assert pc.last_name_failed_step(rules, last) == "S1"
+
+    def test_a_valid_mrn_with_a_marked_surname_loads(self, rules):
+        assert pc.classify(_make(last=self.MARKED_LAST), rules) == pc.Classification("real", "R4")
+        assert pc.classify(_make(first=self.STACKED_LAST), rules) == pc.Classification("real", "R4")
+
+    def test_a_valid_mrn_with_a_stray_mark_is_still_r6(self, rules):
+        assert pc.classify(_make(last="\u0301" + LAST), rules) == pc.Classification("archived", "R6")
+
+
 class TestOtherHelpers:
     def test_r8_prefix(self, rules):
         for prefix in rules.r8_prefixes:

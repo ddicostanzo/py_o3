@@ -395,7 +395,7 @@ the name is gitignored):
 ```
 
 Both keys are optional, no other key is allowed, and every entry is a string. MRNs are normalized as in `--mrn-file`
-and match `PatientId` trimmed and without case. `exclude` keeps a patient out that the rules would load; `include`
+and match `PatientId` NFC-normalized, trimmed and without case (both sides). `exclude` keeps a patient out that the rules would load; `include`
 loads a patient the rules excluded. An override applies only to patients the cohort query selects: an `include` cannot
 add a test-flagged or untreated patient. An MRN in both lists is an error. The file holds MRNs, so it is a PHI file.
 
