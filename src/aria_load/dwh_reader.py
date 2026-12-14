@@ -50,6 +50,8 @@ class DwhReadError(RuntimeError):
 
 OVERRIDE_RULE = "override"  # ``ExcludedPatient.rule`` of a patient the override file excludes
 OVERRIDE_KEYS = ("exclude", "include", "include_unneeded", "not_in_cohort")
+# ``ExclusionSummary.loaded_by_rule`` keys: the two rules that load a patient, then the file's lifted exclusions
+LOADED_KEYS = (patient_class.RULE_R4, patient_class.RULE_R11, "include")
 _SUMMARY_GROUPS = (patient_class.GROUP_QA, patient_class.GROUP_ARCHIVED, patient_class.GROUP_UNSURE)
 
 
@@ -106,6 +108,10 @@ class ExclusionSummary:
         The version of the rules file (``PatientClassRules.rules_version``).
     override_file : bool
         Whether an override file was read (never its path).
+    loaded_by_rule : dict[str, int]
+        The patients kept for loading, by how: ``R4``, ``R11`` (the rule that made them real, also when the file
+        includes them too) and ``include`` (rule exclusions the file lifted). File exclusions are not counted. A
+        review aid for R11, whose "clinical activity" test is approximated (every cohort patient has a treated plan).
     """
 
     by_group: dict[str, int]
@@ -114,6 +120,7 @@ class ExclusionSummary:
     overrides: dict[str, int]
     rules_version: str
     override_file: bool
+    loaded_by_rule: dict[str, int] = field(default_factory=lambda: dict.fromkeys(LOADED_KEYS, 0))
 
     @classmethod
     def empty(cls, rules_version: str = "", override_file: bool = False) -> ExclusionSummary:
@@ -415,6 +422,7 @@ class DwhReader:
                     OVERRIDE_RULE if file_excludes else result.rule, valid))
             else:
                 included.append(dim_id)
+                summary.loaded_by_rule["include" if not real else result.rule] += 1
         counts["not_in_cohort"] = len((exclude_keys | include_keys) - matched)
         return included, excluded, summary
 

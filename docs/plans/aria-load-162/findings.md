@@ -448,3 +448,11 @@ override match key not NFC-normalized; rules-file error message carries a key na
 file; when rules and file both exclude, the private-report reason is `override file` (rule label lost there, kept in
 `by_rule`); seed patient Q's surname is not person-style (R5 still fires first); the handoff's "findings.md is CRLF"
 was wrong (LF); plus the per-group deferred items above.
+
+## post-review: loaded_by_rule
+
+- User decision after the review round: `--report` `exclusions.loaded_by_rule` (`R4`, `R11`, `include`) counts the
+  patients kept for loading, so a dry run shows how many load through R11 (its "clinical activity" test is
+  approximated: every cohort patient has a treated plan). Same scope as the other counts (whole cohort, before
+  `--limit`); an include of a patient the rules load counts under its rule; file exclusions are not counted. One
+  console line `loaded patients by rule: R4 n, R11 n, include n`. Field has a default so existing constructors stand.

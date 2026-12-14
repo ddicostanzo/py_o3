@@ -439,12 +439,14 @@ directory, a pipe) is refused.
 **Reports.** `--report` gains an `exclusions` object (counts and fixed labels only; `schema_version` stays 1):
 `by_group` (`qa`, `archived`, `unsure`), `by_rule` (the rules that exclude: `R0`, `R1`, `R2a`, `R2b`, `R2c`, `R3`, `R5` to
 `R10`, `R12` to `R15`, `unsure`), `excluded_valid_mrn` (the same keys, valid-MRN patients only), `overrides` (`exclude`,
-`include`, `include_unneeded`, `not_in_cohort`), `rules_version`, `override_file` (true or false, never the path) and
+`include`, `include_unneeded`, `not_in_cohort`), `loaded_by_rule` (`R4`, `R11`, `include`), `rules_version`, `override_file` (true or false, never the path) and
 `already_in_o3` (null, or `patients` and `rows` per table). `by_group` and `by_rule` count the rules' exclusions, also
 when the file excludes the same patient; `overrides.exclude` counts file exclusions of patients the rules would load,
 `overrides.include` the rule exclusions the file lifted, `include_unneeded` an `include` of a patient the rules load
-anyway, and `not_in_cohort` file MRNs that match no cohort row (never echoed). The console summary carries one line of
-group counts and one of override counts. `--private-report` has the `valid_mrn` column (`yes` or `no` on the rows
+anyway, and `not_in_cohort` file MRNs that match no cohort row (never echoed). `loaded_by_rule` counts the patients kept for
+loading by the rule that made them real (`R4`, or `R11` for a legacy 9-digit ID) or by the file's `include`; check the
+`R11` count on a dry run, because R11 takes every cohort patient's treated plan as its clinical activity. The console
+summary carries one line of group counts, one of override counts and one of the `loaded_by_rule` counts. `--private-report` has the `valid_mrn` column (`yes` or `no` on the rows
 below, empty on the others) and one line per excluded patient, with the reasons `excluded: <group> (<rule>)`,
 `excluded: override file` and `excluded patient already in O3` (see [Refusal reasons](#refusal-reasons)). The last one
 lists an excluded patient that an earlier run already wrote; nothing is deleted, and it is counted under

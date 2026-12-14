@@ -8,7 +8,7 @@ import json
 
 from aria_load import patient_class
 from aria_load import report as report_mod
-from aria_load.dwh_reader import OVERRIDE_KEYS, OVERRIDE_RULE, ExcludedPatient, ExclusionSummary
+from aria_load.dwh_reader import LOADED_KEYS, OVERRIDE_KEYS, OVERRIDE_RULE, ExcludedPatient, ExclusionSummary
 from aria_load.report import (
     PRIVATE_REPORT_HEADER,
     REPORT_SCHEMA_VERSION,
@@ -27,6 +27,7 @@ def summary() -> ExclusionSummary:
     base.by_rule.update({"R10": 4, "R2a": 3, "R5": 2})
     base.excluded_valid_mrn.update({"R10": 1, "R5": 2})
     base.overrides.update({"exclude": 2, "include": 3, "include_unneeded": 4, "not_in_cohort": 5})
+    base.loaded_by_rule.update({"R4": 6, "R11": 7, "include": 3})
     return base
 
 
@@ -45,8 +46,10 @@ def excluded(n: int, group: str, rule: str, valid: bool) -> ExcludedPatient:
 class TestToDict:
     def test_exclusions_object_has_exactly_the_documented_keys(self):
         d = make().to_dict()["exclusions"]
-        assert set(d) == {"by_group", "by_rule", "excluded_valid_mrn", "overrides", "rules_version", "override_file",
-                          "already_in_o3"}
+        assert set(d) == {"by_group", "by_rule", "excluded_valid_mrn", "overrides", "loaded_by_rule", "rules_version",
+                          "override_file", "already_in_o3"}
+        assert d["loaded_by_rule"] == {"R4": 6, "R11": 7, "include": 3}
+        assert list(d["loaded_by_rule"]) == list(LOADED_KEYS)
         assert d["by_group"] == {"qa": 5, "archived": 3, "unsure": 1}
         assert d["by_rule"]["R10"] == 4 and d["by_rule"]["R2a"] == 3 and d["by_rule"]["R5"] == 2
         assert set(d["by_rule"]) == set(patient_class.EXCLUDING_RULE_LABELS)
@@ -96,11 +99,14 @@ class TestSummaryLines:
         overrides = [x for x in lines if x.startswith("exclusion overrides")]
         assert groups == ["excluded patients by group: archived 3, qa 5, unsure 1"]
         assert overrides == ["exclusion overrides: exclude 2, include 3, include_unneeded 4, not_in_cohort 5"]
+        assert [x for x in lines if x.startswith("loaded patients by rule")] == [
+            "loaded patients by rule: R4 6, R11 7, include 3"]
 
     def test_zero_counts_are_still_shown(self):
         lines = LoadReport(mode="write", full_run=True, cohort_size=0).summary_lines()
         assert "excluded patients by group: archived 0, qa 0, unsure 0" in lines
         assert "exclusion overrides: exclude 0, include 0, include_unneeded 0, not_in_cohort 0" in lines
+        assert "loaded patients by rule: R4 0, R11 0, include 0" in lines
 
     def test_no_mrn_in_the_lines(self):
         assert "SYNTHETIC" not in "\n".join(make().summary_lines())

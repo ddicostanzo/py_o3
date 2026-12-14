@@ -588,16 +588,18 @@ class TestExclusions:
         summary.by_rule["R10"] = 6
         summary.excluded_valid_mrn["R5"] = 3
         summary.overrides.update({"exclude": 1, "include": 2, "include_unneeded": 3, "not_in_cohort": 4})
+        summary.loaded_by_rule.update({"R4": 5, "R11": 6, "include": 2})
         result, *_ = run(maps, schema, [bundle(1)], cohort=_cohort(summary=summary))
         got = result.report.exclusions
-        assert (got.by_group, got.by_rule, got.excluded_valid_mrn, got.overrides) == (
-            summary.by_group, summary.by_rule, summary.excluded_valid_mrn, summary.overrides)
+        assert (got.by_group, got.by_rule, got.excluded_valid_mrn, got.overrides, got.loaded_by_rule) == (
+            summary.by_group, summary.by_rule, summary.excluded_valid_mrn, summary.overrides, summary.loaded_by_rule)
         assert (got.rules_version, got.override_file) == ("v-test", True)
         d = result.report.to_dict()["exclusions"]
         assert d["by_group"]["qa"] == 7 and d["overrides"]["not_in_cohort"] == 4 and d["rules_version"] == "v-test"
         # a copy: the report does not alias the cohort's dicts
         got.by_group["qa"] = 99
-        assert summary.by_group["qa"] == 7
+        got.loaded_by_rule["R4"] = 99
+        assert summary.by_group["qa"] == 7 and summary.loaded_by_rule["R4"] == 5
 
     def test_a_default_cohort_gives_a_zero_summary(self, maps, schema):
         result, *_ = run(maps, schema, [bundle(1)])

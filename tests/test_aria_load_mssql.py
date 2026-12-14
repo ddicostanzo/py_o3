@@ -301,6 +301,7 @@ def test_the_synthetic_qa_patient_is_excluded_at_r5_and_the_fixture_patients_are
         assert exclusions["by_group"] == {"qa": 1, "archived": 0, "unsure": 0}
         assert sum(exclusions["excluded_valid_mrn"].values()) == 0  # SYNTHETIC_ IDs are not valid-shaped MRNs
         assert exclusions["overrides"] == {"exclude": 0, "include": 7, "include_unneeded": 0, "not_in_cohort": 0}
+        assert exclusions["loaded_by_rule"]["include"] == 7  # A to G load through the include file
         assert exclusions["override_file"] is True
         assert exclusions["already_in_o3"]["patients"] == 0  # Q has never been written
         assert set(exclusions["already_in_o3"]["rows"].values()) == {0}

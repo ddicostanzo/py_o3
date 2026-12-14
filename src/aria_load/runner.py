@@ -343,7 +343,8 @@ def run_load(
                         exclusions=ExclusionSummary(
                             by_group=dict(summary.by_group), by_rule=dict(summary.by_rule),
                             excluded_valid_mrn=dict(summary.excluded_valid_mrn), overrides=dict(summary.overrides),
-                            rules_version=summary.rules_version, override_file=summary.override_file))
+                            rules_version=summary.rules_version, override_file=summary.override_file,
+                            loaded_by_rule=dict(summary.loaded_by_rule)))
     excluded = list(cohort.excluded)
     excluded_in_o3: list[ExcludedPatient] = []
     refused: list[RefusedPatient] = []

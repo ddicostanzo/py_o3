@@ -156,6 +156,7 @@ class LoadReport:
             "by_rule": dict(summary.by_rule),
             "excluded_valid_mrn": dict(summary.excluded_valid_mrn),
             "overrides": dict(summary.overrides),
+            "loaded_by_rule": dict(summary.loaded_by_rule),
             "rules_version": summary.rules_version,
             "override_file": bool(summary.override_file),
             "already_in_o3": already,
@@ -224,6 +225,8 @@ class LoadReport:
                          + _by_label(self.prescriptions_no_longer_approved))
         lines.append("excluded patients by group: " + _by_label(self.exclusions.by_group))
         lines.append("exclusion overrides: " + _by_label(self.exclusions.overrides))
+        lines.append("loaded patients by rule: "
+                     + ", ".join(f"{k} {v}" for k, v in self.exclusions.loaded_by_rule.items()))
         lines.append("course objectives: " + ", ".join(f"{k} {self.objectives.get(k, 0)}" for k in OBJECTIVE_SOURCES))
         lines.append(f"stereotactic plans with an unknown site: {self.stereotactic_unknown_site}")
         if self.orphans is not None:

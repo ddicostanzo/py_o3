@@ -493,7 +493,8 @@ class TestCohort:
             by_rule=dict.fromkeys(EXCLUDING_RULE_LABELS, 0),
             excluded_valid_mrn=dict.fromkeys(EXCLUDING_RULE_LABELS, 0),
             overrides={"exclude": 0, "include": 0, "include_unneeded": 0, "not_in_cohort": 0},
-            rules_version=RULES.rules_version, override_file=False)
+            rules_version=RULES.rules_version, override_file=False,
+            loaded_by_rule={"R4": 0, "R11": 0, "include": 0})
         assert conn.executed == []
 
     def test_an_empty_mrn_list_still_counts_override_mrns_as_not_in_cohort(self):
@@ -569,6 +570,18 @@ class TestClassification:
         assert summary.overrides == {"exclude": 0, "include": 0, "include_unneeded": 0, "not_in_cohort": 0}
         assert summary.rules_version == RULES.rules_version == "v5"
         assert summary.override_file is False
+        assert summary.loaded_by_rule == {"R4": 2, "R11": 0, "include": 0}
+
+    def test_loaded_by_rule_counts_r11_file_includes_and_skips_file_exclusions(self):
+        legacy = "1" + "2" * 8  # a legacy 9-digit ID (not a valid MRN): real at R11 with a person-style name
+        rows = [real_row(11), real_row(12), cohort_row(13, mrn=legacy, last=REAL_LAST, first=REAL_FIRST),
+                cohort_row(14), real_row(15)]
+        lifted = Exclusions(include=frozenset({"synthetic_mrn_14", mrn_for(12).casefold()}),
+                            exclude=frozenset({mrn_for(15).casefold()}))
+        summary = _summary(select(FakeConnection(cohort=rows), overrides=lifted))
+        # 11 R4; 12 R4 (an unneeded include counts under its rule); 13 R11; 14 lifted by the file; 15 file-excluded
+        assert summary.loaded_by_rule == {"R4": 2, "R11": 1, "include": 1}
+        assert list(summary.loaded_by_rule) == ["R4", "R11", "include"]
 
     def test_by_group_and_by_rule_keys_are_the_documented_ones(self):
         summary = _summary(select(FakeConnection(cohort=[])))
