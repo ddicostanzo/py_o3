@@ -456,3 +456,10 @@ was wrong (LF); plus the per-group deferred items above.
   approximated: every cohort patient has a treated plan). Same scope as the other counts (whole cohort, before
   `--limit`); an include of a patient the rules load counts under its rule; file exclusions are not counted. One
   console line `loaded patients by rule: R4 n, R11 n, include n`. Field has a default so existing constructors stand.
+
+## ci-windows: icacls /reset
+
+- Windows CI failed the icacls round trip: the runner's temp files carry explicit (not inherited) SYSTEM,
+  Administrators and OWNER RIGHTS ACEs, and `/inheritance:r` removes inherited ACEs only. The documented sequence
+  now starts with `icacls <file> /reset` (every entry becomes inherited, then dropped). Reproduced locally with
+  `/inheritance:d`; `test_windows_commands_also_clear_explicit_aces` pins it.

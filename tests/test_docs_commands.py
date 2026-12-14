@@ -222,7 +222,8 @@ def test_readme_owner_only_commands_equal_the_tested_constants():
     expected = [template.format(file=name) for template in constants.WINDOWS_COMMANDS + constants.POSIX_COMMANDS]
     expected += [template.format(file=name).replace("%USERNAME%", "${env:USERNAME}")
                  for template in constants.WINDOWS_COMMANDS]
-    assert len(expected) == 5 and len(set(expected)) == 5, expected
+    expected = list(dict.fromkeys(expected))  # the /reset line has no user variable: the same in both shells
+    assert len(expected) == 6, expected
     missing = [line for line in expected if line not in lines]
     assert not missing, f"README code blocks miss: {missing}"
     stray = sorted(line for line in lines if line.startswith(("icacls ", "chmod ")) and line not in expected)

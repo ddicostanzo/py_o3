@@ -1,6 +1,7 @@
 """The commands that make a file owner-only, shared by the tests that run them and the docs test that checks the README.
 
-Windows: remove inheritance and grant the current user full control (the grant replaces any other explicit entry),
+Windows: reset the ACL to the inherited default (so explicit entries, such as SYSTEM and Administrators on a file
+made in a folder with a protected ACL, become inherited ones), remove inheritance and grant the current user full control (the grant replaces any other explicit entry),
 then make that user the owner (a new file made by an elevated session is owned by Administrators, who keep implicit
 rights to read and change the ACL). POSIX: mode 600.
 """
@@ -12,6 +13,7 @@ import subprocess
 
 # Command templates as the README shows them: ``{file}`` is the path, ``%USERNAME%`` the Windows user variable.
 WINDOWS_COMMANDS = (
+    "icacls {file} /reset",
     'icacls {file} /inheritance:r /grant:r "%USERNAME%:F"',
     'icacls {file} /setowner "%USERNAME%"',
 )
@@ -28,6 +30,7 @@ def owner_only_argvs(path: str | os.PathLike) -> list[list[str]]:
     file = os.fspath(path)
     if os.name == "nt":
         return [
+            ["icacls", file, "/reset"],
             ["icacls", file, "/inheritance:r", "/grant:r", f"{current_user()}:F"],
             ["icacls", file, "/setowner", current_user()],
         ]

@@ -214,9 +214,21 @@ class TestIsOwnerOnly:
         for argv in owner_only_argvs(p):
             subprocess.run(argv, capture_output=True, check=True)
         assert is_owner_only(p) is True, acl_report(p)
-        # a second explicit ACE (read for Users) breaks the one-ACE rule
+        # a second explicit ACE (read for Users) breaks the one-ACE rule; the commands remove it again
         subprocess.run(["icacls", str(p), "/grant", "*S-1-5-32-545:R"], capture_output=True, check=True)
         assert is_owner_only(p) is False
+        for argv in owner_only_argvs(p):
+            subprocess.run(argv, capture_output=True, check=True)
+        assert is_owner_only(p) is True, acl_report(p)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows DACL rule")
+    def test_windows_commands_also_clear_explicit_aces(self, tmp_path):
+        # the CI runner's temp files carry explicit SYSTEM and Administrators ACEs, which /inheritance:r keeps
+        p = self._plain(tmp_path)
+        subprocess.run(["icacls", str(p), "/inheritance:d"], capture_output=True, check=True)  # inherited -> explicit
+        for argv in owner_only_argvs(p):
+            subprocess.run(argv, capture_output=True, check=True)
+        assert is_owner_only(p) is True, acl_report(p)
 
 
 _USERS_SID = "S-1-5-32-545"  # BUILTIN\Users: a SID that is in every token but never the file's owner here

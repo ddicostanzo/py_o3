@@ -404,6 +404,7 @@ it is the default file: a non-owner-only default file blocks every run that uses
 path wins over the default file. In `cmd.exe` (the tests run exactly these):
 
 ```
+icacls aria_exclusions.json /reset
 icacls aria_exclusions.json /inheritance:r /grant:r "%USERNAME%:F"
 icacls aria_exclusions.json /setowner "%USERNAME%"
 ```
@@ -411,6 +412,7 @@ icacls aria_exclusions.json /setowner "%USERNAME%"
 In PowerShell, where `%USERNAME%` is not expanded:
 
 ```
+icacls aria_exclusions.json /reset
 icacls aria_exclusions.json /inheritance:r /grant:r "${env:USERNAME}:F"
 icacls aria_exclusions.json /setowner "${env:USERNAME}"
 ```
