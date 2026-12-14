@@ -64,7 +64,9 @@ practical for a full run of about 35.8k patients and does not stop the next full
    report key, but no record reaches it today: after R4 and R10 every remaining record has a non-MRN ID and a
    person-style name, which R15 takes. A test pins that a record exhausting R0-R14 with a person-style name is R15.
 3. **Text, letters and IDs.** "ID" is `PatientId`. Every value is NFC-normalized and trimmed; NULL is the empty
-   string. A letter is any Unicode letter (`str.isalpha`), so an accented name is a normal name (user). A digit is an
+   string. A letter is any Unicode letter (`str.isalpha`), so an accented name is a normal name (user). A combining
+   mark (Unicode category `M*`) that NFC cannot compose into a letter counts with the letter it follows: S1 allows it
+   there and it stays in that letter's token (follow-up to the #162 review). A digit is an
    ASCII digit `0`-`9` everywhere (tokens, MRN shapes, dates). All comparisons of names, IDs and terms are
    case-insensitive (`casefold`) unless marked case-sensitive.
 4. **Term matching is whole-token** (user). A name or ID is split into tokens on every character that is neither a

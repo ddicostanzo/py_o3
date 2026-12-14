@@ -45,6 +45,11 @@ class TestRead:
         assert read_exclusions(p) == Exclusions(exclude=frozenset({"synthetic_a1", "synthetic_b2"}),
                                                 include=frozenset({"synthetic_c3"}))
 
+    def test_entries_are_nfc_normalized(self, tmp_path):
+        p = _write(tmp_path, {"exclude": ["SYNTHETIC_E\u0301_1"], "include": ["SYNTHETIC_\u00c9_2"]})
+        assert read_exclusions(p) == Exclusions(exclude=frozenset({"synthetic_\u00e9_1"}),
+                                                include=frozenset({"synthetic_\u00e9_2"}))
+
     def test_both_keys_are_optional(self, tmp_path):
         assert read_exclusions(_write(tmp_path, {})) == Exclusions(frozenset(), frozenset())
         only_inc = read_exclusions(_write(tmp_path, {"include": ["SYNTHETIC_I"]}, "i.json"))
@@ -138,6 +143,9 @@ class TestOverlap:
         p = _write(tmp_path, {"exclude": ["SYNTHETIC_X1", "SYNTHETIC_Y"], "include": [" synthetic_x1 "]})
         err = _refused(p, MSG_OVERLAP)
         assert "SYNTHETIC_X1" not in str(err)
+
+    def test_same_mrn_in_both_lists_in_different_normalization_forms(self, tmp_path):
+        _refused(_write(tmp_path, {"exclude": ["SYNTHETIC_E\u0301"], "include": ["SYNTHETIC_\u00c9"]}), MSG_OVERLAP)
 
     def test_distinct_mrns_are_fine(self, tmp_path):
         assert read_exclusions(_write(tmp_path, {"exclude": ["SYNTHETIC_1"], "include": ["SYNTHETIC_2"]}))

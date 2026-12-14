@@ -166,6 +166,24 @@ class _Machine:
     hospital_name: str | None
 
 
+def override_key(value: str | None) -> str:
+    """The key that matches an override-file MRN with a cohort ``PatientId``: NFC-normalized, trimmed, case-folded.
+
+    Both sides go through this one function, so an MRN typed in a decomposed form still matches.
+
+    Parameters
+    ----------
+    value : str | None
+        An override-file MRN or a cohort ``PatientId``; ``None`` is the empty string.
+
+    Returns
+    -------
+    str
+        The match key.
+    """
+    return patient_class.normalize_text(value).casefold()
+
+
 def normalize_mrns(mrns: Iterable[str]) -> list[str]:
     """The distinct, non-blank MRNs of a list, stripped, in first-seen order (case-insensitive distinct).
 
@@ -398,7 +416,7 @@ class DwhReader:
             patient_id = None if row[2] is None else str(row[2])
             result = patient_class.classify(patient_class.PatientRecord(
                 dim_id, patient_id, _name(row[3]), _name(row[4]), _name(row[5]), _name(row[6])), rules)
-            key = (patient_id or "").strip().casefold()
+            key = override_key(patient_id)
             if key in exclude_keys or key in include_keys:
                 matched.add(key)
             real = result.group == patient_class.GROUP_REAL

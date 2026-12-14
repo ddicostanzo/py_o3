@@ -463,3 +463,13 @@ was wrong (LF); plus the per-group deferred items above.
   Administrators and OWNER RIGHTS ACEs, and `/inheritance:r` removes inherited ACEs only. The documented sequence
   now starts with `icacls <file> /reset` (every entry becomes inherited, then dropped). Reproduced locally with
   `/inheritance:d`; `test_windows_commands_also_clear_explicit_aces` pins it.
+
+## follow-up: deferred real-patient findings
+
+- Fixed: a combining mark NFC cannot compose now counts with the letter it follows (S1 allows it there; it stays in
+  that letter's token), so a valid MRN with such a name is R4, not R6. A mark that follows no letter still fails S1.
+- Fixed: override-file MRNs and cohort `PatientId` are matched through one key, `dwh_reader.override_key` (NFC,
+  trimmed, case-folded); the both-lists check runs on those keys.
+- Kept by user decision: the `ZZ` last-name prefix stays case-insensitive (decision 4); a real `Zz` surname is loaded
+  through the override file's `include` list.
+- `rules_version` stays `v5`: the rules file is unchanged; the two fixes are text handling, not rule lists.

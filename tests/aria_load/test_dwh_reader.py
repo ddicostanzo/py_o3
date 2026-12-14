@@ -745,6 +745,21 @@ class TestOverrides:
         assert cohort.excluded == (ExcludedPatient(mrn_for(15), "5015", "qa", "override", True),)
         assert _summary(cohort).excluded_valid_mrn["R3"] == 1 and _summary(cohort).by_rule["R3"] == 1
 
+    def test_override_key_is_nfc_trimmed_and_case_folded(self):
+        assert dwh_reader.override_key(" SYNTHETIC_E\u0301_1 ") == "synthetic_\u00e9_1"
+        assert dwh_reader.override_key("SYNTHETIC_\u00c9_1") == "synthetic_\u00e9_1"
+        assert dwh_reader.override_key(None) == ""
+
+    @pytest.mark.parametrize(("row_mrn", "file_mrn"), [
+        ("SYNTHETIC_E\u0301_12", "SYNTHETIC_\u00c9_12"),   # decomposed in the DWH, composed in the file
+        ("SYNTHETIC_\u00c9_12", "SYNTHETIC_E\u0301_12"),   # composed in the DWH, decomposed in the file
+    ])
+    def test_an_override_matches_across_normalization_forms(self, row_mrn, file_mrn):
+        overrides = Exclusions(include=frozenset({dwh_reader.override_key(file_mrn)}))
+        cohort = select(FakeConnection(cohort=[real_row(11), cohort_row(12, mrn=row_mrn)]), overrides=overrides)
+        assert cohort.dim_patient_ids == (11, 12)
+        assert _summary(cohort).overrides == {"exclude": 0, "include": 1, "include_unneeded": 0, "not_in_cohort": 0}
+
     def test_file_mrns_matching_no_fetched_row_are_not_in_cohort(self):
         overrides = self.over(exclude=["SYNTHETIC_MRN_NOPE_1"], include=["SYNTHETIC_MRN_NOPE_2", mrn_for(11)])
         cohort = select(FakeConnection(cohort=self.ROWS), overrides=overrides)
