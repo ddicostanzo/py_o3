@@ -185,6 +185,7 @@ class TestMrnFile:
 
 MRN_TEXT = "SYNTHETIC_MRN_1\nSYNTHETIC_MRN_2\n"
 COLLISION = "Error: {a} and {b} must be different files\n"
+DEFAULT_LABEL = "the default exclusions file (./aria_exclusions.json)"
 
 
 def _hard_link(source, link) -> bool:
@@ -1074,9 +1075,9 @@ class TestExclusionsPathChecks:
 
     def test_an_existing_default_file_joins_the_check(self, spies, capsys, tmp_path):
         owner_only_file(tmp_path / "aria_exclusions.json", {})
-        self.assert_refused(spies, capsys, ["--yes", "--report", "aria_exclusions.json"], "--report", "--exclusions")
+        self.assert_refused(spies, capsys, ["--yes", "--report", "aria_exclusions.json"], "--report", DEFAULT_LABEL)
         self.assert_refused(spies, capsys, ["--yes", "--private-report", str(tmp_path / "aria_exclusions.json")],
-                            "--private-report", "--exclusions")
+                            "--private-report", DEFAULT_LABEL)
 
     def test_a_missing_default_file_does_not_join_the_check(self, monkeypatch, capsys, tmp_path):
         World(monkeypatch, [bundle(1)])
@@ -1113,7 +1114,7 @@ class TestExclusionsPathChecks:
     def test_each_collision_is_found_with_the_default_file_spelled_absolute_or_relative(self, spies, capsys, tmp_path):
         owner_only_file(tmp_path / "aria_exclusions.json", {})
         self.assert_refused(spies, capsys, ["--yes", "--mrn-file", "aria_exclusions.json"],
-                            "--mrn-file", "--exclusions")
+                            "--mrn-file", DEFAULT_LABEL)
 
 
 class TestCohortLineAndReports:
@@ -1129,18 +1130,18 @@ class TestCohortLineAndReports:
         World(monkeypatch, [bundle(1)], cohort=self.cohort())
         code, out, err = run(["--yes"], capsys)
         assert code == 0
-        assert "cohort: 1 patient (2 excluded: test/QA, archived or unsure)\n" in out
+        assert "cohort: 1 patient (excluded: 2 by the rules, 0 by the override file)\n" in out
 
     def test_the_line_is_plural_and_shows_zero_excluded(self, monkeypatch, capsys):
         World(monkeypatch, [bundle(1), bundle(2)])
         code, out, err = run(["--yes"], capsys)
-        assert "cohort: 2 patients (0 excluded: test/QA, archived or unsure)\n" in out
+        assert "cohort: 2 patients (excluded: 0 by the rules, 0 by the override file)\n" in out
 
     def test_the_header_is_printed_before_the_confirmation_and_names_no_patient(self, monkeypatch, capsys):
         World(monkeypatch, [bundle(1)], cohort=self.cohort())
         monkeypatch.setattr(sys, "stdin", io.StringIO(""))
         code, out, err = run([], capsys)
-        assert code == 2 and "(2 excluded: test/QA, archived or unsure)" in out
+        assert code == 2 and "(excluded: 2 by the rules, 0 by the override file)" in out
         assert "SYNTHETIC" not in out + err
 
     def test_the_report_and_the_private_report_receive_the_exclusions(self, monkeypatch, capsys, tmp_path):
@@ -1248,7 +1249,7 @@ class TestTheRealReaderWithOverrides:
                               "--private-report", str(private)], capsys)
         assert code == 0 and world.written == 1 and reader.read_ids == (1,)
         assert world.writers[0].written[0][0].owned["MRN"] == "SYNTHETIC_MRN_1"
-        assert "cohort: 1 patient (3 excluded: test/QA, archived or unsure)" in out
+        assert "cohort: 1 patient (excluded: 2 by the rules, 1 by the override file)" in out
 
         data = json.loads(report.read_text(encoding="utf-8"))
         exclusions = data["exclusions"]
@@ -1274,8 +1275,66 @@ class TestTheRealReaderWithOverrides:
         assert code == 0 and world.written == 0 and reader.read_ids == ()
         data = json.loads(report.read_text(encoding="utf-8"))["exclusions"]
         assert data["by_group"]["qa"] == 2 and data["override_file"] is False
-        assert "cohort: 0 patients (2 excluded: test/QA, archived or unsure)" in out
+        assert "cohort: 0 patients (excluded: 2 by the rules, 0 by the override file)" in out
         assert "SYNTHETIC" not in out + err
+
+    def overrides_file(self, tmp_path, **lists):
+        return str(owner_only_file(tmp_path / "e.json", lists))
+
+    def test_overrides_apply_with_the_mrn_file(self, monkeypatch, capsys, tmp_path):
+        valid = mrn_for(4)
+        world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1), real_row(4)])
+        mrn_file = tmp_path / "mrns.txt"
+        mrn_file.write_text(f"SYNTHETIC_MRN_1\n{valid}\n", encoding="utf-8")
+        exclusions = self.overrides_file(tmp_path, include=["SYNTHETIC_MRN_1"], exclude=[valid])
+        code, out, err = run(["--yes", "--mrn-file", str(mrn_file), "--exclusions", exclusions], capsys)
+        assert code == 0 and reader.read_ids == (1,) and world.written == 1
+        (sql, params), = connection.of("cohort")
+        assert "PatientId IN (?, ?)" in sql and params == ("SYNTHETIC_MRN_1", valid)
+        assert "cohort: 1 patient (excluded: 0 by the rules, 1 by the override file)\n" in out
+
+    def test_overrides_apply_with_since(self, monkeypatch, capsys, tmp_path):
+        world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1), cohort_row(2), real_row(4)])
+        exclusions = self.overrides_file(tmp_path, include=["SYNTHETIC_MRN_1"])
+        code, out, err = run(["--yes", "--since", "2026-06-15", "--exclusions", exclusions], capsys)
+        assert code == 0 and reader.read_ids == (1, 4)
+        (sql, params), = connection.of("cohort")
+        assert "p.HstryDateTime >= ?" in sql and params
+        assert "cohort: 2 patients (excluded: 1 by the rules, 0 by the override file)\n" in out
+
+    def test_overrides_apply_before_limit_and_the_line_says_so(self, monkeypatch, capsys, tmp_path):
+        world, reader, connection = self.setup_world(
+            monkeypatch, [cohort_row(1), cohort_row(2), real_row(3), real_row(4)])
+        exclusions = self.overrides_file(tmp_path, include=["SYNTHETIC_MRN_1"], exclude=[mrn_for(3)])
+        code, out, err = run(["--yes", "--limit", "1", "--exclusions", exclusions], capsys)
+        assert code == 0 and reader.read_ids == (1,) and world.written == 1
+        assert ("cohort: 1 patient (excluded: 1 by the rules, 1 by the override file, counted before --limit)\n"
+                in out)
+
+    def test_overrides_apply_with_the_mrn_file_since_and_limit_together(self, monkeypatch, capsys, tmp_path):
+        valid = mrn_for(4)
+
+        def respond(sql, params):
+            rows = [cohort_row(1), cohort_row(2), real_row(4)]
+            if "PatientId IN" in sql:
+                return rows
+            return [row for row in rows if row[0] in params]  # the --since stage keeps every found id
+
+        world = World(monkeypatch, [])
+        connection = CohortConnection(cohort=respond)
+        reader = self.BundleReader(connection, [bundle(1)])
+        monkeypatch.setattr(load_cli, "DwhReader", lambda _connection: reader)
+        mrn_file = tmp_path / "mrns.txt"
+        mrn_file.write_text(f"SYNTHETIC_MRN_1\nSYNTHETIC_MRN_2\n{valid}\n", encoding="utf-8")
+        exclusions = self.overrides_file(tmp_path, include=["SYNTHETIC_MRN_1"])
+        code, out, err = run(["--yes", "--mrn-file", str(mrn_file), "--since", "2026-06-15", "--limit", "1",
+                              "--exclusions", exclusions], capsys)
+        assert code == 0 and reader.read_ids == (1,) and world.written == 1
+        assert len(connection.of("cohort")) == 2
+        assert "run: partial (--mrn-file, --limit, --since)\n" in out
+        assert ("cohort: 1 patient (excluded: 1 by the rules, 0 by the override file, counted before --limit)\n"
+                in out)
+        assert "SYNTHETIC" not in out + err and valid not in out + err
 
     def test_the_cohort_query_reads_only_the_dwh(self, monkeypatch, capsys, tmp_path):
         world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1)])

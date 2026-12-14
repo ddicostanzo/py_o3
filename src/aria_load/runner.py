@@ -351,6 +351,7 @@ def run_load(
     skipped: list[SkippedEntity] = []
     no_longer_approved: list[SkippedEntity] = []
     refused_patients: set[str] = set()
+    read_patients: set[str] = set()  # PatientSourceKey of every patient read: never counted as excluded
     skipped_entities: set[tuple[str, str, str]] = set()
 
     def refuse(bundle: PatientBundle, reason: str) -> None:
@@ -368,6 +369,7 @@ def run_load(
         for bundle in reader.read_bundles(cohort.dim_patient_ids):
             in_reader = False
             report.patients_read += 1
+            read_patients.add(str(bundle.patient.ctr_patient_ser))
             try:
                 built = build_rows(bundle, maps, schema, patids=patids)
                 if not isinstance(built, BuiltBundle):
@@ -415,8 +417,9 @@ def run_load(
     report.tables = {table: writer.counts[table] for table in WRITTEN_TABLES}
     if report.aborted is None and full_run and orphan_connection is not None:
         try:
+            # A loaded patient that shares a ctrPatientSer with an excluded one keeps its orphan count
             report.orphans, in_o3 = count_orphans(orphan_connection, run_start, refused_patients, skipped_entities,
-                                                  {p.ctr_patient_ser for p in excluded})
+                                                  {p.ctr_patient_ser for p in excluded} - read_patients)
             report.already_in_o3 = in_o3.as_report()
             excluded_in_o3 = [p for p in excluded if p.ctr_patient_ser in in_o3.patient_keys]
         except KeyboardInterrupt:

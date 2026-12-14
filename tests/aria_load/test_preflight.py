@@ -243,6 +243,9 @@ class TestPatientClassRules:
                 assert key in text
             assert "SYNTHETIC_VALUE_LEAK" not in text and str(tmp_path) not in text
             assert err.__cause__ is None and err.__context__ is None
+            # the detail starts with the file name: "patient class rules file" is said once
+            assert text.startswith("the patient class rules file does not validate: patient_class_rules.json ")
+            assert text.count("patient class rules file") == 1
 
     def test_detail_is_the_map_error_text(self, tmp_path):
         path = _rules_file(tmp_path, lambda d: d.pop("weak_terms"))

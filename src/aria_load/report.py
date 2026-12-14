@@ -26,7 +26,11 @@ REPORT_SCHEMA_VERSION = 1
 OBJECTIVE_SOURCES = ("intent", "schedule", "none")
 PRIVATE_REPORT_HEADER = ("mrn", "reason", "table", "source_table", "source_key", "valid_mrn")
 EXCLUDED_REASON = "excluded: {group} ({rule})"  # a rule excluded the patient
-EXCLUDED_OVERRIDE_REASON = "excluded: override file"  # the override file excludes the patient
+EXCLUDED_OVERRIDE_REASON = "excluded: override file"  # the override file excludes a patient the rules load
+# the override file excludes a patient a rule excludes too: the rule is kept for the review
+EXCLUDED_OVERRIDE_AND_RULE_REASON = "excluded: override file (rules: {group} ({rule}))"
+# A cell starting with one of these is a formula in a spreadsheet; it gets a leading apostrophe (OWASP CSV injection)
+_FORMULA_LEADS = ("=", "+", "-", "@", "\t", "\r")
 EXCLUDED_IN_O3_REASON = "excluded patient already in O3"  # an excluded patient has AriaSourceKey rows (decision 14)
 
 
@@ -256,8 +260,23 @@ def write_report(path: str | Path, report: LoadReport) -> None:
         handle.write("\n")
 
 
+def _cell(value: Any) -> str:
+    """A private-report cell as text (``None`` is empty, as ``csv`` writes it), with a leading apostrophe when it
+    would start a spreadsheet formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_LEADS) else text
+
+
 def _excluded_row(patient: ExcludedPatient, reason: str) -> list[str]:
     return [patient.mrn, reason, "", "", "", "yes" if patient.valid_mrn else "no"]
+
+
+def _excluded_reason(patient: ExcludedPatient) -> str:
+    if patient.rule != OVERRIDE_RULE:
+        return EXCLUDED_REASON.format(group=patient.group, rule=patient.rule)
+    if patient.rules_rule is None:
+        return EXCLUDED_OVERRIDE_REASON
+    return EXCLUDED_OVERRIDE_AND_RULE_REASON.format(group=patient.group, rule=patient.rules_rule)
 
 
 def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
@@ -271,9 +290,12 @@ def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
     ``source_key`` and ``valid_mrn`` empty. A skipped entity's row carries the first five columns, and so does a
     prescription that left Approved after a load (Prescription and Phase spec 6; the reason is ``prescription no
     longer approved``); ``valid_mrn`` is empty. An excluded patient's row carries the MRN, the reason
-    (``excluded: <group> (<rule>)``, or ``excluded: override file`` when the override file excludes the patient),
-    empty table columns and ``valid_mrn`` ``yes`` or ``no`` (a review aid: a valid-shaped MRN a rule excluded is worth a
-    look). An excluded patient that already has rows in O3 gets a second row, ``excluded patient already in O3``.
+    (``excluded: <group> (<rule>)``; ``excluded: override file`` when the override file excludes a patient the rules
+    load; ``excluded: override file (rules: <group> (<rule>))`` when a rule excludes it too), empty table columns and
+    ``valid_mrn`` ``yes`` or ``no`` (a review aid: a valid-shaped MRN a rule excluded is worth a look). An excluded
+    patient that already has rows in O3 gets a second row, ``excluded patient already in O3``. A cell that starts with
+    ``=``, ``+``, ``-``, ``@``, a tab or a carriage return gets a leading apostrophe, so a spreadsheet does not run it
+    as a formula.
 
     Parameters
     ----------
@@ -291,18 +313,20 @@ def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
         The excluded patients that already have ``AriaSourceKey`` rows (``RunResult.excluded_in_o3``).
     """
     handle.truncate(0)
-    writer = csv.writer(handle, lineterminator="\n")
-    writer.writerow(PRIVATE_REPORT_HEADER)
+    csv_writer = csv.writer(handle, lineterminator="\n")
+
+    def write(row: Iterable[Any]) -> None:
+        csv_writer.writerow([_cell(value) for value in row])
+
+    write(PRIVATE_REPORT_HEADER)
     for patient in refused:
-        writer.writerow([patient.mrn, patient.reason, "", "", "", ""])
+        write([patient.mrn, patient.reason, "", "", "", ""])
     for entity in (*skipped, *no_longer_approved):
-        writer.writerow([*entity, ""])
+        write([*entity, ""])
     for excluded_patient in excluded:
-        reason = (EXCLUDED_OVERRIDE_REASON if excluded_patient.rule == OVERRIDE_RULE
-                  else EXCLUDED_REASON.format(group=excluded_patient.group, rule=excluded_patient.rule))
-        writer.writerow(_excluded_row(excluded_patient, reason))
+        write(_excluded_row(excluded_patient, _excluded_reason(excluded_patient)))
     for excluded_patient in already_in_o3:
-        writer.writerow(_excluded_row(excluded_patient, EXCLUDED_IN_O3_REASON))
+        write(_excluded_row(excluded_patient, EXCLUDED_IN_O3_REASON))
 
 
 if __name__ == "__main__":

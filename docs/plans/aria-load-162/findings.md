@@ -473,3 +473,23 @@ was wrong (LF); plus the per-group deferred items above.
 - Kept by user decision: the `ZZ` last-name prefix stays case-insensitive (decision 4); a real `Zz` surname is loaded
   through the override file's `include` list.
 - `rules_version` stays `v5`: the rules file is unchanged; the two fixes are text handling, not rule lists.
+
+## follow-up: remaining deferred findings
+
+- Header cohort line: `(excluded: R by the rules, F by the override file)`, from the exclusion summary; with
+  `--limit` it ends `, counted before --limit` (the counts cover every returned row).
+- Collision message: without `--exclusions` the default file is named `the default exclusions file
+  (./aria_exclusions.json)`, not `--exclusions`.
+- Rules-file message: the loader's detail no longer repeats "patient class rules file"; README row says the detail
+  is the file name plus a fixed problem (key name or exception class name).
+- A file exclusion of a rule-excluded patient keeps the rule: `ExcludedPatient.rules_rule` (trailing, default None);
+  reason `excluded: override file (rules: <group> (<rule>))`. A real patient the file excludes keeps
+  `excluded: override file`.
+- `unknown_mrn_count` subtracts the distinct `PatientId` keys found, not DimPatientIDs (one MRN on two rows counts
+  once). The `--mrn-file` match stays in SQL under the DWH collation (no COLLATE or function on `p.PatientId`); the
+  README states the difference from the override file's Python match.
+- Private-report cells starting `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe (every row kind).
+- `count_orphans` gets the excluded keys minus the `ctrPatientSer` of every patient read, so a loaded patient sharing
+  a serial with an excluded one keeps its orphans.
+- CLI tests: overrides with `--mrn-file`, `--since`, `--limit`, and all three together.
+- Kept by user decision: R11 before R13 (a 9-digit date-plus-digit ID loads); README R11 bullet says why.

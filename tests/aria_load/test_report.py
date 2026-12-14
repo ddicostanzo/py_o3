@@ -6,6 +6,8 @@ import csv
 import io
 import json
 
+import pytest
+
 from aria_load import patient_class
 from aria_load import report as report_mod
 from aria_load.dwh_reader import LOADED_KEYS, OVERRIDE_KEYS, OVERRIDE_RULE, ExcludedPatient, ExclusionSummary
@@ -120,7 +122,7 @@ class TestPrivateReport:
     def write(self, *args, **kw) -> list[list[str]]:
         handle = io.StringIO()
         write_private_report(handle, *args, **kw)
-        return list(csv.reader(handle.getvalue().splitlines()))
+        return list(csv.reader(io.StringIO(handle.getvalue())))  # a quoted \r stays in its cell
 
     def test_the_header_gains_a_trailing_valid_mrn_column(self):
         assert PRIVATE_REPORT_HEADER == ("mrn", "reason", "table", "source_table", "source_key", "valid_mrn")
@@ -153,10 +155,30 @@ class TestPrivateReport:
         assert rows[1:] == [["SYNTHETIC_MRN_5", "excluded: unsure (unsure)", "", "", "", "no"],
                             ["SYNTHETIC_MRN_5", "excluded patient already in O3", "", "", "", "no"]]
 
+    def test_a_file_exclusion_of_a_rule_excluded_patient_keeps_the_rule(self):
+        both = ExcludedPatient("SYNTHETIC_MRN_7", "5007", "qa", OVERRIDE_RULE, True, "R10")
+        rows = self.write([], excluded=[both])
+        assert rows[1:] == [["SYNTHETIC_MRN_7", "excluded: override file (rules: qa (R10))", "", "", "", "yes"]]
+
     def test_the_reason_texts_are_module_constants(self):
         assert report_mod.EXCLUDED_REASON == "excluded: {group} ({rule})"
         assert report_mod.EXCLUDED_OVERRIDE_REASON == "excluded: override file"
+        assert report_mod.EXCLUDED_OVERRIDE_AND_RULE_REASON == "excluded: override file (rules: {group} ({rule}))"
         assert report_mod.EXCLUDED_IN_O3_REASON == "excluded patient already in O3"
+
+    @pytest.mark.parametrize("lead", ["=", "+", "-", "@", "\t", "\r"])
+    def test_a_cell_that_would_start_a_formula_gets_a_leading_apostrophe(self, lead):
+        value = f"{lead}SYNTHETIC_MRN_8"
+        skip = SkippedEntity(value, "details type conflict", "RTTreatedPlanDetailsXRT", "DimPlan", f"{lead}7")
+        rows = self.write([RefusedPatient(value, "refused")], [skip], [],
+                          excluded=[ExcludedPatient(value, "5008", "qa", "R10", False)])
+        assert rows[1][0] == rows[2][0] == rows[3][0] == "'" + value
+        assert rows[2][4] == f"'{lead}7"
+        assert rows[1][1] == "refused" and rows[3][1] == "excluded: qa (R10)"
+
+    def test_ordinary_cells_are_unchanged(self):
+        rows = self.write([RefusedPatient("SYNTHETIC_MRN_9", "refused")])
+        assert rows[1] == ["SYNTHETIC_MRN_9", "refused", "", "", "", ""]
 
     def test_row_order_is_refused_skipped_no_longer_approved_excluded_already_in_o3(self):
         skip = SkippedEntity("SYNTHETIC_MRN_2", "details type conflict", "RTTreatedPlanDetailsXRT", "DimPlan", "7")
