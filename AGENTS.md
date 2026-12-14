@@ -30,7 +30,7 @@ uv run --extra dev pytest tests/<file>.py  # Run specific test file
 uv run --extra dev ruff check .           # Lint (CI gate)
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
 uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL)
-uv run py-o3 load-aria --dry-run --report dry.json  # Aria DWH -> O3 loader; --dry-run reads the DWH only (AURA_* keys); a write run needs the O3_* keys, a --phi-allowed O3 and a terminal or --yes
+uv run py-o3 load-aria --dry-run --report dry.json  # Aria DWH -> O3 loader; --dry-run reads the DWH only (AURA_* keys); a write run needs the O3_* keys, a --phi-allowed O3 and a terminal or --yes; test/QA patients are excluded, --exclusions (default ./aria_exclusions.json) overrides
 uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
@@ -99,7 +99,8 @@ src/
     delivery_device_map.json   # machine id -> O3 Delivery Device; shared by ingest-dicom and load-aria
     aria_maps/                 # load-aria coded maps (race, sex, language, course intent, techniques, dx_site,
                                #   icd_site, machines, facilities, palliative_schedules, rx_technique, ...); each output is
-                               #   checked against the O3 standard-value list
+                               #   checked against the O3 standard-value list; patient_class_rules.json (rules v5, terms and
+                               #   names for the patient classifier, not a coded map)
   cli.py                       # py-o3 CLI (DDL generation; `ingest-dicom` dispatches to dicom_ingest.cli,
                                #   `migration-draft` and `migrate` to migrations.cli)
   migrations/                  # O3 schema migrations: diff.py (schema snapshots and diff), decisions.py (draft, validate),
@@ -117,7 +118,9 @@ src/
                                #   queries.py + dwh_reader.py (parameterized DWH reads, cohort), models.py (frozen
                                #   records), rules.py (pure mapping rules), maps.py (aria_maps loader, shared device map),
                                #   rows.py (O3Row builders, required-column check), o3_writer.py (compare-then-write
-                               #   per patient, AriaSourceKey sidecar, shared columns, refusals), runner.py, report.py
+                               #   per patient, AriaSourceKey sidecar, shared columns, refusals), runner.py, report.py,
+                               #   patient_class.py (classify: real/qa/archived/unsure by rules R0-R15; only real
+                               #   loads, #162), exclusions.py (owner-only --exclusions override file)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over rt_dvh: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
                                #   o3_writer.py, coded_values.py, run_log.py, models.py, cli.py,
@@ -128,6 +131,7 @@ tests/                         # One line per group; not every file is listed
   test_dicom_*.py              # DICOM ingest: discovery, slots, DVH adapter, writer (mocked), CLI, run log
   aria_load/                   # load-aria tests: maps, rules, rows, required columns, reader, writer, preflight,
                                #   runner, CLI (mocked cursors; aria_fakes.py is shared); SYNTHETIC_/FAKE_ values only
+  owner_only_commands.py       # icacls/chmod command constants: run by the tests, compared with the README
   test_migration_*.py          # Schema diff, decisions, MSSQL script generation, CLI, release pins
   test_ddl_golden.py           # Generated DDL against tests/fixtures/ddl/ goldens
   test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*;
@@ -165,6 +169,7 @@ scripts/
   compare_eclipse_dvh.py       # Compares ingest --json-out DVH metrics with an Eclipse DVH text export
   probe_real_exports.py        # PHI-free facts about a real Eclipse export or RTSTRUCT (#148, #129)
   site_keyword_counts.py       # Aggregate-only counts of the load-aria site fallback over a local name list (#157)
+  patient_class_counts.py      # Counts of the patient classifier per group and rule over DWH.DimPatient (#162)
   mssql_integration.sh         # SQL Server 2022 + PostgreSQL 16 containers: DDL loads, writer, migration and
                                #   load-aria (synthetic DWH subset) tests
 .env.example                   # Template for the O3_* / AURA_* connection keys (see Database Connectivity)

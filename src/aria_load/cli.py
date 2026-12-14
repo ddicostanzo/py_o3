@@ -1,9 +1,11 @@
 """``py-o3 load-aria``: load the Aria DWH cohort into O3 (spec docs/specs/2026-12-04-aria-load.md 4, 7, 8).
 
-Flow: validate the options (``--report``, ``--private-report`` and ``--mrn-file`` must be three different files),
-claim the private report, run the preflight (exit 2 on failure), select the cohort,
-print the header (target O3 server and database names, mode, full or partial run, cohort size), confirm on a
-terminal unless ``--yes``, run, print the summary and write the reports.
+Flow: validate the options (``--report``, ``--private-report``, ``--mrn-file`` and the ``--exclusions`` file must be
+different files), read the MRN file, read and validate the override file (``--exclusions``, or ``./aria_exclusions.json``
+when it exists; exit 2 on any failure, before the private report is claimed and before the preflight), claim the
+private report, run the preflight (exit 2 on failure), select the cohort, print the header (target O3 server and
+database names, mode, full or partial run, cohort size with the excluded count), confirm on a terminal unless
+``--yes``, run, print the summary and write the reports.
 
 Exit codes: 0 the run completed (refusals are counted, not failures); 1 a fatal error mid-run (lost O3 connection,
 DWH read failure, interrupt), an unexpected error, or a run in which no patient was committed and every patient read
@@ -11,8 +13,8 @@ was refused with an internal or a database error (at least one patient read; the
 preflight or confirmation failure (nothing written).
 
 stdout, stderr and the ``--report`` file carry only counts, fixed reasons, table and column names and allowed-input
-labels. MRNs appear only in the owner-only ``--private-report`` and in the ``--mrn-file`` input. An unexpected
-exception is reported by its class name only.
+labels. MRNs appear only in the owner-only ``--private-report`` and in the ``--mrn-file`` and ``--exclusions`` inputs.
+An unexpected exception (also one from cohort selection) is reported by its class name only.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from datetime import date
 from pathlib import Path
 
 from aria_load.dwh_reader import DwhReader, DwhReadError
+from aria_load.exclusions import DEFAULT_EXCLUSIONS_FILE, ExclusionsError, read_exclusions
 from aria_load.o3_writer import O3Writer
 from aria_load.preflight import PreflightError, run_preflight
 from aria_load.report import write_private_report, write_report
@@ -85,7 +88,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "(idempotent; never deletes). Run it before ingest-dicom.",
     )
     p.add_argument("--mrn-file", metavar="PATH", help="Load only the MRNs in this file, one per line.")
-    p.add_argument("--limit", type=_positive_int, metavar="N", help="Load only the first N cohort patients.")
+    p.add_argument("--exclusions", metavar="PATH",
+                   help="Owner-only JSON of MRNs to exclude and include (PHI file; default: ./aria_exclusions.json "
+                        "when it exists).")
+    p.add_argument("--limit", type=_positive_int, metavar="N", help="Load only the first N loadable patients (after exclusion).")
     p.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD",
                    help="Best effort: patients with a delivered record or a DWH change on or after DATE minus 7 days.")
     p.add_argument("--dry-run", action="store_true",
@@ -144,9 +150,19 @@ def _same_file(first: str, second: str) -> bool:
     return False
 
 
+def _effective_exclusions_path(explicit: str | None) -> str | None:
+    """The explicit path, else the default file in the working directory when it exists (a dangling link counts), else None."""
+    if explicit is not None:
+        return explicit
+    default = Path.cwd() / DEFAULT_EXCLUSIONS_FILE
+    return str(default) if os.path.lexists(default) else None
+
+
 def _first_collision(args: argparse.Namespace) -> tuple[str, str] | None:
-    """The flag names of the first colliding pair, in the order (report, private), (report, mrn), (private, mrn)."""
-    named = (("--report", args.report), ("--private-report", args.private_report), ("--mrn-file", args.mrn_file))
+    """The flag names of the first colliding pair, in the order (report, private), (report, mrn), (private, mrn), then
+    each of those three with the exclusions file (``args.exclusions`` is the effective path)."""
+    named = (("--report", args.report), ("--private-report", args.private_report), ("--mrn-file", args.mrn_file),
+             ("--exclusions", args.exclusions))
     given = [(flag, value) for flag, value in named if value]
     for i, (flag_a, value_a) in enumerate(given):
         for flag_b, value_b in given[i + 1:]:
@@ -155,7 +171,7 @@ def _first_collision(args: argparse.Namespace) -> tuple[str, str] | None:
     return None
 
 
-def _header(args: argparse.Namespace, pre, cohort_size: int, full_run: bool) -> list[str]:
+def _header(args: argparse.Namespace, pre, cohort_size: int, excluded_count: int, full_run: bool) -> list[str]:
     scope = "full cohort" if full_run else "partial (" + ", ".join(
         flag for flag, given in (("--mrn-file", args.mrn_file), ("--limit", args.limit),
                                  ("--since", args.since)) if given is not None) + ")"
@@ -164,7 +180,8 @@ def _header(args: argparse.Namespace, pre, cohort_size: int, full_run: bool) -> 
             f"target O3 (server / database): {target}",
             "mode: " + ("dry-run (nothing is written)" if args.dry_run else "write"),
             f"run: {scope}",
-            f"cohort: {cohort_size} patient{'' if cohort_size == 1 else 's'}"]
+            f"cohort: {cohort_size} patient{'' if cohort_size == 1 else 's'} "
+            f"({excluded_count} excluded: test/QA, archived or unsure)"]
 
 
 def _stdout_is_terminal() -> bool:
@@ -187,15 +204,17 @@ def _confirmed() -> bool:
 
 
 def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
-    for flag, value in (("--report", args.report), ("--private-report", args.private_report)):
+    for flag, value in (("--report", args.report), ("--private-report", args.private_report),
+                        ("--exclusions", args.exclusions)):
         if value is not None and not value.strip():
             print(f"Error: {flag} needs a file path", file=sys.stderr)
             return EXIT_USAGE
     for flag, value in (("--report", args.report), ("--private-report", args.private_report),
-                        ("--mrn-file", args.mrn_file)):
+                        ("--mrn-file", args.mrn_file), ("--exclusions", args.exclusions)):
         if value is not None and "\x00" in value:  # the path is not echoed: it may hold an MRN
             print(NOT_A_PATH.format(flag=flag), file=sys.stderr)
             return EXIT_USAGE
+    args.exclusions = _effective_exclusions_path(args.exclusions)  # the default file joins the collision check
     collision = _first_collision(args)  # before the MRN file is read and before the private report is claimed
     if collision is not None:
         print(SAME_FILE.format(a=collision[0], b=collision[1]), file=sys.stderr)
@@ -205,6 +224,13 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
         mrns = _read_mrn_file(args.mrn_file)
         if mrns is None:
             print("Error: --mrn-file cannot be read or has no MRNs", file=sys.stderr)
+            return EXIT_USAGE
+    overrides = None
+    if args.exclusions is not None:  # after the MRN file, before the report folder check and the private-report claim
+        try:
+            overrides = read_exclusions(args.exclusions)
+        except ExclusionsError as exc:  # a fixed message: no path, no MRN
+            print(f"Error: {exc}", file=sys.stderr)
             return EXIT_USAGE
     if args.report and (not Path(args.report).resolve().parent.is_dir() or Path(args.report).is_dir()):
         print("Error: the --report folder does not exist or the path is a folder", file=sys.stderr)
@@ -226,13 +252,17 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
 
     reader = DwhReader(pre.aura_connection)
     try:
-        cohort = reader.select_cohort(limit=args.limit, since=args.since, mrns=mrns)
+        cohort = reader.select_cohort(
+            limit=args.limit, since=args.since, mrns=mrns, rules=pre.patient_class_rules, overrides=overrides)
     except DwhReadError as exc:
         print(f"Error: cannot select the cohort: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except Exception as exc:  # noqa: BLE001 - a classifier error must not echo a name or an MRN
+        print(f"Error: cannot select the cohort ({type(exc).__name__})", file=sys.stderr)
+        return EXIT_USAGE
 
     full_run = mrns is None and args.limit is None and args.since is None
-    for line in _header(args, pre, len(cohort.dim_patient_ids), full_run):
+    for line in _header(args, pre, len(cohort.dim_patient_ids), len(cohort.excluded), full_run):
         print(line)
     if not args.dry_run and not args.yes and not _confirmed():
         print("Error: not confirmed (no terminal for the header and prompt and no --yes, or the answer was no); "
@@ -262,7 +292,8 @@ def _run(args: argparse.Namespace, outputs: contextlib.ExitStack) -> int:
             code = EXIT_FATAL
     if private_fh is not None:
         try:
-            write_private_report(private_fh, result.refused, result.skipped, result.no_longer_approved)
+            write_private_report(private_fh, result.refused, result.skipped, result.no_longer_approved,
+                                 result.excluded, result.excluded_in_o3)
         except OSError as exc:
             print(f"Error: cannot write the --private-report file ({type(exc).__name__})", file=sys.stderr)
             code = EXIT_FATAL

@@ -129,7 +129,7 @@ writes no file; an I/O error while writing several step scripts can leave the ea
 ## Load Aria data into O3
 
 ```bash
-uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
+uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
 ```
 
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
@@ -141,7 +141,9 @@ Data flow:
 
 1. The cohort is every patient with `FactPatient.MOROIndicator = 'RO'` (not a test patient) and at least one treated
    plan. A treated plan has a delivered record (`RecordStatus` `Treated` or `Pt. Treated`) and a `PlanIntent` that is
-   not VERIFICATION, MACHINE_QA or SERVICE. There is no date cutoff.
+   not VERIFICATION, MACHINE_QA or SERVICE. There is no date cutoff. Of those patients only the ones classified as real
+   patients are loaded; test, QA, phantom, archived and unsure records are left out (see
+   [Excluding test and QA patients](#excluding-test-and-qa-patients)).
 2. The DWH is read set-based, in chunks of patients, and grouped by patient in memory.
 3. Each patient is mapped to O3 rows with the hand-curated maps in `src/Resources/aria_maps/`. A value with no map
    entry writes NULL and is counted.
@@ -288,6 +290,7 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | Check | Message |
 |---|---|
 | The map files validate | `the Aria map files do not validate: <file>` |
+| The patient class rules file (`patient_class_rules.json`) validates (a missing key, a non-list or a non-string entry fails; the message names the file and the key, never a value) | `the patient class rules file does not validate: <file>` |
 | The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
 | The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
 | The DWH has every table and column the loader reads (schema `DWH`; names compared without case; the first missing column is named, then ` (and N more)`) | `the DWH lacks <Table>.<Column>, which load-aria reads` |
@@ -313,17 +316,25 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
   O3-side refusal such as `PatIDS differs from this run`.
 - `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
   echoed. An unreadable or empty file exits 2 without printing its contents.
-- `--limit N`: the first N cohort patients, ordered by `DimPatientID`.
+- `--exclusions PATH`: an owner-only JSON file of MRNs to exclude and to include (`{"exclude": [...], "include": [...]}`;
+  a PHI file). Without it, `./aria_exclusions.json` in the working directory is used when it exists. A file that is
+  missing (when named), unreadable, malformed, lists an MRN twice across the lists or is readable by others exits 2
+  before the preflight, and before any output file is created. See
+  [Excluding test and QA patients](#excluding-test-and-qa-patients).
+- `--limit N`: the first N loadable patients (after the test/QA exclusion), ordered by `DimPatientID`. The whole
+  cohort is still read and classified, and the exclusion counts cover it.
 - `--since YYYY-MM-DD`: best effort. It selects patients with a delivered record on or after DATE minus 7 days, or a
   `HstryDateTime` on or after DATE minus 7 days on their `DimPatient` or treated `DimPlan` rows (`DimCourse` has no
   such column), or on a prescription reached from one of their courses (`DimPrescription.HstryDateTime`). An edit of
   a prescription's anatomy or dose items alone does not change that column and is not detected. Map-file edits and DWH
   load lag are not detected either, so run a periodic full load as well.
 - `--report PATH`: the run report as JSON. The folder must exist.
-- `--private-report PATH`: an owner-only CSV (`mrn,reason,table,source_table,source_key`): one line per refused
+- `--private-report PATH`: an owner-only CSV (`mrn,reason,table,source_table,source_key,valid_mrn`): one line per refused
   patient (MRN and reason; the other columns empty), then one line per entity skip of a committed patient (MRN, reason,
   O3 table, Aria source table and key), so a skipped row can be found and fixed by hand, then one line per loaded
-  prescription that is no longer Approved (see [Prescription and phase](#prescription-and-phase)). See
+  prescription that is no longer Approved (see [Prescription and phase](#prescription-and-phase)), then one line per
+  excluded patient and per excluded patient already in O3 (see
+  [Excluding test and QA patients](#excluding-test-and-qa-patients)). See
   [PHI output files](#phi-output-files) for how the file is protected; the run stops with exit 2 before any write if it
   cannot be.
 - `--patids TEXT`: the `Patient.PatIDS` value, default `Aria`. It is set when a Patient is inserted and never
@@ -334,7 +345,7 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
 `--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
 argument exits 2 with a fixed message that does not repeat the argument.
 
-`--report`, `--private-report` and `--mrn-file` must name three different files. Two paths are the same file when they
+`--report`, `--private-report`, `--mrn-file` and the exclusions file (the default one too) must name different files. Two paths are the same file when they
 resolve to the same path (a different spelling, or a different case on Windows) or when both exist and are the same file
 on disk (a hard link or a symlink). On a share that reports inode 0 for every file, two existing files count as the
 same when their device, size, modification and change times all match. The loader checks this before it reads the MRN
@@ -342,10 +353,120 @@ file or claims the private report, exits 2 with `Error: <flag> and <flag> must b
 file's content and permissions unchanged. A path with an embedded NUL character exits 2 with
 `Error: <flag> is not a valid file path`.
 
+### Excluding test and QA patients
+
+Radiation oncology test, phantom, physics, teaching, vendor and commissioning records are not flagged in the DWH, and a
+real patient can have an archived, merged or superseded second record. Loaded into O3 they would corrupt every query
+over it, so `load-aria` classifies each patient of the cohort and loads only the real ones. The cohort query is
+unchanged; the classifier (`src/aria_load/patient_class.py`) runs over the rows it returns, in every mode (full,
+`--since`, `--mrn-file`, `--limit`). Design: `docs/specs/2026-12-11-aria-load-test-patients.md`.
+
+**What is excluded.** Each patient lands in one group: `real` (loaded), or `qa`, `archived` or `unsure` (not loaded).
+The rules R0 to R15 run in order and the first match decides; the rule list, the term lists and the interface account
+names are in `src/Resources/aria_maps/patient_class_rules.json` (rules version `v5`, checked at preflight). In short:
+
+- R0, R1: the `NA` placeholder or `DimPatientID` 0, and 20-digit IDs, are `qa` (or `archived`).
+- R2a: a `DeletedPatient` record is `archived`, or `qa` when its name is not person-style or its ID holds a QA term.
+- R2b: a `PUBLIC` or `ZZPUBLIC` surname is `qa`.
+- R2c: a "do not use", archived, merged or duplicate marker in the ID or name is `archived`, or `qa` when a strong
+  term (test, phantom, QA, teaching, training, demo, physics, dummy, fake, study, resident) is also there.
+- R3, R5: a QA term (test, phantom, QA, teaching, physics, dummy, fake and similar, matched as whole words) in the name
+  (R3, valid MRN) or in the ID or name (R5) is `qa`. Common-name terms (weak terms) are ignored for a valid MRN.
+- R4: a valid MRN with a person-style name is `real`. R11: a 9-digit legacy ID (not a valid MRN, no leading 0, not all
+  digits equal) is `real`.
+- R6, R7, R15: a valid MRN with odd characters in the name, an ID that wraps a valid MRN, and any other non-MRN ID with a
+  person-style name are `archived`.
+- R8 to R10, R12 to R14: placeholder-looking IDs, an ID with a date, a name that is not person-style, a short or
+  `@` ID last modified by an interface account (`HstryUserName`), a date-shaped or `z`-prefixed ID, and an ID with
+  letters but no long digit run are `qa` (R12: `archived`).
+
+A valid MRN is exactly 9 digits, the first `9`, the second `0` to `8`. Valid-MRN protections: weak terms, the
+initials-only test (S3) and the repeated-name test (S6) are skipped for a valid MRN, so a real patient with a common
+surname is kept. Strong terms are never ignored. Every excluded patient whose ID is a valid MRN is counted in
+`excluded_valid_mrn` and marked `valid_mrn` in the private report: read those first. The DWH has no creator and no
+activity count, so R11 and R12 are approximations (every cohort patient counts as active; the interface test uses
+`HstryUserName`).
+
+**The override file** (`--exclusions PATH`, default `./aria_exclusions.json` in the working directory when it exists;
+the name is gitignored):
+
+```json
+{"exclude": ["<MRN>", "<MRN>"], "include": ["<MRN>"]}
+```
+
+Both keys are optional, no other key is allowed, and every entry is a string. MRNs are normalized as in `--mrn-file`
+and match `PatientId` trimmed and without case. `exclude` keeps a patient out that the rules would load; `include`
+loads a patient the rules excluded. An override applies only to patients the cohort query selects: an `include` cannot
+add a test-flagged or untreated patient. An MRN in both lists is an error. The file holds MRNs, so it is a PHI file.
+
+**The file must be owner-only.** The loader refuses a file that other users can read, or that you do not own, also when
+it is the default file: a non-owner-only default file blocks every run that uses it, and an explicit `--exclusions`
+path wins over the default file. In `cmd.exe` (the tests run exactly these):
+
+```
+icacls aria_exclusions.json /reset
+icacls aria_exclusions.json /inheritance:r /grant:r "%USERNAME%:F"
+icacls aria_exclusions.json /setowner "%USERNAME%"
+```
+
+In PowerShell, where `%USERNAME%` is not expanded:
+
+```
+icacls aria_exclusions.json /reset
+icacls aria_exclusions.json /inheritance:r /grant:r "${env:USERNAME}:F"
+icacls aria_exclusions.json /setowner "${env:USERNAME}"
+```
+
+On Linux and macOS:
+
+```
+chmod 600 aria_exclusions.json
+```
+
+Windows needs both commands: the first removes inherited
+permissions and leaves one entry for you, the second makes you the owner (a file created in an elevated shell is owned
+by Administrators). The file is opened once and checked and read through that handle; a file that is not regular (a
+directory, a pipe) is refused.
+
+**Refusals.** A bad file exits 2 with `Error: <message>`, before the preflight, with nothing read from the DWH and no
+`--report` or `--private-report` file created. The messages never carry the path or an MRN:
+
+| Cause | Message |
+|---|---|
+| Missing (a named file), not a regular file, or cannot be read. A missing default file is ignored | `the exclusions file is missing, not a regular file, or cannot be read` |
+| Not UTF-8 JSON of the shape above (also a repeated key, an unknown key or a non-string entry) | `the exclusions file is not valid: it must be a JSON object with the optional keys "exclude" and "include" only, each a list of MRN strings` |
+| An MRN is in both lists | `the exclusions file lists the same MRN under both exclude and include` |
+| Readable by others, or not owned by you (checked before the content is read) | `the exclusions file is readable by users other than its owner, or is not owned by you; restrict it as the README describes (section on excluding test and QA patients), then run again` |
+
+**Reports.** `--report` gains an `exclusions` object (counts and fixed labels only; `schema_version` stays 1):
+`by_group` (`qa`, `archived`, `unsure`), `by_rule` (the rules that exclude: `R0`, `R1`, `R2a`, `R2b`, `R2c`, `R3`, `R5` to
+`R10`, `R12` to `R15`, `unsure`), `excluded_valid_mrn` (the same keys, valid-MRN patients only), `overrides` (`exclude`,
+`include`, `include_unneeded`, `not_in_cohort`), `loaded_by_rule` (`R4`, `R11`, `include`), `rules_version`, `override_file` (true or false, never the path) and
+`already_in_o3` (null, or `patients` and `rows` per table). `by_group` and `by_rule` count the rules' exclusions, also
+when the file excludes the same patient; `overrides.exclude` counts file exclusions of patients the rules would load,
+`overrides.include` the rule exclusions the file lifted, `include_unneeded` an `include` of a patient the rules load
+anyway, and `not_in_cohort` file MRNs that match no cohort row (never echoed). `loaded_by_rule` counts the patients kept for
+loading by the rule that made them real (`R4`, or `R11` for a legacy 9-digit ID) or by the file's `include`; check the
+`R11` count on a dry run, because R11 takes every cohort patient's treated plan as its clinical activity. The console
+summary carries one line of group counts, one of override counts and one of the `loaded_by_rule` counts. `--private-report` has the `valid_mrn` column (`yes` or `no` on the rows
+below, empty on the others) and one line per excluded patient, with the reasons `excluded: <group> (<rule>)`,
+`excluded: override file` and `excluded patient already in O3` (see [Refusal reasons](#refusal-reasons)). The last one
+lists an excluded patient that an earlier run already wrote; nothing is deleted, and it is counted under
+`already_in_o3` after a completed full write run only (null in a dry or partial run).
+
+**Checking the rules against the DWH.** `uv run python scripts/patient_class_counts.py [--rules PATH] [--private-csv PATH] [--batch N]`
+reads every `DWH.DimPatient` row through the `AURA_*` keys (one `SELECT`, fetched in batches of `--batch`, default
+5000), runs the same classifier and prints counts only, per group and per rule. It assumes activity is true for every
+row, so R11 and R12 counts differ from a run over the Aria source database. `--rules` names another rules file;
+`--private-csv` writes an owner-only CSV of `DimPatientID`, group and rule (no MRN, no name). Compare its counts with
+your own review before the first write load, then run `load-aria --dry-run --report ... --private-report ...` and
+review the excluded list, valid-MRN rows first; put misses into the override file.
+
 ### Header and confirmation
 
 Before any write the loader prints a header: the target O3 server and database names, the mode (write or dry-run),
-whether the run is full or partial, and the cohort size. A write run then asks `Write to this O3 database? [y/N]`.
+whether the run is full or partial, and the cohort line (`cohort: N patient(s) (M excluded: test/QA, archived or
+unsure)`; counts only). A write run then asks `Write to this O3 database? [y/N]`.
 The prompt needs both stdin and stdout to be a terminal, so the answer is never given without seeing the header. With
 no terminal and no `--yes`, or when the answer is no, the loader exits 2 without writing. A dry run asks nothing.
 Progress lines every 500 patients carry counts only.
@@ -401,6 +522,9 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Entity skipped | `dose item out of range` | The total dose in Gy has more than 10 integer digits, so it does not fit O3's `decimal(19,9)` `VolumeDose`. More than 9 decimals is not a skip: the dose is rounded half up to 9 decimals (the DWH holds float residue such as `33.3333333333333`). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item implausible` | The total dose is above 200 Gy, usually a cGy value labelled `Gy`. Only that anatomy's two target-dose rows are skipped. |
 | Listed only | `prescription no longer approved` | A prescription loaded as Approved is now Retired, ErrorOut or another status. Not a skip and not a refusal: it is counted in the report and listed in `--private-report` for a manual fix (see [Prescription and phase](#prescription-and-phase)). |
+| Listed only | `excluded: <group> (<rule>)` | A rule of the patient classifier excluded the patient (see [Excluding test and QA patients](#excluding-test-and-qa-patients)). Not loaded; counted in the report under `exclusions` and listed in `--private-report`. |
+| Listed only | `excluded: override file` | The `--exclusions` file excludes the patient. Same handling. |
+| Listed only | `excluded patient already in O3` | An excluded patient already has `AriaSourceKey` rows. Not an orphan and never deleted; counted under `exclusions.already_in_o3` and listed in `--private-report`. |
 | Run stopped (exit 1) | `O3 connection lost (<ClassName>)` | The connection dropped or a rollback failed. |
 | Run stopped (exit 1) | `DWH read failed (<ClassName>)` | An unexpected error while reading or assembling a patient's DWH data. A DWH query failure instead reports `DWH query failed: <query> (<ClassName>)`. |
 | Run stopped (exit 1) | `run failed (<ClassName>)` | An unexpected error after the read, while aggregating the report facts or printing a progress line. The current patient may already be committed. |
@@ -413,7 +537,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `skips` (entity skip reason to count; the console prints an `entity skips` line when
 there are any), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
-`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans`, `aborted` (a fixed
+`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans`, `exclusions` (see [Excluding test and QA patients](#excluding-test-and-qa-patients)), `aborted` (a fixed
 text, or null) and three prescription counts: `prescriptions_not_loaded_by_status` (status label to count),
 `prescriptions_linked_from_several_courses` and `loaded_prescriptions_no_longer_approved` (status label to count). The
 console prints each of the three only when it is not zero (`prescriptions not loaded by status: Draft 1, Retired 2`,

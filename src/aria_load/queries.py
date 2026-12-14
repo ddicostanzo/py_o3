@@ -46,7 +46,7 @@ DWH_COLUMNS: dict[str, tuple[str, ...]] = {
     "DimPatient": (
         "DimPatientID", "ctrPatientSer", "PatientId", "PatientDateOfBirth", "PatientDeathDate",
         "PatientDeathStatus", "PatientDeathCause", "PatientLanguage", "ClinicalTrial", "HstryDateTime",
-        "IsMOTestPatient",
+        "IsMOTestPatient", "PatientLastName", "PatientFirstName", "PatientType", "HstryUserName",
     ),
     "FactPatient": ("FactPatientID", "DimPatientID", "MOROIndicator", "DimLookupID_Gender", "DimLookupID_Race", "DimLocationID"),
     "DimLocation": ("DimLocationID", "PostalCode"),
@@ -159,9 +159,14 @@ _RX_REACHED = (
 
 
 # ---------------------------------------------------------------------------------------------- cohort (4)
+# The columns of a cohort row, in order: the id, the MRN and the patient-class inputs (#162).
+COHORT_COLUMNS: tuple[str, ...] = (
+    "DimPatientID", "ctrPatientSer", "PatientId", "PatientLastName", "PatientFirstName", "PatientType", "HstryUserName",
+)
+
+
 def cohort_query(
     *,
-    limit: int | None = None,
     ids: Sequence[int] = (),
     mrns: Sequence[str] = (),
     since_cutoff: datetime | None = None,
@@ -178,12 +183,10 @@ def cohort_query(
     With a cutoff the query ends with ``OPTION (USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))`` (``ROWGOAL_HINT``): a row goal
     assumes matches come early in ``DimPatientID`` order, but changed patients have the highest ids. The hint changes
     the plan, never the result.
-    ``limit`` gives the first N by ``DimPatientID``.
+    There is no row limit: ``--limit`` is applied after the patient classifier has run, in ``select_cohort`` (#162).
 
     Parameters
     ----------
-    limit : int or None
-        ``TOP (?)`` count, ordered by ``DimPatientID``.
     ids : Sequence[int]
         Restrict to these ``DimPatientID`` values.
     mrns : Sequence[str]
@@ -194,15 +197,13 @@ def cohort_query(
     Returns
     -------
     tuple[str, tuple]
-        The SQL text and the parameters, in marker order. The query returns one ``DimPatientID`` per row.
+        The SQL text and the parameters, in marker order. Each row is ``DimPatientID``, ``ctrPatientSer``,
+        ``PatientId``, ``PatientLastName``, ``PatientFirstName``, ``PatientType`` and ``HstryUserName``, in that
+        order (the inputs of the patient classifier, #162).
     """
     params: list = []
-    top = ""
-    if limit is not None:
-        top = "TOP (?) "
-        params.append(limit)
     parts = [
-        f"SELECT {top}p.DimPatientID",
+        "SELECT " + ", ".join(f"p.{column}" for column in COHORT_COLUMNS),
         "FROM DWH.DimPatient p",
         "WHERE ISNULL(p.IsMOTestPatient, 0) <> 1",
         f"  AND p.PatientId IS NOT NULL AND LTRIM(RTRIM(p.PatientId)) NOT IN ('', '{PLACEHOLDER}')",

@@ -51,6 +51,9 @@ VDT_TYPES: dict[str, str] = {
     "VDT_ENERGYMODE": "nvarchar(16)",
     "VDT_OBJECTSTATUS": "nvarchar(16)",
     "VDT_ACTIVITYCODE": "nvarchar(64)",
+    # The export gives no length for the alias (DimPatient.HstryUserName, the DWH's last modifier). A user name is an
+    # Aria login (acIntf, txIntf, short ids), the same family as VDT_ID / VDT_UID / VDT_ACTIVITYCODE; 64 matches them.
+    "VDT_USERNAME": "nvarchar(64)",
     "VDT_TABLENAME": "nvarchar(64)",  # the export gives no length; 64 holds the add-on types ('PrimaryFluenceMode')
     # Aria enumerations (DimPrescriptionAnatomy.AnatomyRole) are integer codes; the export gives no length or
     # labels. The loader compares the role with 2 and reads it as an int whether the driver returns a number or text

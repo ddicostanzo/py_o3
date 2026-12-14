@@ -1,0 +1,38 @@
+{
+  "rules_version": "v5",
+  "distinctive_terms": [
+    "physicist", "dosimetry", "commissioning", "benchmark",
+    "CatPhan", "CIRS", "MapCheck", "ArcCheck", "MatriXX", "MapRT", "QFix", "BrainLab", "Mobetron", "HyperSight",
+    "Radformation", "ProKnow", "iPlan", "ClearCalc", "CivaSheet", "GammaTile", "IROC", "RPC", "ICRU", "AAMD", "RTOG",
+    "IMRT", "VMAT", "RapidArc", "SRS", "SBRT", "IGRT", "HDR", "brachy", "isocenter", "DLG", "MLC", "CBCT",
+    "tandem", "ovoid", "fiducial",
+    "Varian", "Elekta", "Eclipse",
+    "cadaver", "barium", "prototype"
+  ],
+  "weak_terms": [
+    "Lucy", "Syed", "Couch", "Marker", "Atlas", "Water", "Board", "Solid", "Insert", "Laser", "Cushion", "Sample",
+    "Study", "Program", "Practice", "Emergency", "Volunteer", "Template", "Workflow", "Research", "Student", "Anon",
+    "Scanner", "Gating", "Cylinder", "Applicator", "Bolus", "Aria", "Rando", "Siemens", "Velocity", "Halcyon", "Ethos"
+  ],
+  "strong_terms": [
+    "TEST", "PHANTOM", "QA", "TEACHING", "TRAINING", "DEMO", "PHYSICS", "DUMMY", "FAKE", "STUDY", "RESIDENT"
+  ],
+  "compound_terms": ["DailyQA", "MonthlyQA", "DQA"],
+  "multiword_terms": ["site visit", "Winston-Lutz"],
+  "do_not_use_terms": [
+    "Do Not Use", "Don't Use", "Do Note Use", "DNU", "Archived", "Merged", "Duplicate", "Dup"
+  ],
+  "s2_organization_names": ["OSU", "UVA", "AAMD", "RAD", "System", "CT", "MRI", "PET"],
+  "s2_organization_tokens": ["OSU"],
+  "s4_last_names": [
+    "Doe", "LastName", "FirstName", "NEW", "Unknown", "Abc", "Test", "Patient", "Public", "ZZPublic", "NA", "NULL"
+  ],
+  "s4_first_names": ["FirstName", "NEW", "Unknown", "NULL", "NA"],
+  "s5_body_part_last_names": [
+    "Brain", "Breast", "Pelvis", "Spine", "Spiney", "Pancreas", "Prostate", "Lung", "Chest", "Cardiac", "Liver",
+    "Head", "Neck", "Eye", "GYN", "RT", "Cervix", "Abdomen", "Pineal Gland", "Eye Plaque"
+  ],
+  "r2b_last_names": ["PUBLIC", "ZZPUBLIC"],
+  "r8_prefixes": ["12345", "1234567", "111222", "1112", "987654"],
+  "interface_accounts": ["acIntf", "txIntf"]
+}

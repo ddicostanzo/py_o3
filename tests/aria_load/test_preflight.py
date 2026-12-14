@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from aria_load import preflight, queries
+from aria_load import patient_class, preflight, queries
+from aria_load.maps import MapError
 from aria_load.preflight import PreflightError, expected_schema_sha256, run_preflight
 from helpers.enums import ServerToConnect
 from tests.aria_load.aria_fakes import (
@@ -56,6 +57,7 @@ class TestHealthyPreflight:
         assert result.o3_connection is env.o3_conn and result.aura_connection is env.aura_conn
         assert result.maps.sex is not None
         assert result.schema.column("Patient", "Patient_MRN") == "MRN"
+        assert result.patient_class_rules == patient_class.load_patient_class_rules()
 
     def test_run_start_is_read_from_the_o3_server_clock(self):
         env = Env()
@@ -185,6 +187,93 @@ class TestDwhColumnProbe:
         doc = preflight.__doc__
         assert "INFORMATION_SCHEMA" in doc and "synonym" in doc.lower() and "case-insensitive" in doc
         assert "login" in doc
+
+
+def _rules_file(tmp_path: Path, mutate=None, raw: str | None = None) -> Path:
+    data = json.loads(patient_class.DEFAULT_RULES_PATH.read_text(encoding="utf-8"))
+    if mutate is not None:
+        mutate(data)
+    target = tmp_path / "patient_class_rules.json"
+    target.write_text(raw if raw is not None else json.dumps(data), encoding="utf-8")
+    return target
+
+
+class TestPatientClassRules:
+    def test_message_constant_is_exact(self):
+        assert preflight.MSG_PATIENT_CLASS == "the patient class rules file does not validate: {detail}"
+
+    def test_default_path_is_the_packaged_rules(self):
+        result = run_preflight(dry_run=True, create_connection=Env().create)
+        assert isinstance(result.patient_class_rules, patient_class.PatientClassRules)
+        assert result.patient_class_rules == patient_class.load_patient_class_rules(patient_class.DEFAULT_RULES_PATH)
+
+    def test_rules_path_is_overridable_and_the_rules_are_exposed(self, tmp_path):
+        def mutate(data):
+            data["rules_version"] = "SYNTHETIC_V"
+        path = _rules_file(tmp_path, mutate)
+        result = run_preflight(dry_run=True, create_connection=Env().create, patient_class_rules_path=path)
+        assert result.patient_class_rules.rules_version == "SYNTHETIC_V"
+
+    def test_exposed_in_a_full_run_too(self):
+        result = run_preflight(dry_run=False, create_connection=Env().create)
+        assert result.patient_class_rules.rules_version
+
+    @pytest.mark.parametrize("variant", ["missing_key", "not_a_list", "non_string", "not_json", "absent_file"])
+    def test_a_bad_rules_file_fails_with_the_fixed_message_naming_file_and_key_only(self, tmp_path, variant):
+        key = "strong_terms"
+        if variant == "missing_key":
+            path = _rules_file(tmp_path, lambda d: d.pop(key))
+        elif variant == "not_a_list":
+            path = _rules_file(tmp_path, lambda d: d.__setitem__(key, "SYNTHETIC_VALUE_LEAK"))
+        elif variant == "non_string":
+            path = _rules_file(tmp_path, lambda d: d.__setitem__(key, [7, "SYNTHETIC_VALUE_LEAK"]))
+        elif variant == "not_json":
+            path = _rules_file(tmp_path, raw="{SYNTHETIC_VALUE_LEAK")
+        else:
+            path = tmp_path / "patient_class_rules.json"
+        env = Env()
+        for dry in (True, False):
+            with pytest.raises(PreflightError) as info:
+                run_preflight(dry_run=dry, create_connection=env.create, patient_class_rules_path=path)
+            err = info.value
+            text = str(err)
+            assert text.startswith("the patient class rules file does not validate: ")
+            assert "patient_class_rules.json" in text
+            if variant in ("missing_key", "not_a_list", "non_string"):
+                assert key in text
+            assert "SYNTHETIC_VALUE_LEAK" not in text and str(tmp_path) not in text
+            assert err.__cause__ is None and err.__context__ is None
+
+    def test_detail_is_the_map_error_text(self, tmp_path):
+        path = _rules_file(tmp_path, lambda d: d.pop("weak_terms"))
+        with pytest.raises(MapError) as expected:
+            patient_class.load_patient_class_rules(path)
+        err = _fail(Env(), patient_class_rules_path=path)
+        assert str(err) == preflight.MSG_PATIENT_CLASS.format(detail=str(expected.value))
+
+    def test_a_bad_rules_file_never_reaches_a_connection(self, tmp_path):
+        env = Env()
+        path = _rules_file(tmp_path, lambda d: d.pop("weak_terms"))
+        with pytest.raises(PreflightError):
+            run_preflight(dry_run=False, create_connection=env.create, patient_class_rules_path=path)
+        assert env.requested == []
+
+    def test_rules_are_loaded_right_after_the_maps(self, tmp_path):
+        # a bad maps dir wins over a bad rules file (the maps load first)
+        path = _rules_file(tmp_path, lambda d: d.pop("weak_terms"))
+        err = _fail(Env(), maps_dir=tmp_path, patient_class_rules_path=path)
+        assert str(err).startswith("the Aria map files do not validate")
+
+
+class TestPatientClassColumns:
+    @pytest.mark.parametrize("column", ["ctrPatientSer", "PatientLastName", "PatientFirstName", "PatientType",
+                                        "HstryUserName"])
+    def test_a_missing_cohort_column_fails_preflight(self, column):
+        assert column in queries.DWH_COLUMNS["DimPatient"]
+        env = Env(dwh_answers_=dwh_answers(drop_columns=[("DimPatient", column)]))
+        err = _fail(env)
+        assert str(err) == _lacks("DimPatient", column)
+        assert env.requested == [ServerToConnect.Aura]
 
 
 class TestExpectedSha:

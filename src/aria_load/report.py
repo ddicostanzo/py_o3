@@ -2,9 +2,11 @@
 
 ``LoadReport`` holds counts and fixed labels only: per-table outcome counts, refusals by their fixed reason,
 unmapped ``(map, label)`` counts (labels are on a map's allowed input list, else ``<other>``), the course-objective
-counts, the unknown-site stereotactic count and the orphan counts. Nothing in it is a DWH value: no MRN, name, UID,
-Aria serial, course or plan id, target name or free text. MRNs appear only in the owner-only private report
-(``write_private_report``), which also lists every entity skip with its Aria source key so it can be fixed by hand.
+counts, the unknown-site stereotactic count, the orphan counts and the exclusion counts (``exclusions``: patients the patient class
+rules or the override file kept out, and how many of them are already in O3). Nothing in it is a DWH value: no MRN,
+name, UID, Aria serial, course or plan id, target name or free text. MRNs appear only in the owner-only private report
+(``write_private_report``), which also lists every entity skip with its Aria source key so it can be fixed by hand,
+each excluded patient with its reason and each excluded patient already in O3.
 """
 from __future__ import annotations
 
@@ -16,12 +18,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, TextIO
 
+from aria_load.dwh_reader import OVERRIDE_RULE, ExcludedPatient, ExclusionSummary
 from aria_load.o3_writer import TableCounts
 from aria_load.rows import WRITTEN_TABLES
 
 REPORT_SCHEMA_VERSION = 1
 OBJECTIVE_SOURCES = ("intent", "schedule", "none")
-PRIVATE_REPORT_HEADER = ("mrn", "reason", "table", "source_table", "source_key")
+PRIVATE_REPORT_HEADER = ("mrn", "reason", "table", "source_table", "source_key", "valid_mrn")
+EXCLUDED_REASON = "excluded: {group} ({rule})"  # a rule excluded the patient
+EXCLUDED_OVERRIDE_REASON = "excluded: override file"  # the override file excludes the patient
+EXCLUDED_IN_O3_REASON = "excluded patient already in O3"  # an excluded patient has AriaSourceKey rows (decision 14)
 
 
 class RefusedPatient(NamedTuple):
@@ -101,6 +107,13 @@ class LoadReport:
         only, committed patients only. Each is listed in the private report; none is a skip.
     orphans : dict[str, int] | None
         Sidecar rows not seen in a full run, per table; None when not counted.
+    exclusions : ExclusionSummary
+        Counts of the patients the patient class rules and the override file kept out of the load (no MRN, no name);
+        copied from the cohort. ``to_dict`` writes it as the ``exclusions`` object.
+    already_in_o3 : dict[str, Any] | None
+        ``{"patients": n, "rows": {table: n}}``: excluded patients that already have ``AriaSourceKey`` rows, counted
+        with the orphans in a completed full write run (their rows are not orphans); None when not counted. Part of
+        the ``exclusions`` object in ``to_dict``.
     aborted : str | None
         The fixed reason the run stopped early (exit 1), else None.
     """
@@ -127,7 +140,27 @@ class LoadReport:
     prescriptions_several_courses: int = 0
     prescriptions_no_longer_approved: dict[str, int] = field(default_factory=dict)
     orphans: dict[str, int] | None = None
+    exclusions: ExclusionSummary = field(default_factory=ExclusionSummary.empty)
+    already_in_o3: dict[str, Any] | None = None
     aborted: str | None = None
+
+    def _exclusions_dict(self) -> dict[str, Any]:
+        """The ``exclusions`` object: counts, the rules version and two flags; read field by field."""
+        summary = self.exclusions
+        already = None
+        if self.already_in_o3 is not None:
+            already = {"patients": self.already_in_o3["patients"],
+                       "rows": dict(sorted(self.already_in_o3["rows"].items()))}
+        return {
+            "by_group": dict(summary.by_group),
+            "by_rule": dict(summary.by_rule),
+            "excluded_valid_mrn": dict(summary.excluded_valid_mrn),
+            "overrides": dict(summary.overrides),
+            "loaded_by_rule": dict(summary.loaded_by_rule),
+            "rules_version": summary.rules_version,
+            "override_file": bool(summary.override_file),
+            "already_in_o3": already,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         """The report as a JSON-serializable dict (``--report``)."""
@@ -156,6 +189,7 @@ class LoadReport:
             "prescriptions_not_loaded_by_status": dict(sorted(self.prescriptions_not_loaded.items())),
             "prescriptions_linked_from_several_courses": self.prescriptions_several_courses,
             "loaded_prescriptions_no_longer_approved": dict(sorted(self.prescriptions_no_longer_approved.items())),
+            "exclusions": self._exclusions_dict(),
         }
 
     def summary_lines(self) -> list[str]:
@@ -189,6 +223,10 @@ class LoadReport:
         if self.prescriptions_no_longer_approved:
             lines.append("loaded prescriptions no longer approved (listed in --private-report): "
                          + _by_label(self.prescriptions_no_longer_approved))
+        lines.append("excluded patients by group: " + _by_label(self.exclusions.by_group))
+        lines.append("exclusion overrides: " + _by_label(self.exclusions.overrides))
+        lines.append("loaded patients by rule: "
+                     + ", ".join(f"{k} {v}" for k, v in self.exclusions.loaded_by_rule.items()))
         lines.append("course objectives: " + ", ".join(f"{k} {self.objectives.get(k, 0)}" for k in OBJECTIVE_SOURCES))
         lines.append(f"stereotactic plans with an unknown site: {self.stereotactic_unknown_site}")
         if self.orphans is not None:
@@ -218,14 +256,24 @@ def write_report(path: str | Path, report: LoadReport) -> None:
         handle.write("\n")
 
 
+def _excluded_row(patient: ExcludedPatient, reason: str) -> list[str]:
+    return [patient.mrn, reason, "", "", "", "yes" if patient.valid_mrn else "no"]
+
+
 def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
                          skipped: Iterable[SkippedEntity] = (),
-                         no_longer_approved: Iterable[SkippedEntity] = ()) -> None:
-    """Write the refused patients, the skipped entities and the prescriptions no longer approved as CSV.
+                         no_longer_approved: Iterable[SkippedEntity] = (),
+                         excluded: Iterable[ExcludedPatient] = (),
+                         already_in_o3: Iterable[ExcludedPatient] = ()) -> None:
+    """Write the refused patients, skipped entities, prescriptions no longer approved and excluded patients as CSV.
 
-    A refused patient's row carries the MRN and the fixed reason, with ``table``, ``source_table`` and
-    ``source_key`` empty. A skipped entity's row carries all five columns, and so does a prescription that left
-    Approved after a load (Prescription and Phase spec 6; the reason is ``prescription no longer approved``).
+    A refused patient's row carries the MRN and the fixed reason, with ``table``, ``source_table``,
+    ``source_key`` and ``valid_mrn`` empty. A skipped entity's row carries the first five columns, and so does a
+    prescription that left Approved after a load (Prescription and Phase spec 6; the reason is ``prescription no
+    longer approved``); ``valid_mrn`` is empty. An excluded patient's row carries the MRN, the reason
+    (``excluded: <group> (<rule>)``, or ``excluded: override file`` when the override file excludes the patient),
+    empty table columns and ``valid_mrn`` ``yes`` or ``no`` (a review aid: a valid-shaped MRN a rule excluded is worth a
+    look). An excluded patient that already has rows in O3 gets a second row, ``excluded patient already in O3``.
 
     Parameters
     ----------
@@ -237,14 +285,24 @@ def write_private_report(handle: TextIO, refused: Iterable[RefusedPatient],
         The entity skips of committed patients in processing order.
     no_longer_approved : Iterable[SkippedEntity], optional
         The loaded prescriptions that are no longer Approved, of committed patients, in processing order.
+    excluded : Iterable[ExcludedPatient], optional
+        The patients the rules or the override file left out (``Cohort.excluded``).
+    already_in_o3 : Iterable[ExcludedPatient], optional
+        The excluded patients that already have ``AriaSourceKey`` rows (``RunResult.excluded_in_o3``).
     """
     handle.truncate(0)
     writer = csv.writer(handle, lineterminator="\n")
     writer.writerow(PRIVATE_REPORT_HEADER)
     for patient in refused:
-        writer.writerow([patient.mrn, patient.reason, "", "", ""])
+        writer.writerow([patient.mrn, patient.reason, "", "", "", ""])
     for entity in (*skipped, *no_longer_approved):
-        writer.writerow(list(entity))
+        writer.writerow([*entity, ""])
+    for excluded_patient in excluded:
+        reason = (EXCLUDED_OVERRIDE_REASON if excluded_patient.rule == OVERRIDE_RULE
+                  else EXCLUDED_REASON.format(group=excluded_patient.group, rule=excluded_patient.rule))
+        writer.writerow(_excluded_row(excluded_patient, reason))
+    for excluded_patient in already_in_o3:
+        writer.writerow(_excluded_row(excluded_patient, EXCLUDED_IN_O3_REASON))
 
 
 if __name__ == "__main__":

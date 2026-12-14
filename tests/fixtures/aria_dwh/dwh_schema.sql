@@ -5,13 +5,17 @@ IF SCHEMA_ID(N'DWH') IS NULL EXEC(N'CREATE SCHEMA DWH');
 CREATE TABLE DWH.DimPatient (
     DimPatientID int IDENTITY(1,1) NOT NULL,
     PatientId nvarchar(25) NOT NULL,
+    PatientFirstName nvarchar(64) NULL,
+    PatientLastName nvarchar(64) NOT NULL,
     PatientDateOfBirth datetime NULL,
+    PatientType nvarchar(64) NOT NULL,
     PatientLanguage nvarchar(64) NULL,
     PatientDeathStatus nvarchar(10) NULL,
     PatientDeathCause nvarchar(max) NULL,
     PatientDeathDate datetime NULL,
     ClinicalTrial nvarchar(10) NOT NULL,
     HstryDateTime datetime NOT NULL,
+    HstryUserName nvarchar(64) NOT NULL,
     ctrPatientSer int NOT NULL,
     IsMOTestPatient bit NULL,
     CONSTRAINT PK_DimPatient PRIMARY KEY (DimPatientID)

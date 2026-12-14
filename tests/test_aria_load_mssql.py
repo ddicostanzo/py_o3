@@ -9,6 +9,10 @@ O3 target, built from the CLI DDL (``--phi-allowed --clean``). ``aria_load.cli.m
 patient + DicomPlanUID lookup are checked. The Prescription and Phase stage (seed header) is checked per table, with its
 skip and status counts, and a prescription that left Approved after the load (spec 6) is run last.
 
+Patient classification (#162): patients A to G carry SYNTHETIC_ placeholder names, which the classifier excludes at R10,
+so every run passes an owner-only ``--exclusions`` file whose ``include`` lists their MRNs (the override path); the
+synthetic QA patient Q (seed header) is classified qa / R5, is not in that list and is never loaded.
+
 Skipped unless PY_O3_IT_MSSQL_HOST / PY_O3_IT_MSSQL_PASSWORD are set; ``scripts/mssql_integration.sh`` sets them for an
 ephemeral SQL Server container and fails the job on any skip. Synthetic data only.
 """
@@ -31,6 +35,7 @@ from aria_load import cli as aria_cli  # noqa: E402
 from aria_load.o3_writer import REFUSAL_PATIDS  # noqa: E402
 from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
+from dicom_ingest.private_output import open_private  # noqa: E402
 from helpers.enums import ServerToConnect, SupportedSQLServers  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
 from tests.aria_load.sql_script import run_script  # noqa: E402
@@ -111,9 +116,11 @@ PRIVATE_SKIPS = (
        for table in ("RTPrescriptionTargetDose", "RTPhaseTargetDose")})
 PLAN_LETTERS = "ABCDEFGHIJKLMN"
 MRNS = {f"SYNTHETIC_MRN_{s}" for s in "ABCDEFG"}
-NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST"}
-NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T", "SYNTHETIC_PLAN_U"}
+QA_MRN = "SYNTHETIC_MRN_Q"  # the synthetic QA patient: in the SQL cohort, qa / R5, not in the include list
+NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST", QA_MRN}
+NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T", "SYNTHETIC_PLAN_U", "SYNTHETIC_PLAN_Q"}
 UNMAPPED_NOTHING = {"inserted": 0, "adopted": 0, "updated": 0, "skipped": 0, "refused": 0}
+EXCLUSIONS_FILE = "include_fixture_patients.json"
 
 
 def _config(database):
@@ -207,18 +214,28 @@ def _sidecar(cur):
         "ORDER BY O3Table, O3RowId").fetchall()]
 
 
+def _write_exclusions(tmp_path):
+    """The owner-only override file every run passes: ``include`` lists the fixture patients A to G (the classifier
+    excludes their placeholder names at R10; the QA patient Q is deliberately not listed). Returns its path."""
+    path = tmp_path / EXCLUSIONS_FILE
+    with open_private(path) as handle:
+        json.dump({"include": sorted(MRNS)}, handle)
+    return path
+
+
 def _load_aria(databases, tmp_path, tag, *extra):
     """Run ``py-o3 load-aria --yes`` in-process with both connections patched; returns (exit code, report, stdout)."""
     def create_connection(cls, server):
         return cls(_config({ServerToConnect.O3: databases.o3, ServerToConnect.Aura: databases.dwh}[server]))
 
     report = tmp_path / f"{tag}.json"
+    exclusions = _write_exclusions(tmp_path)
     out = io.StringIO()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(MSSQLConnection, "create_connection", classmethod(create_connection))
         mp.chdir(tmp_path)  # no .env here, and none is created
         with contextlib.redirect_stdout(out):
-            code = aria_cli.main(["--yes", "--report", str(report), *extra])
+            code = aria_cli.main(["--yes", "--report", str(report), "--exclusions", str(exclusions), *extra])
     assert not list(tmp_path.glob(".env*"))
     return code, json.loads(report.read_text(encoding="utf-8")), out.getvalue()
 
@@ -265,10 +282,30 @@ def test_first_run_loads_the_cohort(runs):
 def test_only_the_cohort_is_loaded(o3):
     assert {r[0] for r in o3.execute("SELECT MRN FROM Patient").fetchall()} == MRNS  # not the MO or test patient
     assert not NOT_LOADED_MRNS & MRNS
+    assert QA_MRN not in {r[0] for r in o3.execute("SELECT MRN FROM Patient").fetchall()}  # classified qa, not included
     names = {r[0] for r in o3.execute("SELECT Name FROM RTTreatedPlan").fetchall()}
     assert names == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS}
     assert not NOT_LOADED_PLANS & names  # QA plan, MO plan, test patient's plan, untreated plan
     assert not o3.execute("SELECT 1 FROM RTCourse WHERE Name = 'SYNTHETIC_C10'").fetchall()  # no treated plan
+    assert not o3.execute("SELECT 1 FROM RTCourse WHERE Name = 'SYNTHETIC_C18'").fetchall()  # the QA patient's course
+    assert not o3.execute("SELECT 1 FROM RTTreatedPlan WHERE DicomPlanUID = 'SYNTHETIC_UID_Q'").fetchall()
+
+
+def test_the_synthetic_qa_patient_is_excluded_at_r5_and_the_fixture_patients_are_included_by_the_file(runs):
+    """#162: patient Q (a QA term in its name, treated plan, in the SQL cohort) is qa / R5 and never loaded, while the
+    include file lifts patients A to G (qa / R10 by their placeholder names); the same counts on the second run."""
+    for _, report, out in (runs.first, runs.second):
+        exclusions = report["exclusions"]
+        assert exclusions["by_rule"]["R5"] == 1
+        assert sum(exclusions["by_rule"].values()) == 1  # no other rule excluded anyone: A to G are lifted
+        assert exclusions["by_group"] == {"qa": 1, "archived": 0, "unsure": 0}
+        assert sum(exclusions["excluded_valid_mrn"].values()) == 0  # SYNTHETIC_ IDs are not valid-shaped MRNs
+        assert exclusions["overrides"] == {"exclude": 0, "include": 7, "include_unneeded": 0, "not_in_cohort": 0}
+        assert exclusions["loaded_by_rule"]["include"] == 7  # A to G load through the include file
+        assert exclusions["override_file"] is True
+        assert exclusions["already_in_o3"]["patients"] == 0  # Q has never been written
+        assert set(exclusions["already_in_o3"]["rows"].values()) == {0}
+        assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
 
 
 def test_every_plan_has_its_ingest_key(o3):
@@ -427,9 +464,15 @@ def test_prescription_skip_and_status_counts_are_reported(runs):
 def test_first_runs_private_report_lists_the_entity_skips(runs):
     with open(runs.first_private_report, newline="", encoding="utf-8") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
-    assert len(rows) - 1 == len(PRIVATE_SKIPS)
-    assert {tuple(r) for r in rows[1:]} == PRIVATE_SKIPS  # the Retired and Draft prescriptions are not entity skips
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key", "valid_mrn"]
+    excluded = [r for r in rows[1:] if r[1].startswith("excluded")]
+    skips = [r for r in rows[1:] if not r[1].startswith("excluded")]
+    assert len(skips) == len(PRIVATE_SKIPS)
+    assert all(r[5] == "" for r in skips)  # valid_mrn is for excluded-patient rows only
+    assert {tuple(r[:5]) for r in skips} == PRIVATE_SKIPS  # the Retired and Draft prescriptions are not entity skips
+    # the QA patient is the one excluded patient (A to G are lifted by the include file): its rule, no table columns,
+    # and valid_mrn "no" (a SYNTHETIC_ ID is not a valid-shaped MRN)
+    assert excluded == [[QA_MRN, "excluded: qa (R5)", "", "", "", "no"]]
 
 
 # --- the second run ----------------------------------------------------------------------------------------------
@@ -620,8 +663,13 @@ def test_since_with_limit_takes_the_lowest_changed_patient(runs, databases, dwh,
 def _read_private_report(path):
     with open(path, newline="", encoding="utf-8") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key"]
-    return {tuple(r) for r in rows[1:]}
+    assert rows[0] == ["mrn", "reason", "table", "source_table", "source_key", "valid_mrn"]
+    skips = [r for r in rows[1:] if not r[1].startswith("excluded")]
+    assert all(r[5] == "" for r in skips)  # valid_mrn is for excluded-patient rows only
+    excluded = [r for r in rows[1:] if r[1].startswith("excluded")]
+    assert all(r[2:5] == ["", "", ""] and r[5] in ("yes", "no") for r in excluded)  # the QA patient's row, as above
+    assert [r[:2] for r in excluded] == [[QA_MRN, "excluded: qa (R5)"]]
+    return {tuple(r[:5]) for r in skips}
 
 
 def test_a_loaded_prescription_that_was_revised_is_reported_and_its_new_head_loaded(runs, databases, dwh, o3, tmp_path):

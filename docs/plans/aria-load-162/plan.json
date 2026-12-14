@@ -1,0 +1,373 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Patient class rules JSON, loader, tokenizer, term matching and person-style test",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/patient_class.py",
+        "src/Resources/aria_maps/patient_class_rules.json",
+        "tests/aria_load/test_patient_class.py",
+        "tests/aria_load/test_maps.py",
+        "tests/fixtures/patient_class_cases.json"
+      ],
+      "file_ops": {
+        "src/aria_load/patient_class.py": "create",
+        "src/Resources/aria_maps/patient_class_rules.json": "create",
+        "tests/aria_load/test_patient_class.py": "create",
+        "tests/aria_load/test_maps.py": "modify",
+        "tests/fixtures/patient_class_cases.json": "create"
+      },
+      "test_approach": "Pure unit tests with SYNTHETIC-style names; valid-MRN-shaped IDs built at runtime (no 9-digit literal in any committed file). Each matching or person-style test is paired with a negative case that fails when the condition is removed.",
+      "criteria": [
+        "patient_class_rules.json holds rules_version 'v5' and the keys distinctive_terms, weak_terms, strong_terms, compound_terms, multiword_terms, do_not_use_terms plus the S2/S4/S5 name lists and the R8 prefixes of spec decisions 5, 7 and 8; the weak list includes Aria, Rando, Siemens, Velocity, Halcyon and Ethos",
+        "load_patient_class_rules(path) raises a MapError-style error whose message names only the file for a missing file, invalid JSON, a missing key, a non-list value or a non-string entry",
+        "Text handling follows spec decision 3: NFC, trim, NULL as empty, Unicode letters, ASCII digits, casefold comparisons",
+        "Term matching follows spec decision 4: tokens split on non-letter/non-digit only, never on case; digit suffix for all terms; one trailing s only for distinctive and strong terms; multi-word digit/s forms on the last token only; ZZ, QA_ and case-sensitive z+uppercase prefix forms",
+        "Matching tests (spec AC3): TESTA, ISHAQ, RANDOLPH do not match; PHANTOM2, PHANTOMS, TEST3, DQA2, WATER2 match; WATERS and PhantomHead do not; TEST1-TESTn matches through TEST1; Don't Use matches and Dont Use does not; Winston-Lutz matches Winston Lutz; zhang and Zhang do not match the z prefix; every strong term is a QA term",
+        "Weak terms are ignored when the ID is a valid MRN (exactly 9 digits, first 9, second 0-8) and count otherwise",
+        "Person-style steps S1-S7 follow spec decision 7 (cleaned first name; S1 allows Unicode letters, any whitespace and ' ’ ‘ - . , ( ) \" * `; S3 and S6 only for non-valid-MRN IDs; S4 blank surname is a placeholder); each step has a test rejecting a synthetic name on its own and a paired passing case",
+        "Guardrail [[fix-removes-test-failure-inducer-vacuous-green]]: every negative test asserts the specific step or term that fired, not only a False result",
+        "tests/aria_load/test_maps.py: the aria_maps glob assertion excludes patient_class_rules.json, which is NOT added to MAP_FILES (MAP_FILES also parametrizes the load_maps missing-file tests)",
+        "patient_class_rules.json is LF with a trailing newline",
+        "The packaged default rules path constant (DEFAULT_RULES_PATH) lives in patient_class.py",
+        "Name cases that need plain invented names live in tests/fixtures/patient_class_cases.json (no real names); valid-MRN-shaped IDs are placeholders expanded at runtime"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "classify(): rules R0-R15 in order",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/aria_load/patient_class.py",
+        "tests/aria_load/test_patient_class.py",
+        "tests/fixtures/patient_class_cases.json"
+      ],
+      "file_ops": {
+        "src/aria_load/patient_class.py": "modify",
+        "tests/aria_load/test_patient_class.py": "modify",
+        "tests/fixtures/patient_class_cases.json": "modify"
+      },
+      "test_approach": "Table-driven unit tests per rule with paired 'condition removed' records; rule-order tests; runtime-built MRN-shaped IDs; SYNTHETIC-style names.",
+      "criteria": [
+        "classify(record, rules) returns Classification(group, rule) with group in real/qa/archived/unsure and rule in R0, R1, R2a, R2b, R2c, R3-R15 or unsure, per spec decision 8",
+        "Spec AC1: a synthetic record per rule (R0, R1 both outcomes, R2a both, R2b, R2c both, R3-R15) gets the documented group and rule; each has a paired record that classifies differently with that rule's condition removed; a record exhausting R0-R14 with a person-style name is R15",
+        "Spec AC2: a valid-MRN record with first name Study and a person-style surname is R3/qa, not R4; a valid-MRN record with a non-person-style name and a QA term is R5, not R10; a non-MRN record failing person-style is R10, not R11-R15",
+        "Spec AC4: valid MRN + person-style name + a weak term (first name Lucy, surname Couch, first name Aria) is R4/real; the same name with a non-MRN ID is excluded",
+        "Spec AC5: Li, Xi with a valid MRN is R4/real; accented, typographic-apostrophe and non-breaking-space names with a valid MRN are R4/real; a blank surname with a valid MRN is excluded; first name J. cleans to J and an all-digit first name cleans to empty",
+        "Spec AC3 legacy case: surname Fake with a legacy 9-digit ID is excluded at R5",
+        "Spec AC6: R11 loads a 9-digit non-valid-MRN ID and not one with a leading 0 or all digits the same; R12 uses HstryUserName in acIntf/txIntf case-insensitively and the @ or 1-8 digit ID condition",
+        "Spec AC7: R9 and R13 require month 1-12, day 1-31 and the year range; an 8-digit ID that is not a valid date is not R13; R9 needs no digit directly before or after the date",
+        "classify never logs, prints or puts a name or ID into an exception message"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Public owner-only check and the local override file reader",
+      "depends_on": [],
+      "files": [
+        "src/dicom_ingest/private_output.py",
+        "src/aria_load/exclusions.py",
+        "tests/test_private_output.py",
+        "tests/aria_load/test_exclusions.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/private_output.py": "modify",
+        "src/aria_load/exclusions.py": "create",
+        "tests/test_private_output.py": "modify",
+        "tests/aria_load/test_exclusions.py": "create"
+      },
+      "test_approach": "Unit tests with tmp_path files made owner-only through open_private or chmod; POSIX mode tests skipped on Windows and Windows DACL tests skipped elsewhere; SYNTHETIC_ MRNs only.",
+      "criteria": [
+        "private_output exposes a public, documented is_owner_only(path_or_fd) that the existing output verification and the new input check both use; existing private_output tests still pass",
+        "read_exclusions(path) returns normalized exclude and include MRN sets (normalize_mrns) from JSON {exclude: [...], include: [...]} with both keys optional",
+        "read_exclusions raises ExclusionsError with distinct fixed messages, none containing a path or an MRN: unreadable or missing; malformed (invalid JSON, non-object, unknown key, non-list, non-string entry); an MRN in both lists; not owner-only (the message points to the README)",
+        "A shared test constant holds the Windows owner-only command sequence (grant to the current user with inheritance removed, then /setowner to the current user) and the POSIX chmod 600; on Windows a normally created file fails is_owner_only and passes after running that sequence via subprocess; on POSIX the same holds for chmod 600",
+        "The file is opened once, is_owner_only is checked on that fd, and the content is read from the same fd; a non-regular file is refused"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Cohort query columns, DWH_COLUMNS and fixture DDL generator",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/queries.py",
+        "tools/gen_dwh_fixture_ddl.py",
+        "tests/fixtures/aria_dwh/dwh_schema.sql",
+        "tests/aria_load/test_queries_columns.py",
+        "tests/test_gen_dwh_fixture_ddl.py"
+      ],
+      "file_ops": {
+        "src/aria_load/queries.py": "modify",
+        "tools/gen_dwh_fixture_ddl.py": "modify",
+        "tests/fixtures/aria_dwh/dwh_schema.sql": "modify",
+        "tests/aria_load/test_queries_columns.py": "modify",
+        "tests/test_gen_dwh_fixture_ddl.py": "modify"
+      },
+      "test_approach": "Query text and parameter assertions; the existing schema-CSV and fixture-DDL consistency tests after regenerating dwh_schema.sql with the tool.",
+      "criteria": [
+        "cohort_query returns DimPatientID, ctrPatientSer, PatientId, PatientLastName, PatientFirstName, PatientType, HstryUserName in that order; its WHERE filters and parameters are otherwise unchanged (the limit/TOP removal is task-05's)",
+        "DWH_COLUMNS lists PatientLastName, PatientFirstName, PatientType and HstryUserName for DWH.DimPatient",
+        "tools/gen_dwh_fixture_ddl.py maps VDT_USERNAME to a base type, and tests/fixtures/aria_dwh/dwh_schema.sql is regenerated by the tool (not by hand) and matches the schema CSVs and DWH_COLUMNS"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "select_cohort classifies, applies overrides and --limit after exclusion",
+      "depends_on": [
+        "task-02",
+        "task-03",
+        "task-04"
+      ],
+      "files": [
+        "src/aria_load/dwh_reader.py",
+        "tests/aria_load/test_dwh_reader.py",
+        "src/aria_load/queries.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/aria_load/dwh_reader.py": "modify",
+        "tests/aria_load/test_dwh_reader.py": "modify",
+        "src/aria_load/queries.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "Mocked cursor rows (aria_fakes style) with SYNTHETIC_ MRNs and names; runtime-built valid-MRN IDs for real patients.",
+      "criteria": [
+        "select_cohort(limit, since, mrns, rules, overrides) classifies each cohort row and returns the included DimPatientIDs ascending plus the excluded patients (MRN, ctrPatientSer as str, group, rule or override, valid-MRN flag) and the counts of spec decision 12",
+        "Exclusion applies in full, --since, --mrn-file and --limit modes; --limit N returns N included patients when at least N exist",
+        "An MRN-file patient the rules exclude counts as found, not unknown",
+        "Override precedence per spec decisions 12-13: exclude removes a real patient (overrides.exclude); include loads a rule-excluded patient (overrides.include); include of a real patient counts include_unneeded; file MRNs matching no cohort row count not_in_cohort; by_group, by_rule and excluded_valid_mrn count rule exclusions the file does not lift",
+        "The excluded field is repr=False and the Cohort docstring says it holds MRNs for the private report only; repr(cohort) contains no MRN; Cohort has no name field and names are not kept",
+        "cohort_query takes no limit and has no TOP; select_cohort and tests/aria_load/test_dwh_reader.py are updated for it",
+        "Counts and the excluded list cover every row the run's SQL cohort query returned (after the --mrn-file/--since restriction, before the --limit slice); not_in_cohort is relative to those rows",
+        "rules is a required keyword argument of select_cohort (no default; no unclassified path)",
+        "Cohort carries an exclusion summary (counts, rules_version, override_file); the excluded list is ascending by DimPatientID",
+        "The dwh_reader module docstring no longer says MRNs are never returned or stored; it names the excluded field as the only MRN holder",
+        "aria_fakes cohort rows carry the seven cohort columns and tests consuming them are updated",
+        "Override MRNs match PatientId trimmed and case-insensitively (normalize_mrns semantics)"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Preflight loads and validates the patient class rules",
+      "depends_on": [
+        "task-01",
+        "task-04"
+      ],
+      "files": [
+        "src/aria_load/preflight.py",
+        "tests/aria_load/test_preflight.py",
+        "README.md",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "src/aria_load/preflight.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify",
+        "README.md": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "Preflight unit tests with a temporary rules file (malformed variants) and the existing mocked connections.",
+      "criteria": [
+        "run_preflight loads patient_class_rules.json (overridable path for tests) and exposes the rules on Preflight",
+        "A missing key, non-list or non-string entry fails preflight with a new fixed MSG_* message that names the file only (spec AC8)",
+        "The existing DWH column check covers the four new DimPatient columns through DWH_COLUMNS",
+        "README preflight table has a row for the new MSG_*; the preflight message count in tests/test_docs_commands.py becomes 11 and the test passes"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Report exclusions, private-report rows and orphans vs already_in_o3",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "src/aria_load/report.py",
+        "src/aria_load/runner.py",
+        "tests/aria_load/test_runner.py",
+        "tests/aria_load/test_report.py",
+        "tests/aria_load/test_cli.py"
+      ],
+      "file_ops": {
+        "src/aria_load/report.py": "modify",
+        "src/aria_load/runner.py": "modify",
+        "tests/aria_load/test_runner.py": "modify",
+        "tests/aria_load/test_report.py": "create",
+        "tests/aria_load/test_cli.py": "modify"
+      },
+      "test_approach": "Report and runner unit tests with fake cohorts and a fake orphan cursor; SYNTHETIC_ MRNs asserted absent from to_dict, summary_lines and stdout.",
+      "criteria": [
+        "LoadReport.to_dict has an additive exclusions object with by_group, by_rule, excluded_valid_mrn, overrides (exclude, include, include_unneeded, not_in_cohort), rules_version, override_file (bool) and already_in_o3; REPORT_SCHEMA_VERSION stays 1",
+        "summary_lines gains one per-group exclusion line and one override line; no MRN or name appears in to_dict or summary_lines",
+        "write_private_report adds a valid_mrn column (yes/no, empty for existing row kinds) and one row per excluded patient with reason 'excluded: <group> (<rule>)' or 'excluded: override file'",
+        "count_orphans takes excluded_patients (str ctrPatientSer); their AriaSourceKey rows are not orphans and are counted as already_in_o3 (patients and rows per table); each such patient gets a private-report row 'excluded patient already in O3'",
+        "already_in_o3 is None in dry and partial runs",
+        "run_load copies the Cohort exclusion summary into LoadReport.exclusions",
+        "Existing assertions on PRIVATE_REPORT_HEADER (including in tests/aria_load/test_cli.py) are updated in this task"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "CLI: --exclusions, default file, header, error handling and wiring",
+      "depends_on": [
+        "task-03",
+        "task-05",
+        "task-06",
+        "task-07"
+      ],
+      "files": [
+        "src/aria_load/cli.py",
+        "tests/aria_load/test_cli.py",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/aria_load/cli.py": "modify",
+        "tests/aria_load/test_cli.py": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "CLI tests with the existing mocked preflight and reader; override files written owner-only in tmp_path; SYNTHETIC_ values asserted absent from stdout, stderr and --report.",
+      "criteria": [
+        "--exclusions PATH is parsed; without it ./aria_exclusions.json is used when it exists; a missing default is ignored; an explicit missing path is refused",
+        "Every override-file failure (spec AC11) exits 2 with a fixed message containing no path or MRN, before run_preflight is called, including a non-owner-only default file",
+        "--exclusions joins the different-files check with --report, --private-report and --mrn-file",
+        "The header cohort line shows included and excluded counts; the report and private report receive the exclusions",
+        "A non-DwhReadError exception from cohort selection exits 2 with the class name only; a test raises one whose message holds a SYNTHETIC_ name and asserts the name is not printed",
+        "No name or MRN appears in stdout, stderr or --report in a run with excluded SYNTHETIC_ patients",
+        "The override file is read and validated after the --mrn-file read and before the --report folder check and the private-report claim; a refused run creates no file",
+        "--exclusions joins the empty-path and NUL checks; the effective path (explicit, or an existing default) joins _first_collision",
+        "README has the --exclusions option line so tests/test_docs_commands.py parser-vs-README check passes",
+        "One CLI test runs the real DwhReader on aria_fakes FakeConnection rows: an include override loads an excluded SYNTHETIC patient, which appears in the --report counts and the private report",
+        "CLI tests chdir to tmp_path; a test shows a default aria_exclusions.json in the working directory is used"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Parity script scripts/patient_class_counts.py",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "scripts/patient_class_counts.py",
+        "tests/test_patient_class_counts.py"
+      ],
+      "file_ops": {
+        "scripts/patient_class_counts.py": "create",
+        "tests/test_patient_class_counts.py": "create"
+      },
+      "test_approach": "Mocked connection and cursor; assert executed SQL is a single SELECT over DWH.DimPatient and outputs hold counts only.",
+      "criteria": [
+        "Reads every DWH.DimPatient row through the AURA_* connection with one SELECT fetched in batches and runs classify with the committed rules",
+        "Prints only counts per group and per rule (no ID, MRN or name)",
+        "--private-csv PATH writes an owner-only CSV (open_private) of DimPatientID, group, rule with no MRN or name column",
+        "Issues no statement other than the SELECT (asserted on the mocked cursor)",
+        "A top-level handler prints the exception class name only and exits 2; a test raises an exception whose message holds a SYNTHETIC name and asserts it is not printed"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Container fixture: synthetic QA patient and include override",
+      "depends_on": [
+        "task-04",
+        "task-08"
+      ],
+      "files": [
+        "tests/fixtures/aria_dwh/seed_synthetic.sql",
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "tests/fixtures/aria_dwh/seed_synthetic.sql": "modify",
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Container test (scripts/mssql_integration.sh, skipped by default); collected and skipped locally; runs in integration.yml. Not runnable locally (no Docker): marked unverified in the stop report.",
+      "criteria": [
+        "Every seed DimPatient row fills the NOT NULL PatientLastName, PatientType and HstryUserName columns introduced into the regenerated DDL by task-04",
+        "The seed gains a synthetic QA patient (SYNTHETIC_ ID) with a person-style SYNTHETIC-style surname plus a phantom-style term in the name, and a treated plan",
+        "The container load tests pass an owner-only --exclusions file whose include lists the existing SYNTHETIC_ fixture MRNs, so the previously loaded fixture patients still load with unchanged counts",
+        "A container test asserts the synthetic QA patient is not loaded and exclusions.by_rule R5 == 1 for it"
+      ]
+    },
+    {
+      "id": "task-11",
+      "title": "Docs: README, .gitignore, parent spec, findings note, AGENTS.md",
+      "depends_on": [
+        "task-08",
+        "task-09"
+      ],
+      "files": [
+        "README.md",
+        ".gitignore",
+        "docs/specs/2026-12-04-aria-load.md",
+        "docs/plans/aria-load/findings.md",
+        "AGENTS.md",
+        "tests/test_docs_commands.py",
+        "docs/specs/2026-12-11-aria-load-test-patients.md"
+      ],
+      "file_ops": {
+        "README.md": "modify",
+        ".gitignore": "modify",
+        "docs/specs/2026-12-04-aria-load.md": "modify",
+        "docs/plans/aria-load/findings.md": "modify",
+        "AGENTS.md": "modify",
+        "tests/test_docs_commands.py": "modify",
+        "docs/specs/2026-12-11-aria-load-test-patients.md": "modify"
+      },
+      "test_approach": "tests/test_docs_commands.py (options, refusal reasons, preflight messages), tests/test_line_endings.py and a byte check that findings.md stays CRLF.",
+      "criteria": [
+        "README load-aria documents the exclusion rules summary, --exclusions with its default file, format, the icacls and chmod commands, the new private-report reasons and valid_mrn column and the new preflight message; tests/test_docs_commands.py passes",
+        ".gitignore lists aria_exclusions.json",
+        "The parent spec's Deferred line for #162 points to docs/specs/2026-12-11-aria-load-test-patients.md",
+        "docs/plans/aria-load/findings.md gains the 2026-12-11 full dry-run note under 'Full dry run on master (2026-12-10)' (cohort 35,764 -> 35,774; 35,774 committed, 0 refused; dose item out of range 308 -> 0; prescription and phase target doses 28,424 each with 4 skipped each; RTPrescription / RTPhase 18,611; delivery_device <other> 1,923 -> 1,876 = protons 1,861 + 15 _MODEL) with CRLF line endings preserved",
+        "AGENTS.md project structure names patient_class.py, exclusions.py, patient_class_rules.json and scripts/patient_class_counts.py",
+        "No committed file holds a 9-digit valid-MRN-shaped literal, a real name or site counts beyond those already in findings.md",
+        "The new private-report reason constants (excluded, already in O3) join the reason list checked by tests/test_docs_commands.py",
+        "README icacls and chmod lines equal the task-03 shared test constant (a docs test asserts it)",
+        "README lists the distinct override-file error messages",
+        "Spec decision 17 wording: nameless fixture rows are excluded as qa (not 'R14')"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-03",
+      "task-04"
+    ],
+    [
+      "task-02",
+      "task-06"
+    ],
+    [
+      "task-05",
+      "task-09"
+    ],
+    [
+      "task-07"
+    ],
+    [
+      "task-08"
+    ],
+    [
+      "task-10",
+      "task-11"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-11",
+    "spec": "docs/specs/2026-12-11-aria-load-test-patients.md",
+    "profile": "project-profile.yml",
+    "issue": 162,
+    "guardrails": [
+      "Do not push, merge or close issues until the user confirms (overrides /dev auto-merge)",
+      "UV_PROJECT_ENVIRONMENT points at a local-disk venv (see CLAUDE.md Commands note)",
+      "Lint tracked files only",
+      "MRN guard hook: build long digit runs at runtime",
+      "Test values: SYNTHETIC_/FAKE_ MRNs and IDs; classifier name cases (plain invented names that must pass S1, e.g. Testa, Couch, Li/Xi) live only in tests/fixtures/patient_class_cases.json, never real names; names never reach output",
+      "findings.md is CRLF: byte-preserving edit",
+      "Stop after final verification and a local /code-review of master...feat: no push, no PR; deferred findings are listed for the user, not filed (public repo)",
+      "Implementers: general-purpose agent on model sonnet",
+      "Docker is unavailable locally: task-10 is verified only by integration.yml after the user allows a push with the integration label"
+    ]
+  }
+}

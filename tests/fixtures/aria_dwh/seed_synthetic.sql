@@ -48,9 +48,18 @@
 --           ignored; two FactPatientPrescription rows (the real fact table has one per anatomy)
 -- Expected in the O3 database: 5 RTPrescription + 5 RTPhase rows, 6 + 6 target doses; skips 2 + 2 prescription rows
 --   and 3 + 3 target-dose rows; Draft 1 and Retired 1 not loaded by status.
+-- Patient classification (#162): every DimPatient row fills the NOT NULL PatientLastName, PatientType and
+--   HstryUserName. The names of patients A to G are SYNTHETIC_ placeholders (they contain an underscore, so the
+--   person-style test fails), which the classifier excludes at R10 (qa); the container test lifts that with an
+--   owner-only --exclusions file whose include lists their MRNs, so they load as before.
+--   Q  10  synthetic QA patient, never loaded: a SYNTHETIC_ surname and a first name holding the phantom-style term
+--      (SYNTHETIC_PHANTOM), classified qa / R5 (a QA term in the name) and not in the override file's include list.
+--      It is in the SQL cohort (RO, course 18, treated plan 19 with a delivered record), so the load report counts it
+--      under exclusions.by_rule R5 and the private report lists it.
 -- Never loaded:
 --   8  MO patient whose ctrPatientSer collides with A's (FactPatient MOROIndicator 'MO')
 --   9  RO patient flagged IsMOTestPatient
+--   10 Q, the synthetic QA patient (classified qa / R5, see above)
 --   0  the placeholder patient / course / plan, whose placeholder plan has a delivered placeholder record
 
 SET IDENTITY_INSERT DWH.DimHospitalDepartment ON;
@@ -125,18 +134,20 @@ SET IDENTITY_INSERT DWH.DimProcedureCode OFF;
 
 SET IDENTITY_INSERT DWH.DimPatient ON;
 INSERT INTO DWH.DimPatient (
-    DimPatientID, ctrPatientSer, PatientId, PatientDateOfBirth, PatientDeathDate, PatientDeathStatus,
-    PatientDeathCause, PatientLanguage, ClinicalTrial, HstryDateTime, IsMOTestPatient) VALUES
-    (0, 0, 'NA', NULL, NULL, NULL, NULL, NULL, 'No', '2000-01-01T00:00:00', 0),
-    (1, 101, 'SYNTHETIC_MRN_A', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
-    (2, 102, 'SYNTHETIC_MRN_B', '1971-05-06T00:00:00', NULL, NULL, NULL, 'Spanish', 'No', '2024-04-01T00:00:00', NULL),
-    (3, 103, 'SYNTHETIC_MRN_C', '1945-07-08T00:00:00', '2024-09-10T00:00:00', 'Dead', 'SYNTHETIC_CAUSE', NULL, 'No', '2024-07-01T00:00:00', 0),
-    (4, 104, 'SYNTHETIC_MRN_D', '1980-01-03T00:00:00', NULL, 'Alive', NULL, 'CHINESE - MANDAR', 'Yes', '2024-04-01T00:00:00', 0),
-    (5, 105, 'SYNTHETIC_MRN_E', '1955-02-04T00:00:00', NULL, 'Alive', NULL, 'UNDEFINED', 'No', '2024-05-01T00:00:00', 0),
-    (6, 106, 'SYNTHETIC_MRN_F', '1966-03-05T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-06-01T00:00:00', 0),
-    (7, 107, 'SYNTHETIC_MRN_G', '1950-04-06T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-08-01T00:00:00', 0),
-    (8, 101, 'SYNTHETIC_MRN_MO', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
-    (9, 109, 'SYNTHETIC_MRN_TEST', '1970-01-01T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 1);
+    DimPatientID, ctrPatientSer, PatientId, PatientLastName, PatientFirstName, PatientType, HstryUserName,
+    PatientDateOfBirth, PatientDeathDate, PatientDeathStatus, PatientDeathCause, PatientLanguage, ClinicalTrial,
+    HstryDateTime, IsMOTestPatient) VALUES
+    (0, 0, 'NA', 'NA', NULL, 'NA', 'NA', NULL, NULL, NULL, NULL, NULL, 'No', '2000-01-01T00:00:00', 0),
+    (1, 101, 'SYNTHETIC_MRN_A', 'SYNTHETIC_LAST_A', 'SYNTHETIC_FIRST_A', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
+    (2, 102, 'SYNTHETIC_MRN_B', 'SYNTHETIC_LAST_B', 'SYNTHETIC_FIRST_B', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1971-05-06T00:00:00', NULL, NULL, NULL, 'Spanish', 'No', '2024-04-01T00:00:00', NULL),
+    (3, 103, 'SYNTHETIC_MRN_C', 'SYNTHETIC_LAST_C', 'SYNTHETIC_FIRST_C', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1945-07-08T00:00:00', '2024-09-10T00:00:00', 'Dead', 'SYNTHETIC_CAUSE', NULL, 'No', '2024-07-01T00:00:00', 0),
+    (4, 104, 'SYNTHETIC_MRN_D', 'SYNTHETIC_LAST_D', 'SYNTHETIC_FIRST_D', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1980-01-03T00:00:00', NULL, 'Alive', NULL, 'CHINESE - MANDAR', 'Yes', '2024-04-01T00:00:00', 0),
+    (5, 105, 'SYNTHETIC_MRN_E', 'SYNTHETIC_LAST_E', 'SYNTHETIC_FIRST_E', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1955-02-04T00:00:00', NULL, 'Alive', NULL, 'UNDEFINED', 'No', '2024-05-01T00:00:00', 0),
+    (6, 106, 'SYNTHETIC_MRN_F', 'SYNTHETIC_LAST_F', 'SYNTHETIC_FIRST_F', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1966-03-05T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-06-01T00:00:00', 0),
+    (7, 107, 'SYNTHETIC_MRN_G', 'SYNTHETIC_LAST_G', 'SYNTHETIC_FIRST_G', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1950-04-06T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-08-01T00:00:00', 0),
+    (8, 101, 'SYNTHETIC_MRN_MO', 'SYNTHETIC_LAST_MO', 'SYNTHETIC_FIRST_MO', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1960-01-02T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0),
+    (9, 109, 'SYNTHETIC_MRN_TEST', 'SYNTHETIC_LAST_TEST', 'SYNTHETIC_FIRST_TEST', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1970-01-01T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 1),
+    (10, 110, 'SYNTHETIC_MRN_Q', 'SYNTHETIC_SURNAME', 'SYNTHETIC_PHANTOM', 'SYNTHETIC_TYPE', 'SYNTHETIC_USER', '1975-01-01T00:00:00', NULL, 'Alive', NULL, 'English', 'No', '2024-03-01T00:00:00', 0);
 SET IDENTITY_INSERT DWH.DimPatient OFF;
 
 SET IDENTITY_INSERT DWH.FactPatient ON;
@@ -150,7 +161,8 @@ INSERT INTO DWH.FactPatient (FactPatientID, DimPatientID, MOROIndicator, DimLook
     (7, 6, 'RO', 2, 3, 1),
     (8, 7, 'RO', 1, 3, 2),
     (9, 8, 'MO', 1, 3, 1),
-    (10, 9, 'RO', 1, 3, 1);
+    (10, 9, 'RO', 1, 3, 1),
+    (11, 10, 'RO', 2, 3, 1);
 SET IDENTITY_INSERT DWH.FactPatient OFF;
 
 SET IDENTITY_INSERT DWH.DimCourse ON;
@@ -173,7 +185,8 @@ INSERT INTO DWH.DimCourse (
     (14, 5, 'SYNTHETIC_C14', 1014, 5, 0),
     (15, 5, 'SYNTHETIC_C15', 1015, 5, 0),
     (16, 3, 'SYNTHETIC_C16', 1016, 5, 0),
-    (17, 5, 'SYNTHETIC_C17', 1017, 5, 0);
+    (17, 5, 'SYNTHETIC_C17', 1017, 5, 0),
+    (18, 10, 'SYNTHETIC_C18', 1018, 5, 0);
 SET IDENTITY_INSERT DWH.DimCourse OFF;
 
 SET IDENTITY_INSERT DWH.FactCourseDiagnosis ON;
@@ -217,7 +230,8 @@ INSERT INTO DWH.DimPlan (
     (15, 14, 2015, 'SYNTHETIC_PLAN_K', 'SYNTHETIC_UID_K', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (16, 15, 2016, 'SYNTHETIC_PLAN_L', 'SYNTHETIC_UID_L', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
     (17, 16, 2017, 'SYNTHETIC_PLAN_M', 'SYNTHETIC_UID_M', 'CURATIVE', 'Brachy', 'PERMANENT', NULL, NULL, NULL, 14.5, 1, 1, NULL, '2024-07-01T00:00:00'),
-    (18, 17, 2018, 'SYNTHETIC_PLAN_N', 'SYNTHETIC_UID_N', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00');
+    (18, 17, 2018, 'SYNTHETIC_PLAN_N', 'SYNTHETIC_UID_N', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 54.0, 3, 3, 'HFS', '2024-05-01T00:00:00'),
+    (19, 18, 2019, 'SYNTHETIC_PLAN_Q', 'SYNTHETIC_UID_Q', 'CURATIVE', 'Linac', NULL, 'STATIC', NULL, 'SYNTHETIC_PTV', 20.0, 10, 10, 'HFS', '2024-03-01T00:00:00');
 SET IDENTITY_INSERT DWH.DimPlan OFF;
 
 SET IDENTITY_INSERT DWH.DimAddOn ON;
@@ -275,7 +289,8 @@ INSERT INTO DWH.FactTreatmentHistory (
     (41, 8, '2024-08-07T13:00:00', 'Treated', 'TREATMENT', 'X', 15000.0, 3, 1, 1, NULL, 3),
     (42, 18, '2024-05-06T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL),
     (43, 18, '2024-05-07T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 2, 1, 1, NULL, NULL),
-    (44, 18, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL);
+    (44, 18, '2024-05-08T11:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 3, 1, 1, NULL, NULL),
+    (45, 19, '2024-03-04T16:00:00', 'Treated', 'TREATMENT', 'X', 6000.0, 1, 1, 1, NULL, NULL);
 SET IDENTITY_INSERT DWH.FactTreatmentHistory OFF;
 
 INSERT INTO DWH.FactBrachyTreatment (DimPlanID, SourceIsotopeName, DeliveredNumberOfPulses) VALUES

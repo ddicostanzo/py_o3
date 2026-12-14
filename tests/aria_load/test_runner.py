@@ -15,7 +15,7 @@ from api.data_model import O3DataModel
 from aria_load import o3_writer
 from aria_load import rows as rows_mod
 from aria_load import runner as runner_mod
-from aria_load.dwh_reader import Cohort, DwhReadError
+from aria_load.dwh_reader import Cohort, DwhReadError, ExcludedPatient, ExclusionSummary
 from aria_load.maps import load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
@@ -137,7 +137,8 @@ class TestRefusals:
         assert reason in public and "SYNTHETIC_MRN_2" not in public
         private = io.StringIO()
         write_private_report(private, result.refused)
-        assert private.getvalue() == f"mrn,reason,table,source_table,source_key\nSYNTHETIC_MRN_2,{reason},,,\n"
+        assert private.getvalue() == (
+            f"mrn,reason,table,source_table,source_key,valid_mrn\nSYNTHETIC_MRN_2,{reason},,,,\n")
 
     def test_a_real_writer_refuses_the_patient_whose_o3_patids_differs_and_commits_the_other(self, maps, schema):
         # the runner drives a real O3Writer on the shared writer fake database; only the second patient's O3 row
@@ -340,9 +341,9 @@ class TestEntitySkips:
         write_private_report(private, [RefusedPatient("SYNTHETIC_MRN_2", "plan belongs to another patient")],
                              [SkippedEntity("SYNTHETIC_MRN_1", self.REASON, self.XRT, "DimPlan", "7001")])
         assert private.getvalue() == (
-            "mrn,reason,table,source_table,source_key\n"
-            "SYNTHETIC_MRN_2,plan belongs to another patient,,,\n"
-            f"SYNTHETIC_MRN_1,{self.REASON},{self.XRT},DimPlan,7001\n")
+            "mrn,reason,table,source_table,source_key,valid_mrn\n"
+            "SYNTHETIC_MRN_2,plan belongs to another patient,,,,\n"
+            f"SYNTHETIC_MRN_1,{self.REASON},{self.XRT},DimPlan,7001,\n")
 
 
 XRT_TABLE = "RTTreatedPlanDetailsXRT"
@@ -544,9 +545,11 @@ class TestOrphans:
     def test_count_orphans_directly(self):
         conn = FakeConnection(o3_answers(orphan_rows=[_stale("RTCourse", "5", "51"), _stale("RTCourse", "6", "61"),
                                                       _stale("RTCourse", "5", "52")]))
-        counts = count_orphans(conn, RUN_START, refused_patients={"6"},
-                               skipped_entities={("RTCourse", "DimCourse", "52")})
+        counts, in_o3 = count_orphans(conn, RUN_START, refused_patients={"6"},
+                                      skipped_entities={("RTCourse", "DimCourse", "52")}, excluded_patients=set())
         assert counts["RTCourse"] == 1 and set(rows_mod.WRITTEN_TABLES) <= set(counts)
+        assert in_o3.patients == 0 and set(in_o3.rows) == set(rows_mod.WRITTEN_TABLES)
+        assert set(in_o3.rows.values()) == {0} and in_o3.patient_keys == frozenset()
 
     def test_failure_of_the_orphan_query_is_fatal_and_class_name_only(self, maps, schema):
         conn = FakeConnection([("FROM AriaSourceKey", RuntimeError(LEAK))])
@@ -557,6 +560,147 @@ class TestOrphans:
     def test_read_transaction_is_ended(self, maps, schema):
         _, conn = self.orphans(maps, schema, [bundle(1)], [])
         assert conn.rollbacks >= 1
+
+
+def _excluded(n: int, *, group: str = "qa", rule: str = "R10", valid: bool = False) -> ExcludedPatient:
+    """An excluded cohort patient; ``ctr_patient_ser`` 5000 + n is the key of its AriaSourceKey rows."""
+    return ExcludedPatient(f"SYNTHETIC_MRN_X{n}", str(5000 + n), group, rule, valid)
+
+
+def _cohort(excluded=(), summary: ExclusionSummary | None = None, ids=(1,)) -> Cohort:
+    kw = {} if summary is None else {"exclusion_summary": summary}
+    return Cohort(tuple(ids), excluded=tuple(excluded), **kw)
+
+
+class TestExclusions:
+    """Decisions 12 and 14: the summary is copied into the report; excluded patients' sidecar rows are not orphans."""
+
+    def orphans(self, maps, schema, rows_, excluded, *, full_run=True, dry_run=False, writer=None, summary=None):
+        conn = FakeConnection(o3_answers(orphan_rows=rows_))
+        result, _, _, _ = run(maps, schema, [bundle(1)], orphan_connection=None if dry_run else conn,
+                              full_run=full_run, dry_run=dry_run, writer=writer,
+                              cohort=_cohort(excluded, summary))
+        return result, conn
+
+    def test_the_cohort_summary_is_copied_into_the_report_field_by_field(self, maps, schema):
+        summary = ExclusionSummary.empty(rules_version="v-test", override_file=True)
+        summary.by_group.update({"qa": 7, "archived": 2, "unsure": 1})
+        summary.by_rule["R10"] = 6
+        summary.excluded_valid_mrn["R5"] = 3
+        summary.overrides.update({"exclude": 1, "include": 2, "include_unneeded": 3, "not_in_cohort": 4})
+        summary.loaded_by_rule.update({"R4": 5, "R11": 6, "include": 2})
+        result, *_ = run(maps, schema, [bundle(1)], cohort=_cohort(summary=summary))
+        got = result.report.exclusions
+        assert (got.by_group, got.by_rule, got.excluded_valid_mrn, got.overrides, got.loaded_by_rule) == (
+            summary.by_group, summary.by_rule, summary.excluded_valid_mrn, summary.overrides, summary.loaded_by_rule)
+        assert (got.rules_version, got.override_file) == ("v-test", True)
+        d = result.report.to_dict()["exclusions"]
+        assert d["by_group"]["qa"] == 7 and d["overrides"]["not_in_cohort"] == 4 and d["rules_version"] == "v-test"
+        # a copy: the report does not alias the cohort's dicts
+        got.by_group["qa"] = 99
+        got.loaded_by_rule["R4"] = 99
+        assert summary.by_group["qa"] == 7 and summary.loaded_by_rule["R4"] == 5
+
+    def test_a_default_cohort_gives_a_zero_summary(self, maps, schema):
+        result, *_ = run(maps, schema, [bundle(1)])
+        d = result.report.to_dict()["exclusions"]
+        assert set(d["by_group"].values()) == {0} and d["override_file"] is False and d["already_in_o3"] is None
+
+    def test_the_excluded_patients_are_carried_for_the_private_report(self, maps, schema):
+        patients = [_excluded(1), _excluded(2, group="archived", rule="R2a", valid=True)]
+        result, *_ = run(maps, schema, [bundle(1)], cohort=_cohort(patients))
+        assert result.excluded == patients
+
+    def test_excluded_patients_are_not_read_or_written(self, maps, schema):
+        result, _, writer, reader = run(maps, schema, [bundle(1)], cohort=_cohort([_excluded(1)]))
+        assert reader.read_ids == (1,) and len(writer.written) == 1 and result.report.cohort_size == 1
+
+    def test_their_rows_are_not_orphans_and_are_counted_as_already_in_o3(self, maps, schema):
+        stale = [_stale("RTCourse", "5001", "1"), _stale("RTCourse", "5001", "2"), _stale("RTTreatedPlan", "5001"),
+                 _stale("Patient", "5002", "9"), _stale("RTCourse", "9001")]
+        result, _ = self.orphans(maps, schema, stale, [_excluded(1), _excluded(2), _excluded(3)])
+        r = result.report
+        assert r.orphans["RTCourse"] == 1 and r.orphans["RTTreatedPlan"] == 0 and r.orphans["Patient"] == 0
+        in_o3 = r.to_dict()["exclusions"]["already_in_o3"]
+        assert in_o3["patients"] == 2  # the third excluded patient has no row in O3
+        assert in_o3["rows"]["RTCourse"] == 2 and in_o3["rows"]["RTTreatedPlan"] == 1
+        assert in_o3["rows"]["Patient"] == 1
+        assert set(in_o3["rows"]) == set(rows_mod.WRITTEN_TABLES)
+        assert sum(in_o3["rows"].values()) == 4
+
+    def test_the_private_report_gets_a_row_for_each_excluded_patient_already_in_o3_only(self, maps, schema):
+        stale = [_stale("RTCourse", "5001"), _stale("RTCourse", "5001", "2")]
+        in_o3, absent = _excluded(1, valid=True), _excluded(2)
+        result, _ = self.orphans(maps, schema, stale, [absent, in_o3])
+        assert result.excluded_in_o3 == [in_o3]
+        private = io.StringIO()
+        write_private_report(private, result.refused, result.skipped, result.no_longer_approved,
+                             excluded=result.excluded, already_in_o3=result.excluded_in_o3)
+        assert private.getvalue().splitlines()[1:] == [
+            "SYNTHETIC_MRN_X2,excluded: qa (R10),,,,no",
+            "SYNTHETIC_MRN_X1,excluded: qa (R10),,,,yes",
+            "SYNTHETIC_MRN_X1,excluded patient already in O3,,,,yes"]
+
+    def test_a_patient_with_several_rows_is_one_patient(self, maps, schema):
+        stale = [_stale("RTCourse", "5001", str(n)) for n in range(5)]
+        result, _ = self.orphans(maps, schema, stale, [_excluded(1)])
+        assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 1
+
+    def test_a_non_excluded_patient_keeps_counting_as_an_orphan(self, maps, schema):
+        result, _ = self.orphans(maps, schema, [_stale("RTCourse", "5001")], [_excluded(9)])
+        assert result.report.orphans["RTCourse"] == 1
+        assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 0
+        assert result.excluded_in_o3 == []
+
+    def test_the_key_is_the_ctr_patient_ser_text(self, maps, schema):
+        # 1001 is the loaded patient (bundle(1)); an excluded patient with serial "1001" is matched by its text
+        result, _ = self.orphans(maps, schema, [_stale("RTCourse", "1001")],
+                                 [ExcludedPatient("SYNTHETIC_MRN_Y", "1001", "qa", "R10", False)])
+        assert result.report.orphans["RTCourse"] == 0
+        assert result.report.to_dict()["exclusions"]["already_in_o3"]["patients"] == 1
+
+    def test_none_in_a_dry_run(self, maps, schema):
+        result, _ = self.orphans(maps, schema, [], [_excluded(1)], dry_run=True)
+        assert result.report.already_in_o3 is None and result.excluded_in_o3 == []
+        assert result.report.to_dict()["exclusions"]["already_in_o3"] is None
+
+    def test_none_and_no_query_in_a_partial_run(self, maps, schema):
+        result, conn = self.orphans(maps, schema, [_stale("RTCourse", "5001")], [_excluded(1)], full_run=False)
+        assert result.report.to_dict()["exclusions"]["already_in_o3"] is None and result.excluded_in_o3 == []
+        assert not [s for s, _ in conn.statements if "LastSeenAt" in s]
+
+    def test_none_when_the_run_aborted(self, maps, schema):
+        reader = FakeReader(bundles=[bundle(1)], cohort=_cohort([_excluded(1)]), fail_after=0, error=RuntimeError(LEAK))
+        conn = FakeConnection(o3_answers(orphan_rows=[_stale("RTCourse", "5001")]))
+        result, *_ = run(maps, schema, [], reader=reader, orphan_connection=conn)
+        assert result.report.aborted and result.report.already_in_o3 is None
+
+    def test_a_failed_orphan_query_leaves_both_none(self, maps, schema):
+        conn = FakeConnection([("FROM AriaSourceKey", RuntimeError(LEAK))])
+        result, *_ = run(maps, schema, [bundle(1)], orphan_connection=conn, cohort=_cohort([_excluded(1)]))
+        assert result.report.orphans is None and result.report.already_in_o3 is None
+
+    def test_count_orphans_directly_splits_by_the_excluded_keys(self):
+        rows_ = [_stale("RTCourse", "5", "51"), _stale("RTCourse", "6", "61"), _stale("RTTreatedPlan", "6", "62"),
+                 _stale("RTCourse", "7", "71")]
+        conn = FakeConnection(o3_answers(orphan_rows=rows_))
+        orphans, in_o3 = count_orphans(conn, RUN_START, refused_patients=set(), skipped_entities=set(),
+                                       excluded_patients={"6", "8"})
+        assert orphans["RTCourse"] == 2 and orphans["RTTreatedPlan"] == 0
+        assert (in_o3.patients, in_o3.rows["RTCourse"], in_o3.rows["RTTreatedPlan"]) == (1, 1, 1)
+        assert in_o3.patient_keys == frozenset({"6"})
+
+    def test_excluded_wins_over_the_refused_and_skipped_sets(self):
+        conn = FakeConnection(o3_answers(orphan_rows=[_stale("RTCourse", "6", "61")]))
+        orphans, in_o3 = count_orphans(conn, RUN_START, refused_patients=set(),
+                                       skipped_entities={("RTCourse", "DimCourse", "61")}, excluded_patients={"6"})
+        assert orphans["RTCourse"] == 0 and in_o3.rows["RTCourse"] == 1
+
+    def test_no_mrn_reaches_the_report_dict_or_summary(self, maps, schema):
+        stale = [_stale("RTCourse", "5001")]
+        result, _ = self.orphans(maps, schema, stale, [_excluded(1)])
+        public = json.dumps(result.report.to_dict()) + "\n".join(result.report.summary_lines())
+        assert "SYNTHETIC" not in public and "5001" not in public
 
 
 class TestProgress:
@@ -869,7 +1013,7 @@ class TestPrescriptionReportKeys:
             "database_errors", "patients", "tables", "refusals", "skips", "unmapped", "objectives",
             "stereotactic_unknown_site", "plan_classes", "dose_category_paths", "facility_sources", "orphans",
             "aborted", "prescriptions_not_loaded_by_status", "prescriptions_linked_from_several_courses",
-            "loaded_prescriptions_no_longer_approved"}
+            "loaded_prescriptions_no_longer_approved", "exclusions"}
 
     def test_json_values_are_sorted_by_label(self):
         report = self.make()
@@ -910,10 +1054,10 @@ class TestPrescriptionReportKeys:
             [SkippedEntity("SYNTHETIC_MRN_1", "prescription without name", RX, "DimPrescription", "7")],
             [SkippedEntity("SYNTHETIC_MRN_3", runner_mod.NO_LONGER_APPROVED_REASON, RX, "DimPrescription", "8")])
         assert private.getvalue() == (
-            "mrn,reason,table,source_table,source_key\n"
-            "SYNTHETIC_MRN_2,ambiguous source row,,,\n"
-            "SYNTHETIC_MRN_1,prescription without name,RTPrescription,DimPrescription,7\n"
-            "SYNTHETIC_MRN_3,prescription no longer approved,RTPrescription,DimPrescription,8\n")
+            "mrn,reason,table,source_table,source_key,valid_mrn\n"
+            "SYNTHETIC_MRN_2,ambiguous source row,,,,\n"
+            "SYNTHETIC_MRN_1,prescription without name,RTPrescription,DimPrescription,7,\n"
+            "SYNTHETIC_MRN_3,prescription no longer approved,RTPrescription,DimPrescription,8,\n")
 
 
 class TestRevisionRerun:

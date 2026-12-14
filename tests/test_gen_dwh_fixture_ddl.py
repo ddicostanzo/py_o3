@@ -97,6 +97,7 @@ def test_the_prescription_tables_are_in_the_fixture_with_the_enum_role_as_int():
     ("VDT_FLOAT", "", "float"),
     ("VDT_DATETIME", "", "datetime"),
     ("VDT_ENUM", "", "int"),
+    ("VDT_USERNAME", "", "nvarchar(64)"),
     ("int", "", "int"),
     ("bit", "", "bit"),
     ("nvarchar", "25", "nvarchar(25)"),

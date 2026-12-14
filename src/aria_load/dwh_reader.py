@@ -5,19 +5,24 @@ cohort first (ordered ``DimPatientID`` values), then reads everything else set-b
 every statement under 2,100 parameters, groups the rows by patient in memory and yields ``models.PatientBundle``
 objects. All SQL text is in ``queries``; every value goes in as a ``?`` parameter.
 
-PHI: this module never logs. MRNs are only sent as parameters and are never returned, stored or echoed (unknown MRNs
-are counted); a driver error is replaced by ``DwhReadError`` carrying the fixed query name and the exception class
-name only, because a driver message can quote a bound value.
+Cohort selection also classifies each patient (``patient_class.classify``) and applies the local override file, so
+only ``real`` patients (or those the file includes) are returned (spec 2026-12-11-aria-load-test-patients.md).
+
+PHI: this module never logs. Names are read for the classifier and dropped; they are never stored or returned. MRNs
+are sent as parameters, and the only place this module keeps them is ``Cohort.excluded``, the excluded patients for
+the private report (``repr=False``, so no repr or traceback shows them); the unknown MRNs of an ``--mrn-file`` are
+counted, never kept. A driver error is replaced by ``DwhReadError`` carrying the fixed query name and the exception
+class name only, because a driver message can quote a bound value.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from aria_load import queries
+from aria_load import patient_class, queries
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
@@ -30,6 +35,9 @@ from aria_load.models import (
     TreatmentRecord,
 )
 
+if TYPE_CHECKING:  # exclusions imports normalize_mrns from this module; a runtime import would be a cycle
+    from aria_load.exclusions import Exclusions
+
 MAX_PARAMETERS = queries.MAX_PARAMETERS
 DEFAULT_CHUNK_SIZE = 1000
 MAX_CHUNK_SIZE = 2000  # leaves room under 2,100 for the few extra parameters of a statement
@@ -40,6 +48,93 @@ class DwhReadError(RuntimeError):
     """A DWH query failed. The message holds the fixed query name and the exception class name, never a value."""
 
 
+OVERRIDE_RULE = "override"  # ``ExcludedPatient.rule`` of a patient the override file excludes
+OVERRIDE_KEYS = ("exclude", "include", "include_unneeded", "not_in_cohort")
+# ``ExclusionSummary.loaded_by_rule`` keys: the two rules that load a patient, then the file's lifted exclusions
+LOADED_KEYS = (patient_class.RULE_R4, patient_class.RULE_R11, "include")
+_SUMMARY_GROUPS = (patient_class.GROUP_QA, patient_class.GROUP_ARCHIVED, patient_class.GROUP_UNSURE)
+
+
+@dataclass(frozen=True)
+class ExcludedPatient:
+    """A cohort patient left out of the load: by the rules, or by the override file.
+
+    PHI: ``mrn`` is a patient identifier. It is left out of ``repr``; the entry exists for the private report only.
+    Names are never kept.
+
+    Attributes
+    ----------
+    mrn : str
+        ``PatientId``, stripped.
+    ctr_patient_ser : str
+        ``ctrPatientSer`` as text (the ``PatientSourceKey`` of the patient in O3).
+    group : str
+        The group the rules gave (``qa``, ``archived``, ``unsure``, or ``real`` for a real patient the file excludes).
+    rule : str
+        The rule that excluded the patient (``R0`` ... ``R15``, ``unsure``), or ``"override"`` when the override
+        file excludes the patient (also when the rules exclude it too; ``group`` then still holds the rules' group).
+    valid_mrn : bool
+        Whether ``PatientId`` has the valid-MRN shape (the review aid for the private report).
+    """
+
+    mrn: str = field(repr=False)
+    ctr_patient_ser: str
+    group: str
+    rule: str
+    valid_mrn: bool
+
+
+@dataclass(frozen=True)
+class ExclusionSummary:
+    """Counts of what the classifier and the override file kept out. No MRN and no name.
+
+    Every count covers all rows the SQL cohort query returned (after the ``--mrn-file`` and ``--since`` restriction,
+    before the ``--limit`` slice). ``by_group``, ``by_rule`` and ``excluded_valid_mrn`` count the rules' exclusions of
+    patients the file does not include (also when the file excludes them too).
+
+    Attributes
+    ----------
+    by_group : dict[str, int]
+        ``qa``, ``archived``, ``unsure`` (always all three keys).
+    by_rule : dict[str, int]
+        One key per ``patient_class.EXCLUDING_RULE_LABELS`` entry.
+    excluded_valid_mrn : dict[str, int]
+        The same keys: the excluded patients whose ID is a valid MRN, by rule.
+    overrides : dict[str, int]
+        ``exclude`` (file exclusions of patients the rules load), ``include`` (rule exclusions the file lifted),
+        ``include_unneeded`` (file includes of patients the rules load) and ``not_in_cohort`` (file MRNs that match
+        no row).
+    rules_version : str
+        The version of the rules file (``PatientClassRules.rules_version``).
+    override_file : bool
+        Whether an override file was read (never its path).
+    loaded_by_rule : dict[str, int]
+        The patients kept for loading, by how: ``R4``, ``R11`` (the rule that made them real, also when the file
+        includes them too) and ``include`` (rule exclusions the file lifted). File exclusions are not counted. A
+        review aid for R11, whose "clinical activity" test is approximated (every cohort patient has a treated plan).
+    """
+
+    by_group: dict[str, int]
+    by_rule: dict[str, int]
+    excluded_valid_mrn: dict[str, int]
+    overrides: dict[str, int]
+    rules_version: str
+    override_file: bool
+    loaded_by_rule: dict[str, int] = field(default_factory=lambda: dict.fromkeys(LOADED_KEYS, 0))
+
+    @classmethod
+    def empty(cls, rules_version: str = "", override_file: bool = False) -> ExclusionSummary:
+        """A summary with every count zero."""
+        return cls(
+            by_group=dict.fromkeys(_SUMMARY_GROUPS, 0),
+            by_rule=dict.fromkeys(patient_class.EXCLUDING_RULE_LABELS, 0),
+            excluded_valid_mrn=dict.fromkeys(patient_class.EXCLUDING_RULE_LABELS, 0),
+            overrides=dict.fromkeys(OVERRIDE_KEYS, 0),
+            rules_version=rules_version,
+            override_file=override_file,
+        )
+
+
 @dataclass(frozen=True)
 class Cohort:
     """The selected patients.
@@ -47,14 +142,22 @@ class Cohort:
     Attributes
     ----------
     dim_patient_ids : tuple[int, ...]
-        ``DimPatientID`` of each selected patient, ascending.
+        ``DimPatientID`` of each selected (loaded) patient, ascending.
     unknown_mrn_count : int
         With ``--mrn-file``: the number of distinct requested MRNs that match no cohort patient. The MRNs
-        themselves are never kept. Zero without an MRN list.
+        themselves are never kept. Zero without an MRN list. A requested patient the rules exclude is found, not
+        unknown.
+    excluded : tuple[ExcludedPatient, ...]
+        The patients left out, ascending by ``DimPatientID``. It holds MRNs, which are PHI, for the private report
+        only; it is ``repr=False`` so no repr, log line or traceback shows them. Names are not kept.
+    exclusion_summary : ExclusionSummary
+        The counts of the exclusions and overrides (no MRN, no name).
     """
 
     dim_patient_ids: tuple[int, ...]
     unknown_mrn_count: int = 0
+    excluded: tuple[ExcludedPatient, ...] = field(default=(), repr=False)
+    exclusion_summary: ExclusionSummary = field(default_factory=ExclusionSummary.empty)
 
 
 @dataclass(frozen=True)
@@ -115,6 +218,11 @@ def _text(value: Any) -> str | None:
         return None
     text = str(value)
     return text if text.strip() else None
+
+
+def _name(value: Any) -> str | None:
+    """A classifier input column as text; None stays None."""
+    return None if value is None else str(value)
 
 
 def _int(value: Any) -> int | None:
@@ -193,19 +301,27 @@ class DwhReader:
     def select_cohort(
         self,
         *,
+        rules: patient_class.PatientClassRules,
         limit: int | None = None,
         since: date | datetime | None = None,
         mrns: Iterable[str] | None = None,
+        overrides: Exclusions | None = None,
     ) -> Cohort:
-        """Select the cohort: RO patients with at least one treated plan, ordered by ``DimPatientID``.
+        """Select the cohort: RO patients with at least one treated plan, real patients only, by ``DimPatientID``.
 
         The options combine as an intersection. ``mrns`` of ``None`` means no restriction (an empty list selects
-        nobody). With ``mrns`` the unknown ones are counted, never returned.
+        nobody). With ``mrns`` the unknown ones are counted, never returned. Every row the SQL query returns is
+        classified (``patient_class.classify``) and only ``real`` patients are kept; the override file then excludes
+        a real patient or includes an excluded one (``include`` of a real patient is counted as unneeded). The
+        counts and the excluded list cover every returned row; ``limit`` is taken afterwards, from the included
+        patients, so ``--limit N`` gives N loaded patients when that many exist.
 
         Parameters
         ----------
+        rules : PatientClassRules
+            The loaded patient class rules. Required: there is no unclassified path.
         limit : int, optional
-            Keep only the first N patients by ``DimPatientID``.
+            Keep only the first N included patients by ``DimPatientID``.
         since : date or datetime, optional
             Keep the patients with a delivered record on or after ``since`` minus 7 days, or a ``HstryDateTime`` on
             or after it on their ``DimPatient`` or a treated ``DimPlan`` row, or on a ``DimPrescription`` reached from
@@ -213,11 +329,14 @@ class DwhReader:
             in ``queries.cohort_query``, built once rather than per patient (#238).
         mrns : Iterable[str], optional
             Keep only these MRNs.
+        overrides : Exclusions, optional
+            The override file (casefolded MRNs). ``None`` means no file was read.
 
         Returns
         -------
         Cohort
-            The ``DimPatientID`` values and the unknown-MRN count.
+            The included ``DimPatientID`` values, the unknown-MRN count, the excluded patients (PHI) and the
+            exclusion summary.
 
         Raises
         ------
@@ -229,27 +348,83 @@ class DwhReader:
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
             raise ValueError("limit must be a positive integer")
         cutoff = since_cutoff(since) if since is not None else None
+        unknown = 0
         if mrns is None:
-            sql, params = queries.cohort_query(limit=limit, since_cutoff=cutoff)
+            sql, params = queries.cohort_query(since_cutoff=cutoff)
             rows = self._fetch("cohort", sql, params)
-            return Cohort(tuple(int(row[0]) for row in rows))
-
-        requested = normalize_mrns(mrns)
-        found: set[int] = set()
-        for chunk in _chunks(requested, self._chunk_size):
-            sql, params = queries.cohort_query(mrns=chunk)
-            found.update(int(row[0]) for row in self._fetch("cohort_mrn", sql, params))
-        unknown = len(requested) - len(found)
-        ids = sorted(found)
-        if cutoff is not None and ids:
-            in_window: set[int] = set()
-            for chunk in _chunks(ids, self._chunk_size):
-                sql, params = queries.cohort_query(ids=chunk, since_cutoff=cutoff)
-                in_window.update(int(row[0]) for row in self._fetch("cohort_since", sql, params))
-            ids = sorted(in_window)
+        else:
+            requested = normalize_mrns(mrns)
+            found: set[int] = set()
+            rows = []
+            for chunk in _chunks(requested, self._chunk_size):
+                sql, params = queries.cohort_query(mrns=chunk)
+                chunk_rows = self._fetch("cohort_mrn", sql, params)
+                found.update(int(row[0]) for row in chunk_rows)
+                rows.extend(chunk_rows)
+            unknown = max(len(requested) - len(found), 0)
+            if cutoff is not None:
+                rows = []
+                for chunk in _chunks(sorted(found), self._chunk_size):
+                    sql, params = queries.cohort_query(ids=chunk, since_cutoff=cutoff)
+                    rows.extend(self._fetch("cohort_since", sql, params))
+        included, excluded, summary = self._classify_rows(rows, rules, overrides)
         if limit is not None:
-            ids = ids[:limit]
-        return Cohort(tuple(ids), max(unknown, 0))
+            included = included[:limit]
+        return Cohort(tuple(included), unknown, tuple(excluded), summary)
+
+    @staticmethod
+    def _classify_rows(
+        rows: Iterable[Sequence[Any]],
+        rules: patient_class.PatientClassRules,
+        overrides: Exclusions | None,
+    ) -> tuple[list[int], list[ExcludedPatient], ExclusionSummary]:
+        """Classify the cohort rows, apply the override file and count (spec decisions 10-13).
+
+        Rows are taken once per ``DimPatientID`` (the first), in ascending order. Names are read into the
+        classifier's record and dropped with it.
+        """
+        by_id: dict[int, Sequence[Any]] = {}
+        for row in rows:
+            by_id.setdefault(int(row[0]), row)
+        exclude_keys = overrides.exclude if overrides is not None else frozenset()
+        include_keys = overrides.include if overrides is not None else frozenset()
+        summary = ExclusionSummary.empty(rules.rules_version, override_file=overrides is not None)
+        counts = summary.overrides
+        matched: set[str] = set()
+        included: list[int] = []
+        excluded: list[ExcludedPatient] = []
+        for dim_id in sorted(by_id):
+            row = by_id[dim_id]
+            patient_id = None if row[2] is None else str(row[2])
+            result = patient_class.classify(patient_class.PatientRecord(
+                dim_id, patient_id, _name(row[3]), _name(row[4]), _name(row[5]), _name(row[6])), rules)
+            key = (patient_id or "").strip().casefold()
+            if key in exclude_keys or key in include_keys:
+                matched.add(key)
+            real = result.group == patient_class.GROUP_REAL
+            file_excludes = key in exclude_keys
+            file_includes = key in include_keys and not file_excludes  # the file cannot list one MRN in both
+            valid = patient_class.is_valid_mrn(patient_id)
+            if not real and not file_includes:  # a rule exclusion the file does not lift
+                summary.by_group[result.group] += 1
+                summary.by_rule[result.rule] += 1
+                if valid:
+                    summary.excluded_valid_mrn[result.rule] += 1
+            if not real and file_includes:
+                counts["include"] += 1
+            elif real and file_includes:
+                counts["include_unneeded"] += 1
+            if real and file_excludes:
+                counts["exclude"] += 1
+            if file_excludes or (not real and not file_includes):
+                excluded.append(ExcludedPatient(
+                    (patient_id or "").strip(), str(int(row[1])), result.group,
+                    OVERRIDE_RULE if file_excludes else result.rule, valid))
+            else:
+                included.append(dim_id)
+                summary.loaded_by_rule["include" if not real else result.rule] += 1
+        counts["not_in_cohort"] = len((exclude_keys | include_keys) - matched)
+        return included, excluded, summary
 
     # ---------------------------------------------------------------------------------------- bundles (7.3)
     def read_bundles(self, dim_patient_ids: Sequence[int]) -> Iterator[PatientBundle]:
