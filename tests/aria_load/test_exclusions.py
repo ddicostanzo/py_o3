@@ -17,8 +17,8 @@ from aria_load.exclusions import (
     ExclusionsError,
     read_exclusions,
 )
-from dicom_ingest.private_output import open_private
-from tests.owner_only_commands import owner_only_argvs
+from dicom_ingest.private_output import is_owner_only, open_private
+from tests.owner_only_commands import acl_report, owner_only_argvs
 
 
 def _write(tmp_path, content, name="aria_exclusions.json"):
@@ -171,6 +171,7 @@ class TestOwnerOnly:
         _refused(p, MSG_NOT_OWNER_ONLY)
         for argv in owner_only_argvs(p):
             subprocess.run(argv, capture_output=True, check=True)
+        assert is_owner_only(p), acl_report(p)
         assert read_exclusions(p).exclude == frozenset({"synthetic_a"})
 
     def test_a_check_that_cannot_run_counts_as_not_owner_only(self, tmp_path, monkeypatch):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import subprocess
 
 # Command templates as the README shows them: ``{file}`` is the path, ``%USERNAME%`` the Windows user variable.
 WINDOWS_COMMANDS = (
@@ -31,3 +32,13 @@ def owner_only_argvs(path: str | os.PathLike) -> list[list[str]]:
             ["icacls", file, "/setowner", current_user()],
         ]
     return [["chmod", "600", file]]
+
+
+def acl_report(path: str | os.PathLike) -> str:
+    """The file's ACL and the running user, for an assertion message when the owner-only check fails (Windows only;
+    a test temp file, no PHI)."""
+    if os.name != "nt":
+        return ""
+    out = [subprocess.run(argv, capture_output=True, text=True).stdout.strip()
+           for argv in (["icacls", os.fspath(path)], ["whoami", "/user", "/groups"])]
+    return "\n".join(out)

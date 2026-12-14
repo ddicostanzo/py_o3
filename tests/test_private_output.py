@@ -8,7 +8,7 @@ import pytest
 from dicom_ingest import private_output
 from dicom_ingest.private_output import PrivateOutputError, is_owner_only, open_private
 from tests.owner_only import assert_not_owner_only, assert_owned_by_current_user, assert_owner_only
-from tests.owner_only_commands import owner_only_argvs
+from tests.owner_only_commands import acl_report, owner_only_argvs
 
 
 def _loosen(path):
@@ -181,7 +181,7 @@ class TestIsOwnerOnly:
         assert is_owner_only(p) is False
         for argv in owner_only_argvs(p):
             subprocess.run(argv, capture_output=True, check=True)
-        assert is_owner_only(p) is True
+        assert is_owner_only(p) is True, acl_report(p)
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
     @pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o606, 0o644, 0o777])
@@ -213,7 +213,7 @@ class TestIsOwnerOnly:
         assert is_owner_only(p) is False  # inherited, unprotected DACL
         for argv in owner_only_argvs(p):
             subprocess.run(argv, capture_output=True, check=True)
-        assert is_owner_only(p) is True
+        assert is_owner_only(p) is True, acl_report(p)
         # a second explicit ACE (read for Users) breaks the one-ACE rule
         subprocess.run(["icacls", str(p), "/grant", "*S-1-5-32-545:R"], capture_output=True, check=True)
         assert is_owner_only(p) is False
