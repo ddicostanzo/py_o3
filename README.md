@@ -316,9 +316,8 @@ There is no migration or adopt script for either (`py-o3 migrate` does not creat
   O3-side refusal such as `PatIDS differs from this run`.
 - `--mrn-file PATH`: load only the MRNs in this UTF-8 file, one per line. MRNs not in the cohort are counted, never
   echoed (one MRN on two DWH patient rows counts as found once). An unreadable or empty file exits 2 without printing
-  its contents. The file's MRNs are matched in SQL, so case and trailing spaces follow the DWH collation (ignored on
-  the default case-insensitive collation); the override file is matched in Python, NFC-normalized, trimmed and
-  without case, whatever the collation.
+  its contents. The file's MRNs are matched in SQL: case follows the DWH collation, and trailing spaces are
+  ignored. The override file is matched in Python, NFC-normalized, trimmed and without case, whatever the collation.
 - `--exclusions PATH`: an owner-only JSON file of MRNs to exclude and to include (`{"exclude": [...], "include": [...]}`;
   a PHI file). Without it, `./aria_exclusions.json` in the working directory is used when it exists. A file that is
   missing (when named), unreadable, malformed, lists an MRN twice across the lists or is readable by others exits 2
