@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "A simple library with limited dependencies to instantiate the O3 data model from the JSON schema."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 keywords = ["oncology", "o3", "sql", "schema", "medical-physics", "aapm"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -16,10 +16,8 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Database",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
     "Typing :: Typed",
@@ -69,7 +67,7 @@ sources = ["src"]
 testpaths = ["tests"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py313"
 line-length = 120
 src = ["src", "tests"]
 

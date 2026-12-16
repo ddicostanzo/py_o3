@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -805,9 +805,8 @@ class TestSqlHygiene:
             O3Writer(conn, schema, RUN_START)
 
     def test_run_start_must_be_naive(self, conn, schema):
-        from datetime import timezone
         with pytest.raises(ValueError):
-            O3Writer(conn, schema, datetime(2026, 12, 4, tzinfo=timezone.utc))
+            O3Writer(conn, schema, datetime(2026, 12, 4, tzinfo=UTC))
 
     def test_last_seen_is_the_run_start_not_now(self, conn, db, schema):
         w = O3Writer(conn, schema, EARLIER)

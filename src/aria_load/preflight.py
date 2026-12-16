@@ -31,7 +31,7 @@ import hashlib
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -281,7 +281,7 @@ def run_preflight(
         _dwh_checks(aura)
         if dry_run:
             return Preflight(maps, schema, aura, None, None, None,
-                             datetime.now(timezone.utc).replace(tzinfo=None), patient_class_rules)
+                             datetime.now(UTC).replace(tzinfo=None), patient_class_rules)
         o3_config, o3 = _open(create, ServerToConnect.O3, MSG_O3)
         opened.append(o3)
         run_start = _o3_checks(o3, expected)

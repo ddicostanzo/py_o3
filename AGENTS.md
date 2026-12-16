@@ -4,7 +4,7 @@
 A Python library to parse the O3 (Ontology for Oncology) data model from its JSON schema and generate SQL database structures. The JSON schema is downloaded from the [AAPM BDSC website](https://aapmbdsc.azurewebsites.net/Home/Downloads). Supports both MSSQL and PostgreSQL output.
 
 ## Tech Stack
-- **Python 3.10+** with **hatchling** build system
+- **Python 3.13+** with **hatchling** build system
 - **uv** for package management (`uv.lock` tracked)
 - **Dependencies**: `numpy` and `pydicom` (DICOM ingest; also rt_dvh's own dependencies), `rt_dvh` (DVH computation,
   pinned git tag, see "rt_dvh (DVH library)" below), `pyodbc` (DB connectivity), `python-dotenv` (env config from
@@ -12,12 +12,12 @@ A Python library to parse the O3 (Ontology for Oncology) data model from its JSO
 - **Testing**: `pytest` (dev dependency), tests use `unittest.mock.MagicMock` extensively; `pglast` (dev dependency,
   libpg_query) parses the generated PostgreSQL DDL in `tests/test_psql_history.py`
 - Lint: `ruff check .` (configured in `pyproject.toml`; enforced by CI, not by a commit hook; `ruff format` is not adopted)
-- CI: `.github/workflows/ci.yml` runs `lint`, a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.10 + 3.13) and
+- CI: `.github/workflows/ci.yml` runs `lint`, a `test` matrix (ubuntu-24.04 + windows-latest x Python 3.13 + 3.14) and
   `package` (builds the wheel, installs it into a clean venv, runs `tests/test_installed_entry_point.py` with
   `PY_O3_PACKAGING_TEST=1`) on every PR and push to master; `.github/workflows/integration.yml`
   (`scripts/mssql_integration.sh`) runs on push to master, workflow_dispatch and PRs labeled `integration`.
-  Required checks (branch protection): `lint`, `test (ubuntu-24.04, 3.10)`, `test (ubuntu-24.04, 3.13)`,
-  `test (windows-latest, 3.10)`, `test (windows-latest, 3.13)`, `package (ubuntu-24.04)`, `package (windows-latest)`.
+  Required checks (branch protection): `lint`, `test (ubuntu-24.04, 3.13)`, `test (ubuntu-24.04, 3.14)`,
+  `test (windows-latest, 3.13)`, `test (windows-latest, 3.14)`, `package (ubuntu-24.04)`, `package (windows-latest)`.
   `integration` is not required; adding the `integration` label to a PR re-runs only `integration.yml` (#108)
 - Packaging: the wheel installs each `src/` module under its own top-level name (`only-include` + `sources = ["src"]`
   in `pyproject.toml`; `etl_main.py` is not shipped). A new top-level module under `src/` must be added to
@@ -279,7 +279,7 @@ rt_dvh tag: v0.3.0
 - **Changing DVH behaviour**: (1) change rt_dvh first and release it (its CHANGELOG, `Numeric changes` section, new tag);
   (2) bump the tag in `pyproject.toml` and in the places named in the pin guard (README.md: `rt_dvh@vX.Y.Z` and the
   Limits link; the marker line above);
-  (3) `uv lock` (keep `revision = 2`), and check the diff touches only the rt_dvh entries; (4) run the golden tests,
+  (3) `uv lock` (keep `revision = 5`), and check the diff touches only the rt_dvh entries; (4) run the golden tests,
   `uv run --extra dev pytest tests/test_dvh_golden.py`, then again with `DVH_GOLDEN_EXACT=1`. Golden files here change
   only when the rt_dvh release notes say numbers change, or when py_o3 adds an additive JSON key of its own (for
   example `target_source` on each slot) and the diff is limited to that key; either way through
@@ -292,7 +292,7 @@ rt_dvh tag: v0.3.0
 - **PascalCase** for classes (e.g., `O3DataModel`, `SQLTable`)
 - **Double underscore** prefix for private methods (`__json_to_dictionary`, `__set_nullable`)
 - **Single underscore** prefix for protected methods (`_create_columns`, `_get_data`)
-- **Type hints** on parameters and instance variables; uses Python 3.10+ built-in generics (`list[str]`, `dict[str, ...]`)
+- **Type hints** on parameters and instance variables; uses Python 3.13+ built-in generics (`list[str]`, `dict[str, ...]`)
 - **Forward references** as strings (`"O3KeyElement"`)
 - **Docstrings**: NumPy-style (`Parameters`, `Returns` sections) for classes and main API; Google-style (`Args`, `Returns`) for simple helpers
 - **`if __name__ == "__main__": pass`** guard in most modules

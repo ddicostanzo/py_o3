@@ -26,7 +26,7 @@ class PatientInformation(Datatable):
 
     def get_data(
         self, mrn: str, num_results: int | None = None
-    ) -> Iterable[Row] | Generator[Row, None, None]:
+    ) -> Iterable[Row] | Generator[Row]:
         """
         Execute the patient information query for a specific MRN.
 
