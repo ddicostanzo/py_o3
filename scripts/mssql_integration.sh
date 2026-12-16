@@ -20,6 +20,9 @@ PG_IMAGE=postgres:16-alpine
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 TAG=py-o3-it-$$
 UV=$(command -v uv) || { echo "uv not found on PATH" >&2; exit 1; }
+# The Python uv uses here and in the client container (which has none, so uv downloads it). Without a pin uv takes
+# the newest release (3.15 at the time), which has no pyodbc wheel; the client image has no compiler to build one.
+export UV_PYTHON="${UV_PYTHON:-3.13}"
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT  # replaced by the full cleanup below
 
@@ -232,7 +235,7 @@ done
 echo "== writer test (2026 _Fixed, Pelvis - Prostate), migration tests (AC6-AC11, AC13) and load-aria test"
 docker run --rm --name "$TAG-client" --network "$TAG" --user root --entrypoint bash \
   -v "$WORK/src.tar":/src.tar:ro -v "$UV":/usr/local/bin/uv:ro \
-  -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" \
+  -e PY_O3_IT_MSSQL_PASSWORD -e PY_O3_IT_MSSQL_HOST="$TAG-db" -e UV_PYTHON \
   "$MSSQL_IMAGE" -c 'set -o pipefail; { command -v git >/dev/null || { apt-get update -qq \
       && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null; } \
       || { echo "FAIL: could not install git (needed for the rt_dvh git dependency)" >&2; exit 1; }; } \
