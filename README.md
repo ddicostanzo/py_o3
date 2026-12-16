@@ -976,7 +976,7 @@ SQL Server) run only under `scripts/mssql_integration.sh`, which needs Docker.
 `.github/workflows/ci.yml` runs on every pull request and push to master:
 
 - `lint`: `ruff check .`
-- `test`: the test suite on ubuntu-24.04 and windows-latest, Python 3.10 and 3.13
+- `test`: the test suite on ubuntu-24.04 and windows-latest, Python 3.13 and 3.14
 - `package`: builds the wheel, installs it into a clean venv and runs `tests/test_installed_entry_point.py`
   (`PY_O3_PACKAGING_TEST=1`), on ubuntu-24.04 and windows-latest
 
@@ -1010,7 +1010,7 @@ file's working-tree bytes differ from the commit.
 
 ## Dependencies
 
-- **Python 3.10+**
+- **Python 3.13+**
 - `numpy`, `pydicom` -- DICOM ingest and the DVH core
 - `pyodbc` -- database connectivity (required: `ingest-dicom` writes through it, and the Aria queries use it)
 - `python-dotenv` -- `.env` file parsing

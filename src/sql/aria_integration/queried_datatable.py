@@ -101,7 +101,7 @@ class Datatable:
         self,
         num_results: int | None = None,
         params: tuple[str, ...] | None = None,
-    ) -> Iterable[pyodbc.Row] | Generator[pyodbc.Row, None, None]:
+    ) -> Iterable[pyodbc.Row] | Generator[pyodbc.Row]:
         logging.info(f"Executing query from {self.query_location}")
         if num_results is None:
             return self.__data_generator(params)
@@ -110,7 +110,7 @@ class Datatable:
 
     def __data_generator(
         self, params: tuple[str, ...] | None = None
-    ) -> Generator[pyodbc.Row, None, None]:
+    ) -> Generator[pyodbc.Row]:
         execute_args = (self.query, params) if params is not None else (self.query,)
         try:
             cursor = self.connection.cursor()

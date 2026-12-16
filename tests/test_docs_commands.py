@@ -4,12 +4,8 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    tomllib = None
 
 ROOT = Path(__file__).resolve().parents[1]
 _DOCS = ("AGENTS.md", "README.md")
@@ -33,10 +29,7 @@ def test_documented_cli_is_the_cli_main_console_script():
     """The docs run ``uv run py-o3``; it must stay the ``cli:main`` entry point that the DDL test below runs (#7)."""
     assert _CLI_RE.search(_docs_text()), "expected the docs to document `uv run py-o3`"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    if tomllib is not None:
-        assert tomllib.loads(pyproject)["project"]["scripts"]["py-o3"] == "cli:main"
-    else:
-        assert re.search(r'^py-o3 = "cli:main"$', pyproject, re.MULTILINE)
+    assert tomllib.loads(pyproject)["project"]["scripts"]["py-o3"] == "cli:main"
 
 
 def test_main_py_is_gone_and_not_documented():

@@ -36,8 +36,8 @@ GOLDEN_DIR = ROOT / "tests" / "fixtures" / "dvh_golden"
 ECLIPSE_FIXTURE = ROOT / "tests" / "fixtures" / "SYNTHETIC_eclipse_dvh_export.txt"
 REGEN_ENV = "DVH_GOLDEN_REGEN"
 
-# Floats in the golden JSON may differ in the last bits between numpy releases (2.2.x on Python 3.10 vs 2.5.x on
-# 3.13) and even between machines on the same numpy (numpy picks CPU-dependent SIMD paths; seen on GitHub runners in
+# Floats in the golden JSON may differ in the last bits between numpy releases (for example 2.2.x vs 2.5.x) and
+# even between machines on the same numpy (numpy picks CPU-dependent SIMD paths; seen on GitHub runners in
 # rt_dvh). So by default every float must match within GOLDEN_ULPS units in the last place and everything else
 # exactly (#104). DVH_GOLDEN_EXACT=1 makes the comparison byte-exact text, for checking a regeneration on the machine
 # that wrote the files.

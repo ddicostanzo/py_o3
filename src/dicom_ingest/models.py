@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 
 
-class PlanStatus(str, Enum):
+class PlanStatus(str, Enum):  # noqa: UP042 - StrEnum would change str() and format() of members
     """Per-plan result of an ingest run."""
 
     WRITTEN = "written"
