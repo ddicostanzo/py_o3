@@ -98,6 +98,10 @@ class MSSQLDialect:
         parts: list[str] = []
         buffer = ""
         for ch in value:
+            if ch == "(" and buffer.endswith("$"):
+                # sqlcmd substitutes $(name) everywhere, even inside string literals: split the pair across parts
+                parts.append(f"N'{buffer}'")
+                buffer = ""
             if 32 <= ord(ch) < 127:
                 buffer += ch.replace("'", "''")
                 continue

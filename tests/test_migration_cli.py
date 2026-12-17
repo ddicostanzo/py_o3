@@ -287,3 +287,13 @@ class TestRefreshLookup:
         assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20250128_Fixed.json", "-o", str(out),
                          "--include-lookup"]) == 0
         assert out.read_text(encoding="utf-8").count("'O3_0030070_00015'") == 1
+
+    def test_a_code_reused_for_another_value_is_refused(self, tmp_path, capsys):
+        text = (RESOURCES / "O3_20261106_Fixed.json").read_text(encoding="utf-8-sig")
+        assert text.count("{O3_0010100_00002") == 1  # Patient_SexAtBirth Female
+        (tmp_path / "O3_FAKE_reused_code.json").write_text(
+            text.replace("{O3_0010100_00002", "{O3_0010100_00001"), encoding="utf-8")  # now shared with Male
+        out = tmp_path / "refresh.sql"
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_FAKE_reused_code.json", "-o", str(out),
+                         "--schemas-dir", str(tmp_path), "--include-lookup"]) == 1
+        assert not out.exists() and "O3_0010100_00001" in capsys.readouterr().err

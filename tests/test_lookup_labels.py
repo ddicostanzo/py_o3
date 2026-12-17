@@ -188,3 +188,46 @@ class TestRefreshOneRowPerNumericCode:
 
 
 _ROW_MERGE = re.compile(r"^\('([^']*)', '([^']*)', (.*), '([^']*)'\)[,;]$", re.M)
+
+
+_SQLCMD_VARIABLE = "Cost $(USD) and $(FAKE_VAR)"
+
+
+class TestSqlcmdVariablesCannotFormInMssqlOutput:
+    """sqlcmd substitutes $(name) anywhere in a script, even inside a string literal, and every MSSQL script py_o3
+    writes is run with sqlcmd; raw labels (#19) must never put ``$(`` into the text."""
+
+    def test_string_literal_splits_dollar_paren_and_keeps_the_value(self):
+        literal = get_dialect(SupportedSQLServers.MSSQL).string_literal(_SQLCMD_VARIABLE)
+        assert "$(" not in literal
+        assert literal == "(N'Cost $' + N'(USD) and $' + N'(FAKE_VAR)')"
+
+    def test_lookup_ddl_has_no_dollar_paren(self):
+        commands = LookupTableCreator(SupportedSQLServers.MSSQL, [_make_value(_SQLCMD_VARIABLE)]).insert_commands()
+        assert "$(" not in "".join(commands)
+
+    def test_refresh_script_has_no_dollar_paren(self):
+        lines = _lookup_merge_lines(_fake_model(_make_value(_SQLCMD_VARIABLE, code=_SYNTHETIC_CODE)))
+        assert "$(" not in "\n".join(lines)
+
+    @pytest.mark.parametrize("schema", ["O3_20250128_Fixed.json", "O3_20261106_Fixed.json"])
+    def test_full_mssql_ddl_has_no_dollar_paren(self, schema):
+        from api.workflow import create_model, ddl_commands
+        path = str(_RESOURCES / schema)
+        ddl = "".join(ddl_commands(create_model(path, True), SupportedSQLServers.MSSQL, path, clean=True,
+                                   phi_allowed=True, include_lookup=True, include_patient_hash=True))
+        assert "$(" not in ddl
+
+
+class TestPostgresDdlDeclaresItsEncoding:
+    """The PostgreSQL DDL is UTF-8 and may hold non-ASCII labels (#19); it must not depend on the client's settings."""
+
+    def test_ddl_sets_client_encoding_and_standard_strings_first(self):
+        from api.workflow import create_model, ddl_commands
+        path = str(_RESOURCES / "O3_20250128_Fixed.json")
+        ddl = "".join(ddl_commands(create_model(path, True), SupportedSQLServers.PSQL, path, clean=True,
+                                   phi_allowed=True, include_lookup=True, include_patient_hash=True))
+        first, second = (s.stmt for s in pglast.parse_sql(ddl)[:2])
+        assert (first.name, first.args[0].val.sval) == ("client_encoding", "UTF8")
+        assert (second.name, second.args[0].val.sval) == ("standard_conforming_strings", "on")
+        assert not ddl.isascii()  # the curly-quoted 2025 label is why the declaration matters

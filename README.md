@@ -898,8 +898,11 @@ read-only guard; rebuild them, or run the current `history_preamble()` and, for 
 `CREATE TRIGGER ... ON <T>History` statements from `table_suffix`. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
 will have to change `<T>` and `<T>History` together.
 
-A custom `SQLDialect` must implement `history_preamble()` (#44) and `identifier()` (#80): `SQLTable` checks the
-protocol with `isinstance`, so an object written against the older protocol is refused (#93).
+A custom `SQLDialect` must implement `history_preamble()` (#44), `identifier()` (#80) and `string_literal()` (#19):
+`SQLTable` checks the protocol with `isinstance`, so an object written against the older protocol is refused (#93).
+
+The PostgreSQL DDL is UTF-8 and starts with `SET client_encoding = 'UTF8'` and `SET standard_conforming_strings = on`:
+lookup labels are the raw O3 value names (#19), and a few are not ASCII.
 
 `O3SchemaVersion.AppliedAt` is `timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` in PostgreSQL (#49), like every other
 PostgreSQL time column; MSSQL keeps `datetime2 ... DEFAULT SYSUTCDATETIME()`. Databases built earlier have a

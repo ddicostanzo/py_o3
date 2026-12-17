@@ -17,6 +17,9 @@ _SYNTHETIC_A = _ROOT / "tests" / "fixtures" / "migrations" / "synthetic" / "SYNT
 _BUILDABLE = ["O3_20240918.json", "O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
               "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
 
+# schemas that list one value twice verbatim (same attribute, name and code); the lookup keeps one row (#20)
+_VERBATIM_REPEATS = {"O3_20240918.json": 1, "O3_20250119.json": 1, "O3_20250128_Fixed.json": 1}
+
 
 def _all_values(model):
     return [sv for ke in model.key_elements.values() for a in ke.list_attributes for sv in a.standard_values_list]
@@ -62,6 +65,7 @@ def test_lookup_row_count_equals_distinct_value_count(schema, clean):
     values = _all_values(model)
     wanted = {leave_only_letters_numbers_or_underscore(str(v.numeric_code)): (v.attribute.string_code, v.value_name)
               for v in values}
-    assert len(items) == len(wanted) <= len(values)
+    assert len(items) == len(wanted)
+    assert len(values) - len(items) == _VERBATIM_REPEATS.get(schema, 0)  # exact: a new repeat is a parse change
     assert {leave_only_letters_numbers_or_underscore(str(x.numeric_code)): (x.attribute.string_code, x.value_name)
             for x in items} == wanted
