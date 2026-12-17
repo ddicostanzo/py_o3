@@ -74,3 +74,17 @@ Gotchas:
   as is, outside the task's files.
 - The integration run loads the 2025 PostgreSQL DDL with the lookup for the first time, including the one non-ASCII
   label (review-group-1 WARNING 1); if it fails there, that is the cause.
+
+## review-group-2 (task-02)
+
+Verdict: PASS (no BLOCKING). Integration predicted green on both servers (by reading; no docker locally).
+- WARNING 1: tests/test_migration_cli.py lost the CLI-level refusal test (exit 1, no file, code on stderr) for a
+  conflicting code through `migrate --refresh-lookup`; only function-level coverage remains.
+- WARNING 2: tests/test_standard_value_lists.py rewrite loses the exact count; pin len(values) - len(items) to 1 for
+  O3_20240918, O3_20250119, O3_20250128_Fixed and 0 for the rest.
+- WARNING 3: integration load never reads a label back; PSQL client encoding not pinned (PGCLIENTENCODING=UTF8 in
+  psql_, or a round-trip check of O3_0030070_00026).
+- NOTES: sanitized-code identity is consistent with Unique(NumericCode); `first is identity` fragile, message says
+  "attributes X and X" when only the name differs; stale comment tests/test_migration_fixtures.py:20; extra blank
+  line at end of tests/test_integration.py.
+Final verify (2.6) on 44088f7: 5052 passed, 93 skipped; ruff clean; compileall clean.
