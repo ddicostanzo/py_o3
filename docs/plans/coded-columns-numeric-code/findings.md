@@ -88,3 +88,19 @@ Verdict: PASS (no BLOCKING). Integration predicted green on both servers (by rea
   "attributes X and X" when only the name differs; stale comment tests/test_migration_fixtures.py:20; extra blank
   line at end of tests/test_integration.py.
 Final verify (2.6) on 44088f7: 5052 passed, 93 skipped; ruff clean; compileall clean.
+
+## review-loop-pass-1 (PR #254)
+
+- Spec axis (Opus): every task-01 and task-02 criterion is MET; one WARNING (stale #20 comment) fixed.
+- /code-review high: CR-1 PostgreSQL DDL relies on client encoding and standard_conforming_strings (BLOCKING:
+  silent label corruption); CR-2 sqlcmd `$(` substitution inside MSSQL literals (latent). Both fixed in afe07a1,
+  with class tests. Wave-review test-strength WARNINGs (exact repeat count, CLI refusal test) and README
+  custom-dialect sentence fixed in the same commit.
+- Deferred: #255.
+
+## review-loop-pass-1-verify
+
+CR-1 VERIFIED: SETs are the first statements of every PSQL DDL; no other PSQL path emits labels; psql sends file
+bytes untranslated and the server decodes with client_encoding. CR-2 VERIFIED: 200k fuzz inputs through
+string_literal and _lit, never `$(`, always ASCII, round-trips; every MSSQL label path goes through it. Tests fail
+without the fixes (17 failures) and the rewritten tests are not weaker. Run CLEAN.
