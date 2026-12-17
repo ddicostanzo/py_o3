@@ -4,8 +4,8 @@ Spec: issue #253 (plan.json supersedes its TDD sketch where they differ). Triage
 Plan: docs/plans/coded-columns-numeric-code/plan.json. Run 1 = PR A = task-01, task-02 (closes #19, #20).
 
 Environment: the repo is on a network share; numpy fails to load from a venv there. Run everything with
-`UV_PROJECT_ENVIRONMENT=C:/Users/dico01/AppData/Local/py_o3_venv` (local disk), e.g.
-`UV_PROJECT_ENVIRONMENT=C:/Users/dico01/AppData/Local/py_o3_venv uv run --extra dev pytest -q --tb=short`.
+`UV_PROJECT_ENVIRONMENT=<local-disk venv dir>` (local disk), e.g.
+`UV_PROJECT_ENVIRONMENT=<local-disk venv dir> uv run --extra dev pytest -q --tb=short`.
 
 Facts:
 - 2026 _Fixed: 1350 values, codes unique, no empty codes; '=' for DVHMetric_ComparisonType is O3_0430040_00011.
@@ -16,3 +16,19 @@ Facts:
 - mssql_script._lit already escapes for T-SQL (quotes doubled, non-ASCII via NCHAR, pure ASCII output).
 - One 2025 value contains a curly quote (non-ASCII) -> MSSQL renders N'..' + NCHAR(8220) + ...
 - Golden 2025 DDL files are never regenerated (tests/fixtures/ddl/README.md); deltas live in tests/test_ddl_golden.py.
+
+## task-01
+Files: src/sql/dialect.py, src/sql/dialects/{mssql,psql}_dialect.py (new `string_literal`), src/sql/data_model_to_sql/table_generator.py,
+src/migrations/mssql_script.py, tests/test_lookup_labels.py (new), tests/test_ddl_golden.py, tests/test_migration_script.py, tests/test_cli.py.
+Decisions:
+- `MSSQLDialect.string_literal` holds the former `_lit` body; `mssql_script._lit` now delegates to it (output unchanged).
+  PSQL: `'` doubled only; backslashes stay literal (standard_conforming_strings), non-ASCII passes through (DDL file is UTF-8).
+- insert_commands and `_lookup_merge_lines` write the raw value name; key-element, attribute and NumericCode keep their sanitizers.
+- test_ddl_golden matches golden rows to generated rows by NumericCode (golden rows a set; actual rows a list so the total
+  still equals the model's count).
+Gotchas:
+- PostgreSQL output can now contain non-ASCII, so tests reading the generated file must open it with encoding="utf-8"
+  (the Windows default cp1252 raised UnicodeDecodeError): fixed in test_ddl_golden.py and tests/test_cli.py.
+- tests/test_migration_script.py row regexes assumed `'label'`; a label with a quote or NCHAR is an expression, so the label
+  group is now `(.+)`.
+- Labels can contain `(`, `,` and `'`; anything that parses lookup INSERT rows must not split on commas.

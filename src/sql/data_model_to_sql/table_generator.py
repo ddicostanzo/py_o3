@@ -4,10 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from helpers.enums import SupportedSQLServers
-from helpers.string_helpers import (
-    leave_letters_numbers_spaces_underscores_dashes,
-    leave_only_letters_numbers_or_underscore,
-)
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
@@ -314,9 +311,9 @@ class StandardListTableCreator(CustomTable):
         for x in self.items:
             _ke_code = leave_only_letters_numbers_or_underscore(x.key_element.string_code)
             _attr_code = leave_only_letters_numbers_or_underscore(x.attribute.string_code)
-            _value_name = leave_letters_numbers_spaces_underscores_dashes(x.value_name)
+            _value_name = self.dialect.string_literal(x.value_name)
             _numeric_code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
-            _rows.append(f"('{_ke_code}', '{_attr_code}', '{_value_name}', "
+            _rows.append(f"('{_ke_code}', '{_attr_code}', {_value_name}, "
                          f"'{_numeric_code}', 'db_creation')")
 
         _insert_prefix = (f"INSERT INTO {self.dialect.identifier(self.table_name)} (KeyElement, Attribute, "

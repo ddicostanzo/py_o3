@@ -22,17 +22,15 @@ from pathlib import Path
 from api.data_model import O3DataModel
 from api.workflow import create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
-from helpers.string_helpers import (
-    leave_letters_numbers_spaces_underscores_dashes,
-    leave_only_letters_numbers_or_underscore,
-)
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
-from sql.dialects.mssql_dialect import MSSQL_SCHEMA
+from sql.dialects.mssql_dialect import MSSQL_SCHEMA, MSSQLDialect
 from sql.owned_tables import DVHIngestSource
 
 _MSSQL = SupportedSQLServers.MSSQL
+_MSSQL_DIALECT = MSSQLDialect()
 PREFIX = "IF @@TRANCOUNT = 0 SET NOEXEC ON;"
 HISTORY_USER = "py-o3 migrate"
 _BIN2 = "COLLATE Latin1_General_BIN2"
@@ -63,24 +61,9 @@ def _t(table: str) -> str:
 def _lit(value: str) -> str:
     """
     A T-SQL string literal with single quotes doubled; anything outside printable ASCII is spliced in with ``NCHAR``
-    so the script stays pure ASCII (an expression in parentheses in that case).
+    so the script stays pure ASCII (an expression in parentheses in that case). See ``MSSQLDialect.string_literal``.
     """
-    parts: list[str] = []
-    buffer = ""
-    for ch in value:
-        if 32 <= ord(ch) < 127:
-            buffer += ch.replace("'", "''")
-            continue
-        if buffer:
-            parts.append(f"N'{buffer}'")
-            buffer = ""
-        units = ch.encode("utf-16-le")
-        parts.extend(f"NCHAR({int.from_bytes(units[i:i + 2], 'little')})" for i in range(0, len(units), 2))
-    if not parts:
-        return f"'{buffer}'"
-    if buffer:
-        parts.append(f"N'{buffer}'")
-    return "(" + " + ".join(parts) + ")"
+    return _MSSQL_DIALECT.string_literal(value)
 
 
 def _in_list(values: tuple[str, ...]) -> str:
@@ -232,14 +215,14 @@ def _lookup_merge_lines(model: O3DataModel) -> list[str]:
     """The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists."""
     items = create_standard_value_lookup_table(model, _MSSQL).items
     rows: dict[str, tuple[str, str, str, str]] = {}
-    for x in items:  # the same sanitizers StandardListTableCreator.insert_commands applies
+    for x in items:  # codes get the sanitizer StandardListTableCreator.insert_commands applies; names stay raw
         code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
         if code in rows:
             raise MigrationScriptError(f"NumericCode {code} appears twice in the schema's value lists; the "
                                        f"StandardValuesLookup MERGE needs unique codes")
         rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
                       leave_only_letters_numbers_or_underscore(x.attribute.string_code),
-                      leave_letters_numbers_spaces_underscores_dashes(x.value_name), code)
+                      x.value_name, code)
     user = _lit(HISTORY_USER)
     lines = ["DECLARE @src TABLE (KeyElement varchar(256) NOT NULL, Attribute varchar(256) NOT NULL, "
              "StandardValueItemName varchar(1024) NOT NULL, NumericCode varchar(32) NOT NULL PRIMARY KEY);"]

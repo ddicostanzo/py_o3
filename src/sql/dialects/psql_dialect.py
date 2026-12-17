@@ -183,6 +183,23 @@ class PSQLDialect:
                                  f"PostgreSQL would create both as {folded!r}")
             seen[folded] = name
 
+    def string_literal(self, value: str) -> str:
+        """
+        A standard SQL string literal with single quotes doubled. Backslashes are literal
+        (``standard_conforming_strings`` is on by default) and non-ASCII passes through, the DDL file being UTF-8.
+
+        Parameters
+        ----------
+        value : str
+            the text to render, verbatim
+
+        Returns
+        -------
+        str
+            the literal
+        """
+        return "'" + value.replace("'", "''") + "'"
+
     def identity_column(self, table_name: str) -> str:
         return f'{self.identifier(f"{table_name}Id")} SERIAL PRIMARY KEY'
 

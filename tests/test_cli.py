@@ -142,7 +142,7 @@ class TestMainIntegration:
                 "-s", "psql", "--clean", "--include-lookup",
             ])
             assert result == 0
-            with open(output_path) as f:
+            with open(output_path, encoding="utf-8") as f:
                 content = f.read()
             assert "StandardValuesLookup" in content
             assert "INSERT INTO" in content
@@ -183,7 +183,7 @@ class TestSchemaVersionLast:
         out = tmp_path / "out.sql"
         assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", server, "--include-lookup"]) == 0
 
-        content = out.read_text()
+        content = out.read_text(encoding="utf-8")
         create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server], "include_lookup")
 
         assert content.endswith(create + insert)
@@ -204,7 +204,7 @@ class TestSchemaVersionLast:
             warnings.simplefilter("ignore")
             assert main(args) == 0
 
-        assert out.read_text().endswith(", 'clean,include_lookup,include_patient_hash,phi_allowed');\n")
+        assert out.read_text(encoding="utf-8").endswith(", 'clean,include_lookup,include_patient_hash,phi_allowed');\n")
 
 
 class TestLoadAriaDispatch:

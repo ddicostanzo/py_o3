@@ -5,7 +5,11 @@ BuildFlags column) and (2) the widened
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
 and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
 attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
-count must equal the model's total standard values, and (5) PostgreSQL trigger-based history (#44): the trigger
+count must equal the model's total standard values, and (5) the lookup labels are the raw O3 value names escaped through
+``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
+golden row the generated row is the model's row rendered through ``string_literal`` while
+``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
+set), and (6) PostgreSQL trigger-based history (#44): the trigger
 functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
 exactly the dialect's text for that table and exactly 56 of them (every golden table). The goldens stay unedited, so
 any other change fails.
@@ -14,7 +18,6 @@ Regeneration follows tests/fixtures/ddl/README.md.
 import os
 import re
 import warnings
-from collections import Counter
 
 import pytest
 
@@ -22,6 +25,11 @@ from api.data_model import O3DataModel
 from api.workflow import o3_schema_version_table
 from cli import main
 from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import (
+    leave_letters_numbers_spaces_underscores_dashes,
+    leave_only_letters_numbers_or_underscore,
+)
+from sql.dialects import get_dialect
 from sql.dialects.psql_dialect import PSQLDialect
 from sql.owned_tables import aria_source_key_create
 
@@ -42,6 +50,8 @@ _LOOKUP_INSERT = re.compile(
 # It ends at the base table's TRUNCATE trigger: the history table's own one (#92) comes first.
 _HISTORY_BLOCK = re.compile(r"(?<=\n;)\nCREATE TABLE (\w+)History \(LIKE \w+\);\n.*?"
                             r"ON \1 FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate\(\);", re.S)
+_GOLDEN_ROW = re.compile(r"^\('([^']*)', '([^']*)', '([^']*)', '([^']*)', 'db_creation'\)$")
+_ROW_CODE = re.compile(r", '([^']*)', 'db_creation'\)$")
 _GOLDEN_TABLES = 56  # CREATE TABLE statements in each PostgreSQL golden, all carrying HistoryDateTime
 
 
@@ -59,18 +69,36 @@ def _strip_psql_history(ddl: str) -> tuple[str, list[str]]:
     return _HISTORY_BLOCK.sub(_remove, ddl.removeprefix(dialect.history_preamble())), tables
 
 
-def _split_lookup_rows(ddl: str) -> tuple[str, Counter]:
-    """The DDL without its StandardValuesLookup INSERT batches, and the multiset of their rows.
-
-    A Counter, not a set, so a duplicate NumericCode row (#20) does not collapse.
-    """
-    rows: Counter = Counter()
+def _split_lookup_rows(ddl: str) -> tuple[str, list[str]]:
+    """The DDL without its StandardValuesLookup INSERT batches, and their rows (duplicates kept, #20)."""
+    rows: list[str] = []
     for batch in _LOOKUP_INSERT.findall(ddl):
         for line in batch.split("\n"):
             row = line.removesuffix(",")
             assert row.startswith("(") and row.endswith(", 'db_creation')"), line
-            rows[row] += 1
+            rows.append(row)
     return _LOOKUP_INSERT.sub("", ddl), rows
+
+
+def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O3DataModel,
+                         server: SupportedSQLServers) -> None:
+    """#19: match each golden row to the generated row with its NumericCode (see the module docstring)."""
+    dialect = get_dialect(server)
+    by_code: dict[str, str] = {}
+    for row in actual_rows:
+        code = _ROW_CODE.search(row).group(1)
+        assert by_code.setdefault(code, row) == row  # a repeated code (#20) is the same row
+    items = {}
+    for values in model.standard_value_lists.values():
+        for item in values:
+            items.setdefault(leave_only_letters_numbers_or_underscore(str(item.numeric_code)), item)
+    for golden in golden_rows:
+        ke, attr, label, code = _GOLDEN_ROW.match(golden).groups()
+        item = items[code]
+        assert leave_letters_numbers_spaces_underscores_dashes(item.value_name) == label
+        assert (leave_only_letters_numbers_or_underscore(item.key_element.string_code),
+                leave_only_letters_numbers_or_underscore(item.attribute.string_code)) == (ke, attr)
+        assert by_code[code] == f"('{ke}', '{attr}', {dialect.string_literal(item.value_name)}, '{code}', 'db_creation')"
 
 
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
@@ -89,9 +117,9 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
         warnings.simplefilter("ignore")
         assert main(["-i", _SCHEMA, "-o", str(out), *flags, "--include-lookup"]) == 0
         model = O3DataModel(_SCHEMA, clean="--clean" in flags)
-    with open(out, newline="") as f:
+    with open(out, newline="", encoding="utf-8") as f:  # PostgreSQL labels may carry non-ASCII
         actual = f.read()
-    with open(os.path.join(_GOLDEN_DIR, golden), newline="") as f:
+    with open(os.path.join(_GOLDEN_DIR, golden), newline="", encoding="utf-8") as f:
         expected = f.read()
 
     assert expected.count(_OLD_LOOKUP_COLUMN) == widened
@@ -105,12 +133,13 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
         assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES
         actual, history_tables = _strip_psql_history(actual)
         assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
-    expected, golden_rows = _split_lookup_rows(expected)
+    expected, golden_list = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
-    # #40: every golden lookup row survives, and the lookup now carries every standard value in the model
+    golden_rows = set(golden_list)  # a set: the golden repeats one identical row (#20)
+    # #40: every golden lookup row survives (labels per #19), and the lookup now carries every standard value
     total = sum(len(a.standard_values_list) for ke in model.key_elements.values() for a in ke.list_attributes)
-    assert golden_rows <= actual_rows
-    assert actual_rows.total() == total > golden_rows.total()
+    _check_lookup_labels(golden_rows, actual_rows, model, server)
+    assert len(actual_rows) == total > len(golden_rows)
     # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n", then the AriaSourceKey
     # table, then the version table
     assert actual == expected + "\n" + aria_source_key_create(server) + create + insert
