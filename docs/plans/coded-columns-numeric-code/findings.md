@@ -32,3 +32,17 @@ Gotchas:
 - tests/test_migration_script.py row regexes assumed `'label'`; a label with a quote or NCHAR is an expression, so the label
   group is now `(.+)`.
 - Labels can contain `(`, `,` and `'`; anything that parses lookup INSERT rows must not split on commas.
+
+## review-group-1 (task-01)
+
+Verdict: PASS (no BLOCKING). Full suite on integration branch: 5033 passed, 93 skipped; ruff clean.
+MSSQL string_literal byte-identical to old _lit (200k fuzz inputs).
+- WARNING 1: PSQL DDL now contains non-ASCII (U+201C/U+201D in O3_0030070_00026) and assumes a UTF-8 client and
+  standard_conforming_strings; fix candidates: SET client_encoding/standard_conforming_strings preamble, or ASCII
+  U&'' escapes in PSQLDialect.string_literal.
+- WARNING 2: README.md (~901) custom-dialect sentence must name string_literal() (SQLDialect is runtime_checkable).
+- NOTE 3: lookup label column varchar(1024): NCHAR outside the DB code page becomes '?'. None in 2025/2026.
+- NOTE 4: no NUL/backslash/newline/$( in schemas.
+- NOTE 5: next --refresh-lookup rewrites ~125 labels on an existing DB (history rows); document in migrations README.
+- NOTE 6: owned_tables._string_literal duplicates quoting; mssql_script builds MSSQLDialect() directly;
+  test_ddl_golden lacks explicit `assert golden_rows`.
