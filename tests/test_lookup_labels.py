@@ -13,8 +13,8 @@ import pytest
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
-from migrations.mssql_script import lookup_refresh_script
-from sql.data_model_to_sql.table_generator import LookupTableCreator
+from migrations.mssql_script import MigrationScriptError, _lookup_merge_lines, lookup_refresh_script
+from sql.data_model_to_sql.table_generator import LookupTableCreator, StandardListTableCreator
 from sql.dialects import get_dialect
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
@@ -29,11 +29,11 @@ def model() -> O3DataModel:
     return O3DataModel(str(_SCHEMA))
 
 
-def _make_value(name: str, code: str = "FAKE_O3_0000000_00001") -> MagicMock:
+def _make_value(name: str, code: str = "FAKE_O3_0000000_00001", attribute: str = "FAKE_Attribute") -> MagicMock:
     """A synthetic O3StandardValue; the element and attribute codes are FAKE_ values."""
     value = MagicMock()
     value.key_element.string_code = "FAKE_KeyElement"
-    value.attribute.string_code = "FAKE_Attribute"
+    value.attribute.string_code = attribute
     value.value_name = name
     value.numeric_code = code
     return value
@@ -115,6 +115,76 @@ class TestRefreshScript:
         assert script.isascii()
         labels = [m[2] for m in _ROW_MERGE.findall(script)]
         assert len(labels) == 1350 and "''" not in labels
+
+
+_DUPLICATE_CODE = "O3_0030070_00015"  # 2025 _Fixed DiagStaging_Histology "Adenosquamous carcinoma", listed twice (#20)
+_SCHEMA_2025 = _RESOURCES / "O3_20250128_Fixed.json"
+_SYNTHETIC_CODE = "O3_9999999_00001"
+
+
+def _fake_model(*values: MagicMock) -> MagicMock:
+    model = MagicMock()
+    model.standard_value_lists = {("FAKE_KeyElement", "FAKE_List"): list(values)}
+    return model
+
+
+@pytest.mark.parametrize("server", _SERVERS, ids=lambda s: s.name)
+class TestOneRowPerNumericCode:
+    """#20: rows identical in (attribute string code, value name, numeric code) are written once; a code reused for
+    anything else fails the build."""
+
+    @pytest.mark.parametrize("clean, distinct", [(False, 1055), (True, 1053)], ids=["raw", "clean"])
+    def test_2025_fixed_lookup_has_each_code_once(self, server, clean, distinct):
+        lookup = create_standard_value_lookup_table(O3DataModel(str(_SCHEMA_2025), clean=clean), server)
+        text = "".join(lookup.insert_commands())
+        assert text.count(f"'{_DUPLICATE_CODE}'") == 1
+        assert len(_ROW.findall(text)) == len(lookup.items) == distinct
+
+    def test_identical_duplicate_is_kept_once_in_first_position(self, server):
+        first = _make_value("FAKE one", "FAKE_1")
+        other = _make_value("FAKE two", "FAKE_2")
+        lookup = LookupTableCreator(server, [first, other, _make_value("FAKE one", "FAKE_1")])
+        assert lookup.items == [first, other]
+        assert list(_rows(server, lookup.items)) == ["FAKE_1", "FAKE_2"]
+
+    def test_same_code_with_another_name_raises_naming_the_code(self, server):
+        items = [_make_value("FAKE one", _SYNTHETIC_CODE), _make_value("FAKE other", _SYNTHETIC_CODE)]
+        with pytest.raises(ValueError, match=_SYNTHETIC_CODE):
+            LookupTableCreator(server, items)
+
+    def test_same_code_in_another_attribute_raises_naming_the_code(self, server):
+        items = [_make_value("FAKE one", _SYNTHETIC_CODE, attribute="FAKE_A"),
+                 _make_value("FAKE one", _SYNTHETIC_CODE, attribute="FAKE_B")]
+        with pytest.raises(ValueError, match=_SYNTHETIC_CODE):
+            LookupTableCreator(server, items)
+
+    def test_per_list_tables_follow_the_same_rule(self, server):
+        twice = [_make_value("FAKE one", "FAKE_1"), _make_value("FAKE one", "FAKE_1")]
+        text = "".join(StandardListTableCreator(server, "FAKE_List", twice).insert_commands())
+        assert text.count("'FAKE_1'") == 1
+        clash = [_make_value("FAKE one", "FAKE_1"), _make_value("FAKE two", "FAKE_1")]
+        with pytest.raises(ValueError, match="FAKE_1"):
+            StandardListTableCreator(server, "FAKE_List", clash)
+
+
+class TestRefreshOneRowPerNumericCode:
+    def test_identical_duplicate_collapses(self):
+        model = _fake_model(_make_value("FAKE one", _SYNTHETIC_CODE), _make_value("FAKE one", _SYNTHETIC_CODE))
+        text = "\n".join(_lookup_merge_lines(model))
+        assert text.count(f"'{_SYNTHETIC_CODE}'") == 1
+
+    def test_conflicting_duplicate_raises_naming_the_code(self):
+        model = _fake_model(_make_value("FAKE one", _SYNTHETIC_CODE), _make_value("FAKE two", _SYNTHETIC_CODE))
+        with pytest.raises(MigrationScriptError, match=_SYNTHETIC_CODE):
+            _lookup_merge_lines(model)
+
+    @pytest.mark.parametrize("clean, distinct", [(False, 1055), (True, 1053)], ids=["raw", "clean"])
+    def test_2025_fixed_refresh_carries_each_code_once(self, clean, distinct):
+        flags = canonical_build_flags(include_lookup=True, clean=clean, phi_allowed=True)
+        script = lookup_refresh_script(_SCHEMA_2025, flags)
+        labels = _ROW_MERGE.findall(script)
+        assert len(labels) == distinct
+        assert script.count(f"'{_DUPLICATE_CODE}'") == 1
 
 
 _ROW_MERGE = re.compile(r"^\('([^']*)', '([^']*)', (.*), '([^']*)'\)[,;]$", re.M)

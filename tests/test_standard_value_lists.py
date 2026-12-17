@@ -8,6 +8,7 @@ import pytest
 from api.data_model import O3DataModel
 from api.workflow import create_individual_standard_value_tables, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 
 _ROOT = Path(__file__).resolve().parent.parent
 _RESOURCES = _ROOT / "src" / "Resources"
@@ -52,9 +53,15 @@ class TestSharedValueNames:
 
 @pytest.mark.parametrize("clean", [False, True], ids=["raw", "clean"])
 @pytest.mark.parametrize("schema", _BUILDABLE)
-def test_lookup_row_count_equals_model_value_count(schema, clean):
+def test_lookup_row_count_equals_distinct_value_count(schema, clean):
+    """One lookup row per NumericCode (#20): a value some schemas list twice verbatim is one row, never a missing one."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model = O3DataModel(str(_RESOURCES / schema), clean=clean)
     items = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL).items
-    assert len(items) == len(_all_values(model))
+    values = _all_values(model)
+    wanted = {leave_only_letters_numbers_or_underscore(str(v.numeric_code)): (v.attribute.string_code, v.value_name)
+              for v in values}
+    assert len(items) == len(wanted) <= len(values)
+    assert {leave_only_letters_numbers_or_underscore(str(x.numeric_code)): (x.attribute.string_code, x.value_name)
+            for x in items} == wanted

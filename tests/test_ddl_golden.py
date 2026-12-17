@@ -5,7 +5,8 @@ BuildFlags column) and (2) the widened
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
 and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
 attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
-count must equal the model's total standard values, and (5) the lookup labels are the raw O3 value names escaped through
+count must equal the number of distinct NumericCodes (one row per code, #20: 1055 raw, 1053 clean; the model's total is
+one more because one value is listed twice), and (5) the lookup labels are the raw O3 value names escaped through
 ``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
 golden row the generated row is the model's row rendered through ``string_literal`` while
 ``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
@@ -70,7 +71,7 @@ def _strip_psql_history(ddl: str) -> tuple[str, list[str]]:
 
 
 def _split_lookup_rows(ddl: str) -> tuple[str, list[str]]:
-    """The DDL without its StandardValuesLookup INSERT batches, and their rows (duplicates kept, #20)."""
+    """The DDL without its StandardValuesLookup INSERT batches, and their rows (in file order)."""
     rows: list[str] = []
     for batch in _LOOKUP_INSERT.findall(ddl):
         for line in batch.split("\n"):
@@ -87,7 +88,8 @@ def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O
     by_code: dict[str, str] = {}
     for row in actual_rows:
         code = _ROW_CODE.search(row).group(1)
-        assert by_code.setdefault(code, row) == row  # a repeated code (#20) is the same row
+        assert code not in by_code, code  # one row per NumericCode (#20)
+        by_code[code] = row
     items = {}
     for values in model.standard_value_lists.values():
         for item in values:
@@ -136,10 +138,14 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     expected, golden_list = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
     golden_rows = set(golden_list)  # a set: the golden repeats one identical row (#20)
-    # #40: every golden lookup row survives (labels per #19), and the lookup now carries every standard value
-    total = sum(len(a.standard_values_list) for ke in model.key_elements.values() for a in ke.list_attributes)
+    assert golden_rows
+    # #40: every golden lookup row survives (labels per #19), and the lookup now carries every distinct NumericCode
+    # once (#20): the model lists O3_0030070_00015 twice
+    codes = [leave_only_letters_numbers_or_underscore(str(a_value.numeric_code))
+             for ke in model.key_elements.values() for a in ke.list_attributes for a_value in a.standard_values_list]
+    assert len(codes) == len(set(codes)) + 1
     _check_lookup_labels(golden_rows, actual_rows, model, server)
-    assert len(actual_rows) == total > len(golden_rows)
+    assert len(actual_rows) == len(set(codes)) == (1053 if "--clean" in flags else 1055) > len(golden_rows)
     # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n", then the AriaSourceKey
     # table, then the version table
     assert actual == expected + "\n" + aria_source_key_create(server) + create + insert

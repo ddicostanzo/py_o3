@@ -213,13 +213,13 @@ def _catalog_guard(rows: list[str]) -> list[str]:
 
 def _lookup_merge_lines(model: O3DataModel) -> list[str]:
     """The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists."""
-    items = create_standard_value_lookup_table(model, _MSSQL).items
+    try:  # one row per NumericCode (#20): the creator drops repeated rows and refuses a code used by two values
+        items = create_standard_value_lookup_table(model, _MSSQL).items
+    except ValueError as exc:
+        raise MigrationScriptError(str(exc)) from exc
     rows: dict[str, tuple[str, str, str, str]] = {}
     for x in items:  # codes get the sanitizer StandardListTableCreator.insert_commands applies; names stay raw
         code = leave_only_letters_numbers_or_underscore(str(x.numeric_code))
-        if code in rows:
-            raise MigrationScriptError(f"NumericCode {code} appears twice in the schema's value lists; the "
-                                       f"StandardValuesLookup MERGE needs unique codes")
         rows[code] = (leave_only_letters_numbers_or_underscore(x.key_element.string_code),
                       leave_only_letters_numbers_or_underscore(x.attribute.string_code),
                       x.value_name, code)
@@ -728,7 +728,8 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     ValueError
         If ``build_flags`` is not canonical or lacks ``include_lookup``.
     MigrationScriptError
-        If a NumericCode appears twice in the schema's value lists (the MERGE needs unique codes, see #20).
+        If a NumericCode is used by two different values in the schema's value lists (rows repeated verbatim collapse to
+        one; the MERGE needs unique codes, see #20).
     """
     _check_flags(build_flags)
     flag_set = {n for n in build_flags.split(",") if n}

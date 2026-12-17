@@ -46,3 +46,31 @@ MSSQL string_literal byte-identical to old _lit (200k fuzz inputs).
 - NOTE 5: next --refresh-lookup rewrites ~125 labels on an existing DB (history rows); document in migrations README.
 - NOTE 6: owned_tables._string_literal duplicates quoting; mssql_script builds MSSQLDialect() directly;
   test_ddl_golden lacks explicit `assert golden_rows`.
+
+## task-02
+Files (task list): src/sql/data_model_to_sql/table_generator.py, src/migrations/mssql_script.py, tests/test_lookup_labels.py,
+tests/test_migration_script.py, tests/test_ddl_golden.py, tests/fixtures/ddl/README.md, scripts/mssql_integration.sh,
+tests/test_integration.py.
+Files outside the task list: tests/test_migration_cli.py (test_duplicate_numeric_code_schema_is_refused asserted the old
+refusal), tests/test_standard_value_lists.py (test_lookup_row_count_equals_model_value_count failed for the 20240918,
+20250119 and 20250128_Fixed schemas, each of which lists one value twice), src/Resources/migrations/README.md (stated that
+a duplicate NumericCode is refused).
+Decisions:
+- One helper, `distinct_standard_values` (table_generator), called in the `StandardListTableCreator` constructor, so the
+  ValueError surfaces at construction and `.items` is already distinct (lookup and per-list tables alike). Identity =
+  (attribute string code, value name) per sanitized NumericCode; first occurrence wins, order kept. The message names the
+  code and the two attribute string codes, never a value name.
+- `_lookup_merge_lines` has no dedupe of its own: it wraps the ValueError from `create_standard_value_lookup_table` as
+  `MigrationScriptError`, so the refresh and migration paths share the DDL rule.
+- ddl_golden asserts no repeated code in the generated rows and the distinct-code count (1055 raw, 1053 clean).
+- mssql_integration.sh: 2025 _Fixed now builds with --include-lookup (both dialects); want_flags for 2025 is
+  include_lookup,include_patient_hash,phi_allowed. The PostgreSQL history lifecycle stays 2026-only. The container
+  tests build their own databases and were not changed.
+Gotchas:
+- A Python script that rewrites a file on Windows writes CRLF; use `newline=""` or the diff shows the whole file.
+- A refresh of a 2025 database now succeeds (it used to be refused), so the old CLI test became a success test.
+- No buildable schema has a conflicting code; O3_20240918, O3_20250119 and O3_20250128_Fixed each repeat one value verbatim.
+- tests/test_migration_fixtures.py still has the comment "2025 _Fixed cannot take --include-lookup (#20)" (stale); left
+  as is, outside the task's files.
+- The integration run loads the 2025 PostgreSQL DDL with the lookup for the first time, including the one non-ASCII
+  label (review-group-1 WARNING 1); if it fails there, that is the cause.

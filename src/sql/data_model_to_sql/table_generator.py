@@ -229,6 +229,46 @@ class CustomTable(SQLTable):
         return _text
 
 
+def distinct_standard_values(items: list[O3StandardValue]) -> list[O3StandardValue]:
+    """
+    One standard value per NumericCode (#20): the rows of a standard value list table or of the lookup.
+
+    A value repeated in (attribute string code, value name, numeric code) is the same row listed twice (O3_20250128 lists
+    one value of DiagStaging_Histology twice) and is kept once, at its first position. A NumericCode shared by values
+    that differ in attribute or value name cannot be one row and raises. Codes compare as the table stores them, after
+    ``leave_only_letters_numbers_or_underscore``.
+
+    Parameters
+    ----------
+    items: list[O3StandardValue]
+        the standard values, in output order
+
+    Returns
+    -------
+        list[O3StandardValue]
+            the values with repeated rows dropped, order otherwise unchanged
+
+    Raises
+    ------
+    ValueError
+        if one NumericCode is used by values that differ in attribute string code or value name; the message names
+        the code and the two attribute string codes, never a value name
+    """
+    seen: dict[str, tuple[str, str]] = {}
+    distinct: list[O3StandardValue] = []
+    for item in items:
+        code = leave_only_letters_numbers_or_underscore(str(item.numeric_code))
+        identity = (item.attribute.string_code, item.value_name)
+        first = seen.setdefault(code, identity)
+        if first != identity:
+            raise ValueError(f"NumericCode {code} is used by more than one standard value "
+                             f"(attributes {first[0]} and {item.attribute.string_code}); a code must name one "
+                             f"(attribute, value name) pair, because the table keeps one row per NumericCode")
+        if first is identity:
+            distinct.append(item)
+    return distinct
+
+
 class StandardListTableCreator(CustomTable):
     """
     Base class to create Standard List tables
@@ -246,7 +286,8 @@ class StandardListTableCreator(CustomTable):
         title: str
             the table name
         items: list[O3StandardValue]
-            the items to include in the table
+            the items to include in the table; a row repeated in (attribute string code, value name, numeric code)
+            is kept once, and a NumericCode used by different values raises ValueError (``distinct_standard_values``)
         unique_constraint_name: str | None
             name of the unique constraint on NumericCode; defaults to ``AK_<table>_NumericCode`` so that
             constraint names stay unique when one table is built per standard value list
@@ -277,7 +318,7 @@ class StandardListTableCreator(CustomTable):
 
         super().__init__(sql_server_type, title, static_columns)
 
-        self.items = items
+        self.items = distinct_standard_values(items)  # one row per NumericCode, or the build fails here (#20)
         self.index_name = index_name
         self.columns = [self.identity_column,
                         self.static_columns["key_element"],

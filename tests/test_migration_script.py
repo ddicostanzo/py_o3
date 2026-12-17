@@ -11,6 +11,7 @@ import dataclasses
 import re
 from functools import cache
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -822,8 +823,31 @@ class TestLookupMerge:
         patched = copy.deepcopy(validated.decisions)
         patched["to"]["sha256"] = __import__("hashlib").sha256(broken.read_bytes()).hexdigest()
         replaced = ValidatedDecisions(patched, validated.old, validated.new, validated.diff)
-        with pytest.raises(MigrationScriptError, match="twice"):
+        with pytest.raises(MigrationScriptError, match="O3_9000003_9_0"):  # a code reused for another value (#20)
             migration_script(replaced, canonical_build_flags(**SYN_FLAGS), schemas_dir=tmp_path)
+
+    @staticmethod
+    def _fake_model(*names: str) -> MagicMock:
+        """A model whose one list holds a synthetic value per name, all with the code FAKE_O3_9999999_00001 (#20)."""
+        values = []
+        for name in names:
+            value = MagicMock()
+            value.key_element.string_code = "FAKE_KeyElement"
+            value.attribute.string_code = "FAKE_KeyElement_Attribute"
+            value.value_name = name
+            value.numeric_code = "FAKE_O3_9999999_00001"
+            values.append(value)
+        model = MagicMock()
+        model.standard_value_lists = {("FAKE_KeyElement", "FAKE_List"): values}
+        return model
+
+    def test_a_verbatim_repeated_row_is_merged_once(self):
+        lines = mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE name"))
+        assert len(_merge_rows("\n".join(lines))) == 1
+
+    def test_a_code_reused_for_another_value_name_is_refused_naming_the_code(self):
+        with pytest.raises(MigrationScriptError, match="FAKE_O3_9999999_00001"):
+            mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE other name"))
 
     def test_no_merge_without_the_flag(self, real):
         assert "MERGE" not in real[1] and "StandardValuesLookup" not in real[1]

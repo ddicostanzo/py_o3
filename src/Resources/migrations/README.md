@@ -51,7 +51,8 @@ re-activates and relabels changed ones, and deactivates codes that are not in th
 the newest `O3SchemaVersion` row records this schema file's SHA-256 and build flags and `StandardValuesLookup` is
 system-versioned with its `StandardValuesLookupHistory`. It writes no `O3SchemaVersion` row, because the schema
 version does not change, and running it again changes nothing. Back up first and run it with `sqlcmd -b`, as above.
-MSSQL only. A schema with a duplicate NumericCode (O3_20250128_Fixed, #20) is refused.
+MSSQL only. The MERGE carries one row per NumericCode: a value listed twice verbatim (O3_20250128_Fixed lists
+`O3_0030070_00015` twice, #20) is merged once; a NumericCode used by two different values is refused, naming the code.
 
 ## Decisions file shape
 

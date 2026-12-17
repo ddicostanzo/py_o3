@@ -209,3 +209,11 @@ class TestStandardListIntegration:
         creator = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
         inserts = creator.insert_commands()
         assert len(inserts) > 1  # index + at least one INSERT batch + trailing newline
+
+    def test_lookup_has_one_row_per_numeric_code(self, model):
+        """#20: the schema lists O3_0030070_00015 twice; the lookup holds it once, so the build loads."""
+        creator = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
+        text = "".join(creator.insert_commands())
+        assert text.count("'O3_0030070_00015'") == 1
+        assert len(creator.items) == 1053  # distinct codes with clean=True; the list has 1054 values
+
