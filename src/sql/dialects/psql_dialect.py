@@ -20,7 +20,13 @@ _NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; longer ones are sil
 # another trigger: o3_history_capture runs at trigger depth 1, so its INSERT reaches the guard at depth 2, while a
 # client statement arrives at depth 1. There is no session flag to switch it off (any role can SET one); maintenance
 # disables the trigger, which needs table ownership, as SYSTEM_VERSIONING = OFF needs ALTER on SQL Server.
+# The two SETs come first because the DDL file is UTF-8 and its literals rely on standard_conforming_strings: lookup
+# labels are raw O3 value names (#19), some non-ASCII, and psql would otherwise read the file in the client's
+# encoding (a Windows console code page stores mojibake without an error).
 _HISTORY_PREAMBLE = """\
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+
 CREATE OR REPLACE FUNCTION o3_history_stamp() RETURNS trigger LANGUAGE plpgsql AS $o3$
 BEGIN
     NEW.HistoryDateTime := now();
@@ -182,6 +188,24 @@ class PSQLDialect:
                 raise ValueError(f"PostgreSQL {namespace} names {seen[folded]!r} and {name!r} collide: "
                                  f"PostgreSQL would create both as {folded!r}")
             seen[folded] = name
+
+    def string_literal(self, value: str) -> str:
+        """
+        A standard SQL string literal with single quotes doubled. Backslashes are literal and non-ASCII passes
+        through: the DDL file is UTF-8 and ``history_preamble`` sets ``client_encoding = 'UTF8'`` and
+        ``standard_conforming_strings = on`` before the first statement.
+
+        Parameters
+        ----------
+        value : str
+            the text to render, verbatim
+
+        Returns
+        -------
+        str
+            the literal
+        """
+        return "'" + value.replace("'", "''") + "'"
 
     def identity_column(self, table_name: str) -> str:
         return f'{self.identifier(f"{table_name}Id")} SERIAL PRIMARY KEY'

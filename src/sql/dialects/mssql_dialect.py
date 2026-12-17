@@ -80,6 +80,42 @@ class MSSQLDialect:
         """
         return self.quote_identifier(name)
 
+    def string_literal(self, value: str) -> str:
+        """
+        A T-SQL string literal with single quotes doubled; anything outside printable ASCII is spliced in with
+        ``NCHAR`` so the output stays pure ASCII (an expression in parentheses in that case).
+
+        Parameters
+        ----------
+        value : str
+            the text to render, verbatim
+
+        Returns
+        -------
+        str
+            the literal or expression
+        """
+        parts: list[str] = []
+        buffer = ""
+        for ch in value:
+            if ch == "(" and buffer.endswith("$"):
+                # sqlcmd substitutes $(name) everywhere, even inside string literals: split the pair across parts
+                parts.append(f"N'{buffer}'")
+                buffer = ""
+            if 32 <= ord(ch) < 127:
+                buffer += ch.replace("'", "''")
+                continue
+            if buffer:
+                parts.append(f"N'{buffer}'")
+                buffer = ""
+            units = ch.encode("utf-16-le")
+            parts.extend(f"NCHAR({int.from_bytes(units[i:i + 2], 'little')})" for i in range(0, len(units), 2))
+        if not parts:
+            return f"'{buffer}'"
+        if buffer:
+            parts.append(f"N'{buffer}'")
+        return "(" + " + ".join(parts) + ")"
+
     def identity_column(self, table_name: str) -> str:
         return f'{table_name}Id INT IDENTITY(1, 1) NOT NULL PRIMARY KEY'
 

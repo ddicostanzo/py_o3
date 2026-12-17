@@ -98,7 +98,10 @@ class TestEveryBuildableSchema:
         assert set(tree.functions) == _FUNCTIONS
         assert sum(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts) == 4
         first_table = next(i for i, s in enumerate(tree.stmts) if isinstance(s, ast.CreateStmt))
-        assert all(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts[:first_table])
+        # the session settings the UTF-8 file relies on (#19), then only the trigger functions
+        assert [(s.name, s.args[0].val.sval) for s in tree.stmts[:2]] == [
+            ("client_encoding", "UTF8"), ("standard_conforming_strings", "on")]
+        assert all(isinstance(s, ast.CreateFunctionStmt) for s in tree.stmts[2:first_table])
 
     def test_history_objects_on_exactly_the_tables_with_historydatetime(self, built):
         _, tree = built
@@ -170,7 +173,9 @@ class TestPreamblePlpgsql:
 
     @staticmethod
     def _function_sql() -> list[str]:
-        return [s.strip() + ";" for s in pglast.split(PSQLDialect().history_preamble())]
+        statements = [s.strip() + ";" for s in pglast.split(PSQLDialect().history_preamble())]
+        assert statements[:2] == ["SET client_encoding = 'UTF8';", "SET standard_conforming_strings = on;"]
+        return statements[2:]
 
     @staticmethod
     def _exprs(node):

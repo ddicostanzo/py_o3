@@ -78,6 +78,27 @@ class SQLDialect(Protocol):
         """
         ...
 
+    def string_literal(self, value: str) -> str:
+        """
+        A SQL string literal for ``value``, escaped for this dialect.
+
+        Single quotes are doubled. MSSQL output is pure ASCII: anything outside printable ASCII is spliced in with
+        ``NCHAR`` (an expression in parentheses in that case). PSQL emits a standard SQL literal (backslashes are
+        literal under ``standard_conforming_strings``, the default) and passes non-ASCII through, since the DDL file
+        is UTF-8.
+
+        Parameters
+        ----------
+        value : str
+            the text to render, verbatim
+
+        Returns
+        -------
+        str
+            the literal, ready to place in a VALUES list
+        """
+        ...
+
     def identity_column(self, table_name: str) -> str:
         """
         Generate the identity/primary key column definition for a table.

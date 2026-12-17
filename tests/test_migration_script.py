@@ -11,6 +11,7 @@ import dataclasses
 import re
 from functools import cache
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -767,7 +768,8 @@ class TestForeignKeys:
 
 
 def _merge_rows(script: str) -> list[tuple[str, ...]]:
-    return [tuple(m) for m in re.findall(r"^\('([^']*)', '([^']*)', '([^']*)', '([^']*)'\)[,;]$", script, re.M)]
+    """(KeyElement, Attribute, label as written, NumericCode); the label is a raw value name through ``_lit`` (#19)."""
+    return [tuple(m) for m in re.findall(r"^\('([^']*)', '([^']*)', (.+), '([^']*)'\)[,;]$", script, re.M)]
 
 
 class TestLookupMerge:
@@ -793,7 +795,7 @@ class TestLookupMerge:
         model = O3DataModel(str(SYN_DIR / validated.new.schema_file))
         lookup = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
         fresh = [tuple(m) for cmd in lookup.insert_commands()
-                 for m in re.findall(r"^\('([^']*)', '([^']*)', '([^']*)', '([^']*)', 'db_creation'\)[,;]$", cmd, re.M)]
+                 for m in re.findall(r"^\('([^']*)', '([^']*)', (.+), '([^']*)', 'db_creation'\)[,;]$", cmd, re.M)]
         assert fresh and sorted((k, a, v, n) for k, a, v, n in fresh) == sorted(_merge_rows(script))
 
     def test_large_target_is_chunked_below_the_values_cap(self):
@@ -807,7 +809,7 @@ class TestLookupMerge:
         assert count > 1000 and sum(sizes) == count and max(sizes) <= 100 and len(sizes) == -(-count // 100)
         lookup = create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL)
         fresh = [tuple(m) for cmd in lookup.insert_commands()
-                 for m in re.findall(r"^\('([^']*)', '([^']*)', '([^']*)', '([^']*)', 'db_creation'\)[,;]$", cmd, re.M)]
+                 for m in re.findall(r"^\('([^']*)', '([^']*)', (.+), '([^']*)', 'db_creation'\)[,;]$", cmd, re.M)]
         assert len(fresh) == count and sorted(fresh) == sorted(_merge_rows(script))
         assert script.isascii()
 
@@ -821,8 +823,31 @@ class TestLookupMerge:
         patched = copy.deepcopy(validated.decisions)
         patched["to"]["sha256"] = __import__("hashlib").sha256(broken.read_bytes()).hexdigest()
         replaced = ValidatedDecisions(patched, validated.old, validated.new, validated.diff)
-        with pytest.raises(MigrationScriptError, match="twice"):
+        with pytest.raises(MigrationScriptError, match="O3_9000003_9_0"):  # a code reused for another value (#20)
             migration_script(replaced, canonical_build_flags(**SYN_FLAGS), schemas_dir=tmp_path)
+
+    @staticmethod
+    def _fake_model(*names: str) -> MagicMock:
+        """A model whose one list holds a synthetic value per name, all with the code FAKE_O3_9999999_00001 (#20)."""
+        values = []
+        for name in names:
+            value = MagicMock()
+            value.key_element.string_code = "FAKE_KeyElement"
+            value.attribute.string_code = "FAKE_KeyElement_Attribute"
+            value.value_name = name
+            value.numeric_code = "FAKE_O3_9999999_00001"
+            values.append(value)
+        model = MagicMock()
+        model.standard_value_lists = {("FAKE_KeyElement", "FAKE_List"): values}
+        return model
+
+    def test_a_verbatim_repeated_row_is_merged_once(self):
+        lines = mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE name"))
+        assert len(_merge_rows("\n".join(lines))) == 1
+
+    def test_a_code_reused_for_another_value_name_is_refused_naming_the_code(self):
+        with pytest.raises(MigrationScriptError, match="FAKE_O3_9999999_00001"):
+            mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE other name"))
 
     def test_no_merge_without_the_flag(self, real):
         assert "MERGE" not in real[1] and "StandardValuesLookup" not in real[1]
@@ -908,7 +933,10 @@ class TestRefreshLookup:
     def test_guards_on_the_schema_sha_and_merges_every_row(self):
         script = lookup_refresh_script(self.PATH, canonical_build_flags(**self.FLAGS))
         assert f"IF @sha IS NULL OR @sha <> '{sha256_of(self.PATH)}'" in script
-        assert len(_merge_rows(script)) == 1350
+        rows = _merge_rows(script)
+        assert len(rows) == 1350
+        assert ("DVHMetric", "DVHMetric_ComparisonType", "'='", "O3_0430040_00011") in rows  # raw label, not '' (#19)
+        assert all(label != "''" for _, _, label, _ in rows)
         assert "MERGE [dbo].[StandardValuesLookup]" in script
         assert "[O3SchemaVersion] (SchemaFile" not in script  # the schema version is unchanged: no version row
         assert script.isascii() and script.count("COMMIT TRANSACTION;") == 1

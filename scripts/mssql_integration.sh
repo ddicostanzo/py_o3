@@ -48,13 +48,13 @@ sqlcmd_() { docker exec -e SQLCMDPASSWORD "$TAG-db" /opt/mssql-tools18/bin/sqlcm
 # -h 127.0.0.1: the image's temporary init server listens on the socket only, so this waits for the real one
 psql_() { docker exec -e PGPASSWORD "$TAG-pg" psql -h 127.0.0.1 -U postgres -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
 
-# 1. DDL on the host (flags as in the README: 2026 adds the lookup; 2025 _Fixed has a duplicate NumericCode)
+# 1. DDL on the host (flags as in the README; both schemas take --include-lookup, the 2025 duplicate NumericCode is one row, #20)
 gen() { # <schema file> <server> <out> [extra flags]
   local schema=$1 server=$2 out=$3; shift 3
   (cd "$REPO" && uv run --locked py-o3 -i "src/Resources/$schema" -o "$out" -s "$server" --phi-allowed \
     --include-patient-hash "$@" >/dev/null)
 }
-VARIANTS=("O3_20250128_Fixed.json:" "O3_20261106_Fixed.json:--include-lookup")
+VARIANTS=("O3_20250128_Fixed.json:--include-lookup" "O3_20261106_Fixed.json:--include-lookup")
 for v in "${VARIANTS[@]}"; do
   for server in mssql psql; do
     gen "${v%%:*}" "$server" "$WORK/${v%%:*}.$server.sql" ${v#*:}
@@ -83,8 +83,8 @@ load() { # <schema file> <server> <sql file>
   local schema=$1 server=$2 file=$3 db out tables fks row
   db="o3_${schema:3:8}_$server"  # e.g. o3_20261106_mssql
   local want_tables want_fks want_hash want_flags
-  case "$schema" in  # literal, mirroring the flags gen() passes: --phi-allowed --include-patient-hash [+ --include-lookup]
-    O3_20250128_Fixed.json) want_flags=include_patient_hash,phi_allowed ;;
+  case "$schema" in  # literal, mirroring the flags gen() passes: --phi-allowed --include-patient-hash --include-lookup
+    O3_20250128_Fixed.json) want_flags=include_lookup,include_patient_hash,phi_allowed ;;
     O3_20261106_Fixed.json) want_flags=include_lookup,include_patient_hash,phi_allowed ;;
     *) fail "no expected BuildFlags for $schema" ;;
   esac

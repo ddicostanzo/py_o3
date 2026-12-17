@@ -1,0 +1,106 @@
+# Findings: coded columns store O3 codes (#253)
+
+Spec: issue #253 (plan.json supersedes its TDD sketch where they differ). Triage: docs/triage/lookup-id-columns-store-text.md.
+Plan: docs/plans/coded-columns-numeric-code/plan.json. Run 1 = PR A = task-01, task-02 (closes #19, #20).
+
+Environment: the repo is on a network share; numpy fails to load from a venv there. Run everything with
+`UV_PROJECT_ENVIRONMENT=<local-disk venv dir>` (local disk), e.g.
+`UV_PROJECT_ENVIRONMENT=<local-disk venv dir> uv run --extra dev pytest -q --tb=short`.
+
+Facts:
+- 2026 _Fixed: 1350 values, codes unique, no empty codes; '=' for DVHMetric_ComparisonType is O3_0430040_00011.
+- 2025 _Fixed: O3_0030070_00015 (DiagStaging_Histology, "Adenosquamous carcinoma") appears twice, identical.
+  Distinct codes: 1055 raw, 1053 clean.
+- Lookup labels today pass through leave_letters_numbers_spaces_underscores_dashes (table_generator insert_commands,
+  mssql_script _lookup_merge_lines); 125 of 1350 2026 labels change, symbols become ''.
+- mssql_script._lit already escapes for T-SQL (quotes doubled, non-ASCII via NCHAR, pure ASCII output).
+- One 2025 value contains a curly quote (non-ASCII) -> MSSQL renders N'..' + NCHAR(8220) + ...
+- Golden 2025 DDL files are never regenerated (tests/fixtures/ddl/README.md); deltas live in tests/test_ddl_golden.py.
+
+## task-01
+Files: src/sql/dialect.py, src/sql/dialects/{mssql,psql}_dialect.py (new `string_literal`), src/sql/data_model_to_sql/table_generator.py,
+src/migrations/mssql_script.py, tests/test_lookup_labels.py (new), tests/test_ddl_golden.py, tests/test_migration_script.py, tests/test_cli.py.
+Decisions:
+- `MSSQLDialect.string_literal` holds the former `_lit` body; `mssql_script._lit` now delegates to it (output unchanged).
+  PSQL: `'` doubled only; backslashes stay literal (standard_conforming_strings), non-ASCII passes through (DDL file is UTF-8).
+- insert_commands and `_lookup_merge_lines` write the raw value name; key-element, attribute and NumericCode keep their sanitizers.
+- test_ddl_golden matches golden rows to generated rows by NumericCode (golden rows a set; actual rows a list so the total
+  still equals the model's count).
+Gotchas:
+- PostgreSQL output can now contain non-ASCII, so tests reading the generated file must open it with encoding="utf-8"
+  (the Windows default cp1252 raised UnicodeDecodeError): fixed in test_ddl_golden.py and tests/test_cli.py.
+- tests/test_migration_script.py row regexes assumed `'label'`; a label with a quote or NCHAR is an expression, so the label
+  group is now `(.+)`.
+- Labels can contain `(`, `,` and `'`; anything that parses lookup INSERT rows must not split on commas.
+
+## review-group-1 (task-01)
+
+Verdict: PASS (no BLOCKING). Full suite on integration branch: 5033 passed, 93 skipped; ruff clean.
+MSSQL string_literal byte-identical to old _lit (200k fuzz inputs).
+- WARNING 1: PSQL DDL now contains non-ASCII (U+201C/U+201D in O3_0030070_00026) and assumes a UTF-8 client and
+  standard_conforming_strings; fix candidates: SET client_encoding/standard_conforming_strings preamble, or ASCII
+  U&'' escapes in PSQLDialect.string_literal.
+- WARNING 2: README.md (~901) custom-dialect sentence must name string_literal() (SQLDialect is runtime_checkable).
+- NOTE 3: lookup label column varchar(1024): NCHAR outside the DB code page becomes '?'. None in 2025/2026.
+- NOTE 4: no NUL/backslash/newline/$( in schemas.
+- NOTE 5: next --refresh-lookup rewrites ~125 labels on an existing DB (history rows); document in migrations README.
+- NOTE 6: owned_tables._string_literal duplicates quoting; mssql_script builds MSSQLDialect() directly;
+  test_ddl_golden lacks explicit `assert golden_rows`.
+
+## task-02
+Files (task list): src/sql/data_model_to_sql/table_generator.py, src/migrations/mssql_script.py, tests/test_lookup_labels.py,
+tests/test_migration_script.py, tests/test_ddl_golden.py, tests/fixtures/ddl/README.md, scripts/mssql_integration.sh,
+tests/test_integration.py.
+Files outside the task list: tests/test_migration_cli.py (test_duplicate_numeric_code_schema_is_refused asserted the old
+refusal), tests/test_standard_value_lists.py (test_lookup_row_count_equals_model_value_count failed for the 20240918,
+20250119 and 20250128_Fixed schemas, each of which lists one value twice), src/Resources/migrations/README.md (stated that
+a duplicate NumericCode is refused).
+Decisions:
+- One helper, `distinct_standard_values` (table_generator), called in the `StandardListTableCreator` constructor, so the
+  ValueError surfaces at construction and `.items` is already distinct (lookup and per-list tables alike). Identity =
+  (attribute string code, value name) per sanitized NumericCode; first occurrence wins, order kept. The message names the
+  code and the two attribute string codes, never a value name.
+- `_lookup_merge_lines` has no dedupe of its own: it wraps the ValueError from `create_standard_value_lookup_table` as
+  `MigrationScriptError`, so the refresh and migration paths share the DDL rule.
+- ddl_golden asserts no repeated code in the generated rows and the distinct-code count (1055 raw, 1053 clean).
+- mssql_integration.sh: 2025 _Fixed now builds with --include-lookup (both dialects); want_flags for 2025 is
+  include_lookup,include_patient_hash,phi_allowed. The PostgreSQL history lifecycle stays 2026-only. The container
+  tests build their own databases and were not changed.
+Gotchas:
+- A Python script that rewrites a file on Windows writes CRLF; use `newline=""` or the diff shows the whole file.
+- A refresh of a 2025 database now succeeds (it used to be refused), so the old CLI test became a success test.
+- No buildable schema has a conflicting code; O3_20240918, O3_20250119 and O3_20250128_Fixed each repeat one value verbatim.
+- tests/test_migration_fixtures.py still has the comment "2025 _Fixed cannot take --include-lookup (#20)" (stale); left
+  as is, outside the task's files.
+- The integration run loads the 2025 PostgreSQL DDL with the lookup for the first time, including the one non-ASCII
+  label (review-group-1 WARNING 1); if it fails there, that is the cause.
+
+## review-group-2 (task-02)
+
+Verdict: PASS (no BLOCKING). Integration predicted green on both servers (by reading; no docker locally).
+- WARNING 1: tests/test_migration_cli.py lost the CLI-level refusal test (exit 1, no file, code on stderr) for a
+  conflicting code through `migrate --refresh-lookup`; only function-level coverage remains.
+- WARNING 2: tests/test_standard_value_lists.py rewrite loses the exact count; pin len(values) - len(items) to 1 for
+  O3_20240918, O3_20250119, O3_20250128_Fixed and 0 for the rest.
+- WARNING 3: integration load never reads a label back; PSQL client encoding not pinned (PGCLIENTENCODING=UTF8 in
+  psql_, or a round-trip check of O3_0030070_00026).
+- NOTES: sanitized-code identity is consistent with Unique(NumericCode); `first is identity` fragile, message says
+  "attributes X and X" when only the name differs; stale comment tests/test_migration_fixtures.py:20; extra blank
+  line at end of tests/test_integration.py.
+Final verify (2.6) on 44088f7: 5052 passed, 93 skipped; ruff clean; compileall clean.
+
+## review-loop-pass-1 (PR #254)
+
+- Spec axis (Opus): every task-01 and task-02 criterion is MET; one WARNING (stale #20 comment) fixed.
+- /code-review high: CR-1 PostgreSQL DDL relies on client encoding and standard_conforming_strings (BLOCKING:
+  silent label corruption); CR-2 sqlcmd `$(` substitution inside MSSQL literals (latent). Both fixed in afe07a1,
+  with class tests. Wave-review test-strength WARNINGs (exact repeat count, CLI refusal test) and README
+  custom-dialect sentence fixed in the same commit.
+- Deferred: #255.
+
+## review-loop-pass-1-verify
+
+CR-1 VERIFIED: SETs are the first statements of every PSQL DDL; no other PSQL path emits labels; psql sends file
+bytes untranslated and the server decodes with client_encoding. CR-2 VERIFIED: 200k fuzz inputs through
+string_literal and _lit, never `$(`, always ASCII, round-trips; every MSSQL label path goes through it. Tests fail
+without the fixes (17 failures) and the rewritten tests are not weaker. Run CLEAN.

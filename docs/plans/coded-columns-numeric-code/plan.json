@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Lookup labels are the raw O3 value names, escaped per dialect (#19)",
+      "pr": "A",
+      "depends_on": [],
+      "files": [
+        "src/sql/dialect.py",
+        "src/sql/dialects/mssql_dialect.py",
+        "src/sql/dialects/psql_dialect.py",
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/migrations/mssql_script.py",
+        "tests/test_lookup_labels.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_migration_script.py"
+      ],
+      "file_ops": {
+        "src/sql/dialect.py": "modify",
+        "src/sql/dialects/mssql_dialect.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_lookup_labels.py": "create",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_migration_script.py": "modify"
+      },
+      "test_approach": "RED first in tests/test_lookup_labels.py: build the lookup from O3_20261106_Fixed.json on MSSQL and PSQL and assert the '=' label sits beside O3_0430040_00011 and no row has an empty label; a synthetic O3StandardValue (MagicMock via a _make_* helper, FAKE_ values) named \"O'Neil (a/b), c.\" survives with its quote doubled; lookup_refresh_script on the 2026 schema carries '=' beside its code. The PostgreSQL DDL still parses with pglast (tests/test_psql_history.py).",
+      "criteria": [
+        "SQLDialect protocol gains string_literal(value: str) -> str, implemented by MSSQLDialect and PSQLDialect, doubling single quotes; MSSQL output stays pure ASCII the way mssql_script._lit does (N'' / NCHAR for non-ASCII)",
+        "StandardListTableCreator.insert_commands writes every value name verbatim through dialect.string_literal; leave_letters_numbers_spaces_underscores_dashes is no longer applied to value names",
+        "mssql_script._lookup_merge_lines writes the raw value name (already _lit-escaped); no sanitizer on StandardValueItemName",
+        "On O3_20261106_Fixed.json no generated lookup row has an empty StandardValueItemName, on MSSQL or PSQL",
+        "test_ddl_golden.py keeps the 2025 goldens unedited and matches lookup rows by NumericCode: for each golden row, the generated row with that code equals the model's row rendered through dialect.string_literal, and leave_letters_numbers_spaces_underscores_dashes(raw value name) equals the golden label; golden rows are compared as a set (not a Counter). leave_letters_numbers_spaces_underscores_dashes stays in helpers (the test uses it)",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "One lookup row per NumericCode; conflicting duplicates fail the build (#20)",
+      "pr": "A",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/migrations/mssql_script.py",
+        "tests/test_lookup_labels.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_migration_script.py",
+        "scripts/mssql_integration.sh",
+        "tests/test_integration.py",
+        "tests/fixtures/ddl/README.md"
+      ],
+      "file_ops": {
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_lookup_labels.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "scripts/mssql_integration.sh": "modify",
+        "tests/test_integration.py": "modify",
+        "tests/fixtures/ddl/README.md": "modify"
+      },
+      "test_approach": "RED: the 2025 _Fixed lookup INSERT contains 'O3_0030070_00015' exactly once; two synthetic values sharing code O3_9999999_00001 under different names raise ValueError naming the code; the refresh MERGE builder applies the same rule (identical duplicate collapses, conflicting one raises MigrationScriptError).",
+      "criteria": [
+        "Rows identical in (attribute string code, value name, numeric code) are emitted once by StandardListTableCreator/LookupTableCreator and by _lookup_merge_lines",
+        "A numeric code reused for a different (attribute, value name) raises ValueError (DDL) / MigrationScriptError (refresh) naming the code",
+        "test_ddl_golden.py's row-count rule expects the number of distinct codes (1055 raw, 1053 clean for 2025 _Fixed) instead of the total standard values; tests/fixtures/ddl/README.md counts updated",
+        "scripts/mssql_integration.sh builds O3_20250128_Fixed.json with --include-lookup on SQL Server and PostgreSQL (the #20 workaround is removed) and its expected BuildFlags are updated",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "StandardValueCodes resolver: (attribute string code, value name) -> O3 NumericCode",
+      "pr": "B",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "src/api/standard_value_codes.py",
+        "tests/test_standard_value_codes.py"
+      ],
+      "file_ops": {
+        "src/api/standard_value_codes.py": "create",
+        "tests/test_standard_value_codes.py": "create"
+      },
+      "test_approach": "RED in tests/test_standard_value_codes.py on the 2026 _Fixed model: Patient_SexAtBirth/Female -> O3_0010100_00002; PatientInformation_GenderIdentity/Male -> O3_0020040_00004 (same name, other attribute); DVHMetric_ComparisonType/'=' -> O3_0430040_00011; None -> None; FAKE_VALUE raises UnknownStandardValue; on the 2025 _Fixed model DiagStaging_Histology/'Basaloid squamous cell carcinoma' (two codes) raises UnknownStandardValue.",
+      "criteria": [
+        "StandardValueCodes(model).code_for(attribute_string_code, value_name) returns the O3 NumericCode string; None in gives None out",
+        "An unknown attribute, an unknown name, or a name that maps to two different codes within one attribute raises UnknownStandardValue (a ValueError subclass) whose message names only the attribute and the value",
+        "Identical duplicate (attribute, name, code) entries are not ambiguous",
+        "StandardValueCodes(model).is_coded(attribute_string_code) and codes_for(attribute_string_code) expose the coded predicate and the attribute's code list for the DDL, writers and migrations",
+        "Module lives under src/api (already in pyproject only-include); NumPy-style docstrings on public classes and methods",
+        "Neither the resolver nor the lookup builder enforces the O3_\\d{7}_\\d{5} format (synthetic migration fixtures use other shapes, e.g. O3_9000003_9_0)",
+        "codes_for(attribute) returns codes from each O3StandardValue.numeric_code, never by resolving names, so ambiguous names in raw releases do not affect it"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Coded columns are varchar(32); the DEFAULT EqualTo column defaults to its own '=' code",
+      "pr": "B",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/sql/dialects/mssql_dialect.py",
+        "src/sql/dialects/psql_dialect.py",
+        "tests/test_attribute_to_column.py",
+        "tests/test_o3_2026_ddl.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_migration_diff.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_releases.py"
+      ],
+      "file_ops": {
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/sql/dialects/mssql_dialect.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "tests/test_attribute_to_column.py": "modify",
+        "tests/test_o3_2026_ddl.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_releases.py": "modify"
+      },
+      "test_approach": "RED on MSSQL (PSQL string_type_short is 'text', so the PSQL type assertion is a no-change guard): AttributeToSQLColumn for Patient_SexAtBirth has column_spec (name, sql_type) == ('SexAtBirthId', 'varchar(32)'); ReirradiationEvaluation_DVHMetric_ComparisonType on 2026 _Fixed has nullable False and default \"'O3_0560040_00011'\", on O3_20250709 \"'O3_0560040_00005'\"; a synthetic coded attribute with 'No, Default to EqualTo' and neither '=' nor 'EqualTo' raises ValueError; a non-coded attribute with that wording keeps DEFAULT '='. tests/test_migration_releases.py, test_migration_diff.py and test_migration_script.py pins of varchar(max) coded types are updated.",
+      "criteria": [
+        "Every attribute with a non-empty standard values list (the same predicate column_name_for uses for the Id suffix) gets the dialect's string_type_short(32) type, on MSSQL and PSQL",
+        "For a coded attribute with 'No, Default to EqualTo', the DEFAULT is the code of the member named '=' or 'EqualTo' (case-insensitive): 2026 _Fixed -> 'O3_0560040_00011', O3_20250709 -> 'O3_0560040_00005'. A coded attribute with that wording and neither member raises ValueError naming the attribute. A non-coded attribute with that wording keeps DEFAULT '=' unchanged",
+        "Non-coded columns are unchanged (types, nullability, defaults)",
+        "test_ddl_golden.py allowed delta (MSSQL goldens only; PSQL short strings are already text): for the model's coded (table, column) set, golden 'varchar(max)' becomes 'varchar(32)'; goldens stay unedited",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Every coded column gets an FK to StandardValuesLookup(NumericCode); the lookup is always emitted",
+      "pr": "B",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "src/api/workflow.py",
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "src/sql/dialects/psql_dialect.py",
+        "src/cli.py",
+        "src/migrations/cli.py",
+        "tests/test_coded_foreign_keys.py",
+        "tests/test_workflow.py",
+        "tests/test_cli.py",
+        "tests/test_psql_identifier_length.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_docs_commands.py",
+        "README.md",
+        "src/migrations/mssql_script.py",
+        "src/migrations/diff.py",
+        "tests/test_owned_tables.py",
+        "tests/test_migration_cli.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_fixtures.py",
+        "tests/test_migration_diff.py"
+      ],
+      "file_ops": {
+        "src/api/workflow.py": "modify",
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "src/cli.py": "modify",
+        "src/migrations/cli.py": "modify",
+        "tests/test_coded_foreign_keys.py": "create",
+        "tests/test_workflow.py": "modify",
+        "tests/test_cli.py": "modify",
+        "tests/test_psql_identifier_length.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_docs_commands.py": "modify",
+        "README.md": "modify",
+        "src/migrations/mssql_script.py": "modify",
+        "src/migrations/diff.py": "modify",
+        "tests/test_owned_tables.py": "modify",
+        "tests/test_migration_cli.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_fixtures.py": "modify",
+        "tests/test_migration_diff.py": "modify"
+      },
+      "test_approach": "RED in tests/test_coded_foreign_keys.py: ddl_commands on the 2026 _Fixed model (clean, phi_allowed) on MSSQL and PSQL emits CREATE TABLE StandardValuesLookup and, for each of the 218 (table, coded column) pairs computed from the model, an ALTER TABLE ... FOREIGN KEY (<col>) REFERENCES StandardValuesLookup (NumericCode); the lookup DDL precedes the first coded FK; py-o3 without --include-lookup still emits the lookup and records include_lookup in BuildFlags.",
+      "criteria": [
+        "A new coded_foreign_key_constraints(model, sql_type) emits one FK per coded column named fk_<table>_<column> (lowercase prefix like the relationship FKs), ON DELETE NO ACTION and ON UPDATE NO ACTION on both dialects (not the relationship FKs' PSQL ON UPDATE CASCADE), shortened under the PostgreSQL 63-byte rule; foreign_key_constraints stays relationship-only. The PSQL collision/length check covers relationship and coded FK names together (guardrail: [[generated-index-name-truncation-breaks-constraint-specific-catch]])",
+        "The FK list is derived from the same coded predicate as task-04's column type",
+        "ddl_commands always emits StandardValuesLookup and its INSERTs, then the relationship FKs, then the coded FK block in key-element then attribute order; ddl_commands(include_lookup=...) is still accepted, ignored, with a DeprecationWarning (README Python API example passes it)",
+        "canonical_build_flags and migrations diff._flags always include include_lookup. py-o3 and every migrations subcommand (migrate, migration-draft, --adopt-build-flags, --refresh-lookup) accept --include-lookup as a deprecated no-op with a stderr warning; the include_lookup gates in migrations/cli.py and mssql_script.py are removed",
+        "PostgreSQL <T>History tables carry no lookup FK (LIKE does not copy FKs; asserted)",
+        "README commands and option text updated; tests/test_docs_commands.py passes",
+        "test_ddl_golden.py allowed delta strips the coded FK block and asserts its statement count equals the model's coded column count",
+        "An MSSQL build (ddl_commands and the migration script) fails with a clear error when StandardValuesLookup would have more than 253 incoming FKs: SQL Server does not support MERGE on a table referenced by more than 253 FKs, and --refresh-lookup uses MERGE (2026 _Fixed: 218; raw 2026 would be 248). Unit-tested with a synthetic over-limit count",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "load-aria writes O3 codes into coded columns",
+      "pr": "B",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/aria_load/rows.py",
+        "src/aria_load/o3_writer.py",
+        "tests/aria_load/test_rows.py",
+        "tests/aria_load/test_maps.py",
+        "tests/aria_load/test_o3_writer.py",
+        "tests/aria_load/aria_fakes.py",
+        "tests/aria_load/test_runner.py",
+        "src/aria_load/preflight.py",
+        "tests/aria_load/test_preflight.py",
+        "README.md",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rows.py": "modify",
+        "src/aria_load/o3_writer.py": "modify",
+        "tests/aria_load/test_rows.py": "modify",
+        "tests/aria_load/test_maps.py": "modify",
+        "tests/aria_load/test_o3_writer.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify",
+        "tests/aria_load/test_runner.py": "modify",
+        "src/aria_load/preflight.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify",
+        "README.md": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "RED: TestPatientRow.test_columns_of_spec_5_1 expects SexAtBirthId 'O3_0010100_00001' and RaceId 'O3_0010110_00005'; new database-free test in test_maps.py: every output of every aria_maps/*.json coded map and every value name hard-coded in rules.py resolves through StandardValueCodes for the attribute it feeds; a builder given an unresolvable name raises instead of writing NULL or text.",
+      "criteria": [
+        "RowSchema owns a StandardValueCodes and converts coded columns from value name to code in one place when an O3Row is built; maps, rules and the row builders keep readable names",
+        "Each coded value is in codes_for(<the column's own attribute>); RowSchema derives the attribute from the column, so a code from another attribute (e.g. GenderIdentity Male O3_0020040_00004 in SexAtBirthId) is impossible",
+        "Preflight refuses with a new MSG_CODED_FK unless sys.foreign_keys has an FK from Patient.SexAtBirthId to StandardValuesLookup (an O3 built by the old generator has the same schema SHA and BuildFlags); README preflight message list updated so tests/test_docs_commands.py passes",
+        "An UnknownStandardValue raised while building a patient's rows becomes that patient's existing 'internal error (UnknownStandardValue)' refusal in runner.py (intended; no new refusal reason)",
+        "Every coded value in O3Row.owned and O3Row.shared is an O3 code matching O3_\\d{7}_\\d{5} or None",
+        "An unresolvable name raises UnknownStandardValue (no MRN or patient value in the message); it is never written as NULL or as text",
+        "AriaSourceKey.SharedValues stores codes; the shared-column comparison with ingest-dicom compares codes",
+        "Database-free completeness test covers every map output and every rules.py constant that feeds a coded column",
+        "Synthetic data only (SYNTHETIC_/FAKE_)",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "ingest-dicom writes O3 codes into coded columns",
+      "pr": "B",
+      "depends_on": [
+        "task-03",
+        "task-05",
+        "task-06"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "src/dicom_ingest/coded_values.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/fixtures/dvh_golden",
+        "src/dicom_ingest/cli.py",
+        "tests/test_dicom_ingest_cli.py",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "src/dicom_ingest/coded_values.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/fixtures/dvh_golden": "modify",
+        "src/dicom_ingest/cli.py": "modify",
+        "README.md": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify"
+      },
+      "test_approach": "RED: TestPlanUpdate.test_updates_only_the_four_columns expects PatientPositionId 'O3_0190220_00001'; test_every_coded_constant_is_in_the_o3_standard_values becomes a resolver test (each POSITION_MAP, STRUCTURE_TYPE_MAP, DOSE_UNITS -> O3_0290030_00001, COMPARISON_EQUAL -> O3_0430040_00011, DELIVERY_DEVICES value resolves for its attribute). Adapter-level DVH goldens change only if they carry coded values, and then only via DVH_GOLDEN_REGEN=1.",
+      "criteria": [
+        "O3Writer binds codes for PatientPositionId, DeliveryDeviceId, TypeId, DoseUnitsId and ComparisonTypeId using a module-cached StandardValueCodes built from the packaged O3_20261106_Fixed.json with clean=True (as preflight.py does); each code is in codes_for(<that column's attribute>); coded_values constants and delivery_device_map.json stay value names",
+        "delivery_device_map.json outputs are resolved when the CLI loads the map, through the existing DeliveryDeviceMapError path, before any write; no new REASON_*: an UnknownStandardValue at write time surfaces through the existing class-name refusal in o3_writer",
+        "Right after the O3 connection opens in dicom_ingest/cli.py (before the plan loop and any write), O3Writer.check_coded_schema() probes sys.foreign_keys for the FK from Patient.SexAtBirthId to StandardValuesLookup; when missing, the CLI prints a fixed message (new module constant, no DICOM data) to stderr and returns EXIT_ABORT. It is a run-level abort, not a per-plan REASON_*; README documents the message",
+        "Every coded constant and every delivery_device_map.json output resolves through StandardValueCodes for its attribute (database-free test)",
+        "An unresolvable name raises before any write; no MRN or DICOM UID in the message",
+        "DVH golden files change only through DVH_GOLDEN_REGEN=1, never by hand, and only if they carry coded values",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "Migrations compare, guard and backfill coded columns by code",
+      "pr": "B",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "src/migrations/diff.py",
+        "src/migrations/decisions.py",
+        "src/migrations/mssql_script.py",
+        "tests/test_migration_diff.py",
+        "tests/test_migration_decisions.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_fixtures.py",
+        "tests/fixtures/migrations",
+        "src/Resources/migrations/README.md"
+      ],
+      "file_ops": {
+        "src/migrations/diff.py": "modify",
+        "src/migrations/decisions.py": "modify",
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/test_migration_decisions.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_fixtures.py": "modify",
+        "tests/fixtures/migrations": "modify",
+        "src/Resources/migrations/README.md": "modify"
+      },
+      "test_approach": "RED in test_migration_diff.py: a value whose name changes but code stays is not a value-list change; coded columns' FKs appear in TableSnapshot.foreign_keys. RED in test_migration_script.py: _membership lists codes; a name backfill is written as its code; a coded column new in the target gets its lookup FK after the MERGE; a plain->coded copy emits name->code translation and a coded->plain copy emits code->name translation before conversion; real 0001 still validates.",
+      "criteria": [
+        "ColumnDef keeps values (names) and gains codes: tuple[str, ...] = (); the snapshot dedupes standard values by (name, code) pair, not by name (diff.py dict.fromkeys today), so values and codes stay index-parallel even when a raw release gives one name two codes; value-list diffs, _membership and drift checks use codes",
+        "A code present in both snapshots whose (attribute, label) differs is a relabel: migration-draft lists every relabel (code, old label, new label) in the draft as information only (no decision required, so the hand-decided 0001 file stays valid), the generated script header lists them, the lookup MERGE updates the label and stored codes are untouched (user decision 2026-12-17)",
+        "TableSnapshot.foreign_keys includes one ForeignKey(name, table, 'StandardValuesLookup', text) per coded column, named as coded_foreign_key_constraints names it, so the existing drop-on-touch and re-add covers renames, coded/plain toggles, asides, removals and new tables",
+        "In migration_script the lookup MERGE batch runs before data steps and before the FK-add batch",
+        "Decisions files keep human-readable value names; a backfill name is resolved to its code from the target ColumnDef (values -> codes) without the model; an ambiguous name is a validation problem",
+        "plain->coded copy: membership check against target names, then an UPDATE translating name->code (CASE over the target list) before the ALTER; coded->plain copy: an UPDATE translating code->name before the existing conversion checks",
+        "expected_draft_* fixtures change only through migration-draft; the hand-decided real and synthetic 0001 decisions files must validate unchanged (any unavoidable edit is listed in the PR body)",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Container tests: the lookup FK is enforced and both writers pass against it",
+      "pr": "B",
+      "depends_on": [
+        "task-05",
+        "task-06",
+        "task-07",
+        "task-08"
+      ],
+      "files": [
+        "scripts/mssql_integration.sh",
+        "tests/test_integration.py",
+        "tests/test_aria_load_mssql.py",
+        "tests/test_o3_writer_mssql.py",
+        "tests/test_migration_mssql.py"
+      ],
+      "file_ops": {
+        "scripts/mssql_integration.sh": "modify",
+        "tests/test_integration.py": "modify",
+        "tests/test_aria_load_mssql.py": "modify",
+        "tests/test_o3_writer_mssql.py": "modify",
+        "tests/test_migration_mssql.py": "modify"
+      },
+      "test_approach": "Container-only (skipped by default): inserting a value name ('Male') into Patient.SexAtBirthId raises an integrity error on SQL Server and PostgreSQL; the synthetic load-aria and ingest-dicom writer runs succeed and stored coded values match O3_\\d{7}_\\d{5}; migration container tests pass with codes. Run via the integration workflow (PR label `integration`).",
+      "criteria": [
+        "Every container build includes the lookup (2025 and 2026); expected BuildFlags updated",
+        "A value-name insert into a coded column is rejected by the FK on SQL Server and PostgreSQL",
+        "Existing name assertions in the container tests become code assertions",
+        "After migrating 2025 -> 2026 in the container, every coded column has exactly one FK to StandardValuesLookup, named as a fresh build names it (sys.foreign_keys), and every stored coded value joins to a lookup row whose Attribute is the column's own attribute",
+        "scripts/mssql_integration.sh changes are exercised by the integration merge gate (see metadata.delivery); container tests are written so they skip cleanly without containers"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Docs: coded columns hold O3 codes",
+      "pr": "B",
+      "depends_on": [
+        "task-05",
+        "task-06",
+        "task-07",
+        "task-08"
+      ],
+      "files": [
+        "README.md",
+        "AGENTS.md",
+        "docs/specs/2026-12-02-dicom-dvh-ingest.md",
+        "docs/specs/2026-12-03-o3-schema-migrations.md",
+        "src/aria_load/rows.py",
+        "src/dicom_ingest/coded_values.py"
+      ],
+      "file_ops": {
+        "README.md": "modify",
+        "AGENTS.md": "modify",
+        "docs/specs/2026-12-02-dicom-dvh-ingest.md": "modify",
+        "docs/specs/2026-12-03-o3-schema-migrations.md": "modify",
+        "src/aria_load/rows.py": "modify",
+        "src/dicom_ingest/coded_values.py": "modify"
+      },
+      "test_approach": "tests/test_docs_commands.py and tests/test_rt_dvh_pin_docs.py stay green; grep shows no remaining 'plain O3 value name' claim for stored data.",
+      "criteria": [
+        "README explains that coded columns hold the O3 NumericCode with an FK, shows the decode join against StandardValuesLookup, and documents the --include-lookup deprecation",
+        "Both specs' coded-column premises are updated with a dated note pointing to #253",
+        "AGENTS.md (CLAUDE.md) describes coded columns holding O3 codes, the always-emitted lookup, coded_foreign_key_constraints and StandardValueCodes; the existing line that ColumnSpec.sql_type is persisted in decisions files stays (it is true: type_changes from_type/to_type)",
+        "rows.py and coded_values.py docstrings say maps hold names and the database holds codes",
+        "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04",
+      "task-06"
+    ],
+    [
+      "task-05"
+    ],
+    [
+      "task-07",
+      "task-08"
+    ],
+    [
+      "task-09",
+      "task-10"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-17",
+    "spec": "https://github.com/ddicostanzo/py_o3/issues/253",
+    "triage": "docs/triage/lookup-id-columns-store-text.md",
+    "profile": "project-profile.yml",
+    "delivery": "Two /dev runs. Run 1 = task-01..task-02 on fix/lookup-id-columns-store-text -> master (PR A, closes #19 and #20). Run 2 = task-03..task-10 on a new branch from master after PR A merges (PR B, closes #253); tasks 06 and 07 ship together (shared columns). Merge gate for both PRs: add the `integration` label, wait for integration.yml to finish, merge only if it is green; red halts the run (Step 2.11). integration is not a required check but is the only place FKs meet real writers and migrations.",
+    "vault": "[[generated-index-name-truncation-breaks-constraint-specific-catch]] -> task-05 guardrail; no other relevant notes",
+    "deferred": [
+      "Multi-value coded attributes (78) hold one code per column; junction table is a separate issue",
+      "The existing undeployed O3 database is rebuilt and reloaded; no in-place name->code data migration",
+      "#34 re-scoped after this lands (respellings become lookup-label changes only)",
+      "src/etl (experimental, offline) unaffected"
+    ],
+    "plan_review": "Fresh-context Opus review 2026-12-17: 9 BLOCKING, 5 WARNING, 2 NOTE, all applied (B5 resolved as name<->code translation so the hand-decided 0001 file stays valid).",
+    "supersedes": "plan.json supersedes the TDD sketch in issue #253 where they differ (include_lookup kept as deprecated no-op, fk_ lowercase names, coded_foreign_key_constraints, test code details)",
+    "decisions": [
+      "Coded columns store the O3 NumericCode with an FK; names keep the Id suffix (user, 2026-12-17)",
+      "Relabelled codes across releases: listed, no decision (user, 2026-12-17)",
+      "Coded/plain toggle copies translate name<->code so the hand-decided 0001 stays valid (orchestrator, from plan review B5)",
+      "Plan approved; run 1 = PR A (task-01, task-02) (user, 2026-12-17)"
+    ]
+  }
+}

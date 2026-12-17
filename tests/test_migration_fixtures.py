@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "migrations"
 REAL = FIXTURES / "real" / "0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json"
 SYNTH_DIR = FIXTURES / "synthetic"
 SYNTH = SYNTH_DIR / "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json"
-REAL_FLAGS = dict(phi_allowed=True, include_patient_hash=True)  # 2025 _Fixed cannot take --include-lookup (#20)
+REAL_FLAGS = dict(phi_allowed=True, include_patient_hash=True)  # the real 0001 was decided for a build without the lookup
 SYNTH_FLAGS = dict(phi_allowed=True, include_lookup=True, include_patient_hash=True)
 
 
