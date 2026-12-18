@@ -116,8 +116,8 @@ class TestSnapshot:
         fk = cols["SYNTHETICParentId"]
         assert (fk.source, fk.numeric_code, fk.coded, fk.nullable, fk.sql_type) == ("relationship", None, False, False, "INT")
         kind = cols["KindId"]
-        assert (kind.numeric_code, kind.coded, kind.values, kind.sql_type) == ("O3_2_1", True, ("Alpha", "Beta"), "varchar(max)")
-        assert (kind.family, kind.length, kind.nullable) == ("text", -1, False)
+        assert (kind.numeric_code, kind.coded, kind.values, kind.sql_type) == ("O3_2_1", True, ("Alpha", "Beta"), "varchar(32)")
+        assert (kind.family, kind.length, kind.nullable) == ("text", 32, False)  # a coded column stores a code (#253)
         assert (cols["Eq"].nullable, cols["Eq"].default) == (False, "'='")
         key = cols["Key"]  # reserved word: the text is bracketed, the name is not
         assert key.text.startswith("[Key] ") and key.nullable and key.sql_type == "int"
@@ -252,7 +252,7 @@ class TestColumns:
         [t] = d.toggles
         assert t.direction == "coded_to_plain"
         assert t.comparison.type_category == "cross_family"  # compared as a surviving column
-        assert (t.comparison.old_type, t.comparison.new_type) == ("varchar(max)", "int")
+        assert (t.comparison.old_type, t.comparison.new_type) == ("varchar(32)", "int")  # coded: varchar(32) (#253)
         assert d.rename_candidates == () and d.type_changes == ()  # not also a surviving-column type change
 
     def test_rename_pair_comparison_reports_nullability_and_type(self):
@@ -391,9 +391,11 @@ class TestRealPair:
         assert ("HCO_SiteCount", "SiteCountValueId", "SiteCountValue") in found
         assert len(found) == 12
         kinds = sorted((t.comparison.old_type, t.comparison.new_type) for t in found.values())
-        assert kinds.count(("varchar(max)", "int")) == 9
-        assert kinds.count(("decimal(19,9)", "varchar(max)")) == 1
-        assert kinds.count(("varchar(max)", "varchar(max)")) == 2
+        # a coded column is varchar(32) (#253); the two plain text columns it becomes are varchar(max), a widening
+        assert kinds.count(("varchar(32)", "int")) == 9
+        assert kinds.count(("decimal(19,9)", "varchar(32)")) == 1
+        assert kinds.count(("varchar(32)", "varchar(max)")) == 2
+        assert not [k for k in kinds if k[0] == "varchar(max)"]
 
     def test_hpv_status_cross_family(self, real_diff):
         hpv = [c for c in real_diff.type_changes if (c.table, c.column) == ("DiagStagingHN", "HPVStatus")]

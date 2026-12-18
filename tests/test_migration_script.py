@@ -232,7 +232,7 @@ class TestGuard:
             "('SYNTHETIC_Plan', 'PlanDose', 'decimal', NULL, 19, 9, 0)",  # convert
             "('SYNTHETIC_Plan', 'PlanFractions', 'varchar', -1, NULL, NULL, 0)",  # convert
             "('SYNTHETIC_Plan', 'PlanFlagged', 'varchar', -1, NULL, NULL, 1)",  # new_empty type change
-            "('SYNTHETIC_Plan', 'PlanKindId', 'varchar', -1, NULL, NULL, 0)",  # dropped
+            "('SYNTHETIC_Plan', 'PlanKindId', 'varchar', 32, NULL, NULL, 0)",  # dropped; coded, so varchar(32) (#253)
             "('SYNTHETIC_Plan', 'PlanObsolete', 'varchar', -1, NULL, NULL, 1)",  # dropped
             "('SYNTHETIC_Plan', 'PlanOldNote', 'varchar', -1, NULL, NULL, 0)",  # kept
             "('SYNTHETIC_Plan', 'SYNTHETIC_CourseId', 'int', NULL, NULL, NULL, 0)",  # implied child FK column
@@ -394,7 +394,7 @@ class TestPreChecks:
             assert f"SELECT @n = COUNT(*) FROM [dbo].[{name}] WHERE [LevelId] IS NULL;" in pre
         assert pre.count("pre-check not-null failed: SYNTHETICT.LevelId") == 2
         assert "warning drift: SYNTHETICT.LevelId (current): " in pre and "warning drift: SYNTHETICT.LevelId (history): " in pre
-        assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(max) NOT NULL;" in "\n".join(b)
+        assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
 
     def test_copy_into_a_coded_column_has_an_aborting_membership_check(self):
         old, new = _pair([_a("Level", 1, "Integer")], [_a("Level", 1, values=("Low", "O'High"))])
@@ -404,17 +404,30 @@ class TestPreChecks:
             assert (f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND CONVERT(varchar(max), [Level]) "
                     f"COLLATE Latin1_General_BIN2 NOT IN ('Low', 'O''High');") in pre
         assert pre.count("pre-check membership failed: SYNTHETICT.Level (") == 2
-        assert pre.count("THROW 50002") == 2
+        # a coded column is varchar(32) (#253), a bounded text target: each table also gets a converted-length check
+        for name in (T, T + "History"):
+            assert f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND DATALENGTH(CONVERT(varchar(max), [Level])) > 32;" in pre
+        assert pre.count("THROW 50002") == 4
         # the rename comes first; the ALTER (int -> text) names the new column in a later batch
         rename = _first(b, f"EXEC sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';")
-        alter = _first(b, "ALTER COLUMN [LevelId] varchar(max) NOT NULL;")
+        alter = _first(b, "ALTER COLUMN [LevelId] varchar(32) NOT NULL;")
         assert _first(b, "DECLARE @n int") < rename < alter
 
     def test_same_type_copy_into_a_coded_column_still_gets_the_membership_check(self):
         old, new = _pair([_a("Level", 1)], [_a("Level", 1, values=("Low", "High"))])
+        old = _retype(old, T, "Level", "varchar(32)")  # the coded column's own type (#253)
         b = _small(old, new, toggles=[_tog("Level", "LevelId")])
         assert "pre-check membership failed" in _precheck(b)
         assert "ALTER COLUMN" not in "\n".join(b)
+
+    def test_plain_unbounded_text_copied_into_a_coded_column_is_a_narrowing_with_a_length_check(self):
+        old, new = _pair([_a("Level", 1)], [_a("Level", 1, values=("Low", "High"))])
+        b = _small(old, new, toggles=[_tog("Level", "LevelId")])
+        pre = _precheck(b)
+        assert "pre-check membership failed" in pre
+        for name in (T, T + "History"):
+            assert f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND DATALENGTH(CONVERT(varchar(max), [Level])) > 32;" in pre
+        assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
 
     def test_bounded_text_target_checks_the_converted_length_on_both_tables(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1)])
@@ -497,9 +510,11 @@ class TestDdlMapping:
         rename = "EXEC sp_rename '[dbo].[HCO_SiteCount].[SiteCountValueId]', 'SiteCountValue', N'COLUMN';"
         alter = "ALTER TABLE [dbo].[HCO_SiteCount] ALTER COLUMN [SiteCountValue] int NOT NULL;"
         assert _first(b, rename) < _first(b, alter)
-        # same type and nullability: rename only
-        same = "'[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', 'PrimaryICDCodesWhenTreatingSecondary'"
-        assert same in real[1] and "ALTER COLUMN [PrimaryICDCodesWhenTreatingSecondary]" not in real[1]
+        # coded varchar(32) -> plain varchar(max) (#253): the rename is followed by a widening ALTER
+        rename = "'[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', 'PrimaryICDCodesWhenTreatingSecondary'"
+        widen = "ALTER TABLE [dbo].[DiagStaging] ALTER COLUMN [PrimaryICDCodesWhenTreatingSecondary] varchar(max) NULL;"
+        assert rename in real[1] and widen in real[1]
+        assert _first(b, rename) < _first(b, widen)
 
     def test_convert_is_alter_column(self, real):
         _, script, _ = real
@@ -573,14 +588,14 @@ class TestDdlMapping:
     def test_nullable_backfill_adds_the_column_null_without_values_or_temp_default(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Margin", 2, values=("Negative", "Positive"))])
         text = "\n".join(_small(old, new, backfills=[_nb("MarginId")]))
-        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(max) NULL;" in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(32) NULL;" in text
         assert "WITH VALUES" not in text and "DF_mig_" not in text
 
     def test_nullable_backfill_restores_the_fresh_build_default_separately(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Margin", 2, values=("Negative", "Positive"))])
-        new = _retype(new, T, "MarginId", "varchar(max)", default="'Negative'")
+        new = _retype(new, T, "MarginId", "varchar(32)", default="'Negative'")
         text = "\n".join(_small(old, new, backfills=[_nb("MarginId")]))
-        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(max) NULL;" in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(32) NULL;" in text
         assert f"ALTER TABLE [dbo].[{T}] ADD CONSTRAINT DF_mig_1 DEFAULT 'Negative' FOR [MarginId];" in text
         assert "WITH VALUES" not in text
 

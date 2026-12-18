@@ -10,7 +10,9 @@ one more because one value is listed twice), and (5) the lookup labels are the r
 ``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
 golden row the generated row is the model's row rendered through ``string_literal`` while
 ``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
-set), and (6) PostgreSQL trigger-based history (#44): the trigger
+set), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
+model's coded (table, column) set only, each one line (PostgreSQL already has ``text``), and (7) PostgreSQL
+trigger-based history (#44): the trigger
 functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
 exactly the dialect's text for that table and exactly 56 of them (every golden table). The goldens stay unedited, so
 any other change fails.
@@ -30,6 +32,7 @@ from helpers.string_helpers import (
     leave_letters_numbers_spaces_underscores_dashes,
     leave_only_letters_numbers_or_underscore,
 )
+from sql.data_model_to_sql.attribute_to_column import column_name_for
 from sql.dialects import get_dialect
 from sql.dialects.psql_dialect import PSQLDialect
 from sql.owned_tables import aria_source_key_create
@@ -103,6 +106,27 @@ def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O
         assert by_code[code] == f"('{ke}', '{attr}', {dialect.string_literal(item.value_name)}, '{code}', 'db_creation')"
 
 
+def _narrow_coded_columns(golden: str, model: O3DataModel) -> str:
+    """#253: the MSSQL golden with ``varchar(max)`` replaced by ``varchar(32)`` on exactly the model's coded columns."""
+    coded = {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
+             for ke in model.key_elements.values() for attr in ke.list_attributes if attr.standard_values_list}
+    lines, table, narrowed = [], None, set()
+    for line in golden.split("\n"):
+        if m := re.fullmatch(r"CREATE TABLE (\w+) \(", line):
+            table = m.group(1)
+        elif table is not None and line.startswith(")"):
+            table = None
+        elif table is not None:
+            name, _, rest = line.partition(" ")
+            if (table, name) in coded:
+                assert rest.startswith("varchar(max) "), line
+                line = f"{name} varchar(32){rest.removeprefix('varchar(max)')}"
+                narrowed.add((table, name))
+        lines.append(line)
+    assert narrowed == coded  # each coded column appears once in the golden, as varchar(max)
+    return "\n".join(lines)
+
+
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
 _CASES = [
     ("o3_20250128_fixed_mssql.sql", ["-s", "mssql"], SupportedSQLServers.MSSQL, 1, "include_lookup"),
@@ -135,6 +159,8 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
         assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES
         actual, history_tables = _strip_psql_history(actual)
         assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
+    if server == SupportedSQLServers.MSSQL:
+        expected = _narrow_coded_columns(expected, model)
     expected, golden_list = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
     golden_rows = set(golden_list)  # a set: the golden repeats one identical row (#20)

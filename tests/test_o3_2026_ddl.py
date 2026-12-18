@@ -163,13 +163,13 @@ def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_colum
     }
 
     col = 2 if server == "mssql" else 3
-    string_type = "varchar(max)" if server == "mssql" else "text"
+    coded_type = "varchar(32)" if server == "mssql" else "text"  # the former ...Id column stores a code (#253)
     expected = {}
     for row in _CHANGED:
         table, name, typed = row[0], row[1], row[col]
         null = "NOT NULL" if typed.endswith("NOT NULL") or (table, name) in _RULE6_IN_CHANGED else "NULL"
         expected[(table, name)] = (None, typed)  # new typed/plain column
-        expected[(table, name + "Id")] = (f"{string_type} {null}", None)  # the former ...Id column
+        expected[(table, name + "Id")] = (f"{coded_type} {null}", None)  # the former ...Id column
     for table, name in _RULE6:
         if (table, name) in _RULE6_IN_CHANGED:
             assert expected[(table, name)][1].endswith(" NULL") and not expected[(table, name)][1].endswith("NOT NULL")
@@ -214,8 +214,10 @@ def test_fixed_real_file_guid_comparison_type_and_reserved_word(gen, server, cle
     assert sum(d.startswith(f"{guid_type} ") for cols in tables.values() for d in cols.values()) == 9
 
     string_type = "varchar(max)" if server == "mssql" else "text"
+    coded_type = "varchar(32)" if server == "mssql" else "text"
+    # the coded column defaults to the code of its own '=' member (#253)
     assert tables["ReirradiationEvaluation_DVHMetric"]["DVHMetricComparisonTypeId"] == (
-        f"{string_type} NOT NULL DEFAULT '='"
+        f"{coded_type} NOT NULL DEFAULT 'O3_0560040_00011'"
     )
 
     reserved = "[References]" if server == "mssql" else '"References"'
