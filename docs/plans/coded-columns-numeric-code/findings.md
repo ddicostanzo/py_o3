@@ -157,3 +157,28 @@ Verdict: PASS (no BLOCKING); all 7 criteria MET; 37 tests pass.
 - NOTE 3: codes_for unknown-attribute test does not assert "O3_" absent from the message.
 - NOTE 4: clean=True can empty a list ("Reference System:" entries removed), so is_coded can differ between clean and
   raw models; the writers build their resolver with clean=True like the packaged build.
+
+## task-04
+Files: src/sql/data_model_to_sql/attribute_to_column.py, tests/test_attribute_to_column.py, tests/test_ddl_golden.py,
+tests/test_o3_2026_ddl.py, tests/test_migration_diff.py, tests/test_migration_script.py. Listed but unchanged:
+mssql_dialect.py, psql_dialect.py (string_type_short already right), tests/test_migration_releases.py (no failing pin).
+Decisions:
+- AttributeToSQLColumn.is_coded (same predicate as column_name_for); column_spec gives coded attributes
+  dialect.string_type_short(32), overriding type_map (every coded attribute in buildable schemas is String).
+- The EqualTo DEFAULT comes from the attribute's own member list (no model in scope), sanitized like the lookup; a test
+  ties it to StandardValueCodes.code_for. ValueError (naming the attribute) when no '='/'EqualTo' member, and when '=' and
+  'EqualTo' carry different codes (plan silent on the latter).
+- test_ddl_golden: _narrow_coded_columns maps MSSQL golden varchar(max) -> varchar(32) on exactly the model's coded set
+  (asserts set equality and that each line was varchar(max)). 2025 goldens need no DEFAULT delta (column is 2026/20250709 only).
+- expected_draft_*.json and both 0001 decisions files unchanged and still validate.
+Gotchas (task-08 must account for these):
+- Real 2025->2026 toggles: DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId and HCO_SiteUnitUtilizationCount...NameOfUnitId
+  now widen varchar(32) -> varchar(max) (script emits ALTER COLUMN ... varchar(max) after the rename). Toggle kinds now
+  (varchar(32), int) x9, (decimal, varchar(32)) x1, (varchar(32), varchar(max)) x2.
+- int -> coded copy now also gets a DATALENGTH(...) > 32 pre-check (THROW 50002 count 2 -> 4); plain varchar(max) -> coded
+  is a narrowing with a length check.
+- The migration catalog guard expects length 32 for coded from-columns: a database built before this PR fails the guard
+  (consistent with the rebuild decision).
+- Writers still send labels until task-06/07 land; container tests would fail in between.
+- tests/test_migration_script.py contains non-ASCII: open it with encoding="utf-8" in rewrite scripts.
+Verify: full suite 5163 passed, 93 skipped; ruff clean; compileall clean.
