@@ -44,7 +44,7 @@ def gen(tmp_path_factory):
                 warnings.simplefilter("always")
                 rc = main(argv)
             assert rc == 0, err.getvalue()
-            with open(out, newline="") as f:
+            with open(out, encoding="utf-8", newline="") as f:
                 cache[key] = (f.read(), [str(w.message) for w in caught], err.getvalue())
         return cache[key]
 

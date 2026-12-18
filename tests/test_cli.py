@@ -112,7 +112,7 @@ class TestMainIntegration:
             captured = capsys.readouterr()
             assert "SQL written to" in captured.out
 
-            with open(output_path) as f:
+            with open(output_path, encoding="utf-8") as f:
                 content = f.read()
             assert "CREATE TABLE" in content
         finally:
@@ -181,7 +181,7 @@ class TestMainIntegration:
                 "-s", "psql", "--clean", "--include-patient-hash",
             ])
             assert result == 0
-            with open(output_path) as f:
+            with open(output_path, encoding="utf-8") as f:
                 content = f.read()
             assert "PatientIdentifierHash" in content
             assert "MRNHash" in content

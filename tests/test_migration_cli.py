@@ -80,7 +80,7 @@ class TestMigrate:
     def test_build_flags_recorded_in_script(self, tmp_path):
         out = tmp_path / "o"
         assert _synth(out) == 0
-        assert "-- build flags: include_lookup,include_patient_hash,phi_allowed\n" in (out / (SYNTH_STEM + ".sql")).read_text()
+        assert "-- build flags: include_lookup,include_patient_hash,phi_allowed\n" in (out / (SYNTH_STEM + ".sql")).read_text(encoding="utf-8")
 
     def test_non_step_files_ignored_and_chain_walk(self, chain, tmp_path):
         out = tmp_path / "o"
