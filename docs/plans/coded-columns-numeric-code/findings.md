@@ -454,3 +454,17 @@ FK names only via coded_foreign_key_name; shared columns pinned equal across wri
 - NOTE 4: ingest check_coded_schema checks only the FK, not the schema SHA: a 2025 database built by this generator
   passes the probe; most 2026 codes then fail the FK (fail-safe), but relabelled codes shared by both releases would be
   accepted and decode to the 2025 label. Pre-existing (ingest always assumed 2026); load-aria checks the SHA.
+
+## review-loop-pass-1 (PR #257)
+
+- /code-review high: one finding ("important"): without --clean, a standard-values list holding only a "Reference
+  System..." / "Current ICD standard..." placeholder counts as coded, so the column gets a lookup FK accepting only the
+  placeholder code (non-clean 2025 _Fixed: DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId; raw 2026: 12 columns).
+  Classified DEFERRED: the default build (--clean; packaged 2026 _Fixed gives the same 218 coded columns either way)
+  and both writers are unaffected; the failure is loud (insert refused), not a mislabel; both fixes change the plan's
+  single coded predicate (Id suffix) or add new refusal behaviour.
+- Spec axis + integration (Opus): no BLOCKING, no WARNING.
+- Trivial fixes in 908e42b: rg7-W1 (DEFAULT source in AGENTS.md/README), rg7-W2 (README rebuild rule), rg7-W3 (comment
+  on the one-code rename seed).
+- Deferred: #258 (hardening). #255: five folded-in items ticked.
+- No BLOCKING fix made, so no verification pass. Round CLEAN.
