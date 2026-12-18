@@ -1,12 +1,28 @@
 """O3 coded values the ingest stores, and the DICOM-to-O3 maps that produce them.
 
-Every constant here must appear in the matching O3 StandardValuesList (a test checks this against
-``O3_20261106_Fixed.json``). Coded columns store the plain O3 value name.
+Every constant here is an O3 standard value *name* and must resolve to a NumericCode of the matching attribute (a
+test checks this through ``StandardValueCodes``). The coded columns store the O3 NumericCode, so the writer turns a
+name into its code with ``code_for`` just before it binds it; the maps and the shipped delivery device map stay names.
 """
 from __future__ import annotations
 
+import functools
 import json
+import warnings
 from pathlib import Path
+
+from api.data_model import O3DataModel
+from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
+
+O3_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "Resources" / "O3_20261106_Fixed.json"
+
+# The attribute (string code) behind each coded column the ingest writes. The same column name can exist on other
+# tables with another attribute (TypeId, DoseUnitsId), so a column's code is always looked up under its own attribute.
+PATIENT_POSITION_ATTRIBUTE = "RTTreatedPlan_PatientPosition"  # RTTreatedPlan.PatientPositionId
+DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # RTTreatedPlanDetailsXRT.DeliveryDeviceId
+STRUCTURE_TYPE_ATTRIBUTE = "RTPlanningStructure_Type"  # RTPlanningStructure.TypeId
+DOSE_UNITS_ATTRIBUTE = "DVHCurve_DoseUnits"  # DVHCurve.DoseUnitsId
+COMPARISON_TYPE_ATTRIBUTE = "DVHMetric_ComparisonType"  # DVHMetric.ComparisonTypeId
 
 HISTORY_USER = "py-o3 ingest-dicom"
 DOSE_UNITS = "cGy"
@@ -35,6 +51,29 @@ DELIVERY_DEVICE_MAP_PATH = Path(__file__).resolve().parent.parent / "Resources" 
 
 class DeliveryDeviceMapError(ValueError):
     """The machine-to-delivery-device map is malformed or names a value outside the O3 list."""
+
+
+@functools.lru_cache(maxsize=1)
+def standard_value_codes() -> StandardValueCodes:
+    """The resolver of the packaged ``O3_20261106_Fixed.json``, built once per process with ``clean=True``.
+
+    ``clean=True`` is how the DDL (and so ``StandardValuesLookup``) is built, which is what makes a resolved code
+    equal to the stored lookup code. ``load-aria`` builds the same resolver, so both loaders write one code for one
+    value (``AriaSourceKey.SharedValues`` compares them).
+    """
+    with warnings.catch_warnings():  # clean=True warns once per normalised attribute; keep stderr quiet
+        warnings.simplefilter("ignore", UserWarning)
+        return StandardValueCodes(O3DataModel(str(O3_SCHEMA_PATH), clean=True))
+
+
+def code_for(attribute_string_code: str, value_name: str | None) -> str | None:
+    """The O3 NumericCode of ``value_name`` for the coded column of ``attribute_string_code``; None for None.
+
+    Raises:
+        UnknownStandardValue: The attribute does not list the name. The message names the attribute and the O3 value
+            name (never DICOM data).
+    """
+    return standard_value_codes().code_for(attribute_string_code, value_name)
 
 
 def _norm(code: str) -> str:
@@ -96,8 +135,8 @@ def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
         The machine-name to delivery-device mapping, keyed by normalized machine name (``delivery_device_for``).
 
     Raises:
-        DeliveryDeviceMapError: The file is not a JSON object of strings, a value is not in the O3 list, or two
-            machine names differ only in case or surrounding whitespace. The run must abort.
+        DeliveryDeviceMapError: The file is not a JSON object of strings, a value is not in the O3 list or has no
+            NumericCode there, or two machine names differ only in case or surrounding whitespace. The run must abort.
     """
     with open(path or DELIVERY_DEVICE_MAP_PATH, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -105,6 +144,12 @@ def load_delivery_device_map(path: Path | str | None = None) -> dict[str, str]:
         raise DeliveryDeviceMapError("delivery device map must be a JSON object of strings")
     if any(v not in DELIVERY_DEVICES for v in data.values()):
         raise DeliveryDeviceMapError("delivery device map has a value not in the O3 Delivery Device list")
+    try:  # the column stores the code, so every output must resolve now, before any write
+        for value in data.values():
+            code_for(DELIVERY_DEVICE_ATTRIBUTE, value)
+    except UnknownStandardValue:
+        raise DeliveryDeviceMapError(
+            "delivery device map has a value that is not an O3 Delivery Device standard value") from None
     return normalize_delivery_device_map(data)
 
 

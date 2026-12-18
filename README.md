@@ -637,6 +637,8 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   writer's pre-connection checks, for the same reason, except one writer-only refusal: a plan with a slot that
   came from `--target` is refused only by the writer (`a DVH slot came from --target (dry run only)`), so a dry
   run with `--target` is not refused.
+  The writer also resolves every coded name to its O3 code before it connects (a bug-only refusal, by class name
+  `UnknownStandardValue`; a test resolves every shipped map value), which a dry run does not do.
 - `--target NAME` (repeatable, `--dry-run` only: without it the run exits 2 before any DICOM is read, and so does
   an empty name) names a target ROI for plans whose RTPLAN dose references give no target slot (for example an
   Eclipse Rx not linked to a structure, `Rx dose reference has no ROI`). It applies per plan, only when the dose
@@ -651,6 +653,18 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   other slots still compute; when every slot of a plan fails that way, the plan is refused
   (`every DVH slot failed`). The same error classes raised by py_o3's own code are treated as bugs and refuse the
   plan by class name.
+- Coded columns hold the O3 `NumericCode`, not the value name. The writer stores the code of the value under each
+  column's own attribute (for example `O3_0190220_00001` for `Supine` in `RTTreatedPlan.PatientPositionId`; the same
+  code `load-aria` writes for the same value, which `AriaSourceKey.SharedValues` compares). The DICOM maps and
+  `delivery_device_map.json` stay readable value names; every `delivery_device_map.json` output must resolve to a
+  code when the map is loaded (otherwise the run exits 2 before any DICOM is read), and a name that does not resolve
+  at write time refuses the plan by its exception class name (`UnknownStandardValue`) before the writer connects.
+- Before the first plan, a real run (not `--dry-run`) checks that the O3 database was built with coded columns: it
+  looks for a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` in `sys.foreign_keys`. A database
+  built before that (it has the same schema SHA-256 but no such key) exits 2 with
+  `Error: the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL. Nothing was written`,
+  before any plan is computed or written. This is a run-level abort, not a per-plan reason. A probe that fails for any
+  other reason gives the same message; a connection that cannot be opened exits 2 with `Error: ingest failed (<ClassName>)`.
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

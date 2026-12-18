@@ -10,8 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
 from api.workflow import create_model, dvh_ingest_source_table
-from dicom_ingest import coded_values
+from aria_load import preflight
+from aria_load.rows import RowSchema
+from dicom_ingest import coded_values, o3_writer
 from dicom_ingest.coded_values import (
     DELIVERY_DEVICES,
     DeliveryDeviceMapError,
@@ -28,6 +31,9 @@ from dicom_ingest.models import (
     StructureSetFacts,
 )
 from dicom_ingest.o3_writer import (
+    CODED_FK_COLUMN,
+    CODED_FK_LOOKUP_TABLE,
+    CODED_FK_PARENT_TABLE,
     REASON_CLI_TARGET_SLOT,
     O3Writer,
     pre_db_refusal,
@@ -39,6 +45,15 @@ from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.owned_tables import DVHIngestSource
 
 O3_JSON = Path(__file__).resolve().parent.parent / "src" / "Resources" / "O3_20261106_Fixed.json"
+# The O3 codes the writer binds (the NumericCode of each value name), written out so the test does not rely on the
+# resolver it checks.
+SUPINE = "O3_0190220_00001"
+LINAC = "O3_0220030_00001"
+RING_LINAC = "O3_0220030_00002"
+TARGET = "O3_0300070_00001"
+ORGAN_AT_RISK = "O3_0300070_00002"
+CGY = "O3_0290030_00001"
+EQUAL = "O3_0430040_00011"
 MRN = "FAKE_MRN_0001"
 PLAN_UID = "FAKE_PLAN_UID"
 DOSE_UID = "FAKE_DOSE_UID"
@@ -205,11 +220,11 @@ class TestCodedValues:
         assert delivery_device_for(machine_map, "SYNTHETIC_TrueBeam2") is None
         assert delivery_device_for(machine_map, None) is None
         _, conn = run(make_facts(machine_name="synthetic_truebeam1 "), machine_map=machine_map)
-        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == ["Linac"]
+        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [LINAC]
 
     def test_writer_normalizes_a_raw_map(self):
         _, conn = run(make_facts(machine_name="fake_machine"), machine_map={" FAKE_Machine": "Ring Linac"})
-        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == ["Ring Linac"]
+        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [RING_LINAC]
 
     def test_machine_map_refuses_keys_that_collide_after_normalizing(self, tmp_path, capsys):
         p = tmp_path / "map.json"
@@ -246,20 +261,64 @@ class TestCodedValues:
         with pytest.raises(DeliveryDeviceMapError):
             load_delivery_device_map(notdict)
 
-    def test_every_coded_constant_is_in_the_o3_standard_values(self):
-        lists = {}
-        for ke in json.loads(O3_JSON.read_text(encoding="utf-8-sig")):
-            for attr in ke["list_attributes"]:
-                lists[attr["StringCode"]] = {re.sub(r"\s*\{O3_[^}]*\}$", "", v)
-                                             for v in attr.get("StandardValuesList") or []}
-        assert set(coded_values.POSITION_MAP.values()) <= lists["RTTreatedPlan_PatientPosition"]
-        assert set(coded_values.STRUCTURE_TYPE_MAP.values()) <= lists["RTPlanningStructure_Type"]
-        assert coded_values.DOSE_UNITS in lists["DVHCurve_DoseUnits"]
-        assert coded_values.COMPARISON_EQUAL == "=" and "=" in lists["DVHMetric_ComparisonType"]
-        assert set(DELIVERY_DEVICES) <= lists["RTTreatedPlanDetailsXRT_DeliveryDevice"]
+    def test_every_coded_constant_resolves_through_the_standard_value_codes(self):
+        """Each name the ingest writes has a NumericCode under the attribute of the column it is written to."""
+        codes = StandardValueCodes(create_model(str(O3_JSON), clean=True))
+        position, structure, device = (coded_values.PATIENT_POSITION_ATTRIBUTE, coded_values.STRUCTURE_TYPE_ATTRIBUTE,
+                                       coded_values.DELIVERY_DEVICE_ATTRIBUTE)
+        for attribute, names in [
+            (position, coded_values.POSITION_MAP.values()),
+            (structure, coded_values.STRUCTURE_TYPE_MAP.values()),
+            (device, DELIVERY_DEVICES),
+            (device, load_delivery_device_map().values()),
+            (coded_values.DOSE_UNITS_ATTRIBUTE, [coded_values.DOSE_UNITS]),
+            (coded_values.COMPARISON_TYPE_ATTRIBUTE, [coded_values.COMPARISON_EQUAL]),
+        ]:
+            for name in names:
+                code = codes.code_for(attribute, name)
+                assert code in codes.codes_for(attribute), (attribute, name)
+        assert codes.code_for(coded_values.DOSE_UNITS_ATTRIBUTE, coded_values.DOSE_UNITS) == CGY
+        assert codes.code_for(coded_values.COMPARISON_TYPE_ATTRIBUTE, coded_values.COMPARISON_EQUAL) == EQUAL
         assert {"Supine", "Prone", "Decubitus"} == set(coded_values.POSITION_MAP.values())
         assert {"Target", "Organ At Risk", "Image Guidance", "Dose Tuning"} == set(
             coded_values.STRUCTURE_TYPE_MAP.values())
+
+    def test_the_cached_resolver_is_the_clean_packaged_schema_one(self):
+        reference = StandardValueCodes(create_model(str(O3_JSON), clean=True))
+        cached = coded_values.standard_value_codes()
+        assert cached is coded_values.standard_value_codes()
+        for attribute in (coded_values.PATIENT_POSITION_ATTRIBUTE, coded_values.STRUCTURE_TYPE_ATTRIBUTE,
+                          coded_values.DELIVERY_DEVICE_ATTRIBUTE, coded_values.DOSE_UNITS_ATTRIBUTE,
+                          coded_values.COMPARISON_TYPE_ATTRIBUTE):
+            assert cached.codes_for(attribute) == reference.codes_for(attribute)
+
+    def test_each_attribute_is_the_one_of_its_column(self):
+        """TypeId and DoseUnitsId exist on several tables; the constants must name the column's own attribute."""
+        for table, column, attribute in [
+            ("RTTreatedPlan", "PatientPositionId", coded_values.PATIENT_POSITION_ATTRIBUTE),
+            ("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", coded_values.DELIVERY_DEVICE_ATTRIBUTE),
+            ("RTPlanningStructure", "TypeId", coded_values.STRUCTURE_TYPE_ATTRIBUTE),
+            ("DVHCurve", "DoseUnitsId", coded_values.DOSE_UNITS_ATTRIBUTE),
+            ("DVHMetric", "ComparisonTypeId", coded_values.COMPARISON_TYPE_ATTRIBUTE),
+        ]:
+            model = create_model(str(O3_JSON), clean=True)
+            creator = KeyElementTableCreator(SupportedSQLServers.MSSQL, model.key_elements_by_string_code[table],
+                                             phi_allowed=True)
+            creator.sql_table()
+            assert [c.attribute.string_code for c in creator.columns
+                    if hasattr(c, "attribute") and c.column_name == column] == [attribute]
+
+    def test_a_delivery_map_value_without_a_code_aborts_at_load(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(coded_values, "DELIVERY_DEVICES", (*DELIVERY_DEVICES, "FAKE_Device"))
+        bad = tmp_path / "bad.json"
+        bad.write_text(json.dumps({"FAKE_MACHINE": "FAKE_Device"}))
+        with pytest.raises(DeliveryDeviceMapError) as err:
+            load_delivery_device_map(bad)
+        assert "FAKE_Device" not in str(err.value) and "O3_" not in str(err.value)
+
+    def test_code_for_raises_for_a_name_the_attribute_does_not_list(self):
+        with pytest.raises(UnknownStandardValue):
+            coded_values.code_for(coded_values.PATIENT_POSITION_ATTRIBUTE, "FAKE_Position")
 
 
 # --- matching and refusal --------------------------------------------------------------------------------------
@@ -370,6 +429,66 @@ class TestTransaction:
         assert outcome.status is PlanStatus.WRITTEN and conn.kinds() == ["commit", "close"]
 
 
+class TestCodesResolveBeforeAnyWrite:
+    @pytest.mark.parametrize("what", ["position", "device", "structure type"])
+    def test_an_unresolvable_name_refuses_before_connecting_with_the_class_name(self, monkeypatch, caplog, what):
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setattr(coded_values, "POSITION_MAP", {"HFS": "FAKE_Position"} if what == "position"
+                            else coded_values.POSITION_MAP)
+        monkeypatch.setattr(coded_values, "STRUCTURE_TYPE_MAP", {"PTV": "FAKE_Type", "ORGAN": "Organ At Risk"}
+                            if what == "structure type" else coded_values.STRUCTURE_TYPE_MAP)
+        machine_map = {"FAKE_MACHINE": "FAKE_Device"} if what == "device" else None
+        factory = Factory()
+        outcome = writer(factory, machine_map).write_plan(make_facts(), [make_slot()])
+        assert outcome.status is PlanStatus.REFUSED and outcome.reasons == ["UnknownStandardValue"]
+        assert factory.conns == []  # nothing was opened, so nothing was written
+        for secret in (MRN, PLAN_UID, DOSE_UID, RS_UID, "FAKE_Position", "FAKE_Type", "FAKE_Device", "O3_"):
+            assert secret not in caplog.text and secret not in str(outcome.reasons)
+
+
+class TestCheckCodedSchema:
+    @pytest.mark.parametrize("answer,expected", [((1,), True), ((0,), False), (None, False)])
+    def test_reads_the_foreign_key_probe(self, answer, expected):
+        conn = FakeConnection()
+        conn.script.insert(0, ("sys.foreign_keys", [answer] if answer is not None else []))
+        factory = lambda: conn  # noqa: E731
+        assert O3Writer(factory, "FAKE_TEMPLATE").check_coded_schema() is expected
+        (probe,) = conn.statements
+        assert probe[2] == (CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, CODED_FK_COLUMN)
+        assert conn.kinds() == ["rollback", "close"]
+
+    def test_a_probe_error_means_missing_and_is_not_raised(self):
+        conn = FakeConnection(raise_on=[("sys.foreign_keys", RuntimeError(f"cannot read {MRN}"))])
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").check_coded_schema() is False
+        assert conn.kinds() == ["rollback", "close"]
+
+    def test_the_probe_is_the_same_statement_as_the_load_aria_preflight(self):
+        assert o3_writer._CODED_FK_SQL == preflight._CODED_FK_SQL
+        assert (CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE) == (preflight.CODED_FK_PARENT_TABLE,
+                                                                  preflight.CODED_FK_LOOKUP_TABLE)
+
+    def test_the_schema_file_is_the_one_load_aria_checks_the_database_against(self):
+        assert coded_values.O3_SCHEMA_PATH == preflight.SCHEMA_FILE
+
+    def test_shared_columns_get_the_same_code_from_load_aria_and_ingest(self):
+        """AriaSourceKey.SharedValues compares PatientPositionId and DeliveryDeviceId across the two writers."""
+        schema = RowSchema(create_model(str(O3_JSON), clean=True))
+        for value in set(coded_values.POSITION_MAP.values()):
+            assert (schema.coded_value("RTTreatedPlan", "PatientPositionId", value)
+                    == coded_values.code_for(coded_values.PATIENT_POSITION_ATTRIBUTE, value))
+        for value in DELIVERY_DEVICES:
+            assert (schema.coded_value("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", value)
+                    == coded_values.code_for(coded_values.DELIVERY_DEVICE_ATTRIBUTE, value))
+
+    def test_the_probed_column_is_the_ddl_name_of_the_probed_attribute(self):
+        model = create_model(str(O3_JSON), clean=True)
+        creator = KeyElementTableCreator(SupportedSQLServers.MSSQL,
+                                         model.key_elements_by_string_code[CODED_FK_PARENT_TABLE], phi_allowed=True)
+        creator.sql_table()
+        assert [c.column_name for c in creator.columns
+                if hasattr(c, "attribute") and c.attribute.string_code == "Patient_SexAtBirth"] == [CODED_FK_COLUMN]
+
+
 # --- plan, EBRT ------------------------------------------------------------------------------------------------
 
 class TestPlanUpdate:
@@ -379,7 +498,7 @@ class TestPlanUpdate:
         assert upd[1] == ("UPDATE RTTreatedPlan SET DicomDoseUID = ?, DoseCalculationVoxelSize = ?, "
                           "DicomStructureSetUID = ?, PatientPositionId = ?, HistoryUser = ? "
                           "WHERE RTTreatedPlanId = ?")
-        assert upd[2] == (DOSE_UID, 2.5, RS_UID, "Supine", "py-o3 ingest-dicom", 11)
+        assert upd[2] == (DOSE_UID, 2.5, RS_UID, SUPINE, "py-o3 ingest-dicom", 11)
 
     def test_structure_set_uid_untouched_without_structure_set(self):
         _, conn = run(make_facts(structure_set=None))
@@ -416,7 +535,7 @@ class TestEbrt:
     def test_update_only(self):
         _, conn = run()
         assert [e[2] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [
-            ("Linac", "py-o3 ingest-dicom", 11)]
+            (LINAC, "py-o3 ingest-dicom", 11)]
         assert not [e for e in conn.statements if re.match(r"(INSERT|DELETE)\b.*RTTreatedPlanDetailsXRT", e[1])]
 
     def test_unmapped_machine_skipped_with_warning(self, caplog):
@@ -453,8 +572,8 @@ class TestStructures:
                        "HistoryUser) VALUES (?, ?, ?, ?, ?)")
         rows = [e[2] for e in sql_starting(conn, "INSERT INTO RTPlanningStructure (")]
         # the default slot is an Rx slot on ROI 3, so every Name falls back to the ROI name
-        assert rows == [(101, "FAKE_ROI_A", "FAKE_ROI_A", "Target", "py-o3 ingest-dicom"),
-                        (101, "FAKE_ROI_B", "FAKE_ROI_B", "Organ At Risk", "py-o3 ingest-dicom"),
+        assert rows == [(101, "FAKE_ROI_A", "FAKE_ROI_A", TARGET, "py-o3 ingest-dicom"),
+                        (101, "FAKE_ROI_B", "FAKE_ROI_B", ORGAN_AT_RISK, "py-o3 ingest-dicom"),
                         (101, "FAKE_ROI_C", "FAKE_ROI_C", None, "py-o3 ingest-dicom")]
 
     def test_no_structure_set_means_no_structure_statements_and_partial(self):
@@ -563,21 +682,21 @@ class TestDvh:
         assert curve[1] == ("INSERT INTO DVHCurve (RTTreatedPlanId, StructureName, Volume, DoseUnitsId, AlphaBeta, "
                             "MinDose, MaxDose, MeanDose, STDevDose, MedianDose, CumulativeDVH, HistoryUser) "
                             "OUTPUT INSERTED.DVHCurveId VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        assert curve[2] == (11, "PTV", 12.0, "cGy", 0, 1.0, 9.0, 5.0, 0.5, 5.0, "0,100.0000;900,0.0000;",
+        assert curve[2] == (11, "PTV", 12.0, CGY, 0, 1.0, 9.0, 5.0, 0.5, 5.0, "0,100.0000;900,0.0000;",
                             "py-o3 ingest-dicom")
         (side,) = sql_starting(conn, "INSERT INTO DVHIngestSource")
         assert side[2] == (conn.next_id, "FAKE_TEMPLATE", ROI_NAME, 3, 1.0, 12.0, "py-o3 ingest-dicom")
         (metric,) = sql_starting(conn, "INSERT INTO DVHMetric")
         assert metric[1] == ("INSERT INTO DVHMetric (RTTreatedPlanId, StructureName, Name, Value, ComparisonTypeId, "
                              "HistoryUser) VALUES (?, ?, ?, ?, ?, ?)")
-        assert metric[2] == (11, "PTV", "D95%[cGy]", 4800.0, "=", "py-o3 ingest-dicom")
+        assert metric[2] == (11, "PTV", "D95%[cGy]", 4800.0, EQUAL, "py-o3 ingest-dicom")
 
     def test_every_metric_row_is_equal_comparison_including_unknown_forms(self):
         slots = [make_slot("A", 1, metrics={"D95%[cGy]": 1.0, "V20Gy[%]": 2.0, "WEIRD": 3.0}),
                  make_slot("B", 2, metrics={"Mean[cGy]": 4.0})]
         _, conn = run(slots=slots)
         rows = sql_starting(conn, "INSERT INTO DVHMetric")
-        assert len(rows) == 4 and {e[2][4] for e in rows} == {"="}
+        assert len(rows) == 4 and {e[2][4] for e in rows} == {EQUAL}
 
     def test_history_user_on_every_write(self):
         _, conn = run()
