@@ -261,3 +261,16 @@ Gotchas:
   ~834, ~862; scripts/mssql_integration.sh still passes --include-lookup (warning only); want_fks adapts. The container
   loads run 218 (2026) / 161 (2025) coded FKs for the first time.
 Verify: full suite 5257 passed, 93 skipped; ruff clean; compileall clean.
+
+## review-group-5 (task-05)
+
+Verdict: PASS (no BLOCKING); all 9 criteria MET; merged suite 5260 passed, 93 skipped; ruff clean. Generated DDL checked:
+lookup + UNIQUE(NumericCode) precede the FKs; coded column and NumericCode types match (varchar(32) MSSQL, text PSQL);
+no lookup FK on PSQL History tables; no hand-built coded FK names in src; refresh MERGE never deletes (FK-safe).
+- NOTE 1: mssql_script._check_flags still accepts flags without include_lookup (library callers of
+  lookup_refresh_script/adopt); fails safe at run time; CLI always passes canonical flags.
+- NOTE 2: --adopt-build-flags records include_lookup even on an old database without the lookup; later migrate/refresh
+  are refused by the catalog guard; worth one sentence in the migrations README (task-08).
+- NOTE 3: tests/test_lookup_labels.py still passes include_lookup=True (DeprecationWarning).
+- NOTE 4: tests/test_ddl_golden.py docstring "(6a)" placed before "(6)".
+- NOTE 5: integration.yml red until task-07/task-09 land; merge gate re-checked on the final head.
