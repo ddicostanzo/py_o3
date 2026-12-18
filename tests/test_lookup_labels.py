@@ -149,14 +149,26 @@ class TestOneRowPerNumericCode:
 
     def test_same_code_with_another_name_raises_naming_the_code(self, server):
         items = [_make_value("FAKE one", _SYNTHETIC_CODE), _make_value("FAKE other", _SYNTHETIC_CODE)]
-        with pytest.raises(ValueError, match=_SYNTHETIC_CODE):
+        with pytest.raises(ValueError, match=_SYNTHETIC_CODE) as caught:
             LookupTableCreator(server, items)
+        message = str(caught.value)
+        assert "two value names under attribute FAKE_Attribute" in message
+        assert "attributes FAKE_Attribute and FAKE_Attribute" not in message
+        assert "FAKE one" not in message and "FAKE other" not in message  # never a value name
 
     def test_same_code_in_another_attribute_raises_naming_the_code(self, server):
         items = [_make_value("FAKE one", _SYNTHETIC_CODE, attribute="FAKE_A"),
                  _make_value("FAKE one", _SYNTHETIC_CODE, attribute="FAKE_B")]
-        with pytest.raises(ValueError, match=_SYNTHETIC_CODE):
+        with pytest.raises(ValueError, match=_SYNTHETIC_CODE) as caught:
             LookupTableCreator(server, items)
+        assert "attributes FAKE_A and FAKE_B" in str(caught.value)
+        assert "FAKE one" not in str(caught.value)
+
+    def test_equal_but_distinct_tuples_are_one_row(self, server):
+        # the rule compares values, not object identity: equal (attribute, value name) built separately collapse
+        first = _make_value("FAKE " + "one", "FAKE_1")
+        again = _make_value("".join(["FAKE", " one"]), "FAKE_1")
+        assert LookupTableCreator(server, [first, again]).items == [first]
 
     def test_per_list_tables_follow_the_same_rule(self, server):
         twice = [_make_value("FAKE one", "FAKE_1"), _make_value("FAKE one", "FAKE_1")]

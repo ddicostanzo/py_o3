@@ -259,13 +259,17 @@ def distinct_standard_values(items: list[O3StandardValue]) -> list[O3StandardVal
     for item in items:
         code = leave_only_letters_numbers_or_underscore(str(item.numeric_code))
         identity = (item.attribute.string_code, item.value_name)
-        first = seen.setdefault(code, identity)
-        if first != identity:
-            raise ValueError(f"NumericCode {code} is used by more than one standard value "
-                             f"(attributes {first[0]} and {item.attribute.string_code}); a code must name one "
-                             f"(attribute, value name) pair, because the table keeps one row per NumericCode")
-        if first is identity:
+        if code not in seen:
+            seen[code] = identity
             distinct.append(item)
+            continue
+        first = seen[code]
+        if first == identity:
+            continue
+        where = (f"two value names under attribute {first[0]}" if first[0] == identity[0]
+                 else f"attributes {first[0]} and {identity[0]}")
+        raise ValueError(f"NumericCode {code} is used by more than one standard value ({where}); a code must name one "
+                         f"(attribute, value name) pair, because the table keeps one row per NumericCode")
     return distinct
 
 
