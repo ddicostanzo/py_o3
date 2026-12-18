@@ -29,12 +29,12 @@ uv run --extra dev pytest                  # Run all tests (container integratio
 uv run --extra dev pytest tests/<file>.py  # Run specific test file
 uv run --extra dev ruff check .           # Lint (CI gate)
 scripts/mssql_integration.sh               # SQL Server + PostgreSQL container loads, writer and migration tests end to end
-uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-lookup --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL)
+uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql --clean --phi-allowed --include-patient-hash  # Generate MSSQL DDL (add -s psql for PostgreSQL); StandardValuesLookup is always emitted, --include-lookup is a deprecated no-op
 uv run py-o3 load-aria --dry-run --report dry.json  # Aria DWH -> O3 loader; --dry-run reads the DWH only (AURA_* keys); a write run needs the O3_* keys, a --phi-allowed O3 and a terminal or --yes; test/QA patients are excluded, --exclusions (default ./aria_exclusions.json) overrides
 uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Draft a migration decisions file
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
-uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [flags]  # StandardValuesLookup MERGE, same schema version
+uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql [flags]  # StandardValuesLookup MERGE, same schema version
 uv sync --extra dev               # Install all dependencies (dev is an optional-dependencies extra, not a group)
 ```
 
@@ -47,7 +47,9 @@ src/
   api/
     data_model.py              # O3DataModel class — main entry point
     workflow.py                # create_model, create_tables, ddl_commands (the full CLI DDL), history_preamble,
-                               #   foreign_key_constraints, write_sql_to_text
+                               #   foreign_key_constraints, coded_foreign_key_constraints, write_sql_to_text
+    standard_value_codes.py    # StandardValueCodes: O3 attribute + value name -> NumericCode (writers, DDL DEFAULTs);
+                               #   UnknownStandardValue
   base/
     o3_element.py              # O3Element — base class for all O3 entities
     o3_key_element.py          # O3KeyElement — top-level ontology element (extends O3Element)
@@ -73,7 +75,8 @@ src/
                                #   LookupTableCreator, PatientIdentifierHash
       attribute_to_column.py   # AttributeToSQLColumn — maps O3 attributes to SQL columns
       relationship_to_column.py # ChildRelationshipToColumn — <Predicate>Id INT NOT NULL foreign key column
-      foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands
+      foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands; coded_columns, coded_foreign_key_name
+                               #   (the one FK-name function), CodedForeignKey, the 253-reference limit check
     aria_integration/
       queried_datatable.py     # Datatable — base class for parameterized SQL queries via pyodbc
       patient.py               # Patient — queries Aria DWH for patient data
@@ -220,6 +223,18 @@ SQLTable (base: table_name, columns, sql_server_type)
     the top of the DDL; see README "PostgreSQL history", #44)
 - `ForeignKeysConstraints` generates ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY commands
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with INSERT commands
+- **Coded columns hold O3 codes (#253)**: a coded `...Id` column (its attribute lists standard values;
+  `AttributeToSQLColumn.is_coded`) stores the value's `NumericCode` as `varchar(32)` (`text` in PSQL), not its name, with an
+  FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names). `workflow.coded_foreign_key_constraints`
+  emits the FKs after the relationship FKs, named by `foreign_keys.coded_foreign_key_name` (never rebuild that name
+  elsewhere); the lookup is always emitted (`--include-lookup` is a deprecated no-op, `include_lookup` is always in
+  `BuildFlags`); on MSSQL a build fails above 253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`)
+  turns a value name into the code under the column's own attribute: the writers (`load-aria` `RowSchema.coded_value`,
+  `dicom_ingest` `coded_values`) and the `ComparisonTypeId` DEFAULT use it, while maps, rules and
+  `delivery_device_map.json` keep names. Both writers probe for the coded FK and abort or refuse on an older database,
+  which is rebuilt (no data migration); the O3 login needs read access to `StandardValuesLookup` for that probe.
+  Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy` toggle
+  (`src/Resources/migrations/README.md`)
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient
 
 ### Key Design Patterns

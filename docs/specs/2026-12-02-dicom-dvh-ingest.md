@@ -39,7 +39,10 @@ metadata and the template's DVH metrics, and both can be queried by TG-263 name 
 - **DB writes.** The O3 MSSQL database only, through the existing `MSSQLConnection` (`ServerToConnect.O3`).
   - All SQL is parameterized.
   - Each plan uses one connection held for its single transaction. `MSSQLConnection.connection()` opens a new
-    connection on every call, so the writer must hold one.
+    connection on every call, so the writer must hold one. (Updated 2026-12-18, #253: a real run also opens one short
+    connection before the first plan for the coded-schema probe, and closes it. An O3 server that cannot be reached
+    at the probe aborts the run with exit 2, `ingest failed (<Class>)`, and writes no `--report` or `--json-out`
+    file; user decision 2026-12-18.)
   - `HistoryUser` is `'py-o3 ingest-dicom'` on every row written.
 - **New dependencies:** `pydicom>=3`, `numpy`, `regex`. The .NET patterns need variable-width lookbehind, which `re`
   cannot compile.
@@ -53,7 +56,15 @@ metadata and the template's DVH metrics, and both can be queried by TG-263 name 
   UID, and it must reach that patient through `RTTreatedPlan.RTCourseId → RTCourse.PatientId`.
 - **Column ownership.** There is one writer per column. The ETL owns every plan and EBRT column except those listed in
   Design step 7.
-- **Coded columns.** Stored as the plain O3 value name (e.g. `Supine`, `Target`, `cGy`).
+- **Coded columns.** *Updated 2026-12-18 (#253; until then the column held the value's name, e.g. `Supine`,
+  `Target`, `cGy`):* a coded `...Id` column holds the O3 `NumericCode` (`varchar(32)`) of the value, with a foreign
+  key to `StandardValuesLookup (NumericCode)`: `Supine` in `RTTreatedPlan.PatientPositionId` is stored as
+  `O3_0190220_00001`. The DICOM maps, `delivery_device_map.json` and `coded_values.py` still hold the value names;
+  the writer resolves each name to the code of the column's own attribute (`StandardValueCodes`) before it binds
+  anything, and a name the attribute does not list refuses the plan by its exception class name, with nothing
+  written. A real run first checks that the O3 database has the coded foreign keys (a database built before #253
+  aborts the run, exit 2) and, for that check, the O3 login needs read access to `StandardValuesLookup`. The database
+  is rebuilt; there is no data migration.
 - **Template choice.** One template per run, chosen with a CLI flag, and one template per plan: the last successful
   run wins.
 - **ETL coverage.** The ETL fills `DicomPlanUID` and never writes structure sets or structures.
@@ -256,6 +267,7 @@ New package `src/dicom_ingest/` plus a `py-o3 ingest-dicom` subcommand.
 | Patient or plan not matched, or mismatched | Plan refused, nothing written, non-zero exit |
 | DB error mid-plan | Rolled back, plan refused, the run continues |
 | Template invalid | The run aborts before any DICOM is read |
+| O3 database without the coded foreign keys, or O3 unreachable at the coded-schema probe (2026-12-18, #253) | The run aborts before the first plan, exit 2, nothing written, no report |
 
 In stdout and logs, each case appears as `plan #<n>: <outcome> (<reason>)`. `--report` adds the folder path.
 
