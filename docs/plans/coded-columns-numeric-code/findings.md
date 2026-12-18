@@ -440,3 +440,17 @@ Verdict: PASS (no BLOCKING); task-09 and task-10 criteria MET (container tests c
 - NOTES: migrated join total only asserted > 0 (pin exact); no accepted-code control in the 2026 value-name rejection
   test; _curly_label_rows compares under CI_AS (shell byte check is strict); test reads private RowSchema._attribute_of;
   writer test _insert filler "FAKE" would hit a future NOT NULL coded column.
+
+## review-integration (PR #257, spec axis + seams, head 66a2eab)
+
+No BLOCKING, no new WARNING. Spec axis: every task-03..10 criterion met (task-08 criterion 6 as amended; ingest exit 2);
+extras all documented. Seams: one coded predicate everywhere (2026 clean/raw coded sets equal, 218); one code spelling;
+FK names only via coded_foreign_key_name; shared columns pinned equal across writers; probes pinned equal.
+- NOTE 1: scripts/mssql_integration.sh coded_values_round_trip hard-codes fk_patient_sexatbirthid; print it from
+  coded_foreign_key_name in the existing heredoc.
+- NOTE 2: preflight.py and dicom_ingest/o3_writer.py repeat "StandardValuesLookup" instead of foreign_keys.LOOKUP_TABLE_NAME.
+- NOTE 3: tests still passing the deprecated --include-lookup: test_psql_history.py:29, test_installed_entry_point.py:79,
+  test_migration_fixtures.py:79, test_lookup_labels; the installed-wheel test never builds without the flag.
+- NOTE 4: ingest check_coded_schema checks only the FK, not the schema SHA: a 2025 database built by this generator
+  passes the probe; most 2026 codes then fail the FK (fail-safe), but relabelled codes shared by both releases would be
+  accepted and decode to the 2025 label. Pre-existing (ingest always assumed 2026); load-aria checks the SHA.
