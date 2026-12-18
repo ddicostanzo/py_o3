@@ -133,7 +133,8 @@ stays valid (user decision 2026-12-17: relabels are listed, with no decision).
 code and a plain column a value name, and the premise below stands: the script never UPDATEs an O3 data row or adds a
 history row, so it cannot translate. The pre-check batch counts the non-NULL values of the source column in the current
 and the history table and `THROW`s (`pre-check coded-plain-copy failed`; table, column and scope only) when any
-exists. With every value NULL the copy is the plain rename and `ALTER COLUMN`; for a populated column the curator
+exists. With every value NULL (a NOT NULL source: an empty table, current and history) the copy is the plain rename and
+`ALTER COLUMN`; for a populated column the curator
 chooses `new_empty` (user decision 2026-12-18; the plan's earlier name/code translation was dropped). This is not a
 loss in practice: ten of the eleven real 2025 to 2026 copy columns are coded lists that hold only a `None`
 placeholder, and the eleventh has an empty list after cleaning.
