@@ -50,7 +50,13 @@ for name, element in model.key_elements.items():
 ### Generate SQL tables
 
 ```python
-from api.workflow import create_model, create_tables, create_standard_value_lookup_table, foreign_key_constraints
+from api.workflow import (
+    coded_foreign_key_constraints,
+    create_model,
+    create_standard_value_lookup_table,
+    create_tables,
+    foreign_key_constraints,
+)
 from helpers.enums import SupportedSQLServers
 
 model = create_model("src/Resources/O3_20261106_Fixed.json", clean=True)
@@ -64,8 +70,9 @@ lookup = create_standard_value_lookup_table(model, sql_type)
 tables["StandardValuesLookup"] = lookup.sql_table()
 insert_commands = lookup.insert_commands()
 
-# Generate ALTER TABLE foreign key constraints
-fk_commands = foreign_key_constraints(model, sql_type)
+# Generate ALTER TABLE foreign key constraints: the O3 relationships, then one per coded column to
+# StandardValuesLookup (NumericCode); the lookup table must exist before the second list runs
+fk_commands = foreign_key_constraints(model, sql_type) + coded_foreign_key_constraints(model, sql_type)
 ```
 
 These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `AriaSourceKey`, `O3SchemaVersion`). For the full DDL the CLI
@@ -75,8 +82,11 @@ writes, use `ddl_commands`:
 from api.workflow import ddl_commands
 
 commands = ddl_commands(model, sql_type, "src/Resources/O3_20261106_Fixed.json", clean=True, phi_allowed=True,
-                        include_lookup=True, include_patient_hash=True)
+                        include_patient_hash=True)
 ```
+
+`StandardValuesLookup` is always part of the DDL. `ddl_commands(include_lookup=...)` is still accepted but ignored
+(it raises a `DeprecationWarning`).
 
 ### Write SQL to file
 
@@ -97,18 +107,24 @@ arguments.
 ### Generate the DDL
 
 ```bash
-uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s psql] [--clean] [--phi-allowed] [--include-lookup] [--include-patient-hash]
+uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s psql] [--clean] [--phi-allowed] [--include-patient-hash]
 ```
 
 - `-s/--server`: `mssql` (default) or `psql`.
 - `--clean`: fix common typos and data type issues while parsing the schema.
 - `--phi-allowed`: PHI columns (MRN) are `NOT NULL`; without it they are nullable.
-- `--include-lookup`: add the `StandardValuesLookup` table and its `INSERT` commands.
 - `--include-patient-hash`: add the `PatientIdentifierHash` table and its foreign key.
+- `--include-lookup`: deprecated and ignored (a warning goes to stderr). `StandardValuesLookup` and its `INSERT`
+  commands are always built, because every coded column is a foreign key to its `NumericCode`. `migrate` and
+  `migration-draft` accept the option the same way.
 
-The four build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256.
-Migration scripts must be generated with the same flags. Exit code: 0 on success, 1 when the schema cannot be read
-or the DDL cannot be built or written.
+The build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256;
+`include_lookup` is always among them. Migration scripts must be generated with the same flags. Exit code: 0 on
+success, 1 when the schema cannot be read or the DDL cannot be built or written.
+
+On SQL Server, a build fails when more than 253 foreign keys would reference `StandardValuesLookup` (SQL Server cannot
+`MERGE` into such a table, and `--refresh-lookup` and the migration steps `MERGE`); the 2026-11-06 fixed schema has
+218.
 
 ### Migrations (MSSQL)
 
@@ -119,7 +135,7 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
 - `uv run py-o3 migrate --from <schema basename> -o <dir> [build flags]`: write one migration script per step.
 - `uv run py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`: one-off script that adds
   `O3SchemaVersion.BuildFlags` to an older database.
-- `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [build flags]`:
+- `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql [build flags]`:
   bring `StandardValuesLookup` up to date on a database already at that schema (#135).
 
 `migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a

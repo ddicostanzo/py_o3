@@ -11,7 +11,7 @@ import dataclasses
 import re
 from functools import cache
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -74,11 +74,14 @@ def _lines(batches: list[str]) -> list[str]:
     return [line for b in batches for line in b.splitlines()]
 
 
-def _tidy(validated: ValidatedDecisions, flags: str = "", **kw) -> list[str]:
-    return _batches(migration_script(validated, flags, **kw))
+def _tidy(validated: ValidatedDecisions, flags: str = "include_lookup", **kw) -> list[str]:
+    # every script has the StandardValuesLookup MERGE now, and it reads the "to" schema file; a hand-built snapshot has
+    # none, so its MERGE is stubbed here (TestLookupMerge and TestRefreshLookup cover the real one)
+    with patch.object(mssql_script._Builder, "lookup_merge", return_value=["-- StandardValuesLookup MERGE (stub)"]):
+        return _batches(migration_script(validated, flags, **kw))
 
 
-def _small(old, new, flags: str = "", **decisions) -> list[str]:
+def _small(old, new, flags: str = "include_lookup", **decisions) -> list[str]:
     """Batches for a hand-built one-table pair with the given decisions."""
     return _tidy(check_decisions(_dec(**decisions), old, new), flags)
 
@@ -864,8 +867,26 @@ class TestLookupMerge:
         with pytest.raises(MigrationScriptError, match="FAKE_O3_9999999_00001"):
             mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE other name"))
 
-    def test_no_merge_without_the_flag(self, real):
-        assert "MERGE" not in real[1] and "StandardValuesLookup" not in real[1]
+    def test_every_script_merges_the_lookup_whatever_flags_were_given(self, real):
+        # REAL_FLAGS names no include_lookup: canonical_build_flags adds it, the MERGE and its guard row follow
+        _, script, b = real
+        assert "MERGE [dbo].[StandardValuesLookup]" in script
+        assert "('StandardValuesLookup', NULL, NULL, NULL, NULL, NULL, NULL)" in b[1]
+        assert "'include_lookup,include_patient_hash,phi_allowed'" in script
+
+    def test_a_migration_over_the_merge_limit_is_refused_naming_the_count(self, monkeypatch):
+        validated, _ = _generated("syn")  # a synthetic 254 coded columns in the "to" model
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(254)])
+        with pytest.raises(MigrationScriptError, match=r"254 foreign keys.*253 foreign keys"):
+            migration_script(validated, canonical_build_flags(**SYN_FLAGS), schemas_dir=SYN_DIR)
+
+    def test_a_migration_at_exactly_253_is_not_refused(self, monkeypatch):
+        validated, _ = _generated("syn")
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(253)])
+        assert "MERGE [dbo].[StandardValuesLookup]" in migration_script(
+            validated, canonical_build_flags(**SYN_FLAGS), schemas_dir=SYN_DIR)
 
 
 # ---------------------------------------------------------------- literals (quote doubling, ASCII)
@@ -976,9 +997,15 @@ class TestRefreshLookup:
         refresh = _body(_batches(lookup_refresh_script(self.PATH, flags))[2])
         assert refresh == _body(merge) + "\nCOMMIT TRANSACTION;"
 
-    def test_refused_without_include_lookup(self):
-        with pytest.raises(ValueError, match="include_lookup"):
-            lookup_refresh_script(self.PATH, canonical_build_flags(phi_allowed=True))
+    def test_a_refresh_over_the_merge_limit_is_refused(self, monkeypatch):
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(254)])
+        with pytest.raises(MigrationScriptError, match="254"):
+            lookup_refresh_script(self.PATH, canonical_build_flags(**self.FLAGS))
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(253)])
+        assert "MERGE [dbo].[StandardValuesLookup]" in lookup_refresh_script(self.PATH,
+                                                                             canonical_build_flags(**self.FLAGS))
 
     def test_non_canonical_flags_are_refused(self):
         with pytest.raises(ValueError, match="not canonical"):

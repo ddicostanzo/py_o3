@@ -137,8 +137,12 @@ class TestSnapshot:
 
     def test_snapshot_schema_records_flags(self):
         snap = snapshot_schema(NEW_REAL, phi_allowed=True, include_patient_hash=True, clean=False)
-        assert snap.build_flags == ("include_patient_hash", "phi_allowed")
+        assert snap.build_flags == ("include_lookup", "include_patient_hash", "phi_allowed")
         assert snap.schema_file == NEW_REAL.name
+
+    def test_snapshot_always_records_include_lookup(self):
+        assert snapshot_schema(NEW_REAL).build_flags == ("include_lookup",)
+        assert snapshot_schema(NEW_REAL, include_lookup=False).build_flags == ("include_lookup",)  # ignored
 
 
 _SNAPSHOT_FIELDS = ("name", "sql_type", "family", "length", "precision", "scale", "nullable", "default")

@@ -435,8 +435,9 @@ class MigrationDiff(ColumnDiff):
 
 
 def _flags(phi_allowed: bool, clean: bool, include_lookup: bool, include_patient_hash: bool) -> tuple[str, ...]:
-    flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
-                                  include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
+    # include_lookup is accepted and ignored: canonical_build_flags always includes it (every coded column references
+    # StandardValuesLookup, #253)
+    flags = canonical_build_flags(clean=clean, include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
     return tuple(filter(None, flags.split(",")))
 
 
@@ -468,7 +469,8 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
     clean : bool
         Recorded only: the model must have been built with it (see ``snapshot_schema``).
     include_lookup, include_patient_hash : bool
-        Recorded only: they add py_o3-owned tables, which are outside the diff.
+        Recorded only: they add py_o3-owned tables, which are outside the diff. ``include_lookup`` is deprecated and
+        ignored: the flag is always recorded.
 
     Returns
     -------

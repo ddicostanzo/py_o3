@@ -10,7 +10,9 @@ one more because one value is listed twice), and (5) the lookup labels are the r
 ``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
 golden row the generated row is the model's row rendered through ``string_literal`` while
 ``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
-set), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
+set), and (6a) the coded foreign keys (#253): one ALTER TABLE per coded column to StandardValuesLookup (NumericCode),
+stripped before the comparison and counted against the model's coded columns (the goldens already have the lookup, and
+the 2025 goldens were built with it, so the lookup block itself needs no allowance), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
 model's coded (table, column) set only, each one line (PostgreSQL already has ``text``), and (7) PostgreSQL
 trigger-based history (#44): the trigger
 functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
@@ -127,6 +129,24 @@ def _narrow_coded_columns(golden: str, model: O3DataModel) -> str:
     return "\n".join(lines)
 
 
+# one coded foreign key (#253): every coded column references the lookup; it is the only statement of this shape
+_CODED_FK = re.compile(r"^ALTER TABLE (\w+) ADD CONSTRAINT (\w+) FOREIGN KEY \((\w+)\) REFERENCES "
+                       r"StandardValuesLookup \(NumericCode\) ON DELETE NO ACTION ON UPDATE NO ACTION;\n", re.M)
+
+
+def _strip_coded_foreign_keys(actual: str, model: O3DataModel) -> str:
+    """#253: the DDL without its coded foreign key block, which must be one contiguous block of exactly one statement
+    per coded (table, column) of the model."""
+    coded = {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
+             for ke in model.key_elements.values() for attr in ke.list_attributes if attr.standard_values_list}
+    matches = list(_CODED_FK.finditer(actual))
+    assert len(matches) == len(coded) > 0
+    assert {(m.group(1), m.group(3)) for m in matches} == coded
+    start, end = matches[0].start(), matches[-1].end()
+    assert "".join(m.group(0) for m in matches) == actual[start:end]  # contiguous, nothing between them
+    return actual[:start] + actual[end:]
+
+
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
 _CASES = [
     ("o3_20250128_fixed_mssql.sql", ["-s", "mssql"], SupportedSQLServers.MSSQL, 1, "include_lookup"),
@@ -141,7 +161,7 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     out = tmp_path / "out.sql"
     with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
         warnings.simplefilter("ignore")
-        assert main(["-i", _SCHEMA, "-o", str(out), *flags, "--include-lookup"]) == 0
+        assert main(["-i", _SCHEMA, "-o", str(out), *flags]) == 0  # the lookup is always built (#253)
         model = O3DataModel(_SCHEMA, clean="--clean" in flags)
     with open(out, newline="", encoding="utf-8") as f:  # PostgreSQL labels may carry non-ASCII
         actual = f.read()
@@ -161,6 +181,7 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
         assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
     if server == SupportedSQLServers.MSSQL:
         expected = _narrow_coded_columns(expected, model)
+    actual = _strip_coded_foreign_keys(actual, model)
     expected, golden_list = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
     golden_rows = set(golden_list)  # a set: the golden repeats one identical row (#20)

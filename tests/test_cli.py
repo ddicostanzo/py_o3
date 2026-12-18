@@ -59,6 +59,7 @@ class TestBuildParser:
         assert args.clean is True
 
     def test_include_lookup_default_false(self):
+        # still parsed (deprecated no-op): the DDL always includes the lookup
         parser = _build_parser()
         args = parser.parse_args(["-i", "in.json", "-o", "out.sql"])
         assert args.include_lookup is False
@@ -148,6 +149,23 @@ class TestMainIntegration:
             assert "INSERT INTO" in content
         finally:
             os.unlink(output_path)
+
+    @pytest.mark.parametrize("server", ["mssql", "psql"])
+    def test_include_lookup_is_a_deprecated_no_op(self, tmp_path, capsys, server):
+        """The output is byte-identical with and without the flag; the flag only adds one stderr warning."""
+        plain, flagged = tmp_path / "plain.sql", tmp_path / "flagged.sql"
+        assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(plain), "-s", server]) == 0
+        assert "deprecated" not in capsys.readouterr().err
+        assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(flagged), "-s", server, "--include-lookup"]) == 0
+        assert capsys.readouterr().err.count("--include-lookup is deprecated and ignored") == 1
+        assert plain.read_bytes() == flagged.read_bytes()
+        content = plain.read_text(encoding="utf-8")
+        assert "CREATE TABLE StandardValuesLookup" in content and "REFERENCES StandardValuesLookup (NumericCode)" in content
+
+    def test_include_lookup_raises_no_python_deprecation_warning(self, tmp_path):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(tmp_path / "o.sql"), "--include-lookup"]) == 0
 
     @pytest.mark.skipif(
         not os.path.exists(_SCHEMA_PATH),

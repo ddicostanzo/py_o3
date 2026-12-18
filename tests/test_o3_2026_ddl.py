@@ -127,8 +127,8 @@ _CHANGED = [
 @pytest.mark.parametrize("server", _SERVERS)
 def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
     clean = gen(_FIXED, server, True)[0]
-    assert clean.endswith(", 'clean');\n")  # only the recorded BuildFlags value differs
-    assert gen(_FIXED, server, False)[0] == clean[:-len("'clean');\n")] + "'');\n"
+    assert clean.endswith(", 'clean,include_lookup');\n")  # only the recorded BuildFlags value differs
+    assert gen(_FIXED, server, False)[0] == clean[:-len("'clean,include_lookup');\n")] + "'include_lookup');\n"
 
 
 # (table, column) of the 21 columns that rule 6 (tools/fix_o3_schema.py, spec 2026-12-04 section 6.1) makes nullable;

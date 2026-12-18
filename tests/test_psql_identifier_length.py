@@ -192,5 +192,5 @@ class TestCheckUniqueIdentifiers:
 def test_cli_ddl_fits_without_shortening(schema, clean):
     path = str(_RESOURCES / f"{schema}.json")
     ddl = "".join(ddl_commands(_model(schema, clean), SupportedSQLServers.PSQL, path, clean=clean,
-                               include_lookup=True, include_patient_hash=True))
+                               include_patient_hash=True))
     assert _long_identifiers(ddl) == []

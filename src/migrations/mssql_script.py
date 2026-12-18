@@ -25,6 +25,7 @@ from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint
 from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
+from sql.data_model_to_sql.foreign_keys import check_lookup_foreign_key_limit, coded_columns
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
 from sql.dialects.mssql_dialect import MSSQL_SCHEMA, MSSQLDialect
 from sql.owned_tables import DVHIngestSource
@@ -215,6 +216,8 @@ def _lookup_merge_lines(model: O3DataModel) -> list[str]:
     """The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists."""
     try:  # one row per NumericCode (#20): the creator drops repeated rows and refuses a code used by two values
         items = create_standard_value_lookup_table(model, _MSSQL).items
+        # SQL Server cannot MERGE into a table that more than 253 foreign keys reference: refuse before any script text
+        check_lookup_foreign_key_limit(len(coded_columns(model, _MSSQL)), _MSSQL)
     except ValueError as exc:
         raise MigrationScriptError(str(exc)) from exc
     rows: dict[str, tuple[str, str, str, str]] = {}
@@ -561,8 +564,7 @@ class _Builder:
 
     def guard(self) -> list[str]:
         d = self.v.decisions
-        rows = [_guard_row(t, None) for t in sorted(self.guard_tables | ({"StandardValuesLookup"}
-                                                                          if "include_lookup" in self.flag_set else set()))]
+        rows = [_guard_row(t, None) for t in sorted(self.guard_tables | {"StandardValuesLookup"})]
         rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
         return [*_version_guard(d["from"]["sha256"], self.flags, "the schema this script migrates from"),
                 *_catalog_guard(rows), "BEGIN TRANSACTION;"]
@@ -589,8 +591,7 @@ class _Builder:
                 out.append(statements)
         if adds:
             out.append([fk.text.rstrip("\n") for fk in adds])
-        if "include_lookup" in self.flag_set:
-            out.append(self.lookup_merge())
+        out.append(self.lookup_merge())
         d = self.v.decisions
         out.append([
             f"INSERT INTO {_t('O3SchemaVersion')} (SchemaFile, SchemaSha256, BuildFlags) VALUES "
@@ -611,7 +612,7 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
     The script runs under ``sqlcmd -b`` (and stops at the guard even without it): ``:on error exit``, a guard batch
     that ends by opening the transaction, then pre-checks, schema changes and the ``O3SchemaVersion`` INSERT, then
     ``COMMIT``. It changes the schema by DDL only; the one data statement is the ``StandardValuesLookup`` MERGE
-    (with ``include_lookup``). Every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``.
+    (every build has the lookup). Every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``.
 
     Parameters
     ----------
@@ -621,9 +622,9 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
         The canonical build flag string (``api.workflow.canonical_build_flags``); it must equal the flags the
         decisions were validated with and is what the guard compares to the database's ``BuildFlags``.
     schemas_dir : str | Path | None
-        Directory holding the ``to`` schema file. Needed only when the step adds tables (their CREATE TABLE comes from
-        the generator) or the flags include ``include_lookup`` (the MERGE rows carry NumericCodes the snapshot lacks);
-        the file must match the decisions file's SHA-256.
+        Directory holding the ``to`` schema file. Always needed: the ``StandardValuesLookup`` MERGE rows carry
+        NumericCodes the snapshot lacks (and new tables' CREATE TABLE comes from the generator); the file must match
+        the decisions file's SHA-256.
 
     Returns
     -------
@@ -635,8 +636,9 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
     ValueError
         If ``build_flags`` is not canonical or differs from the validated flags.
     MigrationScriptError
-        If a change cannot be expressed (for example a column with a DEFAULT constraint that must change, or the
-        ``to`` schema is needed but ``schemas_dir`` was not given).
+        If a change cannot be expressed (for example a column with a DEFAULT constraint that must change, the
+        ``to`` schema is needed but ``schemas_dir`` was not given, or more than 253 foreign keys would reference
+        ``StandardValuesLookup``, which SQL Server cannot MERGE into).
     """
     builder = _Builder(validated, build_flags, schemas_dir)
     d = validated.decisions
@@ -716,7 +718,7 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     schema_path : str | Path
         The O3 schema file the database was built from (its bytes must hash to the recorded ``SchemaSha256``).
     build_flags : str
-        The canonical build flag string (``api.workflow.canonical_build_flags``); it must include ``include_lookup``.
+        The canonical build flag string (``api.workflow.canonical_build_flags``).
 
     Returns
     -------
@@ -726,15 +728,14 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical or lacks ``include_lookup``.
+        If ``build_flags`` is not canonical.
     MigrationScriptError
         If a NumericCode is used by two different values in the schema's value lists (rows repeated verbatim collapse to
-        one; the MERGE needs unique codes, see #20).
+        one; the MERGE needs unique codes, see #20), or more than 253 foreign keys would reference
+        ``StandardValuesLookup`` (SQL Server cannot MERGE into such a table).
     """
     _check_flags(build_flags)
     flag_set = {n for n in build_flags.split(",") if n}
-    if "include_lookup" not in flag_set:
-        raise ValueError("refreshing StandardValuesLookup needs the include_lookup build flag")
     path = Path(schema_path)
     sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     merge = _lookup_merge_lines(O3DataModel(str(path), clean="clean" in flag_set))
