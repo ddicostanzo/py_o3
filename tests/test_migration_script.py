@@ -20,7 +20,7 @@ from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
 from migrations.decisions import ValidatedDecisions, check_decisions, load_decisions, sha256_of
-from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, compare_columns, parse_sql_type
+from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
 from migrations.mssql_script import (
     PREFIX,
     MigrationScriptError,
@@ -93,6 +93,13 @@ def _retype(snapshot, table: str, column: str, sql_type: str, **changes):
     cols = tuple(dataclasses.replace(c, sql_type=sql_type, family=family, length=length, precision=precision,
                                      scale=scale, **changes) if c.name == column else c for c in tbl.columns)
     return dataclasses.replace(snapshot, tables={**snapshot.tables, table: dataclasses.replace(tbl, columns=cols)})
+
+
+def _col(**changes) -> ColumnDef:
+    """A hand-built column ``C`` (varchar(32), NOT NULL) for the unit tests of the literal helpers."""
+    base = ColumnDef(name="C", text="", sql_type="varchar(32)", family="text", length=32, precision=None, scale=None,
+                     nullable=False, default=None, numeric_code="O3_1", coded=False, values=(), source="attribute")
+    return dataclasses.replace(base, **changes)
 
 
 def _precheck(batches: list[str]) -> str:
@@ -316,10 +323,10 @@ class TestPreChecks:
         validated, _, b = both
         pre = _precheck(b)
         checked = 0
-        for table, old, new, _copy in _conversions(validated):
+        for table, old, new, is_copy in _conversions(validated):
             category = compare_columns(old, new).type_category
-            if category not in (CROSS_FAMILY, NARROWING):
-                continue
+            if category not in (CROSS_FAMILY, NARROWING) or (is_copy and old.coded != new.coded):
+                continue  # a coded <-> plain copy has the all-NULL abort instead (TestCodedPlainCopy)
             want = _expected_precheck(old, new)
             if want is None:
                 assert f"-- {table}.{old.name}: converts to {new.sql_type}, which has no length limit" in pre
@@ -343,7 +350,7 @@ class TestPreChecks:
         conv = [c for c in _conversions(validated) if compare_columns(c[1], c[2]).type_category in (CROSS_FAMILY, NARROWING)]
         assert len(conv) == 16  # 9 copy toggles to int + 7 type changes
         pre = _precheck(b)
-        assert pre.count("pre-check convert-text-to-number failed") == 2 * 10  # 9 toggles + YearOfInstallation
+        assert pre.count("pre-check convert-text-to-number failed") == 2 * 1  # YearOfInstallation; the 9 coded -> int copies abort first
         assert pre.count("pre-check convert-text-to-guid failed") == 2 * 2
         assert pre.count("converts to varchar(max), which has no length limit") == 4
 
@@ -381,12 +388,29 @@ class TestPreChecks:
         assert all("PRINT" in ln for ln in pre.splitlines() if ln.startswith("IF @n > 0 PRINT"))
         assert pre.count("NOT IN (") == 2 * len(expected)
 
-    def test_drift_lists_are_inlined_from_the_target_with_quotes_doubled(self, real):
+    def test_drift_lists_are_inlined_from_the_target_as_codes_not_names(self, real):
         pre = _precheck(real[2])
-        assert "'Bachelor''s degree'" in pre and "Bachelor's" not in pre
         assert " COLLATE Latin1_General_BIN2 NOT IN (" in pre
-        non_ascii = [v for t in real[0].new.tables.values() for c in t.columns for v in c.values if not v.isascii()]
-        assert non_ascii and "NCHAR(8220)" in pre
+        assert "Bachelor" not in pre  # a column stores codes (#253): the drift list holds codes, never value names
+        lists = re.findall(r"NOT IN \(([^)]*)\);", pre)
+        assert lists and all(re.fullmatch(r"'O3_\d{7}_\d{5}'(, 'O3_\d{7}_\d{5}')*", items) for items in lists)
+
+    def test_membership_lists_the_target_codes_for_a_coded_source_and_names_for_a_plain_one(self):
+        coded = _col(coded=True, values=("Low", "O'High"), codes=("c1", "c2"))
+        assert mssql_script._membership(coded, coded) == (
+            "[C] IS NOT NULL AND [C] COLLATE Latin1_General_BIN2 NOT IN ('c1', 'c2')")
+        plain = _col(coded=False, family="number", sql_type="int")
+        text = mssql_script._membership(plain, coded)
+        assert "CONVERT(varchar(max), [C])" in text and "NOT IN ('Low', 'O''High')" in text
+
+    def test_a_coded_definition_without_one_code_per_value_is_refused(self):
+        broken = _col(coded=True, values=("Low", "High"), codes=("c1",))
+        with pytest.raises(MigrationScriptError, match="one code per value"):
+            mssql_script._membership(broken, broken)
+        with pytest.raises(MigrationScriptError, match="one code per value"):
+            mssql_script._membership(_col(coded=True), _col(coded=True))
+        with pytest.raises(MigrationScriptError):
+            mssql_script._backfill_literal(broken, "Nope")
 
     def test_not_null_membership_and_drift_on_a_coded_column_becoming_not_null(self):
         old, new = _pair([_a("Level", 1, values=("Low", "High"), allow="Yes")],
@@ -398,39 +422,27 @@ class TestPreChecks:
         assert pre.count("pre-check not-null failed: SYNTHETICT.LevelId") == 2
         assert "warning drift: SYNTHETICT.LevelId (current): " in pre and "warning drift: SYNTHETICT.LevelId (history): " in pre
         assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
+        assert "NOT IN ('O3_1_1_0', 'O3_1_1_1')" in pre  # the drift lists are the target's codes, not 'Low', 'High'
+        assert "'Low'" not in pre
 
-    def test_copy_into_a_coded_column_has_an_aborting_membership_check(self):
+    def test_copy_into_a_coded_column_aborts_on_any_value_instead_of_a_membership_check(self):
         old, new = _pair([_a("Level", 1, "Integer")], [_a("Level", 1, values=("Low", "O'High"))])
         b = _small(old, new, toggles=[_tog("Level", "LevelId")])
         pre = _precheck(b)
-        for name in (T, T + "History"):
-            assert (f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND CONVERT(varchar(max), [Level]) "
-                    f"COLLATE Latin1_General_BIN2 NOT IN ('Low', 'O''High');") in pre
-        assert pre.count("pre-check membership failed: SYNTHETICT.Level (") == 2
-        # a coded column is varchar(32) (#253), a bounded text target: each table also gets a converted-length check
-        for name in (T, T + "History"):
-            assert f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND DATALENGTH(CONVERT(varchar(max), [Level])) > 32;" in pre
-        assert pre.count("THROW 50002") == 4
+        assert pre.count("pre-check coded-plain-copy failed: SYNTHETICT.Level (") == 2
+        assert "membership" not in pre and "convert-length" not in pre and "'Low'" not in pre
+        assert pre.count("THROW 50002") == 2
         # the rename comes first; the ALTER (int -> text) names the new column in a later batch
         rename = _first(b, f"EXEC sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';")
         alter = _first(b, "ALTER COLUMN [LevelId] varchar(32) NOT NULL;")
         assert _first(b, "DECLARE @n int") < rename < alter
 
-    def test_same_type_copy_into_a_coded_column_still_gets_the_membership_check(self):
+    def test_same_type_copy_into_a_coded_column_aborts_and_needs_no_alter(self):
         old, new = _pair([_a("Level", 1)], [_a("Level", 1, values=("Low", "High"))])
         old = _retype(old, T, "Level", "varchar(32)")  # the coded column's own type (#253)
         b = _small(old, new, toggles=[_tog("Level", "LevelId")])
-        assert "pre-check membership failed" in _precheck(b)
+        assert "pre-check coded-plain-copy failed" in _precheck(b)
         assert "ALTER COLUMN" not in "\n".join(b)
-
-    def test_plain_unbounded_text_copied_into_a_coded_column_is_a_narrowing_with_a_length_check(self):
-        old, new = _pair([_a("Level", 1)], [_a("Level", 1, values=("Low", "High"))])
-        b = _small(old, new, toggles=[_tog("Level", "LevelId")])
-        pre = _precheck(b)
-        assert "pre-check membership failed" in pre
-        for name in (T, T + "History"):
-            assert f"FROM [dbo].[{name}] WHERE [Level] IS NOT NULL AND DATALENGTH(CONVERT(varchar(max), [Level])) > 32;" in pre
-        assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
 
     def test_bounded_text_target_checks_the_converted_length_on_both_tables(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1)])
@@ -696,7 +708,11 @@ class TestForeignKeys:
         dropped = {re.search(r"\[(fk_\w+)\]", ln).group(1) for ln in drops}
         assert added >= {fk.name for fk in validated.diff.fk_added}
         assert dropped <= added | {fk.name for fk in validated.diff.fk_removed}
-        assert dropped - added == set()  # nothing is lost: no FK is removed by the real pair
+        # a relationship FK is never lost; the FKs that go are the lookup FKs of coded columns that stop being coded
+        # or are renamed (their replacements are added under the new name)
+        lost = dropped - added
+        by_name = {fk.name: fk for t in validated.old.tables.values() for fk in t.foreign_keys}
+        assert lost and all(by_name[n].referenced_table == "StandardValuesLookup" for n in lost)
         assert _first(b, "DROP CONSTRAINT IF EXISTS") < add_batch
 
     def test_target_fks_come_from_the_generator_verbatim(self, both):
@@ -805,8 +821,12 @@ class TestLookupMerge:
         assert "WHEN NOT MATCHED BY SOURCE AND t.ActiveFlag = 1 THEN" in merge
         assert "UPDATE SET ActiveFlag = 0, HistoryUser = 'py-o3 migrate';" in merge
         assert merge.count("UPDATE SET") == 2 and merge.rstrip().endswith("HistoryUser = 'py-o3 migrate';")
-        # after the FK adds, before the version row
-        assert _first(b, "ADD CONSTRAINT fk_") < _first(b, "MERGE") < _first(b, "INSERT INTO [dbo].[O3SchemaVersion]")
+        # after the pre-checks, before every FK drop and add and the DDL (a coded column's FK needs the lookup rows)
+        at = _first(b, "MERGE [dbo].[StandardValuesLookup]")
+        first_change = min(_first(b, "DROP CONSTRAINT IF EXISTS"), _first(b, "ADD CONSTRAINT fk_"),
+                           _first(b, "sp_rename"), _first(b, "ALTER TABLE", 2))
+        assert _first(b, "DECLARE @n int") < at < first_change
+        assert at < _first(b, "ADD CONSTRAINT fk_") < _first(b, "INSERT INTO [dbo].[O3SchemaVersion]")
 
     def test_source_rows_equal_the_fresh_builds_insert_rows(self, syn):
         validated, script, _ = syn
@@ -1049,3 +1069,209 @@ class TestPreCheckLocks:
             lock = f"SELECT @n = COUNT(*) FROM [dbo].[{table}] WITH (TABLOCKX, HOLDLOCK);"
             assert lock in pre, table
             assert pre.index(lock) < pre.index(f"FROM [dbo].[{table}] WHERE"), table
+
+
+# ---------------------------------------------------------------- coded columns store codes (#253)
+
+
+class TestCodedColumns:
+    def test_a_name_backfill_is_written_as_its_code(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "Known"), codes=("c1", "c2"))])
+        text = "\n".join(_small(old, new, backfills=[_bf("LevelId", "Known")]))
+        assert "ADD [LevelId] varchar(32) NOT NULL CONSTRAINT DF_mig_1 DEFAULT 'c2' WITH VALUES;" in text
+        assert "Known" not in text
+        assert "DROP CONSTRAINT DF_mig_1;" in text  # the fresh build has no default on this column
+
+    def test_a_backfill_equal_to_the_fresh_default_code_keeps_the_constraint(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("=", "Known"), codes=("c1", "c2"))])
+        new = _retype(new, T, "LevelId", "varchar(32)", default="'c1'")  # the fresh build's DEFAULT is the code of '='
+        text = "\n".join(_small(old, new, backfills=[_bf("LevelId", "=")]))
+        assert "DEFAULT 'c1' WITH VALUES;" in text and "'='" not in text
+        assert "DROP CONSTRAINT DF_mig_1" not in text
+
+    def test_the_real_comparison_type_backfill_stores_the_equal_to_code_not_the_name(self, real):
+        script = real[1]
+        assert ("ALTER TABLE [dbo].[DVHMetric] ADD [ComparisonTypeId] varchar(32) NOT NULL CONSTRAINT DF_mig_1 "
+                "DEFAULT 'O3_0430040_00011' WITH VALUES;") in script
+        assert "DEFAULT '='" not in script
+
+    def test_a_backfill_name_the_list_cannot_resolve_is_refused_not_guessed(self):
+        listed = _col(coded=True, values=("A", "A"), codes=("c1", "c2"))
+        with pytest.raises(MigrationScriptError, match="ambiguous"):
+            mssql_script._backfill_literal(listed, "A")
+        with pytest.raises(MigrationScriptError, match="not in the list"):
+            mssql_script._backfill_literal(listed, "B")
+        assert mssql_script._backfill_literal(_col(), "plain") == "'plain'"
+
+    def test_a_new_coded_column_gets_its_lookup_fk_after_the_merge_and_after_the_column(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "High"), allow="Yes")])
+        b = _small(old, new)
+        merge, add_col, add_fk = (_first(b, n) for n in (
+            "-- StandardValuesLookup MERGE (stub)", f"ALTER TABLE [dbo].[{T}] ADD LevelId varchar(32) NULL;",
+            f"ADD CONSTRAINT fk_{T}_LevelId FOREIGN KEY (LevelId) REFERENCES StandardValuesLookup (NumericCode)"))
+        assert merge < add_col < add_fk
+        assert not any("DROP CONSTRAINT IF EXISTS" in x for x in b)  # nothing to drop for a new column
+
+    def test_a_touched_coded_column_drops_and_re_adds_its_fk_around_the_alter(self):
+        old, new = _pair([_a("Level", 1, values=("Low", "High"), allow="Yes")],
+                         [_a("Level", 1, values=("Low", "High"), allow="No")])
+        b = _small(old, new)
+        drop = _first(b, f"ALTER TABLE [dbo].[{T}] DROP CONSTRAINT IF EXISTS [fk_{T}_LevelId];")
+        alter = _first(b, f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [LevelId] varchar(32) NOT NULL;")
+        add = _first(b, f"ADD CONSTRAINT fk_{T}_LevelId FOREIGN KEY (LevelId) REFERENCES StandardValuesLookup")
+        assert drop < alter < add
+
+    def test_a_dropped_coded_column_drops_its_fk_first_and_does_not_re_add_it(self):
+        old, new = _pair([_a("Note", 1), _a("Level", 2, values=("Low", "High"), allow="Yes")], [_a("Note", 1)])
+        text_batches = _small(old, new, removals=[_rem("LevelId")])
+        drop_fk = _first(text_batches, f"DROP CONSTRAINT IF EXISTS [fk_{T}_LevelId];")
+        drop_col = _first(text_batches, f"ALTER TABLE [dbo].[{T}] DROP COLUMN [LevelId];")
+        assert drop_fk < drop_col
+        assert f"ADD CONSTRAINT fk_{T}_LevelId" not in "\n".join(text_batches)
+
+    def test_a_renamed_coded_column_drops_the_old_fk_and_adds_the_new_one(self):
+        old, new = _pair([_a("Old", 1, values=("Low",))], [_a("New", 1, values=("Low",))])
+        text = "\n".join(_small(old, new, columns=[_ren("OldId", "NewId")]))
+        assert f"DROP CONSTRAINT IF EXISTS [fk_{T}_OldId];" in text
+        assert f"ADD CONSTRAINT fk_{T}_NewId FOREIGN KEY (NewId) REFERENCES StandardValuesLookup" in text
+        assert f"ADD CONSTRAINT fk_{T}_OldId" not in text
+
+    def test_every_coded_fk_of_the_real_target_is_re_added_when_its_table_is_touched(self, real):
+        validated, script, _ = real
+        patient = [fk for fk in validated.new.tables["Patient"].foreign_keys if fk.referenced_table == "StandardValuesLookup"]
+        assert patient
+        for fk in patient:
+            assert fk.text.rstrip("\n") in script
+            assert f"ALTER TABLE [dbo].[Patient] DROP CONSTRAINT IF EXISTS [{fk.name}];" in script
+
+    def test_the_script_builds_its_dialect_through_get_dialect(self):
+        source = (ROOT / "src" / "migrations" / "mssql_script.py").read_text(encoding="utf-8")
+        assert "get_dialect(" in source and "MSSQLDialect(" not in source
+
+
+class TestRelabelHeader:
+    def _relabel_pair(self):
+        return _pair([_a("Level", 1, values=("Low", "High"), codes=("c1", "c2"))],
+                     [_a("Level", 1, values=("O'Low", "H\u201cigh $(x)"), codes=("c1", "c2"))])
+
+    def test_the_header_lists_each_relabel_as_an_ascii_comment_with_literals(self):
+        old, new = self._relabel_pair()
+        header = _small(old, new)[0]
+        lines = [ln for ln in header.splitlines() if ln.startswith("--   c")]
+        assert len(lines) == 2
+        assert lines[0] == f"--   c1 [{T}.LevelId]: 'Low' -> 'O''Low'"
+        assert "NCHAR(8220)" in lines[1] and "$(" not in header and header.isascii()
+        assert "2 StandardValuesLookup row(s) are relabeled" in header
+        assert "no decision needed" in header
+
+    def test_the_lookup_merge_is_the_only_statement_a_relabel_causes(self):
+        old, new = self._relabel_pair()
+        text = "\n".join(_small(old, new))
+        assert "-- StandardValuesLookup MERGE (stub)" in text
+        for statement in ("ALTER TABLE", "sp_rename", "DROP CONSTRAINT", "ADD CONSTRAINT", "pre-check"):
+            assert statement not in text, statement  # no DDL, no FK change, no data check: the MERGE rewrites the label
+
+    def test_a_pair_without_relabels_has_no_relabel_lines(self):
+        old, new = _pair([_a("Level", 1, values=("Low",))], [_a("Level", 1, values=("Low",))])
+        assert "relabel" not in _small(old, new)[0]
+
+    def test_real_pair_header_lists_every_relabel_and_synthetic_header_lists_its_own(self, real, syn):
+        lines = [ln for ln in real[2][0].splitlines() if re.match(r"--   O3_\d{7}_\d{5} \[", ln)]
+        assert len(lines) == 19 and "19 StandardValuesLookup row(s) are relabeled" in real[2][0]
+        assert any("AlchoholDrinksPerWeekId -> PatientInformation.HistoryOfTobaccoUseId" in ln for ln in lines)
+        assert "relabeled" in syn[2][0]
+
+    def test_the_header_adds_no_statement_the_batch_tests_would_see(self, both):
+        assert all(line.startswith(("--", ":on error exit")) for line in both[2][0].splitlines())
+
+
+class TestCodedPlainCopy:
+    """A coded <-> plain copy never moves a stored value: the pre-check aborts on any non-NULL, current or history.
+
+    A coded column stores a code and a plain one a value name, and the script never UPDATEs an O3 row (the spec's
+    no-UPDATE, no-history-row premise), so only an all-NULL column may copy (sp_rename + ALTER).
+    """
+
+    CHECK = "pre-check coded-plain-copy failed: "
+
+    @staticmethod
+    def _copies(validated):
+        decided = {(e["table"], e["from"], e["to"]) for e in validated.decisions["toggles"] if e["decision"] == "copy"}
+        return [t for t in validated.diff.toggles if (t.table, t.old, t.new) in decided]
+
+    def test_every_real_and_synthetic_copy_toggle_aborts_on_any_value_in_both_tables(self, both):
+        validated, _, b = both
+        pre = _precheck(b)
+        copies = self._copies(validated)
+        for t in copies:
+            old_name = f"[{t.old}]"
+            for name, scope in ((t.table, "current"), (f"{t.table}History", "history")):
+                assert f"SELECT @n = COUNT(*) FROM [dbo].[{name}] WHERE {old_name} IS NOT NULL;\n" \
+                       f"IF @n > 0 BEGIN SET @msg = CONCAT('{self.CHECK}{t.table}.{t.old} ({scope}): '" in pre, (t, scope)
+        assert pre.count(self.CHECK) == 2 * len(copies)  # and no other copy has the check (the synthetic pair has none)
+
+    def test_the_real_pair_has_eleven_copies_and_the_synthetic_pair_none(self):
+        assert len(self._copies(_generated("real")[0])) == 11
+        assert self._copies(_generated("syn")[0]) == []
+
+    def test_the_abort_precedes_every_change_and_names_no_value(self, both):
+        _, script, b = both
+        pre = _precheck(b)
+        for line in pre.splitlines():
+            if self.CHECK in line:
+                assert line.startswith("IF @n > 0 BEGIN SET @msg = CONCAT('pre-check coded-plain-copy failed: ")
+                assert line.endswith("N' row(s)'); THROW 50002, @msg, 1; END;")
+        if self.CHECK in script:
+            first_change = min(i for i, x in enumerate(b) if i > 1 and re.search(r"sp_rename|ALTER TABLE", x))
+            assert _first(b, self.CHECK) < first_change
+
+    def test_no_update_statement_targets_an_o3_table_and_no_translation_is_emitted(self, both):
+        _, script, b = both
+        for batch in b:
+            if "MERGE [dbo].[StandardValuesLookup]" in batch:
+                continue
+            text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
+            assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE)
+        assert "CASE WHEN" not in script and "not translated" not in script
+
+    def test_a_copy_that_is_a_plain_rename_has_no_such_check(self):
+        old, new = _pair([_a("Old", 1)], [_a("New", 1)])
+        text = "\n".join(_small(old, new, columns=[_ren("Old", "New")]))
+        assert "coded-plain-copy" not in text
+        old, new = _pair([_a("Old", 1, values=("Low",))], [_a("New", 1, values=("Low",))])
+        assert "coded-plain-copy" not in "\n".join(_small(old, new, columns=[_ren("OldId", "NewId")]))
+
+    def test_plain_to_coded_replaces_the_name_membership_check(self):
+        old, new = _pair([_a("Level", 1, "Integer")], [_a("Level", 1, values=("Low", "High"))])
+        b = _small(old, new, toggles=[_tog("Level", "LevelId")])
+        pre = _precheck(b)
+        for name in (T, T + "History"):
+            assert f"SELECT @n = COUNT(*) FROM [dbo].[{name}] WHERE [Level] IS NOT NULL;" in pre
+        assert pre.count(self.CHECK) == 2
+        assert "pre-check membership" not in pre and "convert-length" not in pre
+        # all-NULL data stays a plain rename + ALTER
+        assert f"EXEC sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';" in "\n".join(b)
+        assert "ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
+
+    def test_coded_to_plain_numeric_target_has_only_the_abort_for_the_copy(self):
+        old, new = _pair([_a("Level", 1, values=("Low", "High"))], [_a("Level", 1, "Integer")])
+        pre = _precheck(_small(old, new, toggles=[_tog("LevelId", "Level")]))
+        assert pre.count(self.CHECK) == 2
+        assert "convert-text-to-number" not in pre
+
+    def test_a_not_null_target_still_gets_its_own_null_check(self):
+        old, new = _pair([_a("Level", 1, "Integer", allow="Yes")], [_a("Level", 1, values=("Low",), allow="No")])
+        pre = _precheck(_small(old, new, toggles=[_tog("Level", "LevelId")]))
+        assert pre.count("pre-check not-null failed") == 2 and pre.count(self.CHECK) == 2
+
+    def test_a_from_side_over_the_foreign_key_limit_is_refused_by_the_migration_only(self):
+        validated, _ = _generated("syn")
+        table = next(iter(validated.old.tables.values()))
+        fake = tuple(ForeignKey(f"fk_FAKE{i}", table.name, "StandardValuesLookup", "") for i in range(254))
+        old = dataclasses.replace(validated.old, tables={**validated.old.tables, table.name: dataclasses.replace(
+            table, foreign_keys=table.foreign_keys + fake)})
+        wide = ValidatedDecisions(validated.decisions, old, validated.new, validated.diff)
+        with pytest.raises(MigrationScriptError, match=r"25\d foreign keys.*253 foreign keys"):
+            migration_script(wide, canonical_build_flags(**SYN_FLAGS), schemas_dir=SYN_DIR)
+        assert "MERGE [dbo].[StandardValuesLookup]" in lookup_refresh_script(  # the refresh counts the schema it reads
+            SYN_DIR / "SYNTHETIC_O3_B.json", canonical_build_flags(**SYN_FLAGS))

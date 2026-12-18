@@ -29,8 +29,10 @@ from migrations.diff import (
     SchemaSnapshot,
     classify_diff,
     diff_table_pair,
+    find_relabels,
     parse_sql_type,
     snapshot_schema,
+    value_codes,
 )
 
 VERSION = 1
@@ -163,6 +165,15 @@ def _sentinel(values: tuple[str, ...]) -> str:
     return TODO
 
 
+def _relabel_entry(relabel) -> dict:
+    """One ``relabels`` entry of a draft: the code, where it is now and its old and new label (information only)."""
+    entry = {"code": relabel.code, "table": relabel.new_table, "column": relabel.new_column,
+             "from_label": relabel.old_label, "to_label": relabel.new_label}
+    if (relabel.old_table, relabel.old_column) != (relabel.new_table, relabel.new_column):
+        entry.update(from_table=relabel.old_table, from_column=relabel.old_column)
+    return entry
+
+
 def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: bool = False, clean: bool = False,
                     include_lookup: bool = False, include_patient_hash: bool = False) -> dict:
     """
@@ -172,7 +183,9 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     narrowing, every removal and every NOT NULL addition needing a backfill; nothing that needs no decision. A pair
     sharing a NumericCode appears only in ``renames`` / ``toggles``, never as a removal or backfill (validation asks
     for those entries once the pair is decided). A coded backfill is pre-filled with the first target-list member
-    matching Unknown, Not documented, Not specified, then Other, with reason ``"TODO"``.
+    matching Unknown, Not documented, Not specified, then Other, with reason ``"TODO"``. The last key, ``relabels``,
+    lists every NumericCode whose lookup row the migration rewrites (a new label or a new attribute, ``find_relabels``)
+    for information only: it needs no decision and validation ignores it.
 
     Parameters
     ----------
@@ -229,6 +242,7 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
                          for t in diff.type_changes if t.category in _DECIDED_CATEGORIES],
         "removals": removals,
         "backfills": backfills,
+        "relabels": [_relabel_entry(r) for r in find_relabels(old, new)],
     }
 
 
@@ -414,8 +428,11 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     toggles sharing a source or target; a change kind with no DDL mapping; a missing removal entry (for a removed
     column or table not carried over by a rename or copy) or backfill (for a NOT NULL addition not carried over, and
     for a ``new_empty`` type change on a NOT NULL column); a removal, backfill or type_changes entry that is stale; a
-    coded backfill outside the target value list; a nullable backfill that is not exactly ``true``, that also has
-    a value, or that is on a column that is not coded or whose list has an Unknown-like member.
+    coded backfill outside the target value list or naming a value the list gives two codes; a nullable backfill
+    that is not exactly ``true``, that also has a value, or that is on a column that is not coded or whose list has an
+    Unknown-like member.
+
+    The ``relabels`` section of a draft is information only and is not read here.
 
     Parameters
     ----------
@@ -617,8 +634,13 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
             problems.add(f"TODO value in backfills entry {_name(key)}{hint}")
         elif not isinstance(value, str):
             problems.add(f"backfills entry {_name(key)} needs a text value, got {value!r}")
-        elif col is not None and col.coded and value not in col.values:
-            problems.add(f"backfills entry {_name(key)}: value {value!r} is not in the target value list")
+        elif col is not None and col.coded:
+            codes = value_codes(col, value)
+            if not codes:
+                problems.add(f"backfills entry {_name(key)}: value {value!r} is not in the target value list")
+            elif len(codes) > 1:  # the column stores a code, and a name with two codes cannot pick one
+                problems.add(f"backfills entry {_name(key)}: value {value!r} is ambiguous: the target value list "
+                             f"gives it more than one code")
 
     if problems.items:
         raise DecisionsError(problems.items)

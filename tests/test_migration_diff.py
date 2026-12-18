@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import foreign_key_constraints
+from api.workflow import coded_foreign_key_constraints, foreign_key_constraints
 from helpers.enums import SupportedSQLServers
 from migrations.diff import (
     ColumnDef,
     ColumnRef,
     classify_diff,
     compare_columns,
+    find_relabels,
     parse_sql_type,
     snapshot_model,
     snapshot_schema,
@@ -31,12 +32,15 @@ NEW_REAL = RESOURCES / "O3_20261106_Fixed.json"
 # ---------------------------------------------------------------- synthetic schema builders
 
 
-def _attr(code: str, numeric: str, dtype: str = "String", values: tuple[str, ...] = (), allow: str = "No") -> dict:
+def _attr(code: str, numeric: str, dtype: str = "String", values: tuple[str, ...] = (), allow: str = "No",
+          codes: tuple[str, ...] | None = None) -> dict:
+    """An attribute dict; value ``i`` gets the code ``<numeric>_<i>`` unless ``codes`` names one per value."""
+    codes = codes if codes is not None else tuple(f"{numeric}_{i}" for i in range(len(values)))
     return {
         "ValueName": code.split("_", 1)[1], "ValueType": "Attribute", "StringCode": code, "NumericCode": numeric,
         "Definition": "", "ValuePriority": "Required", "MoreThanOneValueAllowed": "No", "ValueDataType": dtype,
         "StandardValuesUse": "None Specified",
-        "StandardValuesList": [f"{v} {{{numeric}_{i}}}" for i, v in enumerate(values)],
+        "StandardValuesList": [f"{v} {{{c}}}" for v, c in zip(values, codes, strict=True)],
         "ReferenceSystemForValues": None, "AllowNullValues": allow, "ValueExample": "",
         "SCTID": None, "NCITC": None, "NCIMT": None,
     }
@@ -97,7 +101,8 @@ class TestSnapshot:
             assert lines[0].startswith(f"{name}Id INT IDENTITY")
             assert lines[1:1 + len(texts)] == texts, name
             assert lines[1 + len(texts)].startswith("HistoryUser")
-        fresh_fks = sorted(foreign_key_constraints(model, SupportedSQLServers.MSSQL))
+        fresh_fks = sorted([*foreign_key_constraints(model, SupportedSQLServers.MSSQL),
+                            *coded_foreign_key_constraints(model, SupportedSQLServers.MSSQL, phi_allowed)])
         assert sorted(fk.text for t in snap.tables.values() for fk in t.foreign_keys) == fresh_fks
 
     def test_snapshot_fields(self):
@@ -117,12 +122,14 @@ class TestSnapshot:
         assert (fk.source, fk.numeric_code, fk.coded, fk.nullable, fk.sql_type) == ("relationship", None, False, False, "INT")
         kind = cols["KindId"]
         assert (kind.numeric_code, kind.coded, kind.values, kind.sql_type) == ("O3_2_1", True, ("Alpha", "Beta"), "varchar(32)")
+        assert kind.codes == ("O3_2_1_0", "O3_2_1_1")  # index-parallel with the names, as the lookup stores them
         assert (kind.family, kind.length, kind.nullable) == ("text", 32, False)  # a coded column stores a code (#253)
         assert (cols["Eq"].nullable, cols["Eq"].default) == (False, "'='")
         key = cols["Key"]  # reserved word: the text is bracketed, the name is not
         assert key.text.startswith("[Key] ") and key.nullable and key.sql_type == "int"
         assert [(f.name, f.table, f.referenced_table) for f in child.foreign_keys] == [
-            ("fk_SYNTHETICChild_SYNTHETICParent", "SYNTHETICChild", "SYNTHETICParent")]
+            ("fk_SYNTHETICChild_SYNTHETICParent", "SYNTHETICChild", "SYNTHETICParent"),
+            ("fk_SYNTHETICChild_KindId", "SYNTHETICChild", "StandardValuesLookup")]  # the coded column's FK, last
 
     def test_phi_flag_changes_nullability(self):
         ke = _ke("SYNTHETICT", "O3_1", [_attr("SYNTHETICT_A", "O3_1_1",
@@ -305,10 +312,15 @@ class TestSurvivingColumns:
         assert [fk.name for fk in d.fk_removed] == ["fk_SYNTHETICT_SYNTHETICP1"]
 
     def test_value_list_changes_per_coded_column(self):
-        d = _diff([_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two", "Three")))],
-                  [_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Three", "Four")))])
+        d = _diff([_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two", "Three"), codes=("c1", "c2", "c3")))],
+                  [_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Three", "Four"), codes=("c1", "c3", "c4")))])
         [c] = d.value_list_changes
-        assert (c.table, c.column, c.added, c.removed) == ("SYNTHETICT", "AId", ("Four",), ("Two",))
+        assert (c.table, c.column, c.added, c.removed) == ("SYNTHETICT", "AId", ("c4",), ("c2",))  # codes, not names
+
+    def test_a_value_whose_name_changes_but_whose_code_stays_is_not_a_value_list_change(self):
+        d = _diff([_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("c1", "c2")))],
+                  [_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Uno", "Two"), codes=("c1", "c2")))])
+        assert d.value_list_changes == () and not d.has_changes
 
     def test_unchanged_schema_has_empty_diff(self):
         els = [_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One",)))]
@@ -350,12 +362,111 @@ class TestCompareColumns:
         assert c.type_category is None and not c.changed
 
     def test_values_compared_only_when_both_coded(self):
-        a = _col("varchar(max)", coded=True, values=("A", "B"))
-        b = _col("varchar(max)", coded=True, values=("B", "C"))
+        a = _col("varchar(max)", coded=True, values=("A", "B"), codes=("a", "b"))
+        b = _col("varchar(max)", coded=True, values=("B", "C"), codes=("b", "c"))
         c = compare_columns(a, b)
-        assert (c.values_added, c.values_removed) == (("C",), ("A",))
+        assert (c.values_added, c.values_removed) == (("c",), ("a",))
+        renamed = compare_columns(a, _col("varchar(max)", coded=True, values=("X", "Y"), codes=("a", "b")))
+        assert (renamed.values_added, renamed.values_removed) == ((), ()) and not renamed.changed
         plain = compare_columns(a, _col("varchar(max)"))
         assert plain.values_added == () and plain.values_removed == ()
+
+
+class TestCodes:
+    """ColumnDef.codes: index-parallel with values, the lookup's own code spelling, deduplicated by (name, code)."""
+
+    def test_codes_are_sanitized_like_the_lookup_rows(self):
+        snap = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("O3-1.1 a", "O3_1_1_2"))))
+        col = snap.tables["SYNTHETICT"].columns[0]
+        assert col.codes == ("O311a", "O3_1_1_2")
+
+    def test_one_name_under_two_codes_keeps_both_index_parallel(self):
+        snap = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Same", "Same", "Other"), codes=("c1", "c2", "c3"))))
+        col = snap.tables["SYNTHETICT"].columns[0]
+        assert col.values == ("Same", "Same", "Other") and col.codes == ("c1", "c2", "c3")
+
+    def test_a_pair_listed_twice_collapses_to_one_entry(self):
+        snap = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Same", "Same", "Other"), codes=("c1", "c1", "c3"))))
+        col = snap.tables["SYNTHETICT"].columns[0]
+        assert col.values == ("Same", "Other") and col.codes == ("c1", "c3")
+
+    def test_every_coded_column_of_the_real_schemas_is_index_parallel(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            snaps = [snapshot_schema(OLD_REAL), snapshot_schema(NEW_REAL)]
+        for snap in snaps:
+            for table in snap.tables.values():
+                for col in table.columns:
+                    assert len(col.values) == len(col.codes) and bool(col.codes) == col.coded, (table.name, col.name)
+
+
+class TestCodedForeignKeys:
+    def test_one_fk_per_coded_column_named_by_the_generators_function(self):
+        from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            snap = snapshot_schema(NEW_REAL, phi_allowed=True)
+        for table in snap.tables.values():
+            names = {c.name for c in table.columns if c.coded}
+            coded_fks = {fk.name: fk for fk in table.foreign_keys if fk.referenced_table == "StandardValuesLookup"}
+            assert set(coded_fks) == {coded_foreign_key_name(table.name, n, SupportedSQLServers.MSSQL) for n in names}
+            assert all(fk.table == table.name for fk in coded_fks.values())
+        assert sum(1 for t in snap.tables.values() for fk in t.foreign_keys
+                   if fk.referenced_table == "StandardValuesLookup") == 218
+
+    def test_a_renamed_coded_column_replaces_its_fk(self):
+        d = _diff([_t(_attr("SYNTHETICT_Old", "O3_1_1", values=("A",)))],
+                  [_t(_attr("SYNTHETICT_New", "O3_1_1", values=("A",)))])
+        assert [fk.name for fk in d.fk_removed] == ["fk_SYNTHETICT_OldId"]
+        assert [fk.name for fk in d.fk_added] == ["fk_SYNTHETICT_NewId"]
+
+    def test_a_toggle_to_plain_removes_the_fk_and_a_toggle_to_coded_adds_it(self):
+        coded = [_t(_attr("SYNTHETICT_Level", "O3_1_1", values=("A",)))]
+        plain = [_t(_attr("SYNTHETICT_Level", "O3_1_1"))]
+        assert [fk.name for fk in _diff(coded, plain).fk_removed] == ["fk_SYNTHETICT_LevelId"]
+        assert [fk.name for fk in _diff(plain, coded).fk_added] == ["fk_SYNTHETICT_LevelId"]
+
+    def test_the_fk_text_is_the_generators_statement(self):
+        snap = _snap(_t(_attr("SYNTHETICT_Level", "O3_1_1", values=("A",))))
+        [fk] = snap.tables["SYNTHETICT"].foreign_keys
+        assert fk.text == ("ALTER TABLE SYNTHETICT ADD CONSTRAINT fk_SYNTHETICT_LevelId FOREIGN KEY (LevelId) "
+                           "REFERENCES StandardValuesLookup (NumericCode) ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
+
+
+class TestRelabels:
+    def test_a_changed_label_under_the_same_code_is_a_relabel(self):
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("c1", "c2"))))
+        new = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Uno", "Two"), codes=("c1", "c2"))))
+        [r] = find_relabels(old, new)
+        assert (r.code, r.old_label, r.new_label) == ("c1", "One", "Uno")
+        assert (r.old_table, r.old_column) == (r.new_table, r.new_column) == ("SYNTHETICT", "AId")
+
+    def test_a_code_moved_to_another_attribute_is_a_relabel_even_with_the_same_label(self):
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One",), codes=("c1",))))
+        new = _snap(_t(_attr("SYNTHETICT_B", "O3_1_1", values=("One",), codes=("c1",))))
+        [r] = find_relabels(old, new)
+        assert (r.old_column, r.new_column, r.old_label, r.new_label) == ("AId", "BId", "One", "One")
+
+    def test_added_removed_and_unchanged_codes_are_not_relabels(self):
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("c1", "c2"))))
+        new = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Three"), codes=("c1", "c3"))))
+        assert find_relabels(old, new) == ()
+
+    def test_a_column_without_codes_fails_loudly(self):
+        snap = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One",))))
+        table = snap.tables["SYNTHETICT"]
+        broken = dataclasses.replace(table, columns=(dataclasses.replace(table.columns[0], codes=()),))
+        with pytest.raises(ValueError):
+            find_relabels(dataclasses.replace(snap, tables={"SYNTHETICT": broken}), snap)
+
+    def test_real_pair_relabels(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            relabels = find_relabels(snapshot_schema(OLD_REAL, phi_allowed=True),
+                                     snapshot_schema(NEW_REAL, phi_allowed=True))
+        assert len(relabels) == 19  # 12 changed labels, plus the 7 codes of the accepted AlchoholDrinksPerWeek rename
+        assert sum(r.old_label != r.new_label for r in relabels) == 12
+        assert len({r.code for r in relabels}) == len(relabels)
 
 
 # ---------------------------------------------------------------- the real 2025 -> 2026 pair

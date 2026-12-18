@@ -7,11 +7,15 @@ before that column existed. ``lookup_refresh_script`` writes the same ``Standard
 already on its schema (#56), with no ``O3SchemaVersion`` row. None of these functions writes a file;
 ``migrations.cli`` wires the CLI.
 
-Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header, guard (ends with
-``BEGIN TRANSACTION``), pre-checks, FK drops, table renames, table drops, column renames, column DDL, temporary
-default drops, new tables, FK adds, ``StandardValuesLookup`` MERGE, version INSERT and ``COMMIT``. The script is pure
-ASCII: non-ASCII characters in value lists are spliced in with ``NCHAR``. Messages carry table, column, check and
-count only, never a stored value.
+Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header (with the
+relabel list), guard (ends with ``BEGIN TRANSACTION``), pre-checks, ``StandardValuesLookup`` MERGE, FK drops, table
+renames, table drops, column renames, column DDL, temporary default drops, new tables, FK adds, version INSERT and
+``COMMIT``. The MERGE comes before the FK adds because a coded column's foreign key to ``StandardValuesLookup`` needs the
+lookup rows. A coded column stores a NumericCode (#253): membership checks, drift counts and backfill values are in
+codes, while a decisions file names values by their human-readable name. A coded <-> plain ``copy`` toggle moves no
+value: its pre-check aborts on any non-NULL in the current or history table (no UPDATE, no history row). The script is pure ASCII: non-ASCII
+characters in value lists are spliced in with ``NCHAR``. Messages carry table, column, check and count only, never a
+stored value.
 """
 from __future__ import annotations
 
@@ -24,14 +28,24 @@ from api.workflow import create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint
-from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
-from sql.data_model_to_sql.foreign_keys import check_lookup_foreign_key_limit, coded_columns
+from migrations.diff import (
+    CROSS_FAMILY,
+    NARROWING,
+    ColumnDef,
+    ForeignKey,
+    compare_columns,
+    find_relabels,
+    parse_sql_type,
+    value_codes,
+)
+from sql.data_model_to_sql.foreign_keys import LOOKUP_TABLE_NAME, check_lookup_foreign_key_limit, coded_columns
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
-from sql.dialects.mssql_dialect import MSSQL_SCHEMA, MSSQLDialect
+from sql.dialects import get_dialect
+from sql.dialects.mssql_dialect import MSSQL_SCHEMA
 from sql.owned_tables import DVHIngestSource
 
 _MSSQL = SupportedSQLServers.MSSQL
-_MSSQL_DIALECT = MSSQLDialect()
+_MSSQL_DIALECT = get_dialect(_MSSQL)
 PREFIX = "IF @@TRANCOUNT = 0 SET NOEXEC ON;"
 HISTORY_USER = "py-o3 migrate"
 _BIN2 = "COLLATE Latin1_General_BIN2"
@@ -128,11 +142,40 @@ def _convert_check(old: ColumnDef, new: ColumnDef) -> tuple[str, str] | None:
                                   f"OR CONVERT({old.sql_type}, TRY_CONVERT({new.sql_type}, {e})) <> {e})")
 
 
+def _target_codes(col: ColumnDef) -> tuple[str, ...]:
+    """The distinct codes of a coded column's value list; refuses a definition whose codes do not match its values."""
+    if not col.values or len(col.values) != len(col.codes):
+        raise MigrationScriptError(f"column {col.name} has {len(col.values)} value(s) and {len(col.codes)} code(s): "
+                                   f"a coded column needs one code per value")
+    return tuple(dict.fromkeys(col.codes))
+
+
 def _membership(old: ColumnDef, new: ColumnDef) -> str:
-    """Rows whose value (as text) is not in the target value list; BIN2 so a case-only difference counts."""
+    """
+    Rows whose stored value (as text) is not in the target value list; BIN2 so a case-only difference counts.
+
+    A coded source column stores codes, so the target is the code list; a plain source column stores value names
+    (a coded <-> plain copy aborts unless the column is all NULL, so this only matters for a hand-built pair), so the
+    target is the name list.
+    """
     e = _q(old.name)
     source = e if old.family == "text" else f"CONVERT(varchar(max), {e})"
-    return f"{e} IS NOT NULL AND {source} {_BIN2} NOT IN ({_in_list(new.values)})"
+    allowed = _target_codes(new) if old.coded else tuple(dict.fromkeys(new.values))
+    return f"{e} IS NOT NULL AND {source} {_BIN2} NOT IN ({_in_list(allowed)})"
+
+
+def _backfill_literal(col: ColumnDef, value: str) -> str:
+    """The literal a backfill stores: the value's code for a coded column (the decisions file names it), else itself."""
+    if not col.coded:
+        return _lit(value)
+    try:
+        codes = value_codes(col, value)
+    except ValueError as exc:
+        raise MigrationScriptError(str(exc)) from exc
+    if len(codes) != 1:
+        raise MigrationScriptError(f"backfill value of {col.name} {'is ambiguous' if codes else 'is not in the list'}: "
+                                   f"the target value list must give it exactly one code")
+    return _lit(codes[0])
 
 
 def _num(value: int | None) -> str:
@@ -212,12 +255,18 @@ def _catalog_guard(rows: list[str]) -> list[str]:
     return lines
 
 
-def _lookup_merge_lines(model: O3DataModel) -> list[str]:
-    """The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists."""
+def _lookup_merge_lines(model: O3DataModel, referencing: int = 0) -> list[str]:
+    """
+    The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists.
+
+    ``referencing`` is the number of foreign keys that already reference the lookup when the MERGE runs (a migration
+    MERGEs before it drops the ``from`` schema's coded foreign keys); the limit check uses the larger of it and the
+    ``model``'s own coded-column count.
+    """
     try:  # one row per NumericCode (#20): the creator drops repeated rows and refuses a code used by two values
         items = create_standard_value_lookup_table(model, _MSSQL).items
         # SQL Server cannot MERGE into a table that more than 253 foreign keys reference: refuse before any script text
-        check_lookup_foreign_key_limit(len(coded_columns(model, _MSSQL)), _MSSQL)
+        check_lookup_foreign_key_limit(max(len(coded_columns(model, _MSSQL)), referencing), _MSSQL)
     except ValueError as exc:
         raise MigrationScriptError(str(exc)) from exc
     rows: dict[str, tuple[str, str, str, str]] = {}
@@ -437,14 +486,19 @@ class _Builder:
             self._expect(table, old_col)
             self._no_default(table, old_col, "altering the column")
             self._no_default(table, new_col, "altering the column")
-        if category in _DECIDED:
+        if copy and old_col.coded != new_col.coded:
+            # a coded column stores a code and a plain one a value name; the script never UPDATEs an O3 row, so a
+            # stored value cannot be translated and none may cross: abort unless the column is all NULL, in the current
+            # and the history table. That makes the membership and conversion checks below unnecessary for this copy.
+            self._count(old_table, old_col.name, "coded-plain-copy", f"{_q(old_col.name)} IS NOT NULL")
+        elif category in _DECIDED:
             check = _convert_check(old_col, new_col)
             if check is None:
                 self.checks.append(f"-- {old_table}.{old_col.name}: converts to {new_col.sql_type}, which has no length "
                                    f"limit; nothing to check")
             else:
                 self._count(old_table, old_col.name, check[0], check[1])
-        if new_col.coded and (copy or category in _DECIDED):
+        if new_col.coded and (copy or category in _DECIDED) and old_col.coded == new_col.coded:
             self._count(old_table, old_col.name, "membership", _membership(old_col, new_col))
         if old_col.nullable and not new_col.nullable:
             self._count(old_table, old_col.name, "not-null", f"{_q(old_col.name)} IS NULL")
@@ -465,7 +519,7 @@ class _Builder:
             return
         if (table, col.name) not in self.backfill:
             raise MigrationScriptError(f"NOT NULL column {table}.{col.name} is added without a backfill value")
-        value = _lit(self.backfill[(table, col.name)])
+        value = _backfill_literal(col, self.backfill[(table, col.name)])
         constraint = self._df()
         self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NOT NULL CONSTRAINT "
                             f"{constraint} DEFAULT {value} WITH VALUES;")
@@ -490,7 +544,7 @@ class _Builder:
                 if old_col is None or not old_col.coded:
                     continue
                 e = _q(old_col.name)
-                cond = f"{e} IS NOT NULL AND {e} {_BIN2} NOT IN ({_in_list(col.values)})"
+                cond = f"{e} IS NOT NULL AND {e} {_BIN2} NOT IN ({_in_list(_target_codes(col))})"
                 tail = _lit(" stored value(s) not in the target value list")
                 for scope, name in (("current", old_table), ("history", f"{old_table}History")):
                     message = _lit(f"warning drift: {old_table}.{old_col.name} ({scope}): ")
@@ -558,7 +612,9 @@ class _Builder:
         return [creators[name].sql_table().rstrip("\n") for name in self.diff.added_tables]
 
     def lookup_merge(self) -> list[str]:
-        return _lookup_merge_lines(self.model())
+        # the MERGE runs before the FK drops, so the FROM schema's coded FKs still reference the lookup
+        old_fks = sum(1 for t in self.old.tables.values() for fk in t.foreign_keys if fk.referenced_table == LOOKUP_TABLE_NAME)
+        return _lookup_merge_lines(self.model(), old_fks)
 
     # -- rendering
 
@@ -577,6 +633,8 @@ class _Builder:
             # the ALTER that converts it (history rows only change through the current table)
             locks = [f"SELECT @n = COUNT(*) FROM {_t(t)} WITH (TABLOCKX, HOLDLOCK);" for t in self.locked]
             out.append(["DECLARE @n int, @msg nvarchar(2048);", *locks, *self.checks, *self.warnings])
+        # the lookup rows come first: a coded column's FK (added below) needs them, and the MERGE never deletes a row
+        out.append(self.lookup_merge())
         drops, adds = self.foreign_keys()
         if drops:
             out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops])
@@ -591,7 +649,6 @@ class _Builder:
                 out.append(statements)
         if adds:
             out.append([fk.text.rstrip("\n") for fk in adds])
-        out.append(self.lookup_merge())
         d = self.v.decisions
         out.append([
             f"INSERT INTO {_t('O3SchemaVersion')} (SchemaFile, SchemaSha256, BuildFlags) VALUES "
@@ -602,6 +659,20 @@ class _Builder:
 
 
 # ---------------------------------------------------------------- public API
+
+
+def _relabel_lines(validated: ValidatedDecisions) -> list[str]:
+    """Header comment lines listing every relabel (information only); labels go through ``string_literal``."""
+    relabels = find_relabels(validated.old, validated.new)
+    if not relabels:
+        return []
+    lines = [f"-- {len(relabels)} StandardValuesLookup row(s) are relabeled or moved to another attribute (information "
+             f"only, no decision needed): the MERGE below rewrites them; stored codes are untouched."]
+    for r in relabels:
+        where = (f"{r.new_table}.{r.new_column}" if (r.old_table, r.old_column) == (r.new_table, r.new_column)
+                 else f"{r.old_table}.{r.old_column} -> {r.new_table}.{r.new_column}")
+        lines.append(f"--   {r.code} [{where}]: {_lit(r.old_label)} -> {_lit(r.new_label)}")
+    return lines
 
 
 def migration_script(validated: ValidatedDecisions, build_flags: str, *,
@@ -647,6 +718,7 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
         f"-- py-o3 migration step: {d['from']['file']} -> {d['to']['file']}",
         f"-- build flags: {build_flags or '(none)'}",
         "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+        *_relabel_lines(validated),
     ]
     parts = [_batch_text(header), "GO", _batch_text(builder.guard()), "GO"]
     for batch in builder.batches():
