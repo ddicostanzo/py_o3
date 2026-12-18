@@ -119,8 +119,10 @@ attribute, and the migration scripts (`migrate`) keep the columns, their foreign
 database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
 
 `StandardValueItemName` holds the raw O3 value name. On MSSQL it is `nvarchar(1024)` (#255), so a label outside the
-database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. That is lossless
-for the current schemas on a CP1252 collation, and `migrate --refresh-lookup` works against either type.
+database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. On a CP1252
+collation that is lossless for the current schemas, and `migrate --refresh-lookup` works against it. Under another
+code page, a label holding a character that code page lacks is stored as `?`. The MERGE then finds it different on
+every run and rewrites it each time, with a history row, so rebuild such a database from the current DDL.
 
 ## Command line
 

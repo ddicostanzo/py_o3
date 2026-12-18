@@ -252,7 +252,7 @@ def distinct_standard_values(items: list[O3StandardValue]) -> list[O3StandardVal
     ------
     ValueError
         if one NumericCode is used by values that differ in attribute string code or value name; the message names
-        the code and the two attribute string codes, never a value name
+        the code and the two attribute string codes (one, when only the value name differs), never a value name
     """
     seen: dict[str, tuple[str, str]] = {}
     distinct: list[O3StandardValue] = []
