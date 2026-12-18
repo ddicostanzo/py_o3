@@ -3,7 +3,7 @@
 Golden DDL for `src/Resources/O3_20250128_Fixed.json`, generated from master
 commit `b58a6a8` (`src/` unchanged from that commit when these were captured).
 Default flags plus `--include-lookup`. Used to prove later generator changes
-leave the 2025 output unchanged apart from the widened lookup `StandardValueItemName`
+leave the 2025 output unchanged apart from the widened (and, on MSSQL, nvarchar, #255) lookup `StandardValueItemName`
 and the trailing `O3SchemaVersion` statements (see `tests/test_ddl_golden.py`).
 
 The goldens' `StandardValuesLookup` INSERT rows are incomplete: they were captured

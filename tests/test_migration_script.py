@@ -28,7 +28,7 @@ from migrations.mssql_script import (
     lookup_refresh_script,
     migration_script,
 )
-from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator
 from tests.test_migration_decisions import T, _a, _bf, _dec, _nb, _pair, _rem, _ren, _snap, _tc, _tog
 from tests.test_migration_diff import _attr, _ke
 
@@ -886,6 +886,13 @@ class TestLookupMerge:
     def test_a_code_reused_for_another_value_name_is_refused_naming_the_code(self):
         with pytest.raises(MigrationScriptError, match="FAKE_O3_9999999_00001"):
             mssql_script._lookup_merge_lines(self._fake_model("FAKE name", "FAKE other name"))
+
+    def test_the_source_table_label_type_is_the_lookup_column_type(self):
+        # @src and the built lookup column must agree: nvarchar(1024), so a NCHAR label is not narrowed to '?' (#255)
+        declare = mssql_script._lookup_merge_lines(self._fake_model("FAKE name"))[0]
+        lookup = LookupTableCreator(SupportedSQLServers.MSSQL, [])
+        assert "StandardValueItemName nvarchar(1024) NOT NULL" in declare
+        assert lookup.static_columns["standard_value_item"] in declare
 
     def test_every_script_merges_the_lookup_whatever_flags_were_given(self, real):
         # REAL_FLAGS names no include_lookup: canonical_build_flags adds it, the MERGE and its guard row follow

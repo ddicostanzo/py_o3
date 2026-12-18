@@ -1,7 +1,7 @@
 """AC8: the 2025 _Fixed DDL equals the goldens captured from master, plus only the allowed delta.
 
 The allowed delta is (1) the trailing AriaSourceKey and O3SchemaVersion statements (the latter with their
-BuildFlags column) and (2) the widened
+BuildFlags column) and (2) the widened, nvarchar
 StandardValueItemName column and (3) Image.DICOMIMAGE as varbinary(max) (both MSSQL only; PostgreSQL emits ``text``
 and ``bytea`` either way) and (4) the StandardValuesLookup INSERT rows (#40): the goldens were captured while
 attributes sharing a ValueName overwrote each other's lists, so every golden row must still be present, and the row
@@ -44,7 +44,7 @@ _SCHEMA = os.path.join(_ROOT, "src", "Resources", "O3_20250128_Fixed.json")
 _GOLDEN_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "ddl")
 
 _OLD_LOOKUP_COLUMN = "StandardValueItemName varchar(256) NOT NULL, \n"
-_NEW_LOOKUP_COLUMN = "StandardValueItemName varchar(1024) NOT NULL, \n"
+_NEW_LOOKUP_COLUMN = "StandardValueItemName nvarchar(1024) NOT NULL, \n"  # widened (#40), Unicode (#255)
 _OLD_DICOM_COLUMN = "DICOMIMAGE varbinary NULL,"
 _NEW_DICOM_COLUMN = "DICOMIMAGE varbinary(max) NULL,"
 # one INSERT batch: the header line, then one row per line, the last ending in ");" (#40)

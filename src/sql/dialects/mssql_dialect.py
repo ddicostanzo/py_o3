@@ -139,6 +139,9 @@ class MSSQLDialect:
     def string_type_short(self, max_length: int = 256) -> str:
         return f"varchar({max_length})"
 
+    def unicode_string_type_short(self, max_length: int = 256) -> str:
+        return f"nvarchar({max_length})"
+
     def unique_constraint(self, constraint_name: str, column: str) -> str:
         return f"CONSTRAINT {constraint_name} Unique({column})"
 

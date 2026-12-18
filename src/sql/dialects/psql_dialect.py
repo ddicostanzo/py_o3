@@ -266,6 +266,9 @@ class PSQLDialect:
     def string_type_short(self, max_length: int = 256) -> str:
         return "text"
 
+    def unicode_string_type_short(self, max_length: int = 256) -> str:
+        return "text"
+
     def unique_constraint(self, constraint_name: str, column: str) -> str:
         return f"Unique({column})"
 

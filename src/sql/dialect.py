@@ -200,6 +200,25 @@ class SQLDialect(Protocol):
         """
         ...
 
+    def unicode_string_type_short(self, max_length: int = 256) -> str:
+        """
+        A bounded string type that keeps every Unicode character (#255).
+
+        For MSSQL this returns nvarchar(max_length): a ``string_literal`` with ``NCHAR`` parts outside the database
+        code page would become ``?`` in varchar. For PSQL this returns text (the database encoding is UTF-8).
+
+        Parameters
+        ----------
+        max_length : int
+            the maximum character length (used by MSSQL, ignored by PSQL)
+
+        Returns
+        -------
+        str
+            the bounded Unicode string type
+        """
+        ...
+
     def unique_constraint(self, constraint_name: str, column: str) -> str:
         """
         Generate a UNIQUE constraint clause for a CREATE TABLE statement.

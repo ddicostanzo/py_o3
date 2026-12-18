@@ -133,9 +133,7 @@ def aria_source_key_create(sql_server_type: SupportedSQLServers) -> str:
 
 def _schema_file_type(sql_server_type: SupportedSQLServers) -> str:
     """SchemaFile holds a file name, which may be non-ASCII: nvarchar on MSSQL (#21), text on PSQL."""
-    if sql_server_type is SupportedSQLServers.MSSQL:
-        return "nvarchar(256)"
-    return get_dialect(sql_server_type).string_type_short(256)
+    return get_dialect(sql_server_type).unicode_string_type_short(256)
 
 
 def schema_version_insert(schema_file: str, sql_server_type: SupportedSQLServers, build_flags: str) -> str:
