@@ -303,3 +303,16 @@ Gotchas:
 - task-10: docs/specs/2026-12-02-dicom-dvh-ingest.md line ~56 (plain value name) and ~41-42 (one connection per plan:
   the probe adds one short connection per real run); AGENTS.md ingest note.
 Verify: full suite 5279 passed, 93 skipped; affected files 2857 passed after final edits; ruff clean.
+
+## review-group-6a (task-07)
+
+Verdict: PASS (no BLOCKING, no WARNING); all 7 criteria MET; targeted 206 passed. Exit-2-on-unreachable-probe judged
+acceptable (spec section 8 rule holds; README "2 when the run aborted" holds; matches existing create_connection abort);
+user confirmed keeping it (2026-12-18). Duplicated _CODED_FK_SQL / O3_SCHEMA_PATH acceptable (pinned by tests).
+- NOTE 1: OBJECT_ID('StandardValuesLookup') is NULL when the login lacks any permission on the lookup, so a
+  least-privilege writer role gets the misleading "rebuild" abort (load-aria too); task-10: document that the O3 login
+  needs read/VIEW DEFINITION on StandardValuesLookup.
+- NOTE 2: unreachable O3 at the probe prints generic "ingest failed (OperationalError)"; load-aria says "cannot open the
+  O3 connection (<Class>)"; optional parity message.
+- NOTE 3: probe runs after DICOM discovery (as the criterion places it); optional to move earlier.
+- NOTE 4: RED not observed first.
