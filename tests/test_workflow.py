@@ -21,6 +21,7 @@ from api.workflow import (
     write_sql_to_text,
 )
 from helpers.enums import SupportedSQLServers
+from sql.dialects import get_dialect
 from sql.owned_tables import aria_source_key_create
 
 
@@ -310,11 +311,11 @@ _PSQL_CREATE = (
 
 
 class TestO3SchemaVersionTable:
-    @pytest.mark.parametrize("server, create, n", [
-        (SupportedSQLServers.MSSQL, _MSSQL_CREATE, "N"),  # SchemaFile is nvarchar on MSSQL (#21)
-        (SupportedSQLServers.PSQL, _PSQL_CREATE, ""),
+    @pytest.mark.parametrize("server, create", [
+        (SupportedSQLServers.MSSQL, _MSSQL_CREATE),
+        (SupportedSQLServers.PSQL, _PSQL_CREATE),
     ])
-    def test_exact_ddl_text(self, tmp_path, server, create, n):
+    def test_exact_ddl_text(self, tmp_path, server, create):
         schema = tmp_path / "FAKE_o3.json"
         schema.write_bytes(b"synthetic bytes\r\n")
         sha = hashlib.sha256(b"synthetic bytes\r\n").hexdigest()
@@ -324,7 +325,7 @@ class TestO3SchemaVersionTable:
         assert result == [
             create,
             "INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
-            f"VALUES ({n}'FAKE_o3.json', '{sha}', 'clean,include_lookup');\n",
+            f"VALUES ('FAKE_o3.json', '{sha}', 'clean,include_lookup');\n",
         ]
 
     def test_plain_table_without_versioning_or_fk(self, tmp_path):
@@ -341,15 +342,47 @@ class TestO3SchemaVersionTable:
 
         insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
 
-        assert "VALUES (N'FAKE_o3''x.json', " in insert
+        assert "VALUES ('FAKE_o3''x.json', " in insert
 
-    def test_mssql_schema_file_literal_is_unicode(self, tmp_path):
+    def test_mssql_schema_file_literal_is_unicode_and_ascii(self, tmp_path):
+        # SchemaFile is nvarchar on MSSQL (#21): non-ASCII is spliced in with NCHAR, so the DDL stays pure ASCII
         schema = tmp_path / "FAKE_o3_é.json"
         schema.write_bytes(b"{}")
 
         insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
 
-        assert "VALUES (N'FAKE_o3_é.json', '" in insert
+        assert "VALUES ((N'FAKE_o3_' + NCHAR(233) + N'.json'), '" in insert
+        assert insert.isascii()
+
+    def test_psql_schema_file_literal_passes_non_ascii_through(self, tmp_path):
+        schema = tmp_path / "FAKE_o3_é.json"
+        schema.write_bytes(b"{}")
+
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.PSQL, "")[1]
+
+        assert "VALUES ('FAKE_o3_é.json', '" in insert
+
+    def test_mssql_dollar_paren_in_basename_is_split(self, tmp_path):
+        # sqlcmd substitutes $(name) even inside a string literal (#255)
+        schema = tmp_path / "FAKE_$(x).json"
+        schema.write_bytes(b"{}")
+
+        insert = o3_schema_version_table(str(schema), SupportedSQLServers.MSSQL, "")[1]
+
+        assert "$(" not in insert
+        assert "VALUES ((N'FAKE_$' + N'(x).json'), '" in insert
+
+    @pytest.mark.parametrize("server", list(SupportedSQLServers))
+    def test_literals_come_from_the_dialect(self, tmp_path, server):
+        schema = tmp_path / "FAKE_o3'é.json"
+        schema.write_bytes(b"{}")
+        dialect = get_dialect(server)
+
+        insert = o3_schema_version_table(str(schema), server, "clean,include_lookup")[1]
+
+        assert insert.startswith(f"INSERT INTO O3SchemaVersion (SchemaFile, SchemaSha256, BuildFlags) "
+                                 f"VALUES ({dialect.string_literal(schema.name)}, '")
+        assert insert.endswith(f", {dialect.string_literal('clean,include_lookup')});\n")
 
     def test_basename_only_and_lowercase_hash(self, tmp_path):
         schema = tmp_path / "FAKE_dir" / "FAKE_o3.json"
