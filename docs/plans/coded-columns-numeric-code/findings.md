@@ -146,3 +146,14 @@ Gotchas:
 - 2025 _Fixed (clean=True) still has 'Basaloid squamous cell carcinoma' under two codes in DiagStaging_Histology;
   'Adenosquamous carcinoma' O3_0030070_00015 is listed twice identically and resolves.
 - The worktree's tests run only with a local-disk UV_PROJECT_ENVIRONMENT (never written to a tracked file).
+
+## review-group-3 (task-03)
+
+Verdict: PASS (no BLOCKING); all 7 criteria MET; 37 tests pass.
+- WARNING 1: StandardValueCodes.__init__ silently merges two attributes sharing a string_code (unique in every _Fixed
+  model today, not pinned); fix: raise ValueError on a repeat, or pin uniqueness in a test.
+- WARNING 2: code_for(<unknown/uncoded attribute>, None) returns None, so a bad attribute key hides until a value
+  arrives; task-06 RowSchema should check is_coded itself (or code_for checks before the None short-circuit).
+- NOTE 3: codes_for unknown-attribute test does not assert "O3_" absent from the message.
+- NOTE 4: clean=True can empty a list ("Reference System:" entries removed), so is_coded can differ between clean and
+  raw models; the writers build their resolver with clean=True like the packaged build.
