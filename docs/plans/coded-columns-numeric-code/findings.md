@@ -219,3 +219,45 @@ Verdict: PASS (no BLOCKING); every criterion of both tasks MET. Merged suite: 52
 - NOTE 4: UnknownStandardValue messages carry the value name; callers pass only O3 names and the runner logs only the
   class name; keep it that way.
 - NOTE 5: ValueError when '=' and 'EqualTo' carry different codes is beyond the plan (reasonable, recorded in task-04).
+
+## task-05
+Files: src/api/workflow.py, src/sql/data_model_to_sql/foreign_keys.py, src/cli.py, src/migrations/{cli,diff,mssql_script}.py,
+README.md, tests/test_coded_foreign_keys.py (new), tests/{test_workflow,test_cli,test_psql_identifier_length,test_ddl_golden,
+test_owned_tables,test_migration_cli,test_migration_script,test_migration_diff}.py; outside the list (in SCOPE):
+tests/test_o3_2026_ddl.py (BuildFlags literal now clean,include_lookup / include_lookup). Listed but unchanged:
+psql_dialect.py, tests/test_docs_commands.py, tests/test_migration_fixtures.py.
+API (later tasks use these):
+- foreign_keys.coded_columns(model, sql_type, phi_allowed=False) -> (table, column) pairs, key-element then attribute
+  order, predicate AttributeToSQLColumn.is_coded.
+- foreign_keys.coded_foreign_key_name(table, column, sql_type): THE single name function, dialect.identifier
+  ("fk_<table>_<column>") unquoted (PSQL-shortened). Never rebuild FK names from table+column elsewhere.
+- CodedForeignKey, check_lookup_foreign_key_limit(count, sql_type), MSSQL_MAX_LOOKUP_FOREIGN_KEYS = 253,
+  LOOKUP_TABLE_NAME, LOOKUP_KEY_COLUMN.
+- workflow.coded_foreign_key_constraints(model, sql_type, phi_allowed=False): ON DELETE/UPDATE NO ACTION both dialects;
+  runs the 253 check (MSSQL only).
+- ddl_commands order: tables, lookup + INSERTs, optional patient hash, relationship FKs, coded FK block, DVHIngestSource
+  (+FK), AriaSourceKey, version table. include_lookup=None default; DeprecationWarning only when passed.
+Decisions:
+- canonical_build_flags and diff._flags always include include_lookup; --include-lookup is a deprecated no-op with a
+  stderr warning on py-o3 and every migrations subcommand; "--refresh-lookup needs --include-lookup" refusal removed.
+- _check_psql_ddl_names feeds coded FK names (same function) into the per-table list with the relationship FKs.
+- test_ddl_golden: _strip_coded_foreign_keys asserts the block is contiguous and its (table, column) set equals the
+  model's coded set; 2025 goldens already include the lookup, so no lookup delta.
+- Counts: 2026 _Fixed 218 coded (raw 248); 2025 _Fixed 161 clean / 162 raw. Coded FK names > 63 bytes: 9 (2026), 11 (2025);
+  they differ MSSQL (full) vs PSQL (hash-shortened). MSSQL FK names unique and <= 128 chars (tested 2025 + 2026).
+- _lookup_merge_lines runs the 253 check (migration + refresh share it; MigrationScriptError).
+Gotchas:
+- migration_script now always needs schemas_dir (MERGE always reads the `to` model); hand-built-snapshot tests stub
+  _Builder.lookup_merge in _tidy; _tidy/_small default flags became "include_lookup".
+- _check_flags still accepts a flag string without include_lookup (refresh/adopt). decisions.py keeps an include_lookup
+  parameter (harmless).
+- task-08: the snapshot still holds relationship FKs only, so SQL Server refuses ALTER/DROP COLUMN on a coded column
+  with an FK until task-08 adds coded FKs to TableSnapshot.foreign_keys (use coded_foreign_key_name; PSQL catalog names
+  compare case-insensitively). The migration's 253 count uses the `to` model only.
+- Stale --include-lookup mentions: src/Resources/migrations/README.md (~25, 41, 46), AGENTS.md commands block (task-10);
+  tests/test_lookup_labels.py passes include_lookup=True (DeprecationWarning, passes).
+- task-09: tests/test_o3_writer_mssql.py 64-75 builds the DB piecewise without lookup/coded FKs, line ~125 expects
+  BuildFlags "phi_allowed" (now include_lookup,phi_allowed); tests/test_migration_mssql.py 40-41 (flags, SYN_CANON), ~703,
+  ~834, ~862; scripts/mssql_integration.sh still passes --include-lookup (warning only); want_fks adapts. The container
+  loads run 218 (2026) / 161 (2025) coded FKs for the first time.
+Verify: full suite 5257 passed, 93 skipped; ruff clean; compileall clean.
