@@ -127,3 +127,22 @@ Orchestrator notes for run 2:
 - task-09: scripts/mssql_integration.sh / tests/test_integration.py read the curly-quote label O3_0030070_00026 back on
   SQL Server and PostgreSQL (round trip).
 - task-09: remove the extra blank line at the end of tests/test_integration.py.
+
+## task-03
+Files: src/api/standard_value_codes.py (new), tests/test_standard_value_codes.py (new, 37 tests).
+Decisions:
+- `StandardValueCodes(model)` indexes every attribute with a non-empty standard values list by `O3Attribute.string_code`
+  (unique in both the 2026 and 2025 _Fixed models, checked). `is_coded` is exactly `len(standard_values_list) > 0`, the
+  predicate `column_name_for` uses for the `Id` suffix.
+- Codes pass through `leave_only_letters_numbers_or_underscore` (as the lookup stores them; identity for every real code
+  and for the synthetic O3_9000003_9_0 shapes); no O3_\d{7}_\d{5} check.
+- `codes_for` returns a tuple of distinct sanitized codes in schema order, built from numeric_code only (never from
+  names), so a raw release with ambiguous names still builds and lists. It raises UnknownStandardValue for an unknown or
+  uncoded attribute (message: attribute only), rather than returning an empty tuple; callers test `is_coded` first.
+- `code_for(attr, None)` returns None even for an unknown attribute; any other name is matched exactly (no strip/case fold).
+  Ambiguity = one name with two different sanitized codes in one attribute; the message omits the codes.
+- Constructor never raises on ambiguity; only `code_for` does, so one resolver serves the DDL (codes_for) and the writers.
+Gotchas:
+- 2025 _Fixed (clean=True) still has 'Basaloid squamous cell carcinoma' under two codes in DiagStaging_Histology;
+  'Adenosquamous carcinoma' O3_0030070_00015 is listed twice identically and resolves.
+- The worktree's tests run only with a local-disk UV_PROJECT_ENVIRONMENT (never written to a tracked file).
