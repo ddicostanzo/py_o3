@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,8 +11,9 @@ from pathlib import Path
 import pytest
 
 from api.data_model import O3DataModel
+from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
 from aria_load import rows, rules
-from aria_load.maps import load_maps
+from aria_load.maps import CodedMap, load_maps
 from aria_load.models import (
     BillingDay,
     BrachyRecord,
@@ -32,6 +34,22 @@ ROWS_SOURCE = ROOT / "src" / "aria_load" / "rows.py"
 
 T0 = datetime(2026, 3, 2, 8, 0)
 HOSPITAL = "OSUCCC - James"
+
+# The attribute of each coded column the tests read, by O3 string code (a column of the same name on another table
+# has another attribute, so a test names the attribute, not the column).
+SEX, RACE, ETH = "Patient_SexAtBirth", "Patient_Race", "Patient_Ethnicity"
+VITAL, LANG, OBJ = "PatientInformation_VitalStatus", "PatientInformation_LanguageSpokenAtHome", "RTCourse_Objective"
+PLAN_MOD, CAT, POS = "RTTreatedPlan_Modality", "RTTreatedPlan_DoseDeliveryCategory", "RTTreatedPlan_PatientPosition"
+XRT_TECH, XRT_DEV = "RTTreatedPlanDetailsXRT_Technique", "RTTreatedPlanDetailsXRT_DeliveryDevice"
+BRACHY_TECH = "RTTreatedPlanDetailsBrachytherapy_Technique"
+PHASE_MOD, PHASE_TECH = "RTPhase_Modality", "RTPhase_Technique"
+DOSE_UNIT = "RTTreatedPlanTargetDose_DoseUnit"
+_CODES = StandardValueCodes(O3DataModel(str(FIXED_SCHEMA), clean=True))
+
+
+def o3code(attribute: str, name: str | None) -> str | None:
+    """The O3 code of ``name`` for ``attribute``, from the schema (None stays None)."""
+    return _CODES.code_for(attribute, name)
 
 
 @pytest.fixture(scope="module")
@@ -113,6 +131,90 @@ class TestRowSchema:
         assert not [s for s in schema.specs(rows.PATIENT) if s.name == "PatientId"]
 
 
+# ------------------------------------------------------------------ coded columns hold O3 codes (#253)
+
+CODE_RE = re.compile(r"O3_\d{7}_\d{5}")
+
+
+class TestCodedColumns:
+    def test_coded_value_turns_a_name_into_the_code_of_the_columns_own_attribute(self, schema):
+        assert schema.coded_value(rows.PATIENT, "SexAtBirthId", "Male") == "O3_0010100_00001"
+        assert schema.coded_value(rows.PATIENT, "RaceId", "White") == "O3_0010110_00005"
+        # the same name under another attribute has another code: PatientInformation.GenderIdentity "Male"
+        assert o3code("PatientInformation_GenderIdentity", "Male") == "O3_0020040_00004"
+        assert schema.coded_value(rows.PATIENT, "SexAtBirthId", "Male") != "O3_0020040_00004"
+
+    def test_the_same_column_name_on_two_tables_uses_each_tables_own_attribute(self, schema):
+        xrt = schema.coded_value(rows.XRT_DETAILS, "TechniqueId", "VMAT")
+        phase = schema.coded_value(rows.PHASE, "TechniqueId", "VMAT")
+        assert xrt == o3code(XRT_TECH, "VMAT") and phase == o3code(PHASE_TECH, "VMAT")
+        assert xrt != phase
+        assert schema.coded_value(rows.TARGET_DOSE, "DoseUnitId", "Gy") == o3code(DOSE_UNIT, "Gy")
+        assert schema.coded_value(rows.PHASE_TARGET_DOSE, "DoseUnitId", "Gy") == o3code(
+            "RTPhaseTargetDose_DoseUnit", "Gy")
+
+    def test_none_stays_none_and_an_uncoded_column_is_untouched(self, schema):
+        assert schema.coded_value(rows.PATIENT, "SexAtBirthId", None) is None
+        for column, value in (("MRN", "Male"), ("CauseOfDeath", "SYNTHETIC cause"), ("YearOfBirth", 2000)):
+            assert schema.coded_value(rows.PATIENT, column, value) == value
+
+    @pytest.mark.parametrize("name", ["SYNTHETIC_NOT_A_VALUE", "male", "Alive", "O3_0010100_00001", "", 5])
+    def test_a_name_the_attribute_does_not_list_raises_and_names_no_code(self, schema, name):
+        with pytest.raises(UnknownStandardValue) as caught:
+            schema.coded_value(rows.PATIENT, "SexAtBirthId", name)
+        assert "Patient_SexAtBirth" in str(caught.value)
+
+    def test_unknown_column_raises(self, schema):
+        with pytest.raises(KeyError):
+            schema.coded_value(rows.PATIENT, "NoSuchColumn", "Male")
+
+    def test_a_builder_given_an_unresolvable_name_raises_instead_of_writing_it(self, maps, schema):
+        broken = dataclasses.replace(maps, sex=CodedMap("sex", "Patient_SexAtBirth", {"Male": "SYNTHETIC_NOT_O3"}))
+        with pytest.raises(UnknownStandardValue) as caught:
+            rows.build_patient_row(ebrt_bundle(), broken, schema)
+        assert "SYNTHETIC_MRN_1" not in str(caught.value)
+
+    def test_a_name_valid_for_another_attribute_is_refused_in_this_column(self, maps, schema):
+        # "Alive" is a VitalStatus name, not a SexAtBirth name: a map pointing there must not write that code
+        broken = dataclasses.replace(maps, sex=CodedMap("sex", "Patient_SexAtBirth", {"Male": "Alive"}))
+        with pytest.raises(UnknownStandardValue):
+            rows.build_patient_row(ebrt_bundle(), broken, schema)
+
+    def test_a_shared_column_is_converted_and_checked_too(self, maps, schema, monkeypatch):
+        monkeypatch.setattr(rows, "position_to_o3", lambda _code: "SYNTHETIC_NOT_O3")
+        b = ebrt_bundle()
+        with pytest.raises(UnknownStandardValue):
+            rows.build_plan_row(b, b.plans[0], maps, schema)
+
+    def test_shared_columns_hold_codes(self, maps, schema):
+        b = ebrt_bundle()
+        plan = rows.build_plan_row(b, b.plans[0], maps, schema)
+        details = rows.build_plan_details_row(b, b.plans[0], maps, schema)
+        assert plan.shared == {"PatientPositionId": o3code(POS, "Supine")}
+        assert details.shared == {"DeliveryDeviceId": o3code(XRT_DEV, "Linac")}
+
+    def test_every_coded_value_of_every_built_row_is_an_o3_code_or_none(self, maps, schema):
+        brachy = make_plan(ctr_plan_setup_ser=12, plan_uid="FAKE_UID_2", treatment_type="Brachy",
+                           treatment_technique="INTRACAVITARY")
+        brachy_bundle = PatientBundle(
+            make_patient(), (make_course(),), (make_plan(), brachy), (rec(plan=11), rec(plan=12, rtype=None)),
+            (BrachyRecord(12, "Ir-192", 1),))
+        coded = {t: {schema.column(t, c) for c in cols.owned + cols.shared if _CODES.is_coded(c)}
+                 for t, cols in rows.TABLE_COLUMNS.items()}
+        attribute_of = {(t, schema.column(t, c)): c for t, cols in rows.TABLE_COLUMNS.items()
+                        for c in cols.owned + cols.shared if _CODES.is_coded(c)}
+        seen = 0
+        for bundle_ in (rx_bundle([make_rx()], [make_anat()]), brachy_bundle):
+            for row in build(bundle_, maps, schema).rows:
+                for column in coded[row.table]:
+                    value = {**row.owned, **row.shared}[column]
+                    assert value is None or CODE_RE.fullmatch(value), (row.table, column)
+                    # a code of the column's own attribute, never one of another attribute
+                    assert value is None or value in _CODES.codes_for(attribute_of[(row.table, column)])
+                    seen += value is not None
+        assert seen > 20  # the sweep did meet coded values
+
+
 # ------------------------------------------------------------------ Patient 5.1
 
 class TestPatientRow:
@@ -123,7 +225,7 @@ class TestPatientRow:
             "MRN": "SYNTHETIC_MRN_1", "PatIDS": "Aria",
             "DateOfBirth": date(2000, 1, 1), "YearOfBirth": 2000,
             "DateOfDeath": date(2004, 1, 1), "AgeAtDeath": D("4.0000"),
-            "CauseOfDeath": "SYNTHETIC cause", "SexAtBirthId": "Male", "RaceId": "White", "EthnicityId": None}
+            "CauseOfDeath": "SYNTHETIC cause", "SexAtBirthId": "O3_0010100_00001", "RaceId": "O3_0010110_00005", "EthnicityId": None}
         assert row.shared == {}
         assert row.natural_key == {"MRN": "SYNTHETIC_MRN_1"}
         assert row.natural_scope == "root"
@@ -162,12 +264,12 @@ class TestPatientRow:
         ("Other", None), ("Transsexual", None), (None, None)])
     def test_sex_map(self, maps, schema, gender, expected):
         p = make_patient(gender=gender)
-        assert rows.build_patient_row(PatientBundle(p), maps, schema).owned["SexAtBirthId"] == expected
+        assert rows.build_patient_row(PatientBundle(p), maps, schema).owned["SexAtBirthId"] == o3code(SEX, expected)
 
     def test_hispanic_race_sets_ethnicity_and_not_race(self, maps, schema):
         p = make_patient(race="Hispanic")
         owned = rows.build_patient_row(PatientBundle(p), maps, schema).owned
-        assert owned["EthnicityId"] == "Hispanic or Latino"
+        assert owned["EthnicityId"] == o3code(ETH, "Hispanic or Latino")
         assert owned["RaceId"] is None
 
     @pytest.mark.parametrize("race, expected", [
@@ -176,7 +278,7 @@ class TestPatientRow:
     def test_race_map_leaves_ethnicity_null(self, maps, schema, race, expected):
         p = make_patient(race=race)
         owned = rows.build_patient_row(PatientBundle(p), maps, schema).owned
-        assert owned["RaceId"] == expected
+        assert owned["RaceId"] == o3code(RACE, expected)
         assert owned["EthnicityId"] is None
 
     def test_blank_mrn_becomes_none_so_the_writer_refuses(self, maps, schema):
@@ -207,9 +309,9 @@ class TestPatientInformationRow:
         row = rows.build_patient_information_row(ebrt_bundle(), maps, schema)
         assert row.table == "PatientInformation"
         assert row.owned == {
-            "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": D("26.1629"), "VitalStatusId": "Dead",
+            "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": D("26.1629"), "VitalStatusId": o3code(VITAL, "Dead"),
             "HasBeenOnAnyClinicalTrial": 1, "PostalCodeDomicile": "SYNTHETIC_ZIP",
-            "LanguageSpokenAtHomeId": "English"}
+            "LanguageSpokenAtHomeId": o3code(LANG, "English")}
         assert row.shared == {}
         assert row.natural_key == {}
         assert row.natural_scope == "parent"
@@ -220,7 +322,7 @@ class TestPatientInformationRow:
     def test_vital_status_and_trial_rules(self, maps, schema):
         p = make_patient(death_date=None, death_status="Alive", clinical_trial="No", language=None, postal_code=None)
         owned = rows.build_patient_information_row(PatientBundle(p), maps, schema).owned
-        assert owned["VitalStatusId"] == "Alive"
+        assert owned["VitalStatusId"] == o3code(VITAL, "Alive")
         assert owned["HasBeenOnAnyClinicalTrial"] is None
         assert owned["LanguageSpokenAtHomeId"] is None and owned["PostalCodeDomicile"] is None
         p = make_patient(death_date=None, death_status=None)
@@ -290,7 +392,7 @@ class TestCourseRow:
         b = PatientBundle(make_patient(), (make_course(intent_label="NA"),),
                           (make_plan(no_fractions=10, primary_ref_point_planned=D("30")),), (rec(),))
         row = rows.build_course_row(b, b.courses[0], maps, schema)
-        assert row.owned["ObjectiveId"] == "Palliative" and row.facts.objective_source == "schedule"
+        assert row.owned["ObjectiveId"] == o3code(OBJ, "Palliative") and row.facts.objective_source == "schedule"
         assert not any(name == "course_intent" for name, _, _ in row.unmapped)
 
     def test_intent_still_counted_when_the_objective_ends_null(self, maps, schema):
@@ -329,7 +431,7 @@ class TestCourseRow:
         assert row.owned == {
             "Name": "SYNTHETIC_COURSE", "DateOfRecord": date(2026, 3, 2), "AgeAtRecord": D("26.1656"),
             "Facility": HOSPITAL, "FacilityPostalCode": "43210", "FacilityAddress": "460 W 10th Ave, Columbus OH",
-            "ObjectiveId": "Definitive", "NSessionsInCourse": 2, "InvolvesReIrradiation": None}
+            "ObjectiveId": o3code(OBJ, "Definitive"), "NSessionsInCourse": 2, "InvolvesReIrradiation": None}
         assert row.shared == {}
         assert row.natural_key == {"Name": "SYNTHETIC_COURSE"}
         assert row.natural_scope == "parent"
@@ -384,7 +486,7 @@ class TestCourseRow:
         b = PatientBundle(make_patient(), (make_course(intent_label="NA"),),
                           (make_plan(no_fractions=10, primary_ref_point_planned=D("30")),), (rec(),))
         row = rows.build_course_row(b, b.courses[0], maps, schema)
-        assert row.owned["ObjectiveId"] == "Palliative"
+        assert row.owned["ObjectiveId"] == o3code(OBJ, "Palliative")
         assert row.facts.objective_source == "schedule"
 
     def test_objective_none_is_reported(self, maps, schema):
@@ -400,7 +502,7 @@ class TestCourseRow:
         b = PatientBundle(make_patient(), (make_course(intent_label="NA"),),
                           (make_plan(no_fractions=10, primary_ref_point_planned=D("30")), brachy),
                           (rec(plan=11), rec(plan=12)), (BrachyRecord(12, "Ir-192", 1),))
-        assert rows.build_course_row(b, b.courses[0], maps, schema).owned["ObjectiveId"] == "Palliative"
+        assert rows.build_course_row(b, b.courses[0], maps, schema).owned["ObjectiveId"] == o3code(OBJ, "Palliative")
 
     def test_unmapped_intent_is_counted(self, maps, schema):
         b = PatientBundle(make_patient(), (make_course(intent_label="NA"),), (make_plan(no_fractions=7),), (rec(),))
@@ -422,10 +524,11 @@ class TestPlanRow:
         assert row.table == "RTTreatedPlan"
         assert row.owned == {
             "Name": "SYNTHETIC_PLAN", "NFractionsIntended": 10, "NFractionsDelivered": 10,
-            "ModalityId": "Photon", "DoseDeliveryCategoryId": "Moderately Hypofractionated",
+            "ModalityId": o3code(PLAN_MOD, "Photon"),
+            "DoseDeliveryCategoryId": o3code(CAT, "Moderately Hypofractionated"),
             "IsPlanSum": 0, "IsPlanRepCumulativePhase": 0, "IsPlanRepCumulativeCourse": 0,
             "DicomPlanUID": "FAKE_UID_1", "AdaptationOrRevisionId": None, "ReasonForAdaptationOrRevision": None}
-        assert row.shared == {"PatientPositionId": "Supine"}
+        assert row.shared == {"PatientPositionId": o3code(POS, "Supine")}
         assert row.natural_key == {"DicomPlanUID": "FAKE_UID_1"}
         assert row.natural_scope == "patient_checked"
         assert row.parent == RowRef("RTCourse", "21") and row.parent_column == "RTCourseId"
@@ -445,9 +548,9 @@ class TestPlanRow:
         assert rows.build_plan_row(b, b.plans[0], maps, schema).owned["NFractionsDelivered"] == 2
 
     def test_position_via_position_to_o3(self, maps, schema):
-        for code, expected in (("HFS", "Supine"), ("hfp", "Prone"), ("HFDL", "Decubitus"), ("XYZ", None), (None, None)):
-            b = ebrt_bundle(treatment_orientation=code)
-            assert rows.build_plan_row(b, b.plans[0], maps, schema).shared == {"PatientPositionId": expected}
+        for dicom, expected in (("HFS", "Supine"), ("hfp", "Prone"), ("HFDL", "Decubitus"), ("XYZ", None), (None, None)):
+            b = ebrt_bundle(treatment_orientation=dicom)
+            assert rows.build_plan_row(b, b.plans[0], maps, schema).shared == {"PatientPositionId": o3code(POS, expected)}
 
     def test_dose_category_stereotactic_with_charge(self, maps, schema):
         plan = make_plan(no_fractions=3, primary_ref_point_planned=D("54"))
@@ -455,7 +558,7 @@ class TestPlanRow:
         billing = (BillingDay(T0.date(), frozenset({"77373"}), True),)
         b = PatientBundle(make_patient(), (course,), (plan,), (rec(),), (), billing)
         row = rows.build_plan_row(b, plan, maps, schema)
-        assert row.owned["DoseDeliveryCategoryId"] == "SBRT"
+        assert row.owned["DoseDeliveryCategoryId"] == o3code(CAT, "SBRT")
         assert row.facts.dose_category_path == "stereotactic"
         assert row.facts.site_unknown is False
 
@@ -474,14 +577,14 @@ class TestPlanRow:
         b = PatientBundle(make_patient(), (make_course(),), (plan,), (rec(rtype=None, energy=None),),
                           (BrachyRecord(11, "Ir-192", 1),))
         row = rows.build_plan_row(b, plan, maps, schema)
-        assert row.owned["ModalityId"] == "HDR"
+        assert row.owned["ModalityId"] == o3code(PLAN_MOD, "HDR")
         assert row.owned["DoseDeliveryCategoryId"] is None
         assert row.facts.plan_class == "brachy"
 
     def test_radpharm_plan_by_machine_override(self, maps, schema):
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="Y-90", rtype=None),))
         row = rows.build_plan_row(b, b.plans[0], maps, schema)
-        assert row.owned["ModalityId"] == "RADPHARM" and row.owned["DoseDeliveryCategoryId"] is None
+        assert row.owned["ModalityId"] == o3code(PLAN_MOD, "RADPHARM") and row.owned["DoseDeliveryCategoryId"] is None
         assert row.facts.plan_class == "radpharm"
 
     def test_mixed_radiation_types_give_no_modality(self, maps, schema):
@@ -510,8 +613,8 @@ class TestDetailsRows:
         b = ebrt_bundle()
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
         assert row.table == "RTTreatedPlanDetailsXRT"
-        assert row.owned == {"TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "X06"}
-        assert row.shared == {"DeliveryDeviceId": "Linac"}
+        assert row.owned == {"TechniqueId": o3code(XRT_TECH, "VMAT"), "IMRTLeafMotionId": None, "Energy": "X06"}
+        assert row.shared == {"DeliveryDeviceId": o3code(XRT_DEV, "Linac")}
         assert row.natural_key == {}
         assert row.natural_scope == "parent"
         assert row.parent == RowRef("RTTreatedPlan", "11") and row.parent_column == "RTTreatedPlanId"
@@ -525,7 +628,7 @@ class TestDetailsRows:
         assert row.owned["Energy"] == "P150"
         assert ("delivery_device", "<other>", 1) in row.unmapped
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="Mobetron"),))
-        assert rows.build_plan_details_row(b, b.plans[0], maps, schema).owned["TechniqueId"] == "IORT"
+        assert rows.build_plan_details_row(b, b.plans[0], maps, schema).owned["TechniqueId"] == o3code(XRT_TECH, "IORT")
 
     def test_no_machine_means_no_device_and_no_count(self, maps, schema):
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(),), (rec(machine="NA"),))
@@ -543,7 +646,7 @@ class TestDetailsRows:
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(rt_treatment_technique="TOTAL"),),
                           (rec(machine="Mobetron"),))
         row = rows.build_plan_details_row(b, b.plans[0], maps, schema)
-        assert row.owned["TechniqueId"] == "IORT"
+        assert row.owned["TechniqueId"] == o3code(XRT_TECH, "IORT")
         assert not any(name == "xrt_technique" for name, _, _ in row.unmapped)
 
     def test_unmapped_technique_still_counts_on_a_machine_without_an_override(self, maps, schema):
@@ -599,7 +702,7 @@ class TestDetailsRows:
                           (BrachyRecord(11, "Ir-192", 1), BrachyRecord(11, "Ir-192", 1), BrachyRecord(11, "Co-60", 1)))
         row = rows.build_plan_details_row(b, plan, maps, schema)
         assert row.table == "RTTreatedPlanDetailsBrachytherapy"
-        assert row.owned == {"TechniqueId": "INSTIT", "DeliveryDeviceId": None, "Energy": "Ir-192"}
+        assert row.owned == {"TechniqueId": o3code(BRACHY_TECH, "INSTIT"), "DeliveryDeviceId": None, "Energy": "Ir-192"}
         assert row.shared == {}
         assert row.parent == RowRef("RTTreatedPlan", "11")
 
@@ -638,7 +741,7 @@ class TestTargetDoseRow:
         b = ebrt_bundle(primary_ref_point_planned=D("30.5"))
         row = rows.build_target_dose_row(b, b.plans[0], maps, schema)
         assert row.table == "RTTreatedPlanTargetDose"
-        assert row.owned == {"VolumeName": "SYNTHETIC_PTV", "VolumeDose": D("30.5"), "DoseUnitId": "Gy"}
+        assert row.owned == {"VolumeName": "SYNTHETIC_PTV", "VolumeDose": D("30.5"), "DoseUnitId": o3code(DOSE_UNIT, "Gy")}
         assert row.shared == {}
         assert row.natural_key == {"VolumeName": "SYNTHETIC_PTV"}
         assert row.natural_scope == "parent"
@@ -648,10 +751,10 @@ class TestTargetDoseRow:
     def test_proton_plan_uses_cge(self, maps, schema):
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(treatment_type="Proton"),),
                           (rec(machine="PB360_TR1", rtype="P", energy=150000),))
-        assert rows.build_target_dose_row(b, b.plans[0], maps, schema).owned["DoseUnitId"] == "CGE"
+        assert rows.build_target_dose_row(b, b.plans[0], maps, schema).owned["DoseUnitId"] == o3code(DOSE_UNIT, "CGE")
         b = PatientBundle(make_patient(), (make_course(),), (make_plan(treatment_type=None),),
                           (rec(machine="PB360_TR1", rtype="P", energy=150000),))
-        assert rows.build_target_dose_row(b, b.plans[0], maps, schema).owned["DoseUnitId"] == "CGE"
+        assert rows.build_target_dose_row(b, b.plans[0], maps, schema).owned["DoseUnitId"] == o3code(DOSE_UNIT, "CGE")
 
     @pytest.mark.parametrize("kw", [{"volume_id": None}, {"volume_id": "  "}, {"primary_ref_point_planned": None}])
     def test_needs_volume_and_dose(self, maps, schema, kw):
@@ -1046,24 +1149,24 @@ STAGE_1_ROWS = (
     (rows.PATIENT, "DimPatient", "101", "root", (), {"MRN": "SYNTHETIC_MRN_1"}, {
         "MRN": "SYNTHETIC_MRN_1", "PatIDS": "Aria", "DateOfBirth": date(2000, 1, 1), "YearOfBirth": 2000,
         "DateOfDeath": date(2004, 1, 1), "AgeAtDeath": Decimal("4.0000"), "CauseOfDeath": "SYNTHETIC cause",
-        "SexAtBirthId": "Male", "RaceId": "White", "EthnicityId": None}, {}),
+        "SexAtBirthId": o3code(SEX, "Male"), "RaceId": o3code(RACE, "White"), "EthnicityId": None}, {}),
     ("PatientInformation", "DimPatient", "101", "parent", (("PatientId", _P),), {}, {
-        "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": Decimal("26.1629"), "VitalStatusId": "Dead",
-        "HasBeenOnAnyClinicalTrial": 1, "PostalCodeDomicile": "SYNTHETIC_ZIP", "LanguageSpokenAtHomeId": "English"},
+        "DateOfRecord": date(2026, 3, 1), "AgeAtRecord": Decimal("26.1629"), "VitalStatusId": o3code(VITAL, "Dead"),
+        "HasBeenOnAnyClinicalTrial": 1, "PostalCodeDomicile": "SYNTHETIC_ZIP", "LanguageSpokenAtHomeId": o3code(LANG, "English")},
      {}),
     (rows.COURSE, "DimCourse", "21", "parent", (("PatientId", _P),), {"Name": "SYNTHETIC_COURSE"}, {
         "Name": "SYNTHETIC_COURSE", "DateOfRecord": date(2026, 3, 2), "AgeAtRecord": Decimal("26.1656"),
         "Facility": "OSUCCC - James", "FacilityPostalCode": "43210", "FacilityAddress": "460 W 10th Ave, Columbus OH",
-        "ObjectiveId": "Definitive", "NSessionsInCourse": 2, "InvolvesReIrradiation": None}, {}),
+        "ObjectiveId": o3code(OBJ, "Definitive"), "NSessionsInCourse": 2, "InvolvesReIrradiation": None}, {}),
     (rows.PLAN, "DimPlan", "11", "patient_checked", (("RTCourseId", _C),), {"DicomPlanUID": "FAKE_UID_1"}, {
-        "Name": "SYNTHETIC_PLAN", "NFractionsIntended": 10, "NFractionsDelivered": 10, "ModalityId": "Photon",
-        "DoseDeliveryCategoryId": "Moderately Hypofractionated", "IsPlanSum": 0, "IsPlanRepCumulativePhase": 0,
+        "Name": "SYNTHETIC_PLAN", "NFractionsIntended": 10, "NFractionsDelivered": 10, "ModalityId": o3code(PLAN_MOD, "Photon"),
+        "DoseDeliveryCategoryId": o3code(CAT, "Moderately Hypofractionated"), "IsPlanSum": 0, "IsPlanRepCumulativePhase": 0,
         "IsPlanRepCumulativeCourse": 0, "DicomPlanUID": "FAKE_UID_1", "AdaptationOrRevisionId": None,
-        "ReasonForAdaptationOrRevision": None}, {"PatientPositionId": "Supine"}),
+        "ReasonForAdaptationOrRevision": None}, {"PatientPositionId": o3code(POS, "Supine")}),
     (rows.XRT_DETAILS, "DimPlan", "11", "parent", (("RTTreatedPlanId", _PL),), {}, {
-        "TechniqueId": "VMAT", "IMRTLeafMotionId": None, "Energy": "X06"}, {"DeliveryDeviceId": "Linac"}),
+        "TechniqueId": o3code(XRT_TECH, "VMAT"), "IMRTLeafMotionId": None, "Energy": "X06"}, {"DeliveryDeviceId": o3code(XRT_DEV, "Linac")}),
     (rows.TARGET_DOSE, "DimPlan", "11", "parent", (("RTTreatedPlanId", _PL),), {"VolumeName": "SYNTHETIC_PTV"}, {
-        "VolumeName": "SYNTHETIC_PTV", "VolumeDose": Decimal("30"), "DoseUnitId": "Gy"}, {}),
+        "VolumeName": "SYNTHETIC_PTV", "VolumeDose": Decimal("30"), "DoseUnitId": o3code(DOSE_UNIT, "Gy")}, {}),
 )
 
 
@@ -1144,7 +1247,7 @@ class TestApprovedPrescriptionRows:
         assert row.owned == {
             "Name": "SYNTHETIC_RX", "NumberOfFractions": 5, "DateOfRecord": date(2026, 3, 1),
             "AgeAtRecord": rules.age_years(date(2026, 3, 1), date(2000, 1, 1)),
-            "ModalityId": "Photon", "TechniqueId": "VMAT"}
+            "ModalityId": o3code(PHASE_MOD, "Photon"), "TechniqueId": o3code(PHASE_TECH, "VMAT")}
 
     def test_target_dose_rows(self, maps, schema):
         _, built = self._built(maps, schema)
@@ -1157,7 +1260,8 @@ class TestApprovedPrescriptionRows:
             assert (row.source_table, row.source_key, row.patient_source_key) == (
                 "DimPrescriptionAnatomy", "500", "101")
             assert row.natural_scope == "none" and row.natural_key == {}
-            assert row.owned == {"VolumeName": "SYNTHETIC_PTV", "VolumeDose": D("60"), "DoseUnitId": "Gy"}
+            assert row.owned == {"VolumeName": "SYNTHETIC_PTV", "VolumeDose": D("60"),
+                                 "DoseUnitId": o3code(f"{table}_DoseUnit", "Gy")}
             assert isinstance(row.owned["VolumeDose"], Decimal)
 
     def test_all_columns_exist_and_values_are_complete(self, maps, schema):
@@ -1196,7 +1300,7 @@ class TestCourseOnlyPrescription:
         built = build(b, maps, schema)
         phase = by_table(built.rows)[rows.PHASE]
         assert phase.owned["ModalityId"] is None
-        assert phase.owned["TechniqueId"] == "IMRT"
+        assert phase.owned["TechniqueId"] == o3code(PHASE_TECH, "IMRT")
         assert phase.unmapped == ()
         assert tables(built)[-4:] == list(RX_TABLES)
 
@@ -1227,7 +1331,7 @@ class TestPhaseTechniqueUnmapped:
     def test_a_technique_from_the_plans_is_never_unmapped(self, maps, schema):
         b = rx_bundle([make_rx(technique="SYNTHETIC_LABEL")], [make_anat()])
         phase = by_table(build(b, maps, schema).rows)[rows.PHASE]
-        assert phase.owned["TechniqueId"] == "VMAT"
+        assert phase.owned["TechniqueId"] == o3code(PHASE_TECH, "VMAT")
         assert phase.unmapped == ()
 
     def test_the_map_counter_is_never_used_for_rx_technique(self, maps, schema, monkeypatch):
@@ -1315,7 +1419,7 @@ class TestDoseValues:
     def test_cgy_is_divided_by_100_exactly(self, maps, schema):
         for row in self._dose_rows(maps, schema, value="6000", unit="cGy"):
             assert row.owned["VolumeDose"] == D("60") and isinstance(row.owned["VolumeDose"], Decimal)
-            assert row.owned["DoseUnitId"] == "Gy"
+            assert row.owned["DoseUnitId"] == o3code(f"{row.table}_DoseUnit", "Gy")
 
     def test_gy_keeps_its_decimal_digits(self, maps, schema):
         for row in self._dose_rows(maps, schema, value=" 54.125 ", unit=" Gy "):
@@ -1324,9 +1428,10 @@ class TestDoseValues:
     def test_a_proton_course_stays_gy(self, maps, schema):
         b = rx_bundle([make_rx()], [make_anat()], plans=(make_plan(treatment_type="Proton"),))
         by = by_table(build(b, maps, schema).rows)
-        assert by[rows.TARGET_DOSE].owned["DoseUnitId"] == "CGE"
-        assert by[rows.PRESCRIPTION_TARGET_DOSE].owned["DoseUnitId"] == "Gy"
-        assert by[rows.PHASE_TARGET_DOSE].owned["DoseUnitId"] == "Gy"
+        assert by[rows.TARGET_DOSE].owned["DoseUnitId"] == o3code(DOSE_UNIT, "CGE")
+        assert by[rows.PRESCRIPTION_TARGET_DOSE].owned["DoseUnitId"] == o3code(
+            "RTPrescriptionTargetDose_DoseUnit", "Gy")
+        assert by[rows.PHASE_TARGET_DOSE].owned["DoseUnitId"] == o3code("RTPhaseTargetDose_DoseUnit", "Gy")
 
 
 class TestPrescriptionLevelSkips:

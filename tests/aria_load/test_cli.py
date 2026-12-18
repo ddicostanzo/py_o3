@@ -530,6 +530,7 @@ class TestPreflightFailures:
         dict(o3=o3_answers(sha="0" * 64)),
         dict(o3=o3_answers(flags="clean")),
         dict(o3=o3_answers(sidecar=False)),
+        dict(o3=o3_answers(coded_fk=False)),
         dict(aura_error=OSError(LEAK)),
         dict(o3_error=OSError(LEAK)),
     ])

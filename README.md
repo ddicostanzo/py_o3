@@ -300,14 +300,16 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
+| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
 
 The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
 run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
 caught), and `INFORMATION_SCHEMA` lists only the columns the DWH login may read, so an unreadable column is reported
 as missing.
 
-Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
-There is no migration or adopt script for either (`py-o3 migrate` does not create `AriaSourceKey`).
+Existing O3 databases are scratch: one built before rule 6, without `AriaSourceKey` or before the coded columns stored O3
+codes is rebuilt from the current DDL (the coded columns are foreign keys to `StandardValuesLookup`).
+There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
 
@@ -500,6 +502,12 @@ same time; that is unsupported.
 one only while it is NULL or still holds the value the loader last wrote (kept in `AriaSourceKey.SharedValues`). A
 value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
 Every other column the loader writes is overwritten when the DWH value changes.
+
+A coded `...Id` column (a column whose O3 attribute lists standard values) holds the `NumericCode` of the value, for
+example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name; `AriaSourceKey.SharedValues` holds the same
+codes. The maps and rules keep the readable O3 value names and the loader converts them to codes when it builds a row,
+for the column's own attribute. A name its attribute does not list refuses that patient as `internal error:
+UnknownStandardValue`; it is never written as NULL or as text.
 
 ### Refusal reasons
 

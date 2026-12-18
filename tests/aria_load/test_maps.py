@@ -1,6 +1,7 @@
 """Tests for the aria_load coded-value maps (spec 2026-12-04-aria-load.md, 5.1, 5.3, 5.4, 5.6, 5.7, 5.9)."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 from decimal import Decimal
@@ -9,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from api.data_model import O3DataModel
+from api.standard_value_codes import StandardValueCodes
+from aria_load import rules
 from aria_load.maps import (
     AriaMaps,
     CodedMap,
@@ -19,7 +22,7 @@ from aria_load.maps import (
     load_maps,
     load_target_site_keywords,
 )
-from dicom_ingest.coded_values import load_delivery_device_map
+from dicom_ingest.coded_values import DELIVERY_DEVICES, POSITION_MAP, load_delivery_device_map
 
 ROOT = Path(__file__).resolve().parents[2]
 MAPS_DIR = ROOT / "src" / "Resources" / "aria_maps"
@@ -955,3 +958,122 @@ class TestBrachySources:
         entries = {f"synthetic {i}": v for i, v in enumerate(("Ir-192", "I-125", "Pd-103", "Co-60", "Cs-131"))}
         (directory / "brachy_sources.json").write_text(json.dumps({"entries": entries}), encoding="utf-8")
         assert load_maps(directory).brachy_sources.lookup("synthetic 3") == "Co-60"
+
+
+# ------------------------------------------------------------------ every coded value resolves to an O3 code (#253)
+
+RULES_SOURCE = ROOT / "src" / "aria_load" / "rules.py"
+PLAN_MODALITY = ("RTTreatedPlan_Modality", "RTPhase_Modality")
+ANY_TECHNIQUE = ("RTTreatedPlanDetailsXRT_Technique", "RTPhase_Technique")
+DOSE_UNITS = ("RTTreatedPlanTargetDose_DoseUnit", "RTPrescriptionTargetDose_DoseUnit", "RTPhaseTargetDose_DoseUnit")
+
+# The value names hard-coded in rules.py (and in rows.py for the dose unit) that reach a coded column: function name
+# in rules.py -> (the attributes the returned names feed, the names). ``TestCodedValuesResolve`` parses rules.py and
+# fails when one of these functions returns a literal that is not listed.
+RULES_LITERALS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
+    "_brachy_modality": (PLAN_MODALITY, frozenset({"PDR", "HDR", "LDR-PERM", "LDR-TEMP"})),
+    "course_objective": (("RTCourse_Objective",), frozenset({"Palliative"})),
+    "dose_delivery_category": (
+        ("RTTreatedPlan_DoseDeliveryCategory",),
+        frozenset({"SRS", "SBRT", "Conventional", "Moderately Hypofractionated", "Ultrahypofractionated"})),
+    "vital_status": (("PatientInformation_VitalStatus",), frozenset({"Dead", "Alive"})),
+}
+RESULT_CONSTRUCTORS = ("DoseCategoryResult", "ObjectiveResult")
+
+
+def _returned_literals(function: ast.FunctionDef) -> set[str]:
+    """The string literals a function can return: directly, in a conditional or as the value of a result object."""
+    found: set[str] = set()
+
+    def collect(node: ast.AST) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif isinstance(node, ast.IfExp):
+            collect(node.body)
+            collect(node.orelse)
+        elif isinstance(node, ast.BoolOp):
+            for value in node.values:
+                collect(value)
+        elif isinstance(node, ast.Tuple):
+            for element in node.elts:
+                collect(element)
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) in RESULT_CONSTRUCTORS and node.args:
+            collect(node.args[0])
+
+    for node in ast.walk(function):
+        if isinstance(node, ast.Return) and node.value is not None:
+            collect(node.value)
+    return found
+
+
+class TestCodedValuesResolve:
+    """Database-free: every value name a coded column can receive resolves for the attribute it feeds."""
+
+    @pytest.fixture(scope="class")
+    def codes(self) -> StandardValueCodes:
+        return StandardValueCodes(O3DataModel(str(FIXED_SCHEMA), clean=True))
+
+    @staticmethod
+    def _resolves(codes, attributes, names, where):
+        assert names, where
+        for attribute in attributes:
+            assert codes.is_coded(attribute), attribute
+            for name in sorted(names):
+                code = codes.code_for(attribute, name)
+                assert code in codes.codes_for(attribute), (where, attribute, name)
+                assert re.fullmatch(r"O3_\d{7}_\d{5}", code), (where, attribute, name)
+
+    @pytest.mark.parametrize(("name", "attributes"), [
+        ("sex", ("Patient_SexAtBirth",)),
+        ("race", ("Patient_Race",)),
+        ("ethnicity", ("Patient_Ethnicity",)),
+        ("language", ("PatientInformation_LanguageSpokenAtHome",)),
+        ("course_intent", ("RTCourse_Objective",)),
+        ("xrt_technique", ANY_TECHNIQUE),  # phase_technique copies the EBRT plans' technique into RTPhase
+        ("brachy_technique", ("RTTreatedPlanDetailsBrachytherapy_Technique",)),
+        ("rx_technique", ("RTPhase_Technique",)),
+    ])
+    def test_every_coded_map_output_resolves(self, maps, codes, name, attributes):
+        cmap = getattr(maps, name)
+        assert cmap.o3_column in attributes
+        outputs = {v for v in cmap.entries.values() if v is not None}
+        self._resolves(codes, attributes, outputs, name)
+
+    def test_machine_overrides_resolve(self, maps, codes):
+        by_field: dict[str, set[str]] = {"modality": set(), "category": set(), "technique": set()}
+        for machine_id in maps.machines.machine_ids:
+            override = maps.machines.override_for(machine_id)
+            for field_name, names in by_field.items():
+                if getattr(override, field_name) is not None:
+                    names.add(getattr(override, field_name))
+        self._resolves(codes, PLAN_MODALITY, by_field["modality"], "machines modality")
+        self._resolves(codes, ("RTTreatedPlan_DoseDeliveryCategory",), by_field["category"], "machines category")
+        self._resolves(codes, ANY_TECHNIQUE, by_field["technique"], "machines technique")
+
+    def test_delivery_devices_resolve(self, maps, codes):
+        self._resolves(codes, ("RTTreatedPlanDetailsXRT_DeliveryDevice",), set(maps.delivery_devices.values()),
+                       "delivery_device_map")
+        # the map loader accepts any of DELIVERY_DEVICES, so every one of them must resolve
+        self._resolves(codes, ("RTTreatedPlanDetailsXRT_DeliveryDevice",), set(DELIVERY_DEVICES), "DELIVERY_DEVICES")
+
+    def test_patient_positions_resolve(self, codes):
+        self._resolves(codes, ("RTTreatedPlan_PatientPosition",), set(POSITION_MAP.values()), "POSITION_MAP")
+
+    def test_rules_constants_resolve(self, codes):
+        self._resolves(codes, PLAN_MODALITY, set(rules._RADIATION_MODALITY.values()), "_RADIATION_MODALITY")
+        self._resolves(codes, DOSE_UNITS, {rules.TARGET_DOSE_UNIT}, "TARGET_DOSE_UNIT")
+        # rows.py: a proton plan's plan-level target dose is in cobalt gray equivalent
+        self._resolves(codes, ("RTTreatedPlanTargetDose_DoseUnit",), {"CGE", "Gy"}, "rows.build_target_dose_row")
+
+    @pytest.mark.parametrize("function", sorted(RULES_LITERALS))
+    def test_rules_literals_resolve(self, codes, function):
+        attributes, names = RULES_LITERALS[function]
+        self._resolves(codes, attributes, names, function)
+
+    def test_rules_functions_return_no_literal_that_is_not_listed(self):
+        """A new literal in a function that feeds a coded column must be added to ``RULES_LITERALS`` (and so resolved)."""
+        tree = ast.parse(RULES_SOURCE.read_text(encoding="utf-8"))
+        functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for name, (_, listed) in RULES_LITERALS.items():
+            returned = _returned_literals(functions[name])
+            assert returned == listed, (name, sorted(returned ^ listed))

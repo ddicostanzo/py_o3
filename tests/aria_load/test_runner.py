@@ -16,7 +16,7 @@ from aria_load import o3_writer
 from aria_load import rows as rows_mod
 from aria_load import runner as runner_mod
 from aria_load.dwh_reader import Cohort, DwhReadError, ExcludedPatient, ExclusionSummary
-from aria_load.maps import load_maps
+from aria_load.maps import CodedMap, load_maps
 from aria_load.models import PatientBundle
 from aria_load.o3_writer import O3ConnectionLost, O3Writer, PatientResult
 from aria_load.report import LoadReport, RefusedPatient, SkippedEntity, write_private_report
@@ -193,6 +193,22 @@ class TestRefusals:
         result, *_ = run(maps, schema, [broken, bundle(2)])
         assert result.report.refusals == {"internal error: ValueError": 1}
         assert result.refused == [RefusedPatient("SYNTHETIC_MRN_1", "internal error: ValueError")]
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_an_unresolvable_coded_value_refuses_that_patient_as_an_internal_error(self, maps, schema, dry_run):
+        """UnknownStandardValue from the row builders is the existing internal error refusal, no new reason (#253)."""
+        broken = dataclasses.replace(maps, sex=CodedMap("sex", "Patient_SexAtBirth", {"Male": "SYNTHETIC_NOT_O3"}))
+        good, bad = bundle(1, patient_kw={"gender": "Female"}), bundle(2, patient_kw={"gender": "Male"})
+        result, lines, writer, _ = run(broken, schema, [good, bad], dry_run=dry_run)
+        r = result.report
+        assert r.refusals == {"internal error: UnknownStandardValue": 1}
+        assert r.patients_committed == 1 and r.patients_refused == 1 and r.internal_errors == 1
+        assert result.refused == [RefusedPatient("SYNTHETIC_MRN_2", "internal error: UnknownStandardValue")]
+        assert r.aborted is None
+        public = json.dumps(r.to_dict()) + "\n".join(r.summary_lines()) + "\n".join(lines)
+        assert "SYNTHETIC_NOT_O3" not in public and "SYNTHETIC_MRN_2" not in public
+        if not dry_run:
+            assert len(writer.written) == 1  # the refused patient reached no writer
 
     def test_required_value_refusal_in_the_writer_flows_through(self, maps, schema):
         reason = "required value missing: RTTreatedPlan.Name"

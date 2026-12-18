@@ -16,8 +16,9 @@ Row data contract for the writer (``o3_writer``)
 * ``shared`` holds the two shared columns of spec 7.4 (``RTTreatedPlan.PatientPositionId`` and
   ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``), disjoint from ``owned``. The writer applies the 7.4 ownership rule
   to them and stores the written values in ``AriaSourceKey.SharedValues``; ``{}`` for every other table.
-* Values are Python types: ``str`` (coded columns hold the O3 standard value name), ``int`` (``bit`` columns hold
-  0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
+* Values are Python types: ``str`` (a coded ``...Id`` column holds the O3 ``NumericCode`` of the standard value,
+  e.g. ``O3_0010100_00001``, never its name; the builders work with readable value names and ``RowSchema`` converts
+  them when the row is built, #253), ``int`` (``bit`` columns hold 0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
   ``None``.
 * The parent foreign key columns (``PatientId``, ``RTCourseId``, ``RTTreatedPlanId``, ...) are never in ``owned``.
   ``parents`` is a tuple of ``(column, RowRef)`` pairs, one per parent (``RowRef(table, source_key)`` is ``row.ref``
@@ -63,6 +64,12 @@ Row data contract for the writer (``o3_writer``)
 Column names are never typed here: ``RowSchema`` resolves them from the ``O3DataModel`` with the DDL's own naming
 (``column_name_for``, ``ChildRelationshipToColumn``, the table generator's identity column), and the builders refer
 to attributes by their O3 string code.
+
+Coded columns (#253): maps, ``rules`` and the builders keep the readable O3 value names. ``_make_row`` is the one place
+that turns them into codes, through ``RowSchema.coded_value``: the attribute is taken from the column itself (an
+attribute with standard values is coded), so a code of another attribute can not reach a column. A name the attribute
+does not list raises ``UnknownStandardValue`` (a ``ValueError``; the runner refuses the patient as an internal
+error); it is never written as NULL or as text.
 """
 from __future__ import annotations
 
@@ -73,6 +80,7 @@ from decimal import Decimal
 from typing import Literal, NamedTuple
 
 from api.data_model import O3DataModel
+from api.standard_value_codes import StandardValueCodes
 from aria_load import rules
 from aria_load.maps import OTHER_LABEL, AriaMaps, UnmappedCounter
 from aria_load.models import CourseRecord, PatientBundle, PlanRecord, PrescriptionRecord
@@ -233,18 +241,22 @@ class RowSchema:
         self._specs: dict[str, tuple[ColumnSpec, ...]] = {}
         self._parents: dict[str, dict[str, str]] = {}
         self._identity: dict[str, str] = {}
+        self._attribute_of: dict[str, dict[str, str]] = {}
+        self._codes = StandardValueCodes(model)
         for table in WRITTEN_TABLES:
             element = model.key_elements_by_string_code[table]
             creator = KeyElementTableCreator(sql_server_type, element, phi_allowed=phi_allowed)
             creator.sql_table()  # builds creator.columns exactly as the DDL does
             self._identity[table] = creator.identity_column.split()[0]
             self._by_code[table] = {}
+            self._attribute_of[table] = {}
             self._parents[table] = {}
             specs = []
             for column in creator.columns:
                 specs.append(column.column_spec)
                 if hasattr(column, "attribute"):
                     self._by_code[table][column.attribute.string_code] = column.column_name
+                    self._attribute_of[table][column.column_name] = column.attribute.string_code
                 else:
                     self._parents[table][column.relationship.predicate_element] = column.column_spec.name
             self._specs[table] = tuple(specs)
@@ -270,6 +282,43 @@ class RowSchema:
             The table or attribute is unknown.
         """
         return self._by_code[table][string_code]
+
+    def coded_value(self, table: str, column: str, value: object) -> object:
+        """The value to store in ``column`` of ``table``: the O3 code of ``value`` for a coded column, else ``value``.
+
+        The attribute is the column's own (read from the table's ``KeyElementTableCreator`` columns), so only a code
+        of that attribute can be returned. A column is coded when its attribute has standard values (the ``Id``
+        suffix of ``column_name_for``); the check is made here, not left to ``code_for``.
+
+        Parameters
+        ----------
+        table : str
+            An O3 table name from ``WRITTEN_TABLES``.
+        column : str
+            The DDL column name, e.g. ``SexAtBirthId``.
+        value : object
+            The builder's value: a readable O3 value name (or None) for a coded column.
+
+        Returns
+        -------
+        object
+            ``value`` unchanged for a column without standard values; for a coded column None, or the NumericCode of
+            the value name, as the lookup table stores it.
+
+        Raises
+        ------
+        KeyError
+            The table or column is unknown.
+        UnknownStandardValue
+            A coded column's value is not a name its attribute lists (or is listed under two codes). The message
+            names the attribute and the value name, never a patient value.
+        """
+        attribute = self._attribute_of[table][column]
+        if not self._codes.is_coded(attribute):
+            return value
+        if value is None:
+            return None
+        return self._codes.code_for(attribute, value)
 
     def parent_column(self, table: str, parent_table: str) -> str:
         """The foreign key column of ``table`` that points at ``parent_table`` (``ChildRelationshipToColumn``).
@@ -524,11 +573,14 @@ def _make_row(
     declared = TABLE_COLUMNS[table]
     if set(values) != set(declared.owned) | set(declared.shared):
         raise ValueError(f"row values do not match the declared columns of {table}")
-    owned = {schema.column(table, c): values[c] for c in declared.owned}
-    shared = {schema.column(table, c): values[c] for c in declared.shared}
+    # the one place a value name becomes an O3 code (#253); the natural key reads the same converted values
+    converted = {c: schema.coded_value(table, schema.column(table, c), values[c])
+                 for c in declared.owned + declared.shared}
+    owned = {schema.column(table, c): converted[c] for c in declared.owned}
+    shared = {schema.column(table, c): converted[c] for c in declared.shared}
     return O3Row(
         table=table,
-        natural_key={schema.column(table, c): values[c] for c in _NATURAL_CODES.get(table, ())},
+        natural_key={schema.column(table, c): converted[c] for c in _NATURAL_CODES.get(table, ())},
         natural_scope=_NATURAL_SCOPE[table],
         source_table=source_table,
         source_key=str(source_key),
