@@ -48,7 +48,7 @@ src/
     data_model.py              # O3DataModel class — main entry point
     workflow.py                # create_model, create_tables, ddl_commands (the full CLI DDL), history_preamble,
                                #   foreign_key_constraints, coded_foreign_key_constraints, write_sql_to_text
-    standard_value_codes.py    # StandardValueCodes: O3 attribute + value name -> NumericCode (writers, DDL DEFAULTs);
+    standard_value_codes.py    # StandardValueCodes: O3 attribute + value name -> NumericCode (writers);
                                #   UnknownStandardValue
   base/
     o3_element.py              # O3Element — base class for all O3 entities
@@ -230,7 +230,8 @@ SQLTable (base: table_name, columns, sql_server_type)
   elsewhere); the lookup is always emitted (`--include-lookup` is a deprecated no-op, `include_lookup` is always in
   `BuildFlags`); on MSSQL a build fails above 253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`)
   turns a value name into the code under the column's own attribute: the writers (`load-aria` `RowSchema.coded_value`,
-  `dicom_ingest` `coded_values`) and the `ComparisonTypeId` DEFAULT use it, while maps, rules and
+  `dicom_ingest` `coded_values`) use it (the `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned
+  equal to it by a test), while maps, rules and
   `delivery_device_map.json` keep names. Both writers probe for the coded FK and abort or refuse on an older database,
   which is rebuilt (no data migration); the O3 login needs read access to `StandardValuesLookup` for that probe.
   Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy` toggle

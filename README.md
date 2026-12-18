@@ -158,8 +158,8 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
   bring `StandardValuesLookup` up to date on a database already at that schema (#135).
 
 A migration script keeps the coded columns' foreign keys and the lookup in step with the new schema (see the migrations
-README, "Coded columns store O3 codes"). A database built before coded columns stored O3 codes cannot be migrated; the
-catalog guard stops it, so rebuild it.
+README, "Coded columns store O3 codes"). A database built before coded columns stored O3 codes must be rebuilt. The
+catalog guard stops any step that touches a coded column; a step that touches none would pass and keep value names.
 
 `migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
 schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
@@ -877,7 +877,8 @@ lineage report, and export extract SQL. Treat it as experimental.
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with batched `INSERT` commands.
 - `coded_foreign_key_constraints` (`api.workflow`) adds one foreign key per coded column to `StandardValuesLookup (NumericCode)`;
   `coded_foreign_key_name` (`sql/data_model_to_sql/foreign_keys.py`) is the one place that names them.
-  `StandardValueCodes` (`api.standard_value_codes`) resolves a value name to its code for the writers and the DDL.
+  `StandardValueCodes` (`api.standard_value_codes`) resolves a value name to its code for the writers; the
+  `ComparisonTypeId` DEFAULT is read from the attribute's own list (a test pins it equal).
 - `PatientIdentifierHash` creates an MRN-hash-to-anonymous-ID mapping table.
 
 ### SQL dialect support

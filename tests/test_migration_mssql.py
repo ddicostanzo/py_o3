@@ -627,6 +627,8 @@ def _real_seeds():
     add("DiagStagingHN", "LocationOfBiopsyAtDiagnosis", "LocationOfBiopsyAtDiagnosis", 7, 8, 9, str)
     add("PatientInformation", "AlchoholDrinksPerWeekId", "HistoryOfTobaccoUseId",
         *book.codes("PatientInformation", "AlchoholDrinksPerWeekId", 3))
+    # The list has one code, so the three seeds share it: this rename is checked by row count and history periods,
+    # not by telling current from history rows apart by value.
     add("ProviderReportedToxicity", "ToxictyCodingSystemId", "ToxicityCodingSystemId",
         *book.codes("ProviderReportedToxicity", "ToxictyCodingSystemId", 3))
     seeds.append(Seed("PatientTreatmentOutcome"))
