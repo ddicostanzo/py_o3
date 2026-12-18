@@ -28,7 +28,7 @@ dependencies = [
     "pyodbc>=4.0",
     "python-dotenv>=1.0",
     "regex>=2026.9.29",
-    "rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.5.0",
+    "rt_dvh @ git+https://github.com/ddicostanzo/rt_dvh@v0.7.0",
 ]
 
 [project.urls]
