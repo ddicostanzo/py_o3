@@ -274,3 +274,32 @@ no lookup FK on PSQL History tables; no hand-built coded FK names in src; refres
 - NOTE 3: tests/test_lookup_labels.py still passes include_lookup=True (DeprecationWarning).
 - NOTE 4: tests/test_ddl_golden.py docstring "(6a)" placed before "(6)".
 - NOTE 5: integration.yml red until task-07/task-09 land; merge gate re-checked on the final head.
+
+## task-07
+Files: src/dicom_ingest/{coded_values,o3_writer,cli}.py, tests/test_dicom_o3_writer.py, tests/test_dicom_ingest_cli.py, README.md.
+DVH goldens untouched (their only DoseUnits match is an RTDOSE reason string, not an O3 coded value).
+Decisions:
+- coded_values: one attribute constant per coded column (checked against the column's own attribute on its table, e.g.
+  RTPlanningStructure.TypeId -> RTPlanningStructure_Type, DVHCurve.DoseUnitsId -> DVHCurve_DoseUnits);
+  standard_value_codes() is an lru_cache'd StandardValueCodes over the packaged O3_20261106_Fixed.json, clean=True;
+  load_delivery_device_map resolves every output (DeliveryDeviceMapError, fixed message) before any DICOM is read.
+- O3Writer.write_plan resolves every code before opening a connection (UnknownStandardValue -> class-name refusal,
+  nothing written). O3Writer.check_coded_schema(): one short connection, parameterized sys.foreign_keys probe,
+  rollback, close; True only when the FK exists (probe error -> False).
+- cli: right after O3 config, check_coded_schema(); False -> CODED_SCHEMA_REFUSAL on stderr, EXIT_ABORT, before the plan loop.
+- DECISION (orchestrator accepted): an O3 server that cannot be reached at the probe now aborts the run (exit 2,
+  "ingest failed (<Class>)", no report) instead of refusing every plan (exit 1). A run-level schema check that a
+  connection failure could skip is not a check. Spec does not promise per-plan refusal for this case. Listed in the PR body.
+- _CODED_FK_SQL and O3_SCHEMA_PATH are copies of aria_load.preflight's (that module imports pyodbc, which a dry run
+  must not need); tests pin them equal and pin the probed column to the DDL name of Patient_SexAtBirth.
+- Test: load-aria RowSchema.coded_value equals ingest code_for for every POSITION_MAP and DELIVERY_DEVICES value
+  (SharedValues equality across writers).
+Gotchas:
+- RED not observed first (implementation written before tests).
+- tests/test_dicom_ingest_cli.py fake DB answers the probe; "no connection before a refusal" tests now expect exactly
+  one connection (the probe); dry runs still open none.
+- task-09: tests/test_o3_writer_mssql.py (~212) asserts names and builds its DB without lookup/coded FKs; add a container
+  assertion that check_coded_schema() is True on a rebuilt DB and False without the FK.
+- task-10: docs/specs/2026-12-02-dicom-dvh-ingest.md line ~56 (plain value name) and ~41-42 (one connection per plan:
+  the probe adds one short connection per real run); AGENTS.md ingest note.
+Verify: full suite 5279 passed, 93 skipped; affected files 2857 passed after final edits; ruff clean.
