@@ -8,6 +8,7 @@ sqlcmd are all there). Every database here is built from the CLI DDL, every migr
 DELETE on the current table.
 """
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -23,7 +24,14 @@ import pytest
 
 pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on the host: skip, not error
 
+from api.workflow import canonical_build_flags, create_model, create_standard_value_lookup_table  # noqa: E402
+from helpers.enums import SupportedSQLServers  # noqa: E402
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore  # noqa: E402
+from migrations.diff import snapshot_schema, value_codes  # noqa: E402
 from sql.connection.mssql import odbc_connection_string  # noqa: E402
+from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn  # noqa: E402
+from sql.data_model_to_sql.foreign_keys import LOOKUP_TABLE_NAME, coded_columns, coded_foreign_key_name  # noqa: E402
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 PASSWORD = os.environ.get("PY_O3_IT_MSSQL_PASSWORD", "")
@@ -35,10 +43,13 @@ REAL_DIR = "tests/fixtures/migrations/real"
 SYN_DIR = "tests/fixtures/migrations/synthetic"
 REAL_FROM, REAL_TO = "O3_20250128_Fixed.json", "O3_20261106_Fixed.json"
 SYN_FROM, SYN_TO = "SYNTHETIC_O3_A.json", "SYNTHETIC_O3_B.json"
+# every build includes StandardValuesLookup (the coded columns reference it, #253): --include-lookup is a deprecated
+# no-op, so no command here passes it, and BuildFlags always names include_lookup
 REAL_FLAGS = ["--phi-allowed", "--include-patient-hash"]
-REAL_CANON = "include_patient_hash,phi_allowed"
-SYN_FLAGS = ["--phi-allowed", "--include-lookup", "--include-patient-hash"]
-SYN_CANON = "include_lookup,include_patient_hash,phi_allowed"
+REAL_CANON = canonical_build_flags(include_patient_hash=True, phi_allowed=True)
+SYN_FLAGS = ["--phi-allowed", "--include-patient-hash"]
+SYN_CANON = canonical_build_flags(include_patient_hash=True, phi_allowed=True)
+MSSQL = SupportedSQLServers.MSSQL
 
 GUARD_VERSION = "guard: the newest O3SchemaVersion row is not the schema this script migrates from"
 GUARD_NO_TABLE = "guard: table O3SchemaVersion not found"
@@ -273,6 +284,157 @@ def _nullable_backfills(decisions_path):
     return {(b["table"], b["column"]) for b in decisions["backfills"] if b.get("nullable") is True}
 
 
+# --- coded columns: the codes a seed may store, and what a database must hold afterwards --------------------------------
+
+class CodeBook:
+    """The lookup codes a seed may store in a coded column of the ``from`` schema.
+
+    A coded column holds a NumericCode that ``StandardValuesLookup`` lists (the foreign key refuses anything else), so
+    a seeded value is a code, never a value name. The codes come from the schema snapshots (the same
+    ``snapshot_schema`` the migration is generated from, ``--phi-allowed`` and no ``--clean`` like every build here),
+    mapped through the decisions' renames to the column the migrated database holds it in:
+
+    * ``shared``: codes the target column's list also holds, which a migrated database joins to the column's own
+      attribute (the MERGE moves a code to its new attribute);
+    * ``stale``: codes the target list no longer holds, which the migration reports as drift and keeps as stored.
+    """
+
+    def __init__(self, from_schema, to_schema, decisions_path):
+        self.old = snapshot_schema(REPO / from_schema, phi_allowed=True)
+        self.new = snapshot_schema(REPO / to_schema, phi_allowed=True)
+        renames = json.loads(Path(decisions_path).read_text(encoding="utf-8")).get("renames") or {}
+        self._tables = {r["from"]: r["to"] for r in renames.get("tables") or []}
+        self._columns = {(r["table"], r["from"]): r["to"] for r in renames.get("columns") or []}
+
+    def _pair(self, table, column):
+        old = next(c for c in self.old.tables[table].columns if c.name == column)
+        assert old.coded, f"{table}.{column} is not a coded column of the from schema"
+        new_table = self._tables.get(table, table)
+        new_name = self._columns.get((new_table, column), column)
+        target = self.new.tables.get(new_table)
+        new = next((c for c in target.columns if c.name == new_name), None) if target is not None else None
+        return old, new if new is not None and new.coded else None
+
+    def codes(self, table, column, n=1, *, stale=False):
+        """``n`` codes of the column's own list that the target column keeps (or, ``stale``, drops), distinct while it lasts."""
+        old, new = self._pair(table, column)
+        pool = list(dict.fromkeys(old.codes))
+        if new is not None:  # no coded target column (dropped, or no longer coded): any code of the list will do
+            kept = set(new.codes)
+            pool = [c for c in pool if (c in kept) != stale]
+        assert pool, f"{table}.{column} has no usable code"
+        return (pool * n)[:n]  # a list with fewer than n codes repeats them: the seed values then look alike
+
+    def fill(self, table, column):
+        """The code a NOT NULL coded column gets when no seed names one."""
+        return self.codes(table, column)[0]
+
+
+@functools.cache
+def _book(from_schema, to_schema, decisions_dir):
+    return CodeBook(from_schema, to_schema, next(Path(REPO, decisions_dir).glob("0001_*.json")))
+
+
+def _real_book():
+    return _book(f"src/Resources/{REAL_FROM}", f"src/Resources/{REAL_TO}", REAL_DIR)
+
+
+def _syn_book():
+    return _book(f"{SYN_DIR}/{SYN_FROM}", f"{SYN_DIR}/{SYN_TO}", SYN_DIR)
+
+
+@functools.cache
+def _coded_attributes(schema):
+    """(table, column) -> the attribute string code ``StandardValuesLookup.Attribute`` holds, for every coded column
+    of a schema built the way the tests here build it (``--phi-allowed``, no ``--clean``)."""
+    model = create_model(str(REPO / schema), clean=False)
+    attributes = {}
+    for element in model.key_elements.values():
+        table = KeyElementTableCreator(MSSQL, element, phi_allowed=True).table_name
+        for attribute in element.list_attributes:
+            column = AttributeToSQLColumn(attribute, True, MSSQL)
+            if column.is_coded:
+                attributes[(table, column.column_name)] = leave_only_letters_numbers_or_underscore(
+                    attribute.string_code)
+    assert set(attributes) == set(coded_columns(model, MSSQL, True)), "the coded columns of the schema differ"
+    return attributes
+
+
+def _lookup_foreign_keys(database):
+    """Sorted (table, column, constraint name) of every foreign key that references StandardValuesLookup."""
+    with closing(_connect(database)) as conn:
+        rows = conn.cursor().execute(
+            "SELECT pt.name, pc.name, fk.name FROM sys.foreign_keys fk "
+            "JOIN sys.tables pt ON pt.object_id = fk.parent_object_id "
+            "JOIN sys.foreign_key_columns k ON k.constraint_object_id = fk.object_id "
+            "JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id "
+            "WHERE fk.referenced_object_id = OBJECT_ID(?)", f"dbo.{LOOKUP_TABLE_NAME}").fetchall()
+    return sorted(tuple(r) for r in rows)  # sorted here, not by the server: its collation orders names differently
+
+
+def _assert_coded_foreign_keys(database, schema):
+    """Exactly one FK to the lookup per coded column of ``schema``, named as a fresh build names it, and no other."""
+    expected = sorted((table, column, coded_foreign_key_name(table, column, MSSQL))
+                      for table, column in _coded_attributes(schema))
+    found = _lookup_foreign_keys(database)
+    assert found == expected, (f"only in the database: {sorted(set(found) - set(expected))[:10]}; "
+                               f"only expected: {sorted(set(expected) - set(found))[:10]}")
+    assert len({(t, c) for t, c, _ in found}) == len(found)  # one per column, not two
+    return len(found)
+
+
+def _assert_codes_join_their_attribute(database, schema):
+    """Every stored coded value, in the current and the history table, is a lookup code of the column's own attribute.
+
+    Returns the number of values checked (the caller asserts it is not zero, so the check cannot pass on empty tables).
+    """
+    checked = 0
+    with closing(_connect(database)) as conn:
+        cur = conn.cursor()
+        for (table, column), attribute in _coded_attributes(schema).items():
+            for name in (table, f"{table}History"):
+                stored = cur.execute(f"SELECT COUNT(*) FROM [{name}] WHERE [{column}] IS NOT NULL").fetchone()[0]
+                joined = cur.execute(
+                    f"SELECT COUNT(*) FROM [{name}] t JOIN [{LOOKUP_TABLE_NAME}] l ON l.NumericCode = t.[{column}] "
+                    f"AND l.Attribute = ? WHERE t.[{column}] IS NOT NULL", attribute).fetchone()[0]
+                assert joined == stored, f"{name}.{column}: {stored - joined} of {stored} stored value(s) are not " \
+                                         f"lookup codes of attribute {attribute}"
+                checked += stored
+    return checked
+
+
+def _lookup_rows(database, *, active_only=True):
+    with closing(_connect(database)) as conn:
+        sql = "SELECT NumericCode, KeyElement, Attribute, StandardValueItemName FROM StandardValuesLookup"
+        return {tuple(r) for r in conn.cursor().execute(sql + (" WHERE ActiveFlag = 1" if active_only else "")).fetchall()}
+
+
+def _expected_lookup_rows(schema):
+    """The lookup rows a build of ``schema`` holds: one per NumericCode, the raw value name as the label."""
+    items = create_standard_value_lookup_table(create_model(str(REPO / schema), clean=False), MSSQL).items
+    return {(leave_only_letters_numbers_or_underscore(str(x.numeric_code)),
+             leave_only_letters_numbers_or_underscore(x.key_element.string_code),
+             leave_only_letters_numbers_or_underscore(x.attribute.string_code), x.value_name) for x in items}
+
+
+CURLY_QUOTE_CODE = "O3_0030070_00026"  # DiagStaging_Histology: the one value name with non-ASCII (curly quotes)
+
+
+def _curly_label_rows(database, schema):
+    """Rows of the curly-quote code whose stored label equals ``schema``'s raw value name.
+
+    The comparison runs on the server with the name bound as a parameter (nvarchar), so no client encoding can hide a
+    mangled label: a label stored as '?' or with the quotes stripped does not match.
+    """
+    model = create_model(str(REPO / schema), clean=False)
+    (label,) = {x.value_name for values in model.standard_value_lists.values() for x in values
+                if str(x.numeric_code) == CURLY_QUOTE_CODE}
+    assert not label.isascii()
+    with closing(_connect(database)) as conn:
+        return conn.cursor().execute("SELECT COUNT(*) FROM StandardValuesLookup WHERE NumericCode = ? "
+                                     "AND StandardValueItemName = ?", CURLY_QUOTE_CODE, label).fetchone()[0]
+
+
 # --- seeding --------------------------------------------------------------------------------------------------------
 
 def _filler(col, type_name, length):
@@ -298,12 +460,15 @@ class Seeder:
     """Inserts rows with synthetic fillers for every NOT NULL column and parent rows for NOT NULL FKs.
 
     Parents are reused (the newest current row of the parent table), so explicit seeds go in parent-first order.
+    A NOT NULL coded column (a foreign key to StandardValuesLookup) gets a lookup code from ``book``, never a filler
+    text: the foreign key refuses a value the lookup does not list.
     """
 
-    def __init__(self, database, overrides=None):
+    def __init__(self, database, overrides=None, book=None):
         self.conn = _connect(database)
         self.cur = self.conn.cursor()
         self.overrides = overrides or {}
+        self.book = book
         self._meta: dict = {}
 
     def close(self):
@@ -319,9 +484,11 @@ class Seeder:
                              "JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id "
                              "JOIN sys.tables rt ON rt.object_id = k.referenced_object_id "
                              "WHERE k.parent_object_id = OBJECT_ID(?)", f"dbo.{table}")
-            fks = {c: ref for c, ref in self.cur.fetchall()}
+            refs = {c: ref for c, ref in self.cur.fetchall()}
+            coded = {c for c, ref in refs.items() if ref == LOOKUP_TABLE_NAME}  # not parents: they hold a code
+            fks = {c: ref for c, ref in refs.items() if c not in coded}
             pk = next(c[0] for c in columns if c[4])
-            self._meta[table] = (columns, fks, pk)
+            self._meta[table] = (columns, fks, pk, coded)
         return self._meta[table]
 
     def parent(self, table):
@@ -330,13 +497,16 @@ class Seeder:
         return row[0] if row[0] is not None else self.insert(table)
 
     def insert(self, table, **values):
-        columns, fks, pk = self.meta(table)
+        columns, fks, pk, coded = self.meta(table)
         row = dict(values)
         for name, type_name, length, nullable, identity, generated in columns:
             if identity or generated or nullable or name in row:
                 continue
             if name in fks:
                 row[name] = self.parent(fks[name])
+            elif name in coded:
+                assert self.book is not None, f"{table}.{name} is coded and the seeder has no code book"
+                row[name] = self.book.fill(table, name)
             elif (table, name) in self.overrides:
                 row[name] = self.overrides[(table, name)]
             else:
@@ -417,25 +587,21 @@ def _guid(n):
     return str(uuid.UUID(int=n))
 
 
-# Real pair. Integer text for the varchar -> int columns, GUID text for O3Relationship (review-group-3 seed constraints).
-_TO_INT = {
-    "HCO_SiteCapabilities": [("SiteCapabilitiesTimePointValueId", "SiteCapabilitiesTimePointValue")],
-    "HCO_SiteCount": [("SiteCountTimePointValueId", "SiteCountTimePointValue"), ("SiteCountValueId", "SiteCountValue")],
-    "HCO_SiteImgTrtUnitInfo": [("SiteImgTrtUnitInfoTimePointValueId", "SiteImgTrtUnitInfoTimePointValue"),
-                               ("SiteImgTrtUnitInfoYearOfInstallation", "SiteImgTrtUnitInfoYearOfInstallation")],
-    "HCO_SiteStaff": [("SiteStaffTimePointValueId", "SiteStaffTimePointValue")],
-    "HCO_SiteUnitCount": [("SiteUnitCountTimePointValueId", "SiteUnitCountTimePointValue"),
-                          ("SiteUnitCountValueId", "SiteUnitCountValue")],
-    "HCO_SiteUnitUtilizationCount": [("SiteUnitUtilizationCountTimePointValueId", "SiteUnitUtilizationCountTimePointValue"),
-                                     ("SiteUnitUtilizationCountValueId", "SiteUnitUtilizationCountValue")],
-}
-REAL_OVERRIDES = {(table, old): "1" for table, pairs in _TO_INT.items() for old, _ in pairs}
-REAL_OVERRIDES.update({("O3Relationship", "KeyElementGUID1"): _guid(1), ("O3Relationship", "KeyElementGUID2"): _guid(2)})
+# Real pair. GUID text for O3Relationship (review-group-3 seed constraints). The 11 coded <-> plain copy columns are never
+# seeded: a copy aborts on any stored value, current or history (#253, task-08), and 10 of the 11 are NOT NULL, so their
+# tables (the HCO_* ones) stay empty in the migrated database; only DiagStaging's nullable one is seeded, as NULL.
+REAL_OVERRIDES = {("O3Relationship", "KeyElementGUID1"): _guid(1), ("O3Relationship", "KeyElementGUID2"): _guid(2)}
 
 
 def _real_seeds():
-    """Seeds and checks of the real pair: (seeds in parent-first order, checks, backfills)."""
+    """Seeds and checks of the real pair: (seeds in parent-first order, checks, backfills).
+
+    Coded columns hold lookup codes (the foreign key refuses names): the renamed coded columns store codes their target
+    list keeps, so the migrated database joins them to the column's own attribute, and DiagStaging.HistologyId stores
+    three codes the 2026 list dropped (same attribute, so they still join) to give the drift warning something to count.
+    """
     seeds, checks = [], []
+    book = _real_book()
 
     def add(table, old, new, v1, v2, gone, convert=_same, **kw):
         seed = next((s for s in seeds if s.table == table), None)
@@ -453,22 +619,18 @@ def _real_seeds():
     add("DVHCurve", "CummulativeDVH", "CumulativeDVH", "SYNTHETIC_dvh_v1", "SYNTHETIC_dvh_v2", "SYNTHETIC_dvh_gone")
     add("DVHMetric", "Name", "Name", "SYNTHETIC_metric_v1", "SYNTHETIC_metric_v2", "SYNTHETIC_metric_gone")
     seeds.append(Seed("DVHIngestSource"))  # FK to DVHCurve is dropped and re-added over a row
+    # the coded -> plain copy column of a table that may hold rows: nullable, so NULL passes the fail-closed pre-check
     add("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId", "PrimaryICDCodesWhenTreatingSecondary",
-        "SYNTHETIC_icd_v1", "SYNTHETIC_icd_v2", "SYNTHETIC_icd_gone")
+        None, None, None)
+    add("DiagStaging", "HistologyId", "HistologyId", *book.codes("DiagStaging", "HistologyId", 3, stale=True))
     add("DiagStagingHN", "HPVStatus", "HPVStatus", Decimal(1), Decimal(2), Decimal(3), lambda d: f"{d:.9f}")
     add("DiagStagingHN", "LocationOfBiopsyAtDiagnosis", "LocationOfBiopsyAtDiagnosis", 7, 8, 9, str)
     add("PatientInformation", "AlchoholDrinksPerWeekId", "HistoryOfTobaccoUseId",
-        "SYNTHETIC_tobacco_v1", "SYNTHETIC_tobacco_v2", "SYNTHETIC_tobacco_gone")
+        *book.codes("PatientInformation", "AlchoholDrinksPerWeekId", 3))
     add("ProviderReportedToxicity", "ToxictyCodingSystemId", "ToxicityCodingSystemId",
-        "SYNTHETIC_tox_v1", "SYNTHETIC_tox_v2", "SYNTHETIC_tox_gone")
+        *book.codes("ProviderReportedToxicity", "ToxictyCodingSystemId", 3))
     seeds.append(Seed("PatientTreatmentOutcome"))
     seeds.append(Seed("RTPlanningStructure"))
-    for table, pairs in _TO_INT.items():
-        for old, new in pairs:
-            add(table, old, new, "10", "11", "12", int)
-    add("HCO_SiteStaff", "SiteStaffCountID", "SiteStaffCountID", 4, 5, 6, str)
-    add("HCO_SiteUnitUtilizationCount", "SiteUnitUtilizationCountNameOfUnitId", "SiteUnitUtilizationCountNameOfUnit",
-        "SYNTHETIC_unit_v1", "SYNTHETIC_unit_v2", "SYNTHETIC_unit_gone")
     add("PerformanceScore", "Value", "Value", 1, 2, 3, str)
     for col in ("KeyElementGUID1", "KeyElementGUID2"):
         n = 10 if col.endswith("1") else 20
@@ -497,21 +659,33 @@ class Migrated:
     seeds: list
     checks: list
     backfills: list
+    lookup_before: frozenset = frozenset()  # every StandardValuesLookup row of the from database, active or not
+    flags_before: tuple = ()  # its O3SchemaVersion rows: (SchemaFile, BuildFlags)
+    curly_before: int = 0  # rows of the curly-quote label code whose label is the from schema's raw value name
+
+
+def _schema_versions(database):
+    with closing(_connect(database)) as conn:
+        rows = conn.cursor().execute("SELECT SchemaFile, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId")
+        return tuple(tuple(r) for r in rows.fetchall())
 
 
 @pytest.fixture(scope="module")
 def real(work):
     seeds, checks, backfills = _real_seeds()
     source = _build(work, "r25", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
-    seeder = Seeder(source, REAL_OVERRIDES)
+    seeder = Seeder(source, REAL_OVERRIDES, _real_book())
     _apply(seeder, seeds)
     seeder.close()
     before_catalog, before_periods = _catalog(source), _periods(source)
+    lookup_before, flags_before = frozenset(_lookup_rows(source, active_only=False)), _schema_versions(source)
+    curly_before = _curly_label_rows(source, f"src/Resources/{REAL_FROM}")
     script = _migration_script(work, REAL_FROM, REAL_DIR, REAL_FLAGS)
     code, output = _sqlcmd(source, script)
     assert code == 0, f"real migration failed: {output[-2500:]}"
     fresh = _build(work, "r26", f"src/Resources/{REAL_TO}", REAL_FLAGS)
-    return Migrated(source, fresh, script, output, before_catalog, before_periods, seeds, checks, backfills)
+    return Migrated(source, fresh, script, output, before_catalog, before_periods, seeds, checks, backfills,
+                    lookup_before, flags_before, curly_before)
 
 
 def test_ac6_real_catalog_equals_fresh_build(real):
@@ -521,40 +695,97 @@ def test_ac6_real_catalog_equals_fresh_build(real):
     nullable = _nullable_backfills(decisions)
     assert nullable == {("DiagStaging", "MarginStatusId")}
     _assert_same_catalog(_catalog(real.database), _catalog(real.fresh), kept, nullable)
-    with closing(_connect(real.database)) as conn:
-        rows = conn.cursor().execute("SELECT SchemaFile, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId")
-        assert [tuple(r) for r in rows.fetchall()] == [(REAL_FROM, REAL_CANON), (REAL_TO, REAL_CANON)]
+    assert _schema_versions(real.database) == ((REAL_FROM, REAL_CANON), (REAL_TO, REAL_CANON))
+
+
+def _backfill_stored(table, column, value):
+    """What a decisions backfill ``value`` is stored as: its lookup code in a coded column, else the value itself."""
+    target = next(c for c in _real_book().new.tables[table].columns if c.name == column)
+    if not target.coded or value is None:
+        return value
+    (code,) = value_codes(target, value)
+    return code
 
 
 def test_ac7_real_values_and_periods(real):
     decisions = json.loads(next(Path(REPO, REAL_DIR).glob("0001_*.json")).read_text(encoding="utf-8"))
     checked = {(c.table or c.seed.table, c.new) for c in real.checks}
+    seeded = {seed.table for seed in real.seeds}
+    copies = {(t["table"], t["to"]) for t in decisions["toggles"] if t["decision"] == "copy"}
+    converts = {(t["table"], t["column"]) for t in decisions["type_changes"] if t["decision"] == "convert"}
+    assert len(copies) == 11
+    # A coded <-> plain copy aborts on any stored value, current or history, so the pass case has them all NULL: the
+    # nullable one (DiagStaging) is seeded as NULL, the other ten are NOT NULL and their tables hold no row at all.
+    # A convert in such a table cannot be seeded either; these two (YearOfInstallation, SiteStaffCountID) have no value
+    # check here, only the catalog comparison (test_ac6) and the script text (tests/test_migration_script.py).
+    empty_tables = {table for table, _ in copies} - seeded
+    assert empty_tables == {"HCO_SiteCapabilities", "HCO_SiteCount", "HCO_SiteImgTrtUnitInfo", "HCO_SiteStaff",
+                            "HCO_SiteUnitCount", "HCO_SiteUnitUtilizationCount"}
+    unseeded_converts = {key for key in converts if key[0] in empty_tables}
+    assert unseeded_converts == {("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoYearOfInstallation"),
+                                 ("HCO_SiteStaff", "SiteStaffCountID")}
     due = {(r["table"], r["to"]) for r in decisions["renames"]["columns"]}
-    due |= {(t["table"], t["to"]) for t in decisions["toggles"] if t["decision"] == "copy"}
-    due |= {(t["table"], t["column"]) for t in decisions["type_changes"] if t["decision"] == "convert"}
-    assert len(due) == 24 and due <= checked, f"decisions without a value check: {sorted(due - checked)}"
+    due |= {key for key in copies if key[0] in seeded}  # DiagStaging: NULL stays NULL
+    due |= converts - unseeded_converts
+    assert len(due) == 12 and due <= checked, f"decisions without a value check: {sorted(due - checked)}"
+    for table in sorted(empty_tables):  # nothing was seeded, and the migration adds no row
+        assert _values(real.database, table, "HistoryUser") == [], table
+        assert _values(real.database, table, "HistoryUser", history=True) == [], table
     assert set(real.backfills) == {(b["table"], b["column"], b.get("value")) for b in decisions["backfills"]}  # nullable: None
     _assert_checks(real.database, real.checks)
-    for table, column, value in real.backfills:
-        _assert_filled(real.database, table, column, value, real.before_periods)
+    for table, column, value in real.backfills:  # a table that is empty has no row to fill
+        _assert_filled(real.database, table, column, _backfill_stored(table, column, value), real.before_periods)
     _assert_periods(real.before_periods, _periods(real.database))
     assert sum(1 for c, h in real.before_periods.values() if c and h) >= len(real.seeds)
-    # the warning names the column as it is before the rename
-    assert "warning drift: PatientInformation.AlchoholDrinksPerWeekId (current): 1 stored value(s)" in real.output
-    assert "warning drift: PatientInformation.AlchoholDrinksPerWeekId (history): 2 stored value(s)" in real.output
-    assert not re.search(r"SYNTHETIC_tobacco", real.output)  # warnings never print a value
+    # the warning names the column as it is before any rename: stale codes the 2026 list dropped are counted, never
+    # printed; the renamed tobacco column holds codes its new list keeps, so it has no warning
+    assert "warning drift: DiagStaging.HistologyId (current): 1 stored value(s)" in real.output
+    assert "warning drift: DiagStaging.HistologyId (history): 2 stored value(s)" in real.output
+    assert "warning drift: PatientInformation.AlchoholDrinksPerWeekId" not in real.output
+    assert not re.search(r"O3_\d{7}_\d{5}", real.output)  # warnings never print a stored value
+
+
+def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real):
+    """#253: every coded column of the 2026 schema has exactly one FK to the lookup, named as a fresh build names it
+    (the three `keep` removals are coded columns that keep their codes but lose the FK); every stored code, current and
+    history, is a lookup code of the column's own attribute."""
+    schema = f"src/Resources/{REAL_TO}"
+    assert _assert_coded_foreign_keys(real.database, schema) == _assert_coded_foreign_keys(real.fresh, schema) == 218
+    assert _lookup_foreign_keys(real.database) == _lookup_foreign_keys(real.fresh)
+    assert _assert_codes_join_their_attribute(real.database, schema) > 0
+
+
+def test_real_pair_2025_database_built_with_the_lookup_is_refreshed(real):
+    """#255: the 2025 source was built with StandardValuesLookup (every build is now), so the migration's MERGE brings
+    the lookup to the 2026 rows: one row per code before (labels are the raw value names), the fresh build's rows after."""
+    assert real.flags_before == ((REAL_FROM, REAL_CANON),) and "include_lookup" in REAL_CANON
+    expected_codes = {row[0] for row in _expected_lookup_rows(f"src/Resources/{REAL_FROM}")}
+    assert {row[0] for row in real.lookup_before} == expected_codes and len(real.lookup_before) == len(expected_codes)
+    assert _lookup_rows(real.database) == _lookup_rows(real.fresh)  # the 2026 rows, active
+    inactive = _lookup_rows(real.database, active_only=False) - _lookup_rows(real.database)
+    assert {row[0] for row in inactive} == expected_codes - {row[0] for row in _lookup_rows(real.fresh)}  # dropped codes
+
+
+def test_curly_quote_label_round_trips_on_sql_server(real):
+    """#255: the one non-ASCII label (O3_0030070_00026) is stored as the raw value name: 2025 build, migrated, 2026 build."""
+    assert real.curly_before == 1, "the 2025 build does not hold the model's label"
+    for database in (real.database, real.fresh):
+        assert _curly_label_rows(database, f"src/Resources/{REAL_TO}") == 1, "the 2026 label differs from the model's"
 
 
 # --- synthetic pair -------------------------------------------------------------------------------------------------
 
 SYN_OVERRIDES = {("SYNTHETIC_Plan", "PlanFractions"): "1"}
+# the synthetic lookup codes (SYNTHETIC_O3_A.json): Kind Primary / Boost, Status Planned / Treated / Retired
+KIND_PRIMARY, KIND_BOOST = "O3_9000003_5_0", "O3_9000003_5_1"
+STATUS_PLANNED, STATUS_RETIRED = "O3_9000003_9_0", "O3_9000003_9_2"  # Status Planned / Retired (B drops Retired)
 _PLAN = Seed(
     "SYNTHETIC_Plan",
     v1=dict(PlanOldNote="SYNTHETIC_note_v1", PlanObsolete="SYNTHETIC_obsolete", PlanDose=Decimal(3), PlanFractions="5",
-            PlanKindId="Primary", PlanFlagged="SYNTHETIC_flag_v1", PlanStatusId="Planned"),
+            PlanKindId=KIND_PRIMARY, PlanFlagged="SYNTHETIC_flag_v1", PlanStatusId=STATUS_PLANNED),
     v2=dict(PlanOldNote="SYNTHETIC_note_v2", PlanDose=Decimal(4), PlanFractions="6", PlanFlagged="SYNTHETIC_flag_v2"),
-    gone=dict(PlanOldNote="SYNTHETIC_note_gone", PlanDose=Decimal(7), PlanFractions="9", PlanKindId="Boost",
-              PlanFlagged="SYNTHETIC_flag_gone", PlanStatusId="Planned"),
+    gone=dict(PlanOldNote="SYNTHETIC_note_gone", PlanDose=Decimal(7), PlanFractions="9", PlanKindId=KIND_BOOST,
+              PlanFlagged="SYNTHETIC_flag_gone", PlanStatusId=STATUS_PLANNED),
 )
 _COURSE = Seed("SYNTHETIC_Course", v1=dict(CourseIntent="SYNTHETIC_intent_v1"), v2=dict(CourseIntent="SYNTHETIC_intent_v2"),
                gone=dict(CourseIntent="SYNTHETIC_intent_gone"))
@@ -572,7 +803,7 @@ def _syn_checks():
 
 def _syn_source(work, seeds=SYN_SEEDS, touch_lookup=True):
     source = _build(work, "synA", f"{SYN_DIR}/{SYN_FROM}", SYN_FLAGS)
-    seeder = Seeder(source, SYN_OVERRIDES)
+    seeder = Seeder(source, SYN_OVERRIDES, _syn_book())
     _apply(seeder, seeds)
     seeder.close()
     if touch_lookup:  # history for the lookup rows, so "unchanged codes gained no history" is a real statement
@@ -613,6 +844,17 @@ def test_ac11_synthetic_catalog_equals_fresh_build(syn):
     kept = _kept_columns(decisions, Path(SYN_TO).stem)
     assert kept == {("SYNTHETIC_Plan", "PlanOldNote"), ("SYNTHETIC_Plan", "PlanFlagged_pre_SYNTHETIC_O3_B")}
     _assert_same_catalog(_catalog(migrated.database), _catalog(migrated.fresh), kept)
+
+
+def test_ac11_synthetic_coded_foreign_keys_and_codes(syn):
+    """#253: Kind (dropped with its FK) is gone, Status keeps its one FK under the fresh build's name, and the stored
+    Status codes (current and history) join the lookup rows of the column's own attribute."""
+    migrated, _ = syn
+    schema = f"{SYN_DIR}/{SYN_TO}"
+    assert _assert_coded_foreign_keys(migrated.database, schema) == _assert_coded_foreign_keys(migrated.fresh, schema) == 1
+    assert _lookup_foreign_keys(migrated.database) == [
+        ("SYNTHETIC_Plan", "PlanStatusId", coded_foreign_key_name("SYNTHETIC_Plan", "PlanStatusId", MSSQL))]
+    assert _assert_codes_join_their_attribute(migrated.database, schema) == 3  # Planned: 1 current + 2 history rows
 
 
 def test_ac11_synthetic_values_and_periods(syn):
@@ -744,7 +986,7 @@ def _seeded(work, **plan_values):
 def _history_value(work, column, bad, good):
     """A bad value only in a history row: inserted, then updated to a good one."""
     database = _syn_source(work, seeds=[Seed("SYNTHETIC_Course")])
-    seeder = Seeder(database, SYN_OVERRIDES)
+    seeder = Seeder(database, SYN_OVERRIDES, _syn_book())
     pk = seeder.insert("SYNTHETIC_Plan", **{column: bad})
     seeder.update("SYNTHETIC_Plan", pk, **{column: good})
     seeder.close()
@@ -775,16 +1017,18 @@ def test_ac10_precheck_aborts_with_database_unchanged(work, syn_script, case, mo
 
 def test_ac10_out_of_list_value_warns_and_migration_completes(work, syn_script):
     database = _syn_source(work, seeds=[Seed("SYNTHETIC_Course")])
-    seeder = Seeder(database, SYN_OVERRIDES)
-    pk = seeder.insert("SYNTHETIC_Plan", PlanStatusId="SYNTHETIC_stale_v1")
-    seeder.update("SYNTHETIC_Plan", pk, PlanStatusId="SYNTHETIC_stale_v2")
+    seeder = Seeder(database, SYN_OVERRIDES, _syn_book())
+    # 'Retired' is the one Status code the B list drops; the foreign key keeps a stale name out, so the stale value is
+    # a real code of the A list, stored in the history row (the touch changes HistoryUser) and in the current row
+    pk = seeder.insert("SYNTHETIC_Plan", PlanStatusId=STATUS_RETIRED)
+    seeder.update("SYNTHETIC_Plan", pk, HistoryUser="SYNTHETIC_stale_v2")
     seeder.close()
     code, output = _sqlcmd(database, syn_script)
     assert code == 0, output[-1500:]
     assert "warning drift: SYNTHETIC_Plan.PlanStatusId (current): 1 stored value(s) not in the target value list" in output
     assert "warning drift: SYNTHETIC_Plan.PlanStatusId (history): 1 stored value(s) not in the target value list" in output
-    assert "SYNTHETIC_stale" not in output
-    assert _values(database, "SYNTHETIC_Plan", "PlanStatusId") == ["SYNTHETIC_stale_v2"]  # kept as stored
+    assert STATUS_RETIRED not in output  # warnings count, they never print a stored value
+    assert _values(database, "SYNTHETIC_Plan", "PlanStatusId") == [STATUS_RETIRED]  # kept as stored
     with closing(_connect(database)) as conn:
         assert conn.cursor().execute("SELECT COUNT(*) FROM O3SchemaVersion").fetchone()[0] == 2
 
@@ -793,12 +1037,71 @@ def test_ac10_real_pair_guid_text_that_would_be_truncated_aborts(work, real):
     """Beyond the synthetic criterion: SQL Server converts 40 characters to a GUID by cutting at 36; the pre-check aborts."""
     database = _build(work, "guid", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
     bad = _guid(5) + "0123"
-    seeder = Seeder(database, REAL_OVERRIDES)
+    seeder = Seeder(database, REAL_OVERRIDES, _real_book())
     seeder.insert("O3Relationship", KeyElementGUID1=bad)
     seeder.close()
     _run_unchanged(database, real.script, work,
                    "pre-check convert-text-to-guid failed: O3Relationship.KeyElementGUID1 (current): 1 row(s)",
                    "sqlcmd-b", forbidden=[bad, _guid(5)])
+
+
+# --- #253: a coded <-> plain copy fails closed; a value name never enters a coded column ----------------------------
+
+def _copy_abort(database, script, work, column, scope, *stored):
+    """The real script aborts on the first stored value of a coded -> plain copy column and leaves the database as it
+    was; the message names table, column and scope (current or history) and never a stored code."""
+    message = f"pre-check coded-plain-copy failed: {column} ({scope}): 1 row(s)"
+    _run_unchanged(database, script, work, message, "sqlcmd-b", forbidden=stored)
+
+
+def _assert_value_name_rejected(database, table, column, name, code):
+    """A value name in a coded column is refused by the foreign key; the lookup code is accepted."""
+    seeder = Seeder(database, REAL_OVERRIDES, _real_book())
+    try:
+        with pytest.raises(pyodbc.IntegrityError):
+            seeder.insert(table, **{column: name})
+        seeder.insert(table, **{column: code})
+    finally:
+        seeder.close()
+
+
+def test_real_copy_toggle_on_a_nullable_source_aborts_on_any_stored_code(work, real):
+    """DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId holds a code in the current table, then only in history."""
+    database = _build(work, "cpnull", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
+    (code,) = _real_book().codes("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId")
+    seeder = Seeder(database, REAL_OVERRIDES, _real_book())
+    try:
+        pk = seeder.insert("DiagStaging", PrimaryICDCodesWhenTreatingSecondaryId=code)
+        _copy_abort(database, real.script, work, "DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId", "current", code)
+        seeder.update("DiagStaging", pk, PrimaryICDCodesWhenTreatingSecondaryId=None)  # the code now lives in history only
+        _copy_abort(database, real.script, work, "DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId", "history", code)
+    finally:
+        seeder.close()
+
+
+def test_real_copy_toggle_on_a_not_null_source_aborts_on_any_row(work, real):
+    """HCO_SiteCount's two copy sources are NOT NULL, so one row aborts the migration; a deleted row still does."""
+    database = _build(work, "cpnotnull", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
+    _assert_value_name_rejected(database, "Patient", "SexAtBirthId", "Male", _real_book().fill("Patient", "SexAtBirthId"))
+    seeder = Seeder(database, REAL_OVERRIDES, _real_book())
+    try:
+        stored = _real_book().fill("HCO_SiteCount", "SiteCountTimePointValueId")
+        pk = seeder.insert("HCO_SiteCount")  # every NOT NULL column filled: both copy sources hold a code
+        _copy_abort(database, real.script, work, "HCO_SiteCount.SiteCountTimePointValueId", "current", stored)
+        seeder.delete("HCO_SiteCount", pk)  # the table is empty again, the codes remain in history
+        _copy_abort(database, real.script, work, "HCO_SiteCount.SiteCountTimePointValueId", "history", stored)
+    finally:
+        seeder.close()
+
+
+def test_a_value_name_in_a_coded_column_is_rejected_on_the_2026_build(real):
+    """The fresh 2026 build (nothing seeded) refuses 'Male' in Patient.SexAtBirthId by its foreign key."""
+    seeder = Seeder(real.fresh, REAL_OVERRIDES)
+    try:
+        with pytest.raises(pyodbc.IntegrityError):
+            seeder.insert("Patient", SexAtBirthId="Male")
+    finally:
+        seeder.close()
 
 
 # --- AC13: the adopt-build-flags script -----------------------------------------------------------------------------
@@ -831,7 +1134,7 @@ GUARD_REFRESH = "guard: the newest O3SchemaVersion row is not the schema this sc
 
 
 def test_refresh_lookup_restores_missing_rows_and_is_idempotent(work):
-    flags = ["--include-lookup", *REAL_FLAGS]
+    flags = REAL_FLAGS
     db = _build(work, "refresh", f"src/Resources/{REAL_TO}", flags)
     sql = ("SELECT NumericCode, KeyElement, Attribute, StandardValueItemName FROM StandardValuesLookup "
            "WHERE ActiveFlag = 1")
@@ -840,7 +1143,9 @@ def test_refresh_lookup_restores_missing_rows_and_is_idempotent(work):
         full = {tuple(r) for r in cur.execute(sql).fetchall()}
         assert len(full) == 1350
         versions = cur.execute("SELECT COUNT(*) FROM O3SchemaVersion").fetchone()[0]
-        cur.execute("DELETE FROM StandardValuesLookup WHERE NumericCode IN "  # a pre-#40 build lacks 229 rows
+        # a pre-#40 build lacks 229 rows. No coded column holds a value in this database, so no row is referenced and
+        # the 218 foreign keys (NO ACTION) let the delete through; a referenced row could not be deleted
+        cur.execute("DELETE FROM StandardValuesLookup WHERE NumericCode IN "
                     "(SELECT TOP (229) NumericCode FROM StandardValuesLookup ORDER BY NumericCode DESC)")
         assert len({tuple(r) for r in cur.execute(sql).fetchall()}) == 1350 - 229
     history = _lookup_history(db)
@@ -859,6 +1164,6 @@ def test_refresh_lookup_restores_missing_rows_and_is_idempotent(work):
 def test_refresh_lookup_guard_refuses_another_schema(work):
     db = _build(work, "refreshg", f"{SYN_DIR}/{SYN_FROM}", SYN_FLAGS)
     script = work / "refresh_g.sql"
-    _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), "--include-lookup", *REAL_FLAGS)
+    _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
     for mode in MODES:  # without -b and :on error exit, the NOEXEC prefix keeps the MERGE from running
         _run_unchanged(db, script, work, GUARD_REFRESH, mode)

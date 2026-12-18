@@ -6,13 +6,18 @@ import pathlib
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import create_standard_value_lookup_table
+from api.workflow import coded_foreign_key_constraints, create_standard_value_lookup_table, ddl_commands
 from helpers.enums import SupportedSQLServers
-from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
+from sql.data_model_to_sql.foreign_keys import (
+    ForeignKeysConstraints,
+    coded_columns,
+    coded_foreign_key_name,
+)
 from sql.data_model_to_sql.table_generator import (
     KeyElementTableCreator,
     StandardListTableCreator,
 )
+from sql.dialects import get_dialect
 
 _JSON_PATH = pathlib.Path(__file__).parent.parent / 'src' / 'Resources' / 'O3_20250128_Fixed.json'
 
@@ -217,3 +222,34 @@ class TestStandardListIntegration:
         assert text.count("'O3_0030070_00015'") == 1
         assert len(creator.items) == 1053  # distinct codes with clean=True; the list has 1054 values
 
+
+class TestCodedColumnsIntegration:
+    """#253: every build holds the lookup and one foreign key per coded column (the container run loads the DDL)."""
+
+    @pytest.mark.parametrize("sql_type", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    def test_every_coded_column_has_one_foreign_key_to_the_lookup(self, model, sql_type):
+        pairs = coded_columns(model, sql_type, True)
+        constraints = coded_foreign_key_constraints(model, sql_type, True)
+        assert len(constraints) == len(pairs) > 100
+        for (table, column), text in zip(pairs, constraints, strict=True):
+            assert f"ADD CONSTRAINT {coded_foreign_key_name(table, column, sql_type)} " in text
+            assert "REFERENCES StandardValuesLookup (NumericCode)" in text
+
+    @pytest.mark.parametrize("sql_type", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    def test_the_ddl_always_includes_the_lookup_and_its_foreign_keys(self, model, sql_type):
+        text = "".join(ddl_commands(model, sql_type, str(_JSON_PATH), clean=True, phi_allowed=True))
+        assert "CREATE TABLE StandardValuesLookup" in text
+        assert text.count("REFERENCES StandardValuesLookup (NumericCode)") == len(coded_columns(model, sql_type, True))
+        assert "'clean,include_lookup,phi_allowed'" in text  # the recorded BuildFlags always name the lookup
+
+    @pytest.mark.parametrize("sql_type", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    def test_the_curly_quote_label_is_written_as_the_models_raw_value_name(self, model, sql_type):
+        """#255: O3_0030070_00026 is the one non-ASCII value name; the lookup row carries the dialect's literal of the
+        model's name, unsanitized (the container run reads it back from SQL Server and PostgreSQL)."""
+        (label,) = {x.value_name for values in model.standard_value_lists.values() for x in values
+                    if str(x.numeric_code) == "O3_0030070_00026"}
+        assert not label.isascii() and "\u201c" in label
+        literal = get_dialect(sql_type).string_literal(label)
+        row = f"('DiagStaging', 'DiagStaging_Histology', {literal}, 'O3_0030070_00026', 'db_creation')"
+        creator = create_standard_value_lookup_table(model, sql_type)
+        assert row in "".join(creator.insert_commands())
