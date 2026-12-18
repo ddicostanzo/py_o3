@@ -375,3 +375,44 @@ column (current or history); probes covered table rename, coded<->plain new_empt
 - NOTE 5: a pre-#253 database stamped with the right SHA/flags could pass a future step that touches no coded column;
   rebuild is the decision; say so in the task-10 spec note.
 - NOTE 6: value_codes/_code_index raise a bare ValueError on a hand-built ColumnDef without codes (cosmetic).
+
+## task-10
+Files: README.md (Coded columns section with the decode join; architecture bullets; pre-#253 rebuild; O3 login needs
+SELECT or VIEW DEFINITION on StandardValuesLookup for the coded-FK probes), docs/specs/2026-12-02-dicom-dvh-ingest.md and
+docs/specs/2026-12-03-o3-schema-migrations.md (dated 2026-12-18 #253 notes; old step 10 / AC6 text marked superseded,
+not deleted), AGENTS.md (no --include-lookup in commands; StandardValueCodes, coded FK API; coded-columns bullet).
+rows.py and coded_values.py docstrings already correct (tasks 06/07). docs/specs/2026-12-02-o3-2026-schema.md still
+names --include-lookup historically (outside the task list). Orchestrator fix ef57a16: spec line on NOT NULL copy sources.
+Verify: full suite 5332 passed, 93 skipped; docs/pin/hygiene/line-ending tests 82 passed; ruff clean.
+
+## task-09
+Files: scripts/mssql_integration.sh, tests/test_integration.py, tests/test_aria_load_mssql.py, tests/test_o3_writer_mssql.py,
+tests/test_migration_mssql.py. NO DOCKER LOCALLY: the 14 new container tests only collect and skip here; verified by
+reading and against generated scripts; first real run is integration.yml.
+Decisions:
+- Script builds without --include-lookup (VARIANTS = the two schema files); checks lookup-referencing FK count equals
+  the file's REFERENCES StandardValuesLookup count on both servers; coded_values_round_trip: code insert succeeds
+  (rolled back), 'Male' insert fails on fk_patient_sexatbirthid (lower-cased match), both servers and schemas;
+  curly-quote O3_0030070_00026 label compared server-side on hex bytes (UTF-8 PSQL, UTF-16LE MSSQL).
+- Writer DB built with ddl_commands; check_coded_schema True on it and False on a copy without the coded FK statements.
+- Aria: every coded assertion goes through RowSchema.coded_value; stored coded values match O3_\d{7}_\d{5} and join their
+  own attribute's lookup row; direct probe test (1 for SexAtBirthId, 0 for MRN).
+- Migration: CodeBook from snapshot_schema; Seeder handles coded FKs apart from parent FKs; AC7 asserts the 6 HCO copy
+  tables empty and DiagStaging copy source NULL; two abort tests (nullable DiagStaging source; NOT NULL HCO_SiteCount),
+  current then history-only, exact message, DB unchanged; _assert_coded_foreign_keys equals coded_columns +
+  coded_foreign_key_name (218 migrated and fresh; 1 synthetic); _assert_codes_join_their_attribute over current and
+  history; drift warning moved to DiagStaging.HistologyId (3 codes 2026 dropped).
+- #255: test_real_pair_2025_database_built_with_the_lookup_is_refreshed; curly label round trip in shell and pytest;
+  trailing blank line removed.
+Gotchas / first-run risk list (most likely first):
+1. psql_history_lifecycle now runs TRUNCATE StandardValuesLookup CASCADE (a plain TRUNCATE of a referenced table is
+   refused before triggers run); expects the o3_history_no_truncate message (any table's) and no rows removed.
+2. Migrated DB: join check across 218 columns (current + history) and exact catalog FK equality.
+3. Shell: `uv run --locked python -` heredoc output; FK-violation message pattern on both servers; 2025 Patient insert
+   supplies DateOfBirth, YearOfBirth, AgeAtDeath.
+4. Aria: `stored > 40`, private _attribute_of access. 5. Writer: structure type PTV -> Target, others Organ At Risk.
+6. Migration counts (synthetic join count 3; HCO abort scope order). 7. pyodbc nvarchar bind of the curly label.
+- AC7 value checks for SiteImgTrtUnitInfoYearOfInstallation and SiteStaffCountID conversions are lost (their tables must
+  stay empty); still covered by catalog comparison and script-text tests.
+- Three extra container builds; integration.yml timeout is 30 min: watch runtime.
+Verify: full suite 5338 passed, 107 skipped; ruff clean; bash -n clean.
