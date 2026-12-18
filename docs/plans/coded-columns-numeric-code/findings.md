@@ -182,3 +182,29 @@ Gotchas (task-08 must account for these):
 - Writers still send labels until task-06/07 land; container tests would fail in between.
 - tests/test_migration_script.py contains non-ASCII: open it with encoding="utf-8" in rewrite scripts.
 Verify: full suite 5163 passed, 93 skipped; ruff clean; compileall clean.
+
+## task-06
+Files: src/aria_load/{rows,preflight,o3_writer}.py (o3_writer docstring only), README.md, tests/aria_load/{aria_fakes,
+test_rows,test_maps,test_preflight,test_runner,test_o3_writer}.py, tests/test_docs_commands.py; outside the task list but in
+SCOPE: tests/aria_load/test_cli.py (one more preflight-failure case).
+Decisions:
+- RowSchema builds a StandardValueCodes and records each column's own attribute per (table, column);
+  RowSchema.coded_value(table, column, value) checks is_coded itself, passes None and non-coded through, else code_for.
+  _make_row is the single conversion point (owned, shared, natural_key read the converted dict). Maps, rules.py and the
+  builders keep names.
+- TechniqueId, DeliveryDeviceId, DoseUnitId exist on several tables with different attributes and codes: conversion is
+  keyed by (table, column).
+- Preflight MSG_CODED_FK after the sidecar check: sys.foreign_keys + foreign_key_columns + columns, FK from Patient to
+  StandardValuesLookup on the DDL name of Patient_SexAtBirth; all names bound; unqualified names resolve in the login's
+  default schema like the AriaSourceKey probe. Any probe error also gives MSG_CODED_FK.
+- Completeness test (test_maps TestCodedValuesResolve, clean=True model) covers every coded map output against every
+  attribute it can feed, POSITION_MAP, _RADIATION_MODALITY, TARGET_DOSE_UNIT, CGE/Gy literals; an AST guard pins the
+  literals four rules.py functions return.
+- UnknownStandardValue while building rows -> REFUSAL_INTERNAL ("internal error: UnknownStandardValue"; the plan wrote
+  "internal error (UnknownStandardValue)", the actual existing format is the colon form). No new reason.
+Gotchas:
+- FakeCursor answers by first substring match; the FK query contains OBJECT_ID too, so o3_answers lists the
+  sys.foreign_keys needle first.
+- Container tests still assert names (tests/test_aria_load_mssql.py ~388, ~529-530; tests/test_o3_writer_mssql.py ~212):
+  task-09. The FK probe SQL first runs for real in integration.yml.
+Verify: full suite 5142 passed, 93 skipped (task-06 alone); tests/aria_load + docs + hygiene 2680 passed after last edits.
