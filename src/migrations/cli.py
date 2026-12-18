@@ -23,12 +23,15 @@ RESOURCES_DIR = Path(__file__).resolve().parent.parent / "Resources"  # not the 
 DEFAULT_MIGRATIONS_DIR = RESOURCES_DIR / "migrations"
 STEP_NAME = re.compile(r"\d{4}_.+\.json")  # NNNN_<from-stem>_to_<to-stem>.json; schemas and the README do not match
 PSQL_MESSAGE = "PostgreSQL migrations are not supported yet"
+INCLUDE_LOOKUP_DEPRECATED = ("Warning: --include-lookup is deprecated and ignored: StandardValuesLookup is always "
+                             "included (every coded column references it)")
 
 
 def _add_build_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--phi-allowed", action="store_true", help="Build flag: PHI columns may be NOT NULL.")
     p.add_argument("--clean", action="store_true", help="Build flag: the schema was parsed with --clean.")
-    p.add_argument("--include-lookup", action="store_true", help="Build flag: StandardValuesLookup was included.")
+    p.add_argument("--include-lookup", action="store_true",
+                   help="Deprecated, ignored: StandardValuesLookup is always included.")
     p.add_argument("--include-patient-hash", action="store_true", help="Build flag: PatientIdentifierHash was included.")
 
 
@@ -54,7 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Write the one-off script that adds O3SchemaVersion.BuildFlags to an older database.")
     m.add_argument("--refresh-lookup", action="store_true",
                    help="Write a script that brings StandardValuesLookup up to date on a database built from --from "
-                        "(no schema change, no O3SchemaVersion row; needs --include-lookup).")
+                        "(no schema change, no O3SchemaVersion row).")
     _add_build_flags(m)
     return parser
 
@@ -107,9 +110,6 @@ def _read_steps(migrations_dir: Path) -> tuple[list[tuple[Path, dict]], list[str
 def _refresh_lookup(args: argparse.Namespace, build_flags: str, out: Path) -> int:
     if args.adopt_build_flags:
         return _error("--refresh-lookup and --adopt-build-flags are separate scripts; give one")
-    if not args.include_lookup:
-        return _error("--refresh-lookup needs --include-lookup (a database built without StandardValuesLookup has "
-                      "nothing to refresh)")
     base = args.from_file
     if not base or Path(base).name != base:
         return _error("--from must be the basename of a schema file")
@@ -215,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
         0 on success (or up to date), 1 when refused; a refusal writes nothing and explains on stderr.
     """
     args = _build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    if args.include_lookup:
+        print(INCLUDE_LOOKUP_DEPRECATED, file=sys.stderr)
     return _draft(args) if args.command == "migration-draft" else _migrate(args)
 
 

@@ -22,8 +22,11 @@ changed, including cross-family types (`decimal`→`varchar` on `DiagStagingHN.H
 the tobacco value list, so `AlchoholDrinksPerWeekId` → `HistoryOfTobaccoUseId` is a real rename of a mislabeled
 StringCode. Exact lists are committed as a test fixture (AC1), not restated here.
 
-Coded columns store the plain O3 value name, not a code (`src/dicom_ingest/coded_values.py`). `StandardValuesLookup`
-has `UNIQUE(NumericCode)` and an `ActiveFlag`; no data column references it.
+`StandardValuesLookup` has `UNIQUE(NumericCode)` and an `ActiveFlag`. *Updated 2026-12-18 (#253; this spec as
+written said coded columns store the name of the value and that no data column references the lookup):* a coded
+`...Id` column now stores the value's O3 NumericCode (`varchar(32)`) with a foreign key to
+`StandardValuesLookup (NumericCode)`. The notes headed "2026-12-18" below say what changes in the design. A database
+built before #253 is rebuilt; there is no data migration.
 
 Decisions carried from the handoff: Alembic-style ordered migrations per O3 version; build on `O3SchemaVersion` (one
 row per applied migration); renames are curated, never inferred from NumericCode, because codes are reused. Changed in
@@ -116,6 +119,25 @@ combinations:
   nullable addition need no decision.
 
 Generated SQL is a derived artifact: `migrate` regenerates it from the two schemas plus the decisions file every time.
+
+**Note 2026-12-18 (#253), coded columns hold codes.** Value lists in the snapshot and in every comparison below are
+lists of NumericCodes (spelled as the lookup stores them), not names: a value whose name changes under the same code is
+not a value-list change. A decisions file still names values (a backfill value is a name; the script stores its code,
+and a name the list gives two codes is a validation problem). `migration-draft` appends a `relabels` section listing
+each code present in both schemas whose lookup row differs (code, table, column, old and new label; `from_table` and
+`from_column` when the code moved); it needs no decision and validation ignores it, so a hand-decided file without it
+stays valid (user decision 2026-12-17: relabels are listed, with no decision).
+
+**Note 2026-12-18 (#253), `copy` toggles between a coded and a plain column fail closed.** The `copy` rule above
+(`sp_rename` + `ALTER COLUMN`, value preserved) holds only when there is no value to preserve. A coded column holds a
+code and a plain column a value name, and the premise below stands: the script never UPDATEs an O3 data row or adds a
+history row, so it cannot translate. The pre-check batch counts the non-NULL values of the source column in the current
+and the history table and `THROW`s (`pre-check coded-plain-copy failed`; table, column and scope only) when any
+exists. With every value NULL (a NOT NULL source: an empty table, current and history) the copy is the plain rename and
+`ALTER COLUMN`; for a populated column the curator
+chooses `new_empty` (user decision 2026-12-18; the plan's earlier name/code translation was dropped). This is not a
+loss in practice: ten of the eleven real 2025 to 2026 copy columns are coded lists that hold only a `None`
+placeholder, and the eleventh has an empty list after cleaning.
 
 ### Build flags recorded (`O3SchemaVersion.BuildFlags`)
 
@@ -214,7 +236,10 @@ Order:
    - a value converted into a coded column (`copy` or `convert` from a different column kind or type) is not in the
      target value list (value lists are inlined into the script from the `to` model, never read from
      `StandardValuesLookup`; membership and drift compare under a binary collation, so a case-only respelling
-     counts as out of list);
+     counts as out of list). Since #253 the lists hold NumericCodes and a coded column stores codes, so the
+     comparison is by code (2026-12-18);
+   - a `copy` between a coded and a plain column (either direction) finds any non-NULL source value, current or
+     history (2026-12-18, #253; see the fail-closed note above);
    - a column becoming NOT NULL (without a backfill) holds NULL.
 
    It also reports, without stopping (`PRINT` of table, column and count, never a value), stored values of surviving
@@ -235,9 +260,26 @@ Order:
     rows gain no history), insert new codes, set `ActiveFlag = 0` on active codes the target lacks; `HistoryUser` =
     `py-o3 migrate`. No data column references
     this table, so relabels are safe; its history grows (the one exception to the temporal constraint).
+    **Superseded 2026-12-18 (#253):** the MERGE is always emitted (`--include-lookup` is a deprecated no-op, and
+    `include_lookup` is always among the recorded build flags) and runs right after the pre-check batch (step 4),
+    before any foreign key is dropped or added and before any rename or DDL, so a new coded column's foreign key finds
+    its lookup rows. Every coded column references the lookup now, but the MERGE never deletes a row (it deactivates),
+    so stored codes keep resolving and a relabel only rewrites the lookup row. Steps 5 to 9 then drop and re-add the
+    coded foreign keys with the rest (`coded_foreign_key_name`, `ON DELETE`/`ON UPDATE NO ACTION`), and the `to` build's
+    coded foreign keys are among those added. SQL Server cannot `MERGE` into a table that more than 253 foreign keys
+    reference, so generation refuses a pair in which the `from` or the `to` schema has more than 253 coded columns (the
+    2026-11-06 schema has 218); the MERGE runs while the `from` schema's foreign keys still exist.
 11. Insert the `to` row (with `BuildFlags`) into `O3SchemaVersion`; `COMMIT`.
 
 Re-running an applied script stops at the guard and changes nothing.
+
+**Note 2026-12-18 (#253), rebuild, not migrate, for a pre-#253 database.** The guard expects `varchar(32)` on every
+coded column of the `from` model, so a database built before #253 (`varchar(max)` names, no lookup foreign keys)
+fails the catalog guard of any step that alters, renames or drops a coded column. A step that touches no coded column
+could still pass the guard, because the schema SHA and build flags can match, and would then leave names in coded
+columns; so the rule is not "the guard will catch it": rebuild such a database from the current DDL, then migrate. The
+same holds for a database stamped with `--adopt-build-flags`, which records `include_lookup` even on a database that
+has no lookup.
 
 ## Acceptance criteria
 
@@ -299,6 +341,12 @@ Container (SQL Server 2022, run by `scripts/mssql_integration.sh`):
   build's and every row's `BuildFlags` equals the canonical flags given; re-running the script stops at its guard with
   its message and changes nothing.
 
+**Note 2026-12-18 (#253) on the criteria.** AC6 and AC8 build with the lookup, which is always emitted now (the
+2025 `_Fixed` build takes it since #20), and the catalog comparison includes the coded foreign keys, one per coded
+column of the target. In AC7 the `copy`-toggled coded/plain columns hold no data before the migration (all NULL, in
+current and history rows; a NOT NULL source needs an empty table), and a seeded value in one of them, current or
+history only, stops the script at the pre-check with the table, column and scope in the message.
+
 ## Failure handling
 
 - Undecided, stale or invalid decisions, SHA mismatch, broken chain, unsupported dialect or change kind: generation
@@ -323,6 +371,10 @@ a backup and runs it with `sqlcmd -b`. No migration ships in this feature (2026-
 
 - PostgreSQL migrations.
 - Remapping stored coded values that a release respelled (`value_remaps`; needs a data UPDATE and a history policy).
+  (Since #253 a respelling under the same code needs no remap: the stored code is unchanged and the lookup carries the
+  new label; only a code removed from a list stays unresolved by the new list.)
+- Translating stored values across a coded/plain `copy` toggle (name to code or back): it needs a data UPDATE, which
+  the script never makes (2026-12-18, #253).
 - Writer and ETL updates for future releases.
 - More O3 schema releases for the `migration-draft` test corpus: the user will provide further JSON schemas; add them
   when they arrive (hardening issue).

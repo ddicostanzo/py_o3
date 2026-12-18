@@ -17,7 +17,7 @@ from sql.owned_tables import (
 )
 
 _SCHEMA = str(pathlib.Path(__file__).parent.parent / "src" / "Resources" / "O3_20261106_Fixed.json")
-_ALL_FLAGS = {"clean": True, "phi_allowed": True, "include_lookup": True, "include_patient_hash": True}
+_ALL_FLAGS = {"clean": True, "phi_allowed": True, "include_patient_hash": True}
 
 
 class TestDVHIngestSource:

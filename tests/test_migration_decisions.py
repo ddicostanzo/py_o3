@@ -45,8 +45,9 @@ def _pair(old_attrs: list[dict], new_attrs: list[dict]):
     return _snap(_ke(T, "O3_1", old_attrs)), _snap(_ke(T, "O3_1", new_attrs))
 
 
-def _a(name: str, n: str, dtype: str = "String", values: tuple[str, ...] = (), allow: str = "No") -> dict:
-    return _attr(f"{T}_{name}", f"O3_1_{n}", dtype, values, allow)
+def _a(name: str, n: str, dtype: str = "String", values: tuple[str, ...] = (), allow: str = "No",
+       codes: tuple[str, ...] | None = None) -> dict:
+    return _attr(f"{T}_{name}", f"O3_1_{n}", dtype, values, allow, codes)
 
 
 def _dec(tables=(), columns=(), toggles=(), type_changes=(), removals=(), backfills=()) -> dict:
@@ -598,3 +599,60 @@ class TestLoad:
             load_decisions({"version": 2}, tmp_path)
         with pytest.raises(DecisionsError, match="cannot read decisions file"):
             load_decisions(tmp_path / "nope.json", tmp_path)
+
+
+# ---------------------------------------------------------------- coded values and relabels (#253)
+
+SYNTH = Path(__file__).resolve().parent / "fixtures" / "migrations" / "synthetic"
+HAND_DECIDED = (Path(__file__).resolve().parent / "fixtures" / "migrations" / "real"
+                / "0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json", SYNTH / "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json")
+
+
+class TestCodedBackfill:
+    def test_a_backfill_names_the_value_and_validates_against_the_target_list(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "High"), codes=("c1", "c2"))])
+        assert check_decisions(_dec(backfills=[_bf("LevelId", "High")]), old, new)
+        _refused(_dec(backfills=[_bf("LevelId", "c2")]), old, new, "not in the target value list")  # a code is not a name
+
+    def test_a_name_listed_under_two_codes_is_a_validation_problem(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "Low", "High"),
+                                                              codes=("c1", "c2", "c3"))])
+        _refused(_dec(backfills=[_bf("LevelId", "Low")]), old, new, "backfills entry", "LevelId", "ambiguous")
+        assert check_decisions(_dec(backfills=[_bf("LevelId", "High")]), old, new)
+
+    def test_the_same_name_and_code_listed_twice_is_not_ambiguous(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "Low"), codes=("c1", "c1"))])
+        assert check_decisions(_dec(backfills=[_bf("LevelId", "Low")]), old, new)
+
+
+class TestRelabelsAreInformation:
+    def test_a_relabel_needs_no_decision_and_a_relabels_section_is_ignored(self):
+        old, new = _pair([_a("Level", 1, values=("Low", "High"), codes=("c1", "c2"))],
+                         [_a("Level", 1, values=("Lower", "High"), codes=("c1", "c2"))])
+        assert check_decisions(_dec(), old, new).diff.value_list_changes == ()
+        with_section = {**_dec(), "relabels": [{"code": "c1", "from_label": "Low", "to_label": "Lower"}]}
+        assert check_decisions(with_section, old, new)
+
+    def test_the_draft_lists_every_relabel_with_code_old_and_new_label_and_no_decision(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            draft = draft_decisions(SYNTH / "SYNTHETIC_O3_A.json", SYNTH / "SYNTHETIC_O3_B.json", phi_allowed=True,
+                                    include_patient_hash=True)
+        assert draft["relabels"], "the synthetic pair relabels a code"
+        for entry in draft["relabels"]:
+            assert {"code", "table", "column", "from_label", "to_label"} <= set(entry)
+            assert "decision" not in entry and "reason" not in entry
+        assert any(e["from_label"] != e["to_label"] for e in draft["relabels"])
+        assert list(draft)[-1] == "relabels"
+
+    def test_a_relabel_is_in_the_draft_but_not_in_the_decision_sections(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            draft = draft_decisions(OLD_REAL, NEW_REAL, phi_allowed=True)
+        assert draft["relabels"]
+        listed = {e["code"] for e in draft["relabels"]}
+        assert len(listed) == len(draft["relabels"])
+
+    @pytest.mark.parametrize("path", HAND_DECIDED, ids=lambda p: p.parent.name)
+    def test_the_hand_decided_0001_files_carry_no_relabels_section(self, path):
+        assert "relabels" not in json.loads(path.read_text(encoding="utf-8"))

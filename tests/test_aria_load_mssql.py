@@ -18,9 +18,11 @@ ephemeral SQL Server container and fails the job on any skip. Synthetic data onl
 """
 import contextlib
 import csv
+import functools
 import io
 import json
 import os
+import re
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -32,12 +34,15 @@ pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on th
 
 from api.workflow import create_model, ddl_commands  # noqa: E402
 from aria_load import cli as aria_cli  # noqa: E402
+from aria_load import preflight  # noqa: E402
 from aria_load.o3_writer import REFUSAL_PATIDS  # noqa: E402
+from aria_load.rows import RowSchema  # noqa: E402
 from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from dicom_ingest.private_output import open_private  # noqa: E402
 from helpers.enums import ServerToConnect, SupportedSQLServers  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
+from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
 from tests.aria_load.sql_script import run_script  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
@@ -119,8 +124,23 @@ MRNS = {f"SYNTHETIC_MRN_{s}" for s in "ABCDEFG"}
 QA_MRN = "SYNTHETIC_MRN_Q"  # the synthetic QA patient: in the SQL cohort, qa / R5, not in the include list
 NOT_LOADED_MRNS = {"SYNTHETIC_MRN_MO", "SYNTHETIC_MRN_TEST", QA_MRN}
 NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T", "SYNTHETIC_PLAN_U", "SYNTHETIC_PLAN_Q"}
+O3_CODE = re.compile(r"O3_\d{7}_\d{5}\Z")  # what a coded ...Id column stores (#253)
 UNMAPPED_NOTHING = {"inserted": 0, "adopted": 0, "updated": 0, "skipped": 0, "refused": 0}
 EXCLUSIONS_FILE = "include_fixture_patients.json"
+
+
+@functools.cache
+def _row_schema():
+    """The loader's own resolver (built lazily: nothing is parsed when the container tests are skipped)."""
+    return RowSchema(create_model(str(O3_SCHEMA), clean=True))
+
+
+def _code(table, column, name):
+    """The O3 code a coded ``column`` of ``table`` stores for the value ``name`` (None for None): the loader's own
+    ``RowSchema.coded_value``, which looks the name up under the column's own attribute."""
+    code = _row_schema().coded_value(table, column, name)
+    assert name is None or O3_CODE.match(code), (table, column, name)
+    return code
 
 
 def _config(database):
@@ -315,10 +335,13 @@ def test_every_plan_has_its_ingest_key(o3):
 
 def test_dose_delivery_category_per_plan(o3):
     category = dict(o3.execute("SELECT Name, DoseDeliveryCategoryId FROM RTTreatedPlan").fetchall())
-    assert category["SYNTHETIC_PLAN_E"] == "SBRT"  # 3 fx, 77373 charge, course site Lung
-    assert category["SYNTHETIC_PLAN_F"] == "SRS"  # 3 fx, charge only in ProcedureBillingCode, ICD C71.9 -> brain
-    assert category["SYNTHETIC_PLAN_A"] == "Conventional"  # 60 Gy / 30 fx; the QA plan is not read
-    assert category["SYNTHETIC_PLAN_G"] == "Moderately Hypofractionated"  # 3 Gy / fx
+    def code(name):
+        return _code("RTTreatedPlan", "DoseDeliveryCategoryId", name)
+
+    assert category["SYNTHETIC_PLAN_E"] == code("SBRT")  # 3 fx, 77373 charge, course site Lung
+    assert category["SYNTHETIC_PLAN_F"] == code("SRS")  # 3 fx, charge only in ProcedureBillingCode, ICD C71.9 -> brain
+    assert category["SYNTHETIC_PLAN_A"] == code("Conventional")  # 60 Gy / 30 fx; the QA plan is not read
+    assert category["SYNTHETIC_PLAN_G"] == code("Moderately Hypofractionated")  # 3 Gy / fx
     assert category["SYNTHETIC_PLAN_C"] is None  # brachytherapy
     assert category["SYNTHETIC_PLAN_M"] is None  # brachytherapy
 
@@ -329,22 +352,23 @@ def test_primary_diagnosis_picks_the_active_non_deleted_code(o3):
     C71.9 is dropped and C34.9 wins; a course left with no primary falls through to the plan's VolumeId (no keyword ->
     unknown site -> no category)."""
     category = dict(o3.execute("SELECT Name, DoseDeliveryCategoryId FROM RTTreatedPlan").fetchall())
-    assert category["SYNTHETIC_PLAN_H"] == "SRS"  # Deleted C34.9 at the lower id is ignored, Active C71.9 wins
-    assert category["SYNTHETIC_PLAN_I"] == "SRS"  # NULL-status C34.9 at the lower id loses to Active C71.9
-    assert category["SYNTHETIC_PLAN_J"] == "SRS"  # a NULL-status primary alone is kept
-    assert category["SYNTHETIC_PLAN_K"] == "SRS"  # a status id with no DimLookup row is kept
+    srs = _code("RTTreatedPlan", "DoseDeliveryCategoryId", "SRS")
+    assert category["SYNTHETIC_PLAN_H"] == srs  # Deleted C34.9 at the lower id is ignored, Active C71.9 wins
+    assert category["SYNTHETIC_PLAN_I"] == srs  # NULL-status C34.9 at the lower id loses to Active C71.9
+    assert category["SYNTHETIC_PLAN_J"] == srs  # a NULL-status primary alone is kept
+    assert category["SYNTHETIC_PLAN_K"] == srs  # a status id with no DimLookup row is kept
     assert category["SYNTHETIC_PLAN_L"] is None  # only a Deleted primary: source 3, VolumeId has no keyword
     # Deleted C71.9 at the lower id, NULL-status C34.9 at the higher: without the Deleted filter the lowest id would
     # give C71.9 -> SRS (#190)
-    assert category["SYNTHETIC_PLAN_N"] == "SBRT"
+    assert category["SYNTHETIC_PLAN_N"] == _code("RTTreatedPlan", "DoseDeliveryCategoryId", "SBRT")
 
 
 def test_course_objective_and_dates(o3):
     course = {r[0]: r for r in o3.execute(
         "SELECT Name, ObjectiveId, NSessionsInCourse, Facility, FacilityPostalCode, DateOfRecord FROM RTCourse"
     ).fetchall()}
-    assert course["SYNTHETIC_C7"].ObjectiveId == "Palliative"  # intent NA, plan 10 x 30 Gy: the schedule rule
-    assert course["SYNTHETIC_C1"].ObjectiveId == "Definitive"
+    assert course["SYNTHETIC_C7"].ObjectiveId == _code("RTCourse", "ObjectiveId", "Palliative")  # intent NA, 10 x 30 Gy
+    assert course["SYNTHETIC_C1"].ObjectiveId == _code("RTCourse", "ObjectiveId", "Definitive")
     assert course["SYNTHETIC_C7"].NSessionsInCourse == 3  # plan G's #188 decoy record adds the third session
     assert course["SYNTHETIC_C4"].NSessionsInCourse == 4  # BID: two sessions on each of two days
     assert course["SYNTHETIC_C4"].Facility == "OSUCCC - James"  # the placeholder machine's record is skipped
@@ -355,14 +379,15 @@ def test_course_objective_and_dates(o3):
 
 def test_modality_energy_and_details(o3):
     modality = dict(o3.execute("SELECT Name, ModalityId FROM RTTreatedPlan").fetchall())
-    assert (modality["SYNTHETIC_PLAN_A"], modality["SYNTHETIC_PLAN_B"], modality["SYNTHETIC_PLAN_C"]) == (
-        "Photon", "Proton", "HDR")
-    assert modality["SYNTHETIC_PLAN_M"] == "LDR-PERM"  # 'Pd-103 Model 200' resolves to Pd-103; PERMANENT technique
+    assert (modality["SYNTHETIC_PLAN_A"], modality["SYNTHETIC_PLAN_B"], modality["SYNTHETIC_PLAN_C"]) == tuple(
+        _code("RTTreatedPlan", "ModalityId", name) for name in ("Photon", "Proton", "HDR"))
+    # 'Pd-103 Model 200' resolves to Pd-103; PERMANENT technique
+    assert modality["SYNTHETIC_PLAN_M"] == _code("RTTreatedPlan", "ModalityId", "LDR-PERM")
     xrt = {r[0]: (r[1], r[2]) for r in o3.execute(
         "SELECT p.Name, x.TechniqueId, x.Energy FROM RTTreatedPlanDetailsXRT x "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
     assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS if s not in "CM"}
-    assert xrt["SYNTHETIC_PLAN_A"] == ("VMAT", "X06")
+    assert xrt["SYNTHETIC_PLAN_A"] == (_code("RTTreatedPlanDetailsXRT", "TechniqueId", "VMAT"), "X06")
     # plan G: a 6000 keV record with the FFF fluence add-on (DimActualAddOnID3), a 10000 keV record with an add-on of
     # another type (#182), and a 15000 keV record with a PrimaryFluenceMode / SYNTHETIC_FLUENCE add-on while EnergyMode
     # '15X FFF' names FFF for 15 MV: the other delivered fluence mode vetoes EnergyMode (#188), so FFF only on 6 MV
@@ -372,9 +397,9 @@ def test_modality_energy_and_details(o3):
         "SELECT p.Name, b.TechniqueId, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = b.RTTreatedPlanId").fetchall()}
     assert set(brachy) == {"SYNTHETIC_PLAN_C", "SYNTHETIC_PLAN_M"}
-    assert brachy["SYNTHETIC_PLAN_C"] == ("CAV", "Ir-192")
+    assert brachy["SYNTHETIC_PLAN_C"] == (_code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "CAV"), "Ir-192")
     # #166: the spelling 'Pd-103 Model 200' stores the canonical isotope; PERMANENT maps to INSTIT
-    assert brachy["SYNTHETIC_PLAN_M"] == ("INSTIT", "Pd-103")
+    assert brachy["SYNTHETIC_PLAN_M"] == (_code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "INSTIT"), "Pd-103")
 
 
 def test_brachy_isotopes_and_techniques_are_all_mapped(runs):
@@ -385,16 +410,78 @@ def test_brachy_isotopes_and_techniques_are_all_mapped(runs):
 
 def test_patient_demographics(o3):
     (row,) = o3.execute("SELECT SexAtBirthId, RaceId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'").fetchall()
-    assert (row[0], row[1]) == ("Male", "White")
+    assert (row[0], row[1]) == (_code("Patient", "SexAtBirthId", "Male"), _code("Patient", "RaceId", "White"))
     (row,) = o3.execute(
         "SELECT i.PostalCodeDomicile, i.LanguageSpokenAtHomeId FROM PatientInformation i "
         "JOIN Patient p ON p.PatientId = i.PatientId WHERE p.MRN = 'SYNTHETIC_MRN_D'").fetchall()
-    assert tuple(row) == ("FAKE_ZIP1", "Mandarin")
+    assert tuple(row) == ("FAKE_ZIP1", _code("PatientInformation", "LanguageSpokenAtHomeId", "Mandarin"))
     # Patient A (seeded with a birth date): 23435 days between birth and the record date / 365.25 = 64.1615 years
     (age,) = o3.execute(
         "SELECT i.AgeAtRecord FROM PatientInformation i "
         "JOIN Patient p ON p.PatientId = i.PatientId WHERE p.MRN = 'SYNTHETIC_MRN_A'").fetchone()
     assert age is not None and abs(float(age) - 64.1615) < 0.0005
+
+
+def _written_coded_columns(cur):
+    """(table, column, foreign key name) of every coded column of a table the loader writes."""
+    return [tuple(r) for r in cur.execute(
+        "SELECT pt.name, pc.name, fk.name FROM sys.foreign_keys fk "
+        "JOIN sys.tables pt ON pt.object_id = fk.parent_object_id "
+        "JOIN sys.foreign_key_columns k ON k.constraint_object_id = fk.object_id "
+        "JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id "
+        "WHERE fk.referenced_object_id = OBJECT_ID('StandardValuesLookup') ORDER BY pt.name, pc.name").fetchall()
+        if r[0] in WRITTEN]
+
+
+def test_every_stored_coded_value_is_a_lookup_code_of_its_own_attribute(o3):
+    """#253: each coded column the loader writes holds O3 codes that join the lookup under the column's own attribute."""
+    columns = _written_coded_columns(o3)
+    assert ("Patient", "SexAtBirthId", coded_foreign_key_name("Patient", "SexAtBirthId", SupportedSQLServers.MSSQL)
+            ) in columns
+    stored = 0
+    for table, column, _ in columns:
+        values = [r[0] for r in o3.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL").fetchall()]
+        assert all(O3_CODE.match(v) for v in values), (table, column)
+        attribute = _row_schema()._attribute_of[table][column]
+        joined = _scalar(o3, f"SELECT COUNT(*) FROM {table} t JOIN StandardValuesLookup l ON l.NumericCode = t.{column} "
+                             f"WHERE l.Attribute = ?", attribute)
+        assert joined == len(values), (table, column)  # no value belongs to another attribute's list
+        stored += len(values)
+    assert stored > 40  # the load stores many coded values (sex, race, modality, technique, units, ...)
+
+
+def test_a_value_name_in_a_coded_column_is_rejected_by_the_foreign_key(databases):
+    """#253: Patient.SexAtBirthId refuses the value name 'Male' on the rebuilt database; its code is accepted."""
+    conn = _connect(databases.o3)
+    try:
+        cur = conn.cursor()
+        insert = "INSERT INTO Patient (MRN, PatIDS, SexAtBirthId, HistoryUser) VALUES (?, ?, ?, ?)"
+        cur.execute(insert, "SYNTHETIC_FK_TEST", "FAKE", _code("Patient", "SexAtBirthId", "Male"), "FAKE")
+        conn.rollback()
+        with pytest.raises(pyodbc.IntegrityError):
+            cur.execute(insert, "SYNTHETIC_FK_TEST", "FAKE", "Male", "FAKE")
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database(databases):
+    """The probe load-aria's preflight runs (MSG_CODED_FK) finds the foreign key of Patient.SexAtBirthId, and only
+    a column that has one."""
+    conn = _connect(databases.o3)
+    try:
+        cur = conn.cursor()
+        column = _row_schema().column(preflight.CODED_FK_PARENT_TABLE, preflight.CODED_FK_ATTRIBUTE)
+
+        def probe(name):
+            return _scalar(cur, preflight._CODED_FK_SQL, preflight.CODED_FK_PARENT_TABLE,
+                           preflight.CODED_FK_LOOKUP_TABLE, name)
+
+        assert column == "SexAtBirthId"
+        assert probe(column) == 1
+        assert probe("MRN") == 0  # no FK on a plain column
+    finally:
+        conn.close()
 
 
 def test_output_carries_no_synthetic_value(runs):
@@ -420,7 +507,9 @@ def test_phases_hang_from_their_course_with_the_linked_plans_modality_and_techni
         "SELECT x.Name, x.NumberOfFractions, x.ModalityId, x.TechniqueId, c.Name, x.DateOfRecord "
         "FROM RTPhase x JOIN RTCourse c ON c.RTCourseId = x.RTCourseId").fetchall()
     assert len(rows) == len(PHASES)
-    assert {r[0]: (r[1], r[2], r[3]) for r in rows} == PHASES
+    assert {r[0]: (r[1], r[2], r[3]) for r in rows} == {
+        name: (fractions, _code("RTPhase", "ModalityId", modality), _code("RTPhase", "TechniqueId", technique))
+        for name, (fractions, modality, technique) in PHASES.items()}
     assert {r[0]: (r[4], str(r[5])[:10]) for r in rows} == {n: (v[0], v[3]) for n, v in PRESCRIPTIONS.items()}
 
 
@@ -432,7 +521,9 @@ def test_target_doses_are_the_role_2_total_doses_in_gy(o3, table, parent):
         f"SELECT p.Name, t.VolumeName, t.VolumeDose, t.DoseUnitId FROM {table} t "
         f"JOIN {parent} p ON p.{key} = t.{key}").fetchall()
     assert len(rows) == len(TARGET_DOSES)
-    assert {tuple(r) for r in rows} == TARGET_DOSES  # 5400 cGy is 54 Gy; the proton plan's dose is Gy too
+    # 5400 cGy is 54 Gy; the proton plan's dose is Gy too. The unit is the code of this table's own DoseUnit attribute.
+    assert {tuple(r) for r in rows} == {(name, volume, dose, _code(table, "DoseUnitId", unit))
+                                        for name, volume, dose, unit in TARGET_DOSES}
 
 
 def test_retired_draft_and_skipped_prescriptions_write_nothing(o3):
@@ -526,8 +617,10 @@ def test_ingest_dicom_finds_the_loaded_plan_by_patient_and_plan_uid(runs, databa
     assert outcome.status is PlanStatus.PARTIAL  # matched and updated; only the missing structure set and DVH skip
     assert outcome.reasons == ["no structure set read", "dvh not written"]
     assert _scalar(o3, "SELECT DeliveryDeviceId FROM RTTreatedPlanDetailsXRT x JOIN RTTreatedPlan p "
-                       "ON p.RTTreatedPlanId = x.RTTreatedPlanId WHERE p.DicomPlanUID = 'SYNTHETIC_UID_A'") == "Linac"
-    assert _scalar(o3, "SELECT PatientPositionId FROM RTTreatedPlan WHERE DicomPlanUID = 'SYNTHETIC_UID_A'") == "Supine"
+                       "ON p.RTTreatedPlanId = x.RTTreatedPlanId WHERE p.DicomPlanUID = 'SYNTHETIC_UID_A'"
+                   ) == _code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", "Linac")
+    assert _scalar(o3, "SELECT PatientPositionId FROM RTTreatedPlan WHERE DicomPlanUID = 'SYNTHETIC_UID_A'"
+                   ) == _code("RTTreatedPlan", "PatientPositionId", "Supine")
 
 
 def test_ingest_dicom_checks_the_patient_and_does_not_match_unloaded_plans(runs, databases):
@@ -717,7 +810,7 @@ def test_a_loaded_prescription_that_was_revised_is_reported_and_its_new_head_loa
         "ORDER BY x.Name").fetchall()] == ["SYNTHETIC_RX_A", "SYNTHETIC_RX_A_REV"]  # the course holds both phases
     (head,) = o3.execute("SELECT t.VolumeName, t.VolumeDose, t.DoseUnitId FROM RTPhaseTargetDose t "
                          "JOIN RTPhase x ON x.RTPhaseId = t.RTPhaseId WHERE x.Name = 'SYNTHETIC_RX_A_REV'").fetchall()
-    assert tuple(head) == ("SYNTHETIC_PTV_RX_A_REV", Decimal("66"), "Gy")
+    assert tuple(head) == ("SYNTHETIC_PTV_RX_A_REV", Decimal("66"), _code("RTPhaseTargetDose", "DoseUnitId", "Gy"))
     # the private report adds the no-longer-approved row to the entity skips of the first run
     assert _read_private_report(private) == PRIVATE_SKIPS | {
         ("SYNTHETIC_MRN_A", "prescription no longer approved", "RTPrescription", "DimPrescription", "3001")}

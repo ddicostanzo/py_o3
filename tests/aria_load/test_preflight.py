@@ -332,6 +332,44 @@ class TestOneCheckFails:
         err = _fail(Env(o3_answers(sidecar=False)))
         assert "AriaSourceKey" in str(err)
 
+    def test_coded_columns_not_foreign_keys_of_the_lookup(self):
+        """A database built by the older generator has the same SHA and flags but no coded foreign key (#253)."""
+        env = Env(o3_answers(coded_fk=False))
+        err = _fail(env)
+        assert str(err) == preflight.MSG_CODED_FK
+        assert "SexAtBirthId" in str(err) and "StandardValuesLookup" in str(err)
+        assert env.o3_conn.closed and env.aura_conn.closed
+
+    def test_coded_fk_probe_is_a_parameterized_select_on_sys_foreign_keys(self):
+        env = Env()
+        run_preflight(dry_run=False, create_connection=env.create)
+        probes = [(sql, params) for sql, params in env.o3_conn.statements if "sys.foreign_keys" in sql]
+        assert len(probes) == 1
+        sql, params = probes[0]
+        assert sql.lstrip().upper().startswith("SELECT") and "?" in sql
+        assert params == ("Patient", "StandardValuesLookup", "SexAtBirthId")
+        assert not any(name in sql for name in params), "names are bound, not written into the statement"
+
+    def test_coded_fk_probe_column_comes_from_the_schema(self):
+        env = Env()
+        result = run_preflight(dry_run=False, create_connection=env.create)
+        (_, params), = [s for s in env.o3_conn.statements if "sys.foreign_keys" in s[0]]
+        assert params[2] == result.schema.column("Patient", "Patient_SexAtBirth")
+
+    def test_coded_fk_probe_error_gives_the_fixed_message(self):
+        env = Env([("sys.foreign_keys", RuntimeError(LEAK)), *o3_answers()])
+        err = _fail(env)
+        assert str(err) == preflight.MSG_CODED_FK and LEAK not in str(err)
+        assert err.__cause__ is None and err.__context__ is None
+
+    def test_coded_fk_probe_without_a_row_fails(self):
+        env = Env([("sys.foreign_keys", []), *o3_answers()])
+        assert str(_fail(env)) == preflight.MSG_CODED_FK
+
+    def test_earlier_checks_win_over_the_coded_fk_check(self):
+        assert "O3_20261106_Fixed.json" in str(_fail(Env(o3_answers(sha="0" * 64, coded_fk=False))))
+        assert "AriaSourceKey" in str(_fail(Env(o3_answers(sidecar=False, coded_fk=False))))
+
     def test_invalid_map(self, tmp_path):
         (tmp_path / "sex.json").write_text("{not json", encoding="utf-8")
         err = _fail(Env(), maps_dir=tmp_path)
@@ -368,8 +406,8 @@ class TestOneCheckFails:
         assert env.o3_conn.closed and env.aura_conn.closed
 
     def test_server_clock_unreadable(self):
-        env = Env([("O3SchemaVersion", [(schema_sha(), "phi_allowed")]), ("OBJECT_ID", [(1,)]),
-                   ("SYSUTCDATETIME", [])])
+        env = Env([("O3SchemaVersion", [(schema_sha(), "phi_allowed")]), ("sys.foreign_keys", [(1,)]),
+                   ("OBJECT_ID", [(1,)]), ("SYSUTCDATETIME", [])])
         err = _fail(env)
         assert "time" in str(err).lower()
 
@@ -389,7 +427,7 @@ class TestDryRun:
         assert env.o3.opened == 0 and env.o3_conn.statements == []
 
     def test_skips_the_o3_checks_even_when_o3_is_unhealthy(self):
-        env = Env(o3_answers(sha="2" * 64, flags="", sidecar=False))
+        env = Env(o3_answers(sha="2" * 64, flags="", sidecar=False, coded_fk=False))
         run_preflight(dry_run=True, create_connection=env.create)
 
     def test_still_validates_maps_and_the_dwh_connection(self, tmp_path):

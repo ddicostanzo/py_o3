@@ -312,14 +312,14 @@
         "tests/fixtures/migrations": "modify",
         "src/Resources/migrations/README.md": "modify"
       },
-      "test_approach": "RED in test_migration_diff.py: a value whose name changes but code stays is not a value-list change; coded columns' FKs appear in TableSnapshot.foreign_keys. RED in test_migration_script.py: _membership lists codes; a name backfill is written as its code; a coded column new in the target gets its lookup FK after the MERGE; a plain->coded copy emits name->code translation and a coded->plain copy emits code->name translation before conversion; real 0001 still validates.",
+      "test_approach": "RED in test_migration_diff.py: a value whose name changes but code stays is not a value-list change; coded columns' FKs appear in TableSnapshot.foreign_keys. RED in test_migration_script.py: _membership lists codes; a name backfill is written as its code; a coded column new in the target gets its lookup FK after the MERGE; a coded<->plain copy emits a non-NULL abort pre-check on current and history and no UPDATE; real 0001 still validates.",
       "criteria": [
         "ColumnDef keeps values (names) and gains codes: tuple[str, ...] = (); the snapshot dedupes standard values by (name, code) pair, not by name (diff.py dict.fromkeys today), so values and codes stay index-parallel even when a raw release gives one name two codes; value-list diffs, _membership and drift checks use codes",
         "A code present in both snapshots whose (attribute, label) differs is a relabel: migration-draft lists every relabel (code, old label, new label) in the draft as information only (no decision required, so the hand-decided 0001 file stays valid), the generated script header lists them, the lookup MERGE updates the label and stored codes are untouched (user decision 2026-12-17)",
         "TableSnapshot.foreign_keys includes one ForeignKey(name, table, 'StandardValuesLookup', text) per coded column, named as coded_foreign_key_constraints names it, so the existing drop-on-touch and re-add covers renames, coded/plain toggles, asides, removals and new tables",
         "In migration_script the lookup MERGE batch runs before data steps and before the FK-add batch",
         "Decisions files keep human-readable value names; a backfill name is resolved to its code from the target ColumnDef (values -> codes) without the model; an ambiguous name is a validation problem",
-        "plain->coded copy: membership check against target names, then an UPDATE translating name->code (CASE over the target list) before the ALTER; coded->plain copy: an UPDATE translating code->name before the existing conversion checks",
+        "coded<->plain copy toggle (either direction, user decision 2026-12-18, supersedes name<->code translation): no data UPDATE (the 2026-12-03 no-UPDATE/no-history-row premise stands); the pre-check batch aborts (THROW) when the source column holds any non-NULL value in the current or the history table; when every value is NULL the copy stays sp_rename + ALTER. No path lets a code reach a plain column or a name reach a coded column, in the current or history table, with the script committing (tested on every real and synthetic copy toggle). No untranslated-copy warning stopgap",
         "expected_draft_* fixtures change only through migration-draft; the hand-decided real and synthetic 0001 decisions files must validate unchanged (any unavoidable edit is listed in the PR body)",
         "uv run --extra dev pytest and uv run --extra dev ruff check . pass"
       ]
@@ -438,7 +438,9 @@
       "Coded columns store the O3 NumericCode with an FK; names keep the Id suffix (user, 2026-12-17)",
       "Relabelled codes across releases: listed, no decision (user, 2026-12-17)",
       "Coded/plain toggle copies translate name<->code so the hand-decided 0001 stays valid (orchestrator, from plan review B5)",
-      "Plan approved; run 1 = PR A (task-01, task-02) (user, 2026-12-17)"
+      "Plan approved; run 1 = PR A (task-01, task-02) (user, 2026-12-17)",
+      "Coded<->plain copy toggles fail closed: abort on any non-NULL value (current or history), no UPDATE; supersedes the plan-review B5 name<->code translation, which conflicts with the 2026-12-03 no-UPDATE premise (user, 2026-12-18)",
+      "ingest-dicom: an O3 server unreachable at the run-level coded-schema probe aborts the run with exit 2 and no report (user, 2026-12-18)"
     ]
   }
 }

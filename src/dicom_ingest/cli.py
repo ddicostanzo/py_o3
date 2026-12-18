@@ -31,11 +31,14 @@ from helpers.enums import ServerToConnect
 logger = logging.getLogger(__name__)
 
 EXIT_REFUSED = 1  # at least one plan refused, or nothing to ingest
-EXIT_ABORT = 2  # bad template, delivery map, folder, or an unexpected error: nothing was ingested
+EXIT_ABORT = 2  # bad template, delivery map, folder, pre-codes O3 database, or an unexpected error: nothing ingested
 SCHEMA_VERSION = 1
 REPORT_HEADER = ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
 PRIVATE_OUTPUT_REFUSAL = ("Error: cannot make the --report/--json-out file readable by its owner only; "
                           "nothing was written to it")
+CODED_SCHEMA_REFUSAL = ("Error: the O3 database was built before coded columns stored O3 codes "
+                        "(Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the "
+                        "current DDL. Nothing was written")
 
 
 class _QuietArgumentParser(argparse.ArgumentParser):
@@ -212,6 +215,9 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
 
         conn = MSSQLConnection.create_connection(ServerToConnect.O3)
         writer = O3Writer(conn.connection, template.name, machine_map)
+        if not writer.check_coded_schema():  # run-level abort: every plan would write codes into text columns
+            print(CODED_SCHEMA_REFUSAL, file=sys.stderr)
+            return EXIT_ABORT
 
     rows: list[list] = []  # [ordinal, directory, outcome, reason]
     plans_json: dict[int, dict] = {}

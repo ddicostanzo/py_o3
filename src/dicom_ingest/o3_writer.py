@@ -3,19 +3,30 @@
 One connection and one transaction per plan. Patient and plan matching refuse on any ambiguity before a
 write. Every statement is parameterized; SQL text holds only literal table and column names. Nothing logged
 here carries an MRN, UID, ROI name, path or exception message (see ``dicom_ingest.run_log``).
+
+The coded ``...Id`` columns hold the O3 NumericCode (#253), each code taken from that column's own attribute
+(``coded_values.code_for``). ``write_plan`` resolves every code of a plan before it connects, so a name that does
+not resolve refuses the plan by exception class name (``UnknownStandardValue``) before anything is written.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from dicom_ingest import run_log
 from dicom_ingest.coded_values import (
     COMPARISON_EQUAL,
+    COMPARISON_TYPE_ATTRIBUTE,
+    DELIVERY_DEVICE_ATTRIBUTE,
     DOSE_UNITS,
+    DOSE_UNITS_ATTRIBUTE,
     HISTORY_USER,
+    PATIENT_POSITION_ATTRIBUTE,
+    STRUCTURE_TYPE_ATTRIBUTE,
+    code_for,
     delivery_device_for,
     normalize_delivery_device_map,
     position_to_o3,
@@ -25,6 +36,19 @@ from dicom_ingest.models import PlanFacts, PlanOutcome, PlanStatus, SlotResult
 from dicom_ingest.slots import RX_TYPES
 
 logger = logging.getLogger(__name__)
+
+# The coded-schema probe: 1 when a foreign key from the parent table's column to the lookup table exists. Same
+# statement as aria_load.preflight._CODED_FK_SQL (a test pins them equal); not imported from there because that
+# module needs the ODBC driver and an ingest dry run must not.
+_CODED_FK_SQL = (
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.foreign_keys fk "
+    "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id "
+    "JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id "
+    "WHERE fk.parent_object_id = OBJECT_ID(?, N'U') AND fk.referenced_object_id = OBJECT_ID(?, N'U') "
+    "AND c.name = ?) THEN 1 ELSE 0 END")
+CODED_FK_PARENT_TABLE = "Patient"
+CODED_FK_COLUMN = "SexAtBirthId"  # the DDL name of Patient_SexAtBirth
+CODED_FK_LOOKUP_TABLE = "StandardValuesLookup"
 
 _SELECT_PATIENT = "SELECT PatientId FROM Patient WHERE MRN = ?"
 _SELECT_PLAN = (
@@ -110,6 +134,26 @@ class _Refused(Exception):
     """Internal: the plan is refused for a fixed, PHI-free reason."""
 
 
+@dataclass(frozen=True)
+class _PlanCodes:
+    """The O3 codes one plan binds, resolved before the connection opens.
+
+    Attributes:
+        position: ``RTTreatedPlan.PatientPositionId``, or None when the DICOM position is unmapped.
+        device: ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``, or None when the machine is not in the map.
+        structure_types: ``RTPlanningStructure.TypeId`` of each ROI of the structure set, in its order (None for an
+            unmapped interpreted type).
+        dose_units: ``DVHCurve.DoseUnitsId``.
+        comparison: ``DVHMetric.ComparisonTypeId``.
+    """
+
+    position: str | None
+    device: str | None
+    dose_units: str
+    comparison: str
+    structure_types: list[str | None] = field(default_factory=list)
+
+
 class O3Writer:
     """Writes plans into O3, one transaction per plan.
 
@@ -132,6 +176,46 @@ class O3Writer:
         self._template_name = template_name
         self._machine_map = normalize_delivery_device_map(machine_map or {})
 
+    def check_coded_schema(self) -> bool:
+        """Whether the O3 database stores codes in its coded columns (read-only probe, one short connection).
+
+        Looks for a foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup`` in ``sys.foreign_keys``;
+        a database built before the coded columns stored O3 codes (#253) has none, and writing codes into it would
+        fail or store text it cannot join. The probe's own error counts as "no key": its message can quote a value.
+
+        Returns:
+            True when the foreign key exists; False when it is missing or the probe failed. Opening the connection
+            is not guarded: its failure propagates.
+        """
+        conn = self._connection_factory()
+        try:
+            try:
+                cur = conn.cursor()
+                cur.execute(_CODED_FK_SQL, CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, CODED_FK_COLUMN)
+                row = cur.fetchone()
+                present = row is not None and bool(row[0])
+            except Exception:  # noqa: BLE001 - the driver message is not printed; any probe error means "not coded"
+                present = False
+        finally:
+            self._rollback(conn)  # ends the read transaction
+            self._close(conn)
+        return present
+
+    def _resolve_codes(self, facts: PlanFacts) -> _PlanCodes:
+        """Every O3 code the plan binds; raises ``UnknownStandardValue`` for a name its attribute does not list."""
+        position = position_to_o3(facts.patient_position)
+        device = delivery_device_for(self._machine_map, facts.machine_name)
+        types: list[str | None] = []
+        if facts.structure_set is not None:
+            types = [code_for(STRUCTURE_TYPE_ATTRIBUTE, structure_type_to_o3(roi.interpreted_type))
+                     for roi in facts.structure_set.rois]
+        return _PlanCodes(
+            position=code_for(PATIENT_POSITION_ATTRIBUTE, position),
+            device=code_for(DELIVERY_DEVICE_ATTRIBUTE, device),
+            dose_units=code_for(DOSE_UNITS_ATTRIBUTE, DOSE_UNITS),
+            comparison=code_for(COMPARISON_TYPE_ATTRIBUTE, COMPARISON_EQUAL),
+            structure_types=types)
+
     def write_plan(self, facts: PlanFacts, slots: list[SlotResult]) -> PlanOutcome:
         """Write one plan and log its outcome (``plan #n: <status> (<reason>)``). Never raises.
 
@@ -153,9 +237,10 @@ class O3Writer:
             if refusal is not None:
                 raise _Refused(refusal)
             write_slots = [s for s in slots if s.skip_reason is None] if facts.dvh_status == "ok" else []
+            codes = self._resolve_codes(facts)  # before the connection: an unresolvable name writes nothing
             conn = self._connection_factory()
             cur = conn.cursor()
-            reasons = self._write(cur, facts, slots, write_slots)
+            reasons = self._write(cur, facts, slots, write_slots, codes)
             conn.commit()
         except _Refused as exc:
             self._rollback(conn)
@@ -188,7 +273,8 @@ class O3Writer:
     def _warn(self, facts: PlanFacts, reason: str) -> None:
         run_log.log_plan(logger, facts.plan_ordinal, "warning", reason, level=logging.WARNING)
 
-    def _write(self, cur: Any, facts: PlanFacts, slots: list[SlotResult], write_slots: list[SlotResult]) -> list[str]:
+    def _write(self, cur: Any, facts: PlanFacts, slots: list[SlotResult], write_slots: list[SlotResult],
+               codes: _PlanCodes) -> list[str]:
         """Run the plan's statements on ``cur``; returns the fixed reasons for parts skipped."""
         reasons = list(facts.skip_reasons)
 
@@ -206,11 +292,11 @@ class O3Writer:
         if plan_patient_id != patient_id:
             raise _Refused("plan belongs to another patient")
 
-        self._update_plan(cur, facts, plan_id)
-        self._update_ebrt(cur, facts, plan_id)
+        self._update_plan(cur, facts, plan_id, codes)
+        self._update_ebrt(cur, facts, plan_id, codes)
 
         if facts.structure_set is not None:
-            self._write_structures(cur, facts, plan_id, slots)
+            self._write_structures(cur, facts, plan_id, slots, codes)
         else:
             reasons.append("no structure set read")
 
@@ -218,14 +304,14 @@ class O3Writer:
             # nothing to replace them with, so existing DVH rows are kept rather than wiped
             reasons.append("no DVH slots to write")
         elif facts.dvh_status == "ok":
-            self._write_dvh(cur, facts, plan_id, slots)
+            self._write_dvh(cur, facts, plan_id, slots, codes)
             if len(write_slots) < len(slots):
                 reasons.append(f"{len(slots) - len(write_slots)} slot(s) skipped")
         else:
             reasons.append("dvh not written")
         return reasons
 
-    def _update_plan(self, cur: Any, facts: PlanFacts, plan_id: Any) -> None:
+    def _update_plan(self, cur: Any, facts: PlanFacts, plan_id: Any, codes: _PlanCodes) -> None:
         sets: list[str] = []
         params: list[Any] = []
         if facts.rtdose_uid is not None and facts.dose_pixel_spacing is not None:
@@ -234,18 +320,17 @@ class O3Writer:
         if facts.structure_set is not None:
             sets.append("DicomStructureSetUID = ?")
             params.append(facts.structure_set.uid)
-        position = position_to_o3(facts.patient_position)
-        if position is not None:
+        if codes.position is not None:
             sets.append("PatientPositionId = ?")
-            params.append(position)
+            params.append(codes.position)
         else:
             self._warn(facts, "patient position not mapped, column unchanged")
         if sets:
             cur.execute(f"UPDATE RTTreatedPlan SET {', '.join(sets)}, HistoryUser = ? WHERE RTTreatedPlanId = ?",
                         *params, HISTORY_USER, plan_id)
 
-    def _update_ebrt(self, cur: Any, facts: PlanFacts, plan_id: Any) -> None:
-        device = delivery_device_for(self._machine_map, facts.machine_name)
+    def _update_ebrt(self, cur: Any, facts: PlanFacts, plan_id: Any, codes: _PlanCodes) -> None:
+        device = codes.device
         if device is None:
             self._warn(facts, "machine not in delivery device map, EBRT row skipped")
             return
@@ -253,7 +338,8 @@ class O3Writer:
         if cur.rowcount == 0:
             self._warn(facts, "no EBRT row for plan, skipped")
 
-    def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult]) -> None:
+    def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult],
+                          codes: _PlanCodes) -> None:
         ss = facts.structure_set
         # Name = template group of the first non-Rx slot on the ROI (so Rectum + Rectum1 are both "Rectum"),
         # whether or not that slot's DVH was written; otherwise the ROI name (LocInstName always is).
@@ -265,11 +351,11 @@ class O3Writer:
         cur.execute(_DELETE_STRUCTURE_SET, plan_id)
         cur.execute(_INSERT_STRUCTURE_SET, plan_id, ss.label, ss.uid, HISTORY_USER)
         set_id = cur.fetchone()[0]
-        for roi in ss.rois:
+        for roi, type_code in zip(ss.rois, codes.structure_types, strict=True):
             cur.execute(_INSERT_STRUCTURE, set_id, group_by_roi.get(roi.number, roi.name), roi.name,
-                        structure_type_to_o3(roi.interpreted_type), HISTORY_USER)
+                        type_code, HISTORY_USER)
 
-    def _write_dvh(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult]) -> None:
+    def _write_dvh(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult], codes: _PlanCodes) -> None:
         cur.execute(_DELETE_SIDECAR, plan_id)
         cur.execute(_DELETE_METRICS, plan_id)
         cur.execute(_DELETE_CURVES, plan_id)
@@ -277,7 +363,7 @@ class O3Writer:
             if s.skip_reason is not None:
                 self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} skipped, nothing written ({s.skip_reason})")
                 continue
-            cur.execute(_INSERT_CURVE, plan_id, s.slot_name, s.volume_cc, DOSE_UNITS, 0, s.min_dose, s.max_dose,
+            cur.execute(_INSERT_CURVE, plan_id, s.slot_name, s.volume_cc, codes.dose_units, 0, s.min_dose, s.max_dose,
                         s.mean_dose, s.stdev_dose, s.median_dose, s.curve, HISTORY_USER)
             curve_id = cur.fetchone()[0]
             cur.execute(_INSERT_SIDECAR, curve_id, self._template_name, s.roi_name, s.roi_number,
@@ -286,7 +372,7 @@ class O3Writer:
                 if value is None:
                     self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} metric has no value, row not written")
                     continue
-                cur.execute(_INSERT_METRIC, plan_id, s.slot_name, objective, value, COMPARISON_EQUAL, HISTORY_USER)
+                cur.execute(_INSERT_METRIC, plan_id, s.slot_name, objective, value, codes.comparison, HISTORY_USER)
 
 
 if __name__ == "__main__":

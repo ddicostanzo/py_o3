@@ -3,11 +3,18 @@ from __future__ import annotations
 
 import logging
 import os
+import warnings
 
 from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
-from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
+from sql.data_model_to_sql.foreign_keys import (
+    CodedForeignKey,
+    ForeignKeysConstraints,
+    check_lookup_foreign_key_limit,
+    coded_columns,
+    coded_foreign_key_name,
+)
 from sql.data_model_to_sql.table_generator import (
     KeyElementTableCreator,
     LookupTableCreator,
@@ -219,18 +226,19 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
     return [_table.sql_table(), _table.foreign_key]
 
 
-def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, include_patient_hash: bool = False,
+def canonical_build_flags(*, clean: bool = False, include_lookup: bool = True, include_patient_hash: bool = False,
                           phi_allowed: bool = False) -> str:
     """
     The single source of the O3SchemaVersion.BuildFlags string: the sorted names of the flags that were set, joined
-    with "," and no spaces; the empty string when none were. Build and migration code both call this.
+    with "," and no spaces. Build and migration code both call this. ``include_lookup`` is always in the result: the
+    coded columns reference StandardValuesLookup, so every build has it (#253).
 
     Parameters
     ----------
     clean: bool
         The model was parsed with clean=True
     include_lookup: bool
-        The DDL includes the StandardValuesLookup table
+        Deprecated and ignored: the DDL always includes the StandardValuesLookup table
     include_patient_hash: bool
         The DDL includes the PatientIdentifierHash table
     phi_allowed: bool
@@ -239,9 +247,9 @@ def canonical_build_flags(*, clean: bool = False, include_lookup: bool = False, 
     Returns
     -------
         str
-            e.g. "include_lookup,include_patient_hash,phi_allowed", or "" for none
+            e.g. "include_lookup,include_patient_hash,phi_allowed"; "include_lookup" alone when no other flag is set
     """
-    flags = {"clean": clean, "include_lookup": include_lookup,
+    flags = {"clean": clean, "include_lookup": True,
              "include_patient_hash": include_patient_hash, "phi_allowed": phi_allowed}
     return ",".join(sorted(name for name, on in flags.items() if on))
 
@@ -275,13 +283,13 @@ def o3_schema_version_table(schema_file: str, sql_server_type: SupportedSQLServe
 
 
 def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file: str, *, clean: bool = False,
-                 phi_allowed: bool = False, include_lookup: bool = False,
+                 phi_allowed: bool = False, include_lookup: bool | None = None,
                  include_patient_hash: bool = False) -> list[str]:
     """
-    The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the optional lookup
-    and PatientIdentifierHash tables, the O3 foreign keys, the DVHIngestSource table and its foreign key (after the
-    DVHCurve foreign keys), the AriaSourceKey table, then the O3SchemaVersion table and the INSERT that records the
-    build
+    The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the StandardValuesLookup
+    table and its INSERTs, the optional PatientIdentifierHash table, the O3 relationship foreign keys, the coded column
+    foreign keys to the lookup (key element then attribute order), the DVHIngestSource table and its foreign key, the
+    AriaSourceKey table, then the O3SchemaVersion table and the INSERT that records the build
 
     Parameters
     ----------
@@ -295,8 +303,8 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
         The model was parsed with clean=True (recorded in BuildFlags only)
     phi_allowed: bool
         Whether PHI can be stored in the DB or not
-    include_lookup: bool
-        Include the StandardValuesLookup table and its INSERT commands
+    include_lookup: bool | None
+        Deprecated and ignored: the lookup is always included. Passing any value raises a DeprecationWarning.
     include_patient_hash: bool
         Include the PatientIdentifierHash table and its foreign key
 
@@ -304,13 +312,21 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     -------
         list[str]
             The statements; ``"".join(...)`` is the CLI's output file
+
+    Raises
+    ------
+    ValueError
+        on SQL Server, when more than 253 foreign keys would reference StandardValuesLookup (SQL Server cannot MERGE
+        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes
     """
+    if include_lookup is not None:
+        warnings.warn("ddl_commands(include_lookup=...) is deprecated and ignored: StandardValuesLookup is always "
+                      "included", DeprecationWarning, stacklevel=2)
     commands = history_preamble(sql_type) + list(create_tables(model, sql_type, phi_allowed).values())
 
-    if include_lookup:
-        lookup = create_standard_value_lookup_table(model, sql_type)
-        commands.append(lookup.sql_table())
-        commands.extend(lookup.insert_commands())
+    lookup = create_standard_value_lookup_table(model, sql_type)
+    commands.append(lookup.sql_table())
+    commands.extend(lookup.insert_commands())
 
     if include_patient_hash:
         patient_hash = PatientIdentifierHash(sql_type, "PatientIdentifierHash")
@@ -318,20 +334,21 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
         commands.append(patient_hash.foreign_key)
 
     commands.extend(foreign_key_constraints(model, sql_type))
+    commands.extend(coded_foreign_key_constraints(model, sql_type, phi_allowed))
     commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 (DVHCurve) FKs
     # the DVHIngestSource FK has no trailing newline, so separate the version table from it
     commands.append("\n")
     commands.append(aria_source_key_create(sql_type))  # py_o3-owned plain table, always emitted
-    build_flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
-                                        include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
+    build_flags = canonical_build_flags(clean=clean, include_patient_hash=include_patient_hash,
+                                        phi_allowed=phi_allowed)
     commands.extend(o3_schema_version_table(schema_file, sql_type, build_flags))  # last statements of the DDL
 
     if sql_type is SupportedSQLServers.PSQL:
-        _check_psql_ddl_names(model, include_lookup=include_lookup, include_patient_hash=include_patient_hash)
+        _check_psql_ddl_names(model, include_patient_hash=include_patient_hash)
     return commands
 
 
-def _check_psql_ddl_names(model: O3DataModel, *, include_lookup: bool, include_patient_hash: bool) -> None:
+def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool) -> None:
     """
     Refuse the PostgreSQL DDL that ``ddl_commands`` built when any of its relation or foreign key names would collide
     or be truncated (#80)
@@ -340,8 +357,6 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_lookup: bool, include_p
     ----------
     model: O3DataModel
         The O3 data model the DDL was built from
-    include_lookup: bool
-        The DDL includes the StandardValuesLookup table and its index
     include_patient_hash: bool
         The DDL includes the PatientIdentifierHash table and its foreign key
 
@@ -360,10 +375,13 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_lookup: bool, include_p
                     for ke in model.key_elements.values() for rel in ke.child_of_relationships
                     for fk in [ForeignKeysConstraints(rel, SupportedSQLServers.PSQL)]]
     foreign_keys += [(t.table_name, t.foreign_key_name) for t in owned]
-    if include_lookup:
-        lookup = LookupTableCreator(SupportedSQLServers.PSQL, [])
-        tables.append(lookup.table_name)
-        indexes.append(lookup.index_name)
+    # the coded foreign keys share each table's constraint namespace with the relationship ones; their names are
+    # the stored ones, from the one naming function
+    foreign_keys += [(table, coded_foreign_key_name(table, column, SupportedSQLServers.PSQL))
+                     for table, column in coded_columns(model, SupportedSQLServers.PSQL)]
+    lookup = LookupTableCreator(SupportedSQLServers.PSQL, [])
+    tables.append(lookup.table_name)
+    indexes.append(lookup.index_name)
     _check_psql_relations(tables, indexes, plain_tables=("O3SchemaVersion", "AriaSourceKey"),
                           plain_indexes=ARIA_SOURCE_KEY_CONSTRAINTS)
     _check_psql_foreign_keys(foreign_keys)
@@ -462,6 +480,38 @@ def foreign_key_constraints(model: O3DataModel, sql_type: SupportedSQLServers) -
             _commands.append(ForeignKeysConstraints(rel, sql_type).column_creation_text)
 
     return _commands
+
+
+def coded_foreign_key_constraints(model: O3DataModel, sql_type: SupportedSQLServers,
+                                  phi_allowed: bool = False) -> list[str]:
+    """
+    Generates one foreign key from every coded column to ``StandardValuesLookup (NumericCode)``, in key element then
+    attribute order. The list comes from the predicate that gives a column its ``varchar(32)`` type
+    (``AttributeToSQLColumn.is_coded``); the constraint names come from ``coded_foreign_key_name``.
+    ``foreign_key_constraints`` stays relationship-only.
+
+    Parameters
+    ----------
+    model: O3DataModel
+        the data model to read the coded attributes from
+    sql_type: SupportedSQLServers
+        the sql server type to create the commands for
+    phi_allowed: bool
+        the PHI flag; it does not change which columns are coded
+
+    Returns
+    -------
+    list[str]
+        A list of the foreign key constraints as SQL commands
+
+    Raises
+    ------
+    ValueError
+        on SQL Server, when more than 253 foreign keys would reference StandardValuesLookup
+    """
+    pairs = coded_columns(model, sql_type, phi_allowed)
+    check_lookup_foreign_key_limit(len(pairs), sql_type)
+    return [CodedForeignKey(table, column, sql_type).column_creation_text for table, column in pairs]
 
 
 def write_sql_to_text(file_location: str, commands: list[str], write_mode: str = 'a') -> None:

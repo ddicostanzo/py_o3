@@ -364,8 +364,9 @@ class TestO3SchemaVersionTable:
 
 
 class TestCanonicalBuildFlags:
-    def test_none_is_empty_string(self):
-        assert canonical_build_flags() == ""
+    def test_the_lookup_flag_is_always_set(self):
+        assert canonical_build_flags() == "include_lookup"
+        assert canonical_build_flags(include_lookup=False) == "include_lookup"  # deprecated argument, ignored
 
     def test_all_flags_sorted_without_spaces(self):
         assert canonical_build_flags(
@@ -373,9 +374,9 @@ class TestCanonicalBuildFlags:
         ) == "clean,include_lookup,include_patient_hash,phi_allowed"
 
     @pytest.mark.parametrize("kwargs, expected", [
-        ({"phi_allowed": True}, "phi_allowed"),
+        ({"phi_allowed": True}, "include_lookup,phi_allowed"),
         ({"include_lookup": True, "phi_allowed": True}, "include_lookup,phi_allowed"),
-        ({"clean": True, "include_patient_hash": True}, "clean,include_patient_hash"),
+        ({"clean": True, "include_patient_hash": True}, "clean,include_lookup,include_patient_hash"),
     ])
     def test_subsets(self, kwargs, expected):
         assert canonical_build_flags(**kwargs) == expected
@@ -390,7 +391,7 @@ _FIXED_2026 = os.path.join(os.path.dirname(__file__), '..', 'src', 'Resources', 
 
 class TestAriaSourceKeyInDDL:
     @pytest.mark.parametrize("server", list(SupportedSQLServers))
-    @pytest.mark.parametrize("flags", [{}, {"clean": True, "phi_allowed": True, "include_lookup": True,
+    @pytest.mark.parametrize("flags", [{}, {"clean": True, "phi_allowed": True,
                                             "include_patient_hash": True}], ids=["no-flags", "all-flags"])
     def test_emitted_exactly_once_before_the_schema_version(self, server, flags):
         model = create_model(_FIXED_2026, clean=flags.get("clean", False))

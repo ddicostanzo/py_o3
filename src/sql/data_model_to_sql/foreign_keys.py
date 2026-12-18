@@ -3,13 +3,21 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
+from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialects import get_dialect
 
 if TYPE_CHECKING:
+    from api.data_model import O3DataModel
     from base.o3_relationship import O3Relationship
-    from helpers.enums import SupportedSQLServers
+
+LOOKUP_TABLE_NAME = "StandardValuesLookup"
+LOOKUP_KEY_COLUMN = "NumericCode"
+# SQL Server cannot MERGE into a table that more than 253 foreign keys reference (Msg 10927); --refresh-lookup MERGEs.
+MSSQL_MAX_LOOKUP_FOREIGN_KEYS = 253
 
 
 class ForeignKeysConstraints:
@@ -94,6 +102,131 @@ class ForeignKeysConstraints:
                 the SQL command
         """
         return f"{self.__command_prefix()} {self.__command_body()} {self.__command_suffix()};\n"
+
+
+def coded_columns(model: O3DataModel, sql_server_type: SupportedSQLServers,
+                  phi_allowed: bool = False) -> list[tuple[str, str]]:
+    """
+    The (table, column) pair of every coded column, in key element then attribute order.
+
+    A column is coded when ``AttributeToSQLColumn.is_coded`` says so: the same predicate that gives it the ``Id`` name
+    suffix and the ``varchar(32)`` type, so the foreign keys and the column types cannot disagree.
+
+    Parameters
+    ----------
+    model: O3DataModel
+        the data model to read
+    sql_server_type: SupportedSQLServers
+        the SQL server type (names are the same on both; the argument builds the column objects)
+    phi_allowed: bool
+        the PHI flag; it changes nullability only, never which columns are coded
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        the unquoted table name and the unquoted column name of each coded column
+    """
+    pairs = []
+    for key_element in model.key_elements.values():
+        table_name = KeyElementTableCreator(sql_server_type, key_element, phi_allowed).table_name
+        for attribute in key_element.list_attributes:
+            column = AttributeToSQLColumn(attribute, phi_allowed, sql_server_type)
+            if column.is_coded:
+                pairs.append((table_name, column.column_name))
+    return pairs
+
+
+def coded_foreign_key_name(table_name: str, column_name: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The name of the foreign key from a coded column to ``StandardValuesLookup (NumericCode)``, as emitted in the DDL.
+
+    ``fk_<table>_<column>``; on PostgreSQL a name over 63 bytes is shortened by the dialect (#80), so the shortened form
+    is the one in the DDL. PostgreSQL folds an unquoted name to lower case when it stores it, so compare catalog names
+    case-insensitively. Everything that names one of these constraints (the DDL, the collision check, the migrations,
+    the tests) must call this function and never rebuild the name from the table and column.
+
+    Parameters
+    ----------
+    table_name: str
+        the unquoted table name
+    column_name: str
+        the unquoted coded column name
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the unquoted constraint name as emitted, at most 63 bytes on PostgreSQL
+    """
+    check_sql_server_type(sql_server_type)
+    return get_dialect(sql_server_type).identifier(f"fk_{table_name}_{column_name}").strip('"[]')
+
+
+def check_lookup_foreign_key_limit(count: int, sql_server_type: SupportedSQLServers) -> None:
+    """
+    Refuse an SQL Server build in which more than 253 foreign keys would reference ``StandardValuesLookup``
+
+    SQL Server does not support MERGE on a table that more than 253 foreign keys reference, and ``py-o3 migrate
+    --refresh-lookup`` (and every migration step) MERGEs into the lookup. PostgreSQL has no such limit.
+
+    Parameters
+    ----------
+    count: int
+        the number of foreign keys that reference the lookup
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Raises
+    ------
+    ValueError
+        on SQL Server when ``count`` is over the limit
+    """
+    check_sql_server_type(sql_server_type)
+    if sql_server_type is SupportedSQLServers.MSSQL and count > MSSQL_MAX_LOOKUP_FOREIGN_KEYS:
+        raise ValueError(f"{count} foreign keys would reference {LOOKUP_TABLE_NAME}, but SQL Server does not support "
+                         f"MERGE on a table referenced by more than {MSSQL_MAX_LOOKUP_FOREIGN_KEYS} foreign keys and "
+                         f"the lookup refresh uses MERGE; reduce the number of coded columns")
+
+
+class CodedForeignKey:
+    """
+    The foreign key from one coded column to ``StandardValuesLookup (NumericCode)``.
+    """
+
+    def __init__(self, table_name: str, column_name: str, sql_server_type: SupportedSQLServers):
+        """
+        Parameters
+        ----------
+        table_name: str
+            the unquoted table name
+        column_name: str
+            the unquoted coded column name
+        sql_server_type: SupportedSQLServers
+            the SQL server type to generate the command for
+        """
+        check_sql_server_type(sql_server_type)
+        self.sql_server_type = sql_server_type
+        self.table_name = table_name
+        self.column_name = column_name
+        self.fk_name = coded_foreign_key_name(table_name, column_name, sql_server_type)
+
+    @property
+    def column_creation_text(self) -> str:
+        """
+        The full ALTER TABLE statement. ON DELETE and ON UPDATE are NO ACTION on both dialects: a lookup row is
+        deactivated, never deleted or renumbered.
+
+        Returns
+        -------
+            str
+                the SQL command
+        """
+        q = get_dialect(self.sql_server_type).identifier
+        return (f"ALTER TABLE {q(self.table_name)} ADD CONSTRAINT {q(self.fk_name)} "
+                f"FOREIGN KEY ({q(self.column_name)}) "
+                f"REFERENCES {q(LOOKUP_TABLE_NAME)} ({q(LOOKUP_KEY_COLUMN)}) "
+                f"ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
 
 
 if __name__ == '__main__':

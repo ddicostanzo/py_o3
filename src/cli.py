@@ -9,6 +9,9 @@ import sys
 from api.workflow import create_model, ddl_commands, write_sql_to_text
 from helpers.enums import SupportedSQLServers
 
+INCLUDE_LOOKUP_DEPRECATED = ("Warning: --include-lookup is deprecated and ignored: StandardValuesLookup is always "
+                             "included (every coded column references it)")
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -47,7 +50,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-lookup",
         action="store_true",
         default=False,
-        help="Include the standard values lookup table and INSERT commands.",
+        help="Deprecated, ignored: StandardValuesLookup and its INSERT commands are always included.",
     )
     parser.add_argument(
         "--include-patient-hash",
@@ -75,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         return load_aria_main(argv[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.include_lookup:
+        print(INCLUDE_LOOKUP_DEPRECATED, file=sys.stderr)
 
     server_map = {
         "mssql": SupportedSQLServers.MSSQL,
@@ -93,7 +98,6 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         all_commands = ddl_commands(model, sql_type, args.input, clean=args.clean, phi_allowed=args.phi_allowed,
-                                    include_lookup=args.include_lookup,
                                     include_patient_hash=args.include_patient_hash)
 
         output_dir = os.path.dirname(args.output)

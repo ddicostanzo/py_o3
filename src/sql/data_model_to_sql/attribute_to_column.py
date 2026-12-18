@@ -16,6 +16,11 @@ _ALWAYS_NULLABLE = {'Yes', 'True', True, 'Yes, if diagnosis is for secondary can
                     'Yes, except when intervention is TURP'}
 _ALWAYS_NOT_NULL = {'No'}
 _NOT_NULL_DEFAULT_EQUALS = {'No, Default to EqualTo'}
+# Coded columns hold an O3 NumericCode (O3_#######_#####, 16 characters); varchar(32) matches the lookup's NumericCode
+# column and, unlike varchar(max), can be a foreign key to it on SQL Server.
+CODED_COLUMN_LENGTH = 32
+# Value names that mean "equal to" in the comparison-type lists of the O3 releases (2026: '=', 2025: 'EqualTo').
+_EQUAL_TO_NAMES = {'=', 'equalto'}
 # Note: "alloing" is a known typo in the upstream O3 schema; both the typo and
 # the corrected spelling are included to handle either version.
 _PHI_DEPENDENT = {
@@ -98,20 +103,32 @@ class AttributeToSQLColumn:
         """
         The column name of this attribute
         """
-        return column_name_for(self.attribute.string_code, len(self.attribute.standard_values_list) > 0)
+        return column_name_for(self.attribute.string_code, self.is_coded)
+
+    @property
+    def is_coded(self) -> bool:
+        """
+        Whether the attribute has standard values, so its column stores an O3 NumericCode (the predicate that adds
+        the ``Id`` suffix to the column name).
+        """
+        return len(self.attribute.standard_values_list) > 0
 
     @property
     def column_spec(self) -> ColumnSpec:
         """
         The column as structured data: unquoted name, the dialect's type text, nullability and DEFAULT.
 
+        A coded column has the dialect's short string type (``varchar(32)`` on SQL Server) instead of the type of
+        ``column_data_type``.
+
         Returns
         -------
         ColumnSpec
             The spec the DDL text is rendered from and the migration snapshot reads.
         """
-        return ColumnSpec(self.column_name, self.dialect.type_map[self.column_data_type], self._nullable,
-                          self._default)
+        sql_type = (self.dialect.string_type_short(CODED_COLUMN_LENGTH) if self.is_coded
+                    else self.dialect.type_map[self.column_data_type])
+        return ColumnSpec(self.column_name, sql_type, self._nullable, self._default)
 
     @property
     def column_nullable(self) -> str:
@@ -148,6 +165,8 @@ class AttributeToSQLColumn:
             If the AllowNullValues wording matches no mapping and no string-code
             override applies. The build fails rather than defaulting to NULL, so a
             reworded upstream sentence cannot silently flip a PHI-dependent column.
+            Also raised for ``No, Default to EqualTo`` on a coded attribute without exactly one
+            equal-to code (see ``__equal_to_default``).
         """
         allow_val = self.attribute.allow_null_values
 
@@ -156,7 +175,7 @@ class AttributeToSQLColumn:
         elif allow_val in _ALWAYS_NOT_NULL:
             self._nullable = False
         elif allow_val in _NOT_NULL_DEFAULT_EQUALS:
-            self._nullable, self._default = False, "'='"
+            self._nullable, self._default = False, self.__equal_to_default()
         elif allow_val in _PHI_DEPENDENT:
             phi_result, non_phi_result = _PHI_DEPENDENT[allow_val]
             self._nullable = phi_result if self.allow_phi else non_phi_result
@@ -172,6 +191,36 @@ class AttributeToSQLColumn:
                 f"Unrecognised AllowNullValues wording {allow_val!r} for attribute "
                 f"'{self.attribute.string_code}'; add it to the nullability sets in attribute_to_column.py"
             )
+
+    def __equal_to_default(self) -> str:
+        """
+        The DEFAULT of a ``No, Default to EqualTo`` column, as a SQL literal.
+
+        A coded attribute defaults to the NumericCode of its own member named ``=`` or ``EqualTo`` (case-insensitive),
+        sanitised as the lookup table stores it; any other attribute keeps the literal ``'='``.
+
+        Returns
+        -------
+        str
+            The quoted DEFAULT, e.g. ``'O3_0560040_00011'``.
+
+        Raises
+        ------
+        ValueError
+            If the attribute is coded and lists no equal-to member, or lists it under two different codes. The message
+            names the attribute.
+        """
+        if not self.is_coded:
+            return "'='"
+        codes = {leave_only_letters_numbers_or_underscore(str(member.numeric_code))
+                 for member in self.attribute.standard_values_list
+                 if str(member.value_name).lower() in _EQUAL_TO_NAMES}
+        if len(codes) != 1:
+            raise ValueError(
+                f"Attribute '{self.attribute.string_code}' defaults to EqualTo but lists "
+                f"{'no' if not codes else 'more than one'} equal-to standard value ('=' or 'EqualTo')"
+            )
+        return f"'{codes.pop()}'"
 
     def __set_date_for_iso8601(self) -> None:
         """

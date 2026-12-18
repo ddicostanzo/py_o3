@@ -11,7 +11,12 @@
 * the newest ``O3SchemaVersion`` row has the ``SchemaSha256`` of the packaged ``O3_20261106_Fixed.json``, computed
   here from the file's bytes at run time (no hash is written into the code);
 * its ``BuildFlags`` contain ``phi_allowed``;
-* ``AriaSourceKey`` exists.
+* ``AriaSourceKey`` exists;
+* a coded column is a foreign key to ``StandardValuesLookup``: ``sys.foreign_keys`` has a foreign key from
+  ``Patient.SexAtBirthId`` to ``StandardValuesLookup`` (#253). The coded columns hold the O3 ``NumericCode``; a
+  database built by the older generator has the same schema SHA and ``BuildFlags`` but holds value names, so this
+  check is what tells the two apart. The names are bound as parameters and resolve like the ``AriaSourceKey`` check
+  (the login's default schema).
 
 It also reads the run start, ``SELECT SYSUTCDATETIME()`` on the O3 server (naive UTC), which the orphan count uses.
 ``--dry-run`` skips every O3 step and never asks for the O3 connection.
@@ -39,7 +44,7 @@ from api.data_model import O3DataModel
 from aria_load.maps import AriaMaps, MapError, load_maps
 from aria_load.patient_class import DEFAULT_RULES_PATH, PatientClassRules, load_patient_class_rules
 from aria_load.queries import DWH_COLUMNS
-from aria_load.rows import RowSchema
+from aria_load.rows import PATIENT, RowSchema
 from helpers.enums import ServerToConnect
 from sql.connection.mssql import MSSQLConnection
 
@@ -57,12 +62,23 @@ MSG_VERSION_READ = "O3SchemaVersion cannot be read or has no row"
 MSG_VERSION = "the O3 database was not built from the packaged O3_20261106_Fixed.json"
 MSG_PHI = "the O3 database was not built with --phi-allowed"
 MSG_SIDECAR = "the AriaSourceKey table does not exist in the O3 database"
+MSG_CODED_FK = ("the O3 database was built before coded columns stored O3 codes "
+                "(Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL")
 MSG_CLOCK = "cannot read the O3 server time"
 
 DWH_SCHEMA = "DWH"
 _DWH_COLUMNS_SQL = "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?"
 _VERSION_SQL = "SELECT TOP (1) SchemaSha256, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId DESC"
 _SIDECAR_SQL = "SELECT CASE WHEN OBJECT_ID(N'AriaSourceKey', N'U') IS NULL THEN 0 ELSE 1 END"
+_CODED_FK_SQL = (
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.foreign_keys fk "
+    "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id "
+    "JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id "
+    "WHERE fk.parent_object_id = OBJECT_ID(?, N'U') AND fk.referenced_object_id = OBJECT_ID(?, N'U') "
+    "AND c.name = ?) THEN 1 ELSE 0 END")
+CODED_FK_PARENT_TABLE = PATIENT
+CODED_FK_ATTRIBUTE = "Patient_SexAtBirth"
+CODED_FK_LOOKUP_TABLE = "StandardValuesLookup"
 _CLOCK_SQL = "SELECT SYSUTCDATETIME()"
 
 
@@ -170,8 +186,11 @@ def _dwh_checks(connection: Any) -> None:
         raise PreflightError(MSG_DWH.format(table=table, column=column) + more)
 
 
-def _o3_checks(connection: Any, expected_sha: str) -> datetime:
-    """Run the O3 checks (read-only) and return the server's UTC time; raises ``PreflightError``."""
+def _o3_checks(connection: Any, expected_sha: str, coded_fk_column: str) -> datetime:
+    """Run the O3 checks (read-only) and return the server's UTC time; raises ``PreflightError``.
+
+    ``coded_fk_column`` is the DDL name of the coded column whose foreign key to ``StandardValuesLookup`` must exist.
+    """
     failure: str | None = None
     run_start = None
     cursor = connection.cursor()
@@ -195,6 +214,14 @@ def _o3_checks(connection: Any, expected_sha: str) -> datetime:
                     failure = MSG_SIDECAR
             except Exception:  # noqa: BLE001
                 failure = MSG_SIDECAR
+        if failure is None:
+            try:
+                cursor.execute(_CODED_FK_SQL, CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, coded_fk_column)
+                present = cursor.fetchone()
+                if present is None or not present[0]:
+                    failure = MSG_CODED_FK
+            except Exception:  # noqa: BLE001
+                failure = MSG_CODED_FK
         if failure is None:
             try:
                 cursor.execute(_CLOCK_SQL)
@@ -284,7 +311,7 @@ def run_preflight(
                              datetime.now(UTC).replace(tzinfo=None), patient_class_rules)
         o3_config, o3 = _open(create, ServerToConnect.O3, MSG_O3)
         opened.append(o3)
-        run_start = _o3_checks(o3, expected)
+        run_start = _o3_checks(o3, expected, schema.column(CODED_FK_PARENT_TABLE, CODED_FK_ATTRIBUTE))
         return Preflight(maps, schema, aura, o3, str(o3_config.host), str(o3_config.database), run_start,
                          patient_class_rules)
     except BaseException:

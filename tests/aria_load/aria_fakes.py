@@ -99,12 +99,17 @@ class FakeConfig:
 
 
 def o3_answers(*, sha: str | None = None, flags: str = "clean,include_lookup,phi_allowed",
-               sidecar: bool = True, now: datetime = RUN_START, version_rows: list | None = None,
-               orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
-    """The answers of a healthy O3 database to the preflight and orphan statements."""
+               sidecar: bool = True, coded_fk: bool = True, now: datetime = RUN_START,
+               version_rows: list | None = None, orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
+    """The answers of a healthy O3 database to the preflight and orphan statements.
+
+    ``coded_fk=False`` answers the coded-column foreign key probe as a database built by the older generator would
+    (no foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup``).
+    """
     rows = version_rows if version_rows is not None else [(sha or schema_sha(), flags)]
     return [
         ("O3SchemaVersion", rows),
+        ("sys.foreign_keys", [(1 if coded_fk else 0,)]),  # before OBJECT_ID: that probe names OBJECT_ID too
         ("OBJECT_ID", [(1 if sidecar else 0,)]),
         ("SYSUTCDATETIME", [(now,)]),
         ("FROM AriaSourceKey", list(orphan_rows)),

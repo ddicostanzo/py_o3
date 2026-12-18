@@ -47,6 +47,9 @@ Decisions the spec leaves open
   be adopted or inserted). A details row the loader already owns is still updated.
 * The shared columns follow spec 7.4 with one extra rule: a shared column is never written with None (an unmapped
   value must not overwrite ingest-dicom's), and ``SharedValues`` keeps the last value the loader actually wrote.
+  Coded columns hold O3 codes (``NumericCode``, #253): ``row.shared`` already carries codes (``RowSchema`` converts
+  when the row is built), ``SharedValues`` stores them, and the comparison with what ingest-dicom wrote is a
+  comparison of codes. The writer itself is generic over values and never sees a value name.
 
 Safety
 ------

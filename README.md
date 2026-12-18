@@ -50,7 +50,13 @@ for name, element in model.key_elements.items():
 ### Generate SQL tables
 
 ```python
-from api.workflow import create_model, create_tables, create_standard_value_lookup_table, foreign_key_constraints
+from api.workflow import (
+    coded_foreign_key_constraints,
+    create_model,
+    create_standard_value_lookup_table,
+    create_tables,
+    foreign_key_constraints,
+)
 from helpers.enums import SupportedSQLServers
 
 model = create_model("src/Resources/O3_20261106_Fixed.json", clean=True)
@@ -64,8 +70,9 @@ lookup = create_standard_value_lookup_table(model, sql_type)
 tables["StandardValuesLookup"] = lookup.sql_table()
 insert_commands = lookup.insert_commands()
 
-# Generate ALTER TABLE foreign key constraints
-fk_commands = foreign_key_constraints(model, sql_type)
+# Generate ALTER TABLE foreign key constraints: the O3 relationships, then one per coded column to
+# StandardValuesLookup (NumericCode); the lookup table must exist before the second list runs
+fk_commands = foreign_key_constraints(model, sql_type) + coded_foreign_key_constraints(model, sql_type)
 ```
 
 These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `AriaSourceKey`, `O3SchemaVersion`). For the full DDL the CLI
@@ -75,8 +82,11 @@ writes, use `ddl_commands`:
 from api.workflow import ddl_commands
 
 commands = ddl_commands(model, sql_type, "src/Resources/O3_20261106_Fixed.json", clean=True, phi_allowed=True,
-                        include_lookup=True, include_patient_hash=True)
+                        include_patient_hash=True)
 ```
+
+`StandardValuesLookup` is always part of the DDL. `ddl_commands(include_lookup=...)` is still accepted but ignored
+(it raises a `DeprecationWarning`).
 
 ### Write SQL to file
 
@@ -89,6 +99,25 @@ write_sql_to_text("output.sql", insert_commands)
 write_sql_to_text("output.sql", fk_commands)
 ```
 
+### Coded columns
+
+A coded column is an `...Id` column whose O3 attribute lists standard values (`Patient.SexAtBirthId`; 218 columns in
+the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for example `O3_0010100_00001` for `Male`, not
+the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key to `StandardValuesLookup (NumericCode)`.
+The column keeps its `Id` name; the lookup is always part of the DDL (#253). To read the names, join the lookup:
+
+```sql
+SELECT p.PatientId, l.StandardValueItemName AS SexAtBirth
+FROM Patient AS p
+LEFT JOIN StandardValuesLookup AS l ON l.NumericCode = p.SexAtBirthId;
+```
+
+`NumericCode` is unique in the lookup, so the join does not multiply rows, and the foreign key refuses a code the
+lookup does not list. A code a later schema drops is deactivated in the lookup (`ActiveFlag = 0`), never deleted, so
+stored codes keep resolving. `ingest-dicom` and `load-aria` write the code for the value under each column's own
+attribute, and the migration scripts (`migrate`) keep the columns, their foreign keys and the lookup in step. A
+database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
+
 ## Command line
 
 From a source checkout, run the CLI as `uv run py-o3 ...`; an installed `py-o3` console script takes the same
@@ -97,18 +126,24 @@ arguments.
 ### Generate the DDL
 
 ```bash
-uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s psql] [--clean] [--phi-allowed] [--include-lookup] [--include-patient-hash]
+uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s psql] [--clean] [--phi-allowed] [--include-patient-hash]
 ```
 
 - `-s/--server`: `mssql` (default) or `psql`.
 - `--clean`: fix common typos and data type issues while parsing the schema.
 - `--phi-allowed`: PHI columns (MRN) are `NOT NULL`; without it they are nullable.
-- `--include-lookup`: add the `StandardValuesLookup` table and its `INSERT` commands.
 - `--include-patient-hash`: add the `PatientIdentifierHash` table and its foreign key.
+- `--include-lookup`: deprecated and ignored (a warning goes to stderr). `StandardValuesLookup` and its `INSERT`
+  commands are always built, because every coded column is a foreign key to its `NumericCode`. `migrate` and
+  `migration-draft` accept the option the same way.
 
-The four build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256.
-Migration scripts must be generated with the same flags. Exit code: 0 on success, 1 when the schema cannot be read
-or the DDL cannot be built or written.
+The build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256;
+`include_lookup` is always among them. Migration scripts must be generated with the same flags. Exit code: 0 on
+success, 1 when the schema cannot be read or the DDL cannot be built or written.
+
+On SQL Server, a build fails when more than 253 foreign keys would reference `StandardValuesLookup` (SQL Server cannot
+`MERGE` into such a table, and `--refresh-lookup` and the migration steps `MERGE`); the 2026-11-06 fixed schema has
+218.
 
 ### Migrations (MSSQL)
 
@@ -119,8 +154,12 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
 - `uv run py-o3 migrate --from <schema basename> -o <dir> [build flags]`: write one migration script per step.
 - `uv run py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`: one-off script that adds
   `O3SchemaVersion.BuildFlags` to an older database.
-- `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql --include-lookup [build flags]`:
+- `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql [build flags]`:
   bring `StandardValuesLookup` up to date on a database already at that schema (#135).
+
+A migration script keeps the coded columns' foreign keys and the lookup in step with the new schema (see the migrations
+README, "Coded columns store O3 codes"). A database built before coded columns stored O3 codes must be rebuilt. The
+catalog guard stops any step that touches a coded column; a step that touches none would pass and keep value names.
 
 `migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
 schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
@@ -300,14 +339,20 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
+| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
 
 The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
 run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
 caught), and `INFORMATION_SCHEMA` lists only the columns the DWH login may read, so an unreadable column is reported
 as missing.
 
-Existing O3 databases are scratch: one built before rule 6 or without `AriaSourceKey` is rebuilt from the current DDL.
-There is no migration or adopt script for either (`py-o3 migrate` does not create `AriaSourceKey`).
+Existing O3 databases are scratch: one built before rule 6, without `AriaSourceKey` or before the coded columns stored O3
+codes is rebuilt from the current DDL (the coded columns are foreign keys to `StandardValuesLookup`).
+The O3 login needs read access to `StandardValuesLookup` (`SELECT` or `VIEW DEFINITION`): the foreign key probe reads the
+catalog, and for a login with no permission on the table `OBJECT_ID('StandardValuesLookup')` is NULL, so the probe
+reports the database as built before coded columns stored O3 codes although it is current. `ingest-dicom` has the same
+requirement.
+There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
 
@@ -501,6 +546,12 @@ one only while it is NULL or still holds the value the loader last wrote (kept i
 value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
 Every other column the loader writes is overwritten when the DWH value changes.
 
+A coded `...Id` column (a column whose O3 attribute lists standard values) holds the `NumericCode` of the value, for
+example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name; `AriaSourceKey.SharedValues` holds the same
+codes. The maps and rules keep the readable O3 value names and the loader converts them to codes when it builds a row,
+for the column's own attribute. A name its attribute does not list refuses that patient as `internal error:
+UnknownStandardValue`; it is never written as NULL or as text.
+
 ### Refusal reasons
 
 Every reason is fixed text: it never carries a patient value, an identifier or free text. A refused patient is rolled
@@ -613,6 +664,8 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   writer's pre-connection checks, for the same reason, except one writer-only refusal: a plan with a slot that
   came from `--target` is refused only by the writer (`a DVH slot came from --target (dry run only)`), so a dry
   run with `--target` is not refused.
+  The writer also resolves every coded name to its O3 code before it connects (a bug-only refusal, by class name
+  `UnknownStandardValue`; a test resolves every shipped map value), which a dry run does not do.
 - `--target NAME` (repeatable, `--dry-run` only: without it the run exits 2 before any DICOM is read, and so does
   an empty name) names a target ROI for plans whose RTPLAN dose references give no target slot (for example an
   Eclipse Rx not linked to a structure, `Rx dose reference has no ROI`). It applies per plan, only when the dose
@@ -627,6 +680,19 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   other slots still compute; when every slot of a plan fails that way, the plan is refused
   (`every DVH slot failed`). The same error classes raised by py_o3's own code are treated as bugs and refuse the
   plan by class name.
+- Coded columns hold the O3 `NumericCode`, not the value name. The writer stores the code of the value under each
+  column's own attribute (for example `O3_0190220_00001` for `Supine` in `RTTreatedPlan.PatientPositionId`; the same
+  code `load-aria` writes for the same value, which `AriaSourceKey.SharedValues` compares). The DICOM maps and
+  `delivery_device_map.json` stay readable value names; every `delivery_device_map.json` output must resolve to a
+  code when the map is loaded (otherwise the run exits 2 before any DICOM is read), and a name that does not resolve
+  at write time refuses the plan by its exception class name (`UnknownStandardValue`) before the writer connects.
+- Before the first plan, a real run (not `--dry-run`) checks that the O3 database was built with coded columns: it
+  looks for a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` in `sys.foreign_keys`. A database
+  built before that (it has the same schema SHA-256 but no such key) exits 2 with
+  `Error: the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL. Nothing was written`,
+  before any plan is computed or written. This is a run-level abort, not a per-plan reason. A probe that fails for any
+  other reason gives the same message, including a login without read access to `StandardValuesLookup` (see the
+  `load-aria` preflight section); a connection that cannot be opened exits 2 with `Error: ingest failed (<ClassName>)`.
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is
@@ -809,6 +875,10 @@ lineage report, and export extract SQL. Treat it as experimental.
 - `AttributeToSQLColumn` maps O3 attributes to SQL columns using a priority-ordered data type resolution chain.
 - `ForeignKeysConstraints` generates `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY` commands from `ChildElement-Of` relationships.
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with batched `INSERT` commands.
+- `coded_foreign_key_constraints` (`api.workflow`) adds one foreign key per coded column to `StandardValuesLookup (NumericCode)`;
+  `coded_foreign_key_name` (`sql/data_model_to_sql/foreign_keys.py`) is the one place that names them.
+  `StandardValueCodes` (`api.standard_value_codes`) resolves a value name to its code for the writers; the
+  `ComparisonTypeId` DEFAULT is read from the attribute's own list (a test pins it equal).
 - `PatientIdentifierHash` creates an MRN-hash-to-anonymous-ID mapping table.
 
 ### SQL dialect support

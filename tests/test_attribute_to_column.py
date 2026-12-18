@@ -1,5 +1,6 @@
 """Tests for AttributeToSQLColumn class."""
 
+import re
 import warnings
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -7,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.data_model import O3DataModel
+from api.standard_value_codes import StandardValueCodes
 from base.o3_attribute import O3Attribute
 from helpers.enums import SupportedSQLServers
 from sql.column_spec import ColumnSpec, render_column
@@ -359,13 +361,118 @@ class TestBuildableSchemasNullability:
             for attr in ke.list_attributes:
                 for phi_allowed in (True, False):
                     col = AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL)  # raises if unknown
-                    assert col.column_nullable in {"NULL", "NOT NULL", "NOT NULL DEFAULT '='"}
+                    assert (col.column_nullable in {"NULL", "NOT NULL", "NOT NULL DEFAULT '='"}
+                            or re.fullmatch(r"NOT NULL DEFAULT 'O3_\d{7}_\d{5}'", col.column_nullable))
 
     @pytest.mark.parametrize("phi_allowed, expected", [(True, "NOT NULL"), (False, "NULL")])
     def test_mrn_nullability_follows_phi(self, buildable_model, phi_allowed, expected):
         mrn = next(a for ke in buildable_model.key_elements.values() for a in ke.list_attributes
                    if a.string_code == "Patient_MRN")
         assert AttributeToSQLColumn(mrn, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
+
+
+def _member(value_name, numeric_code):
+    member = MagicMock()
+    member.value_name = value_name
+    member.numeric_code = numeric_code
+    return member
+
+
+def _find_attribute(model, string_code):
+    return next(a for ke in model.key_elements.values() for a in ke.list_attributes if a.string_code == string_code)
+
+
+_DEFAULT_EQUALS = "No, Default to EqualTo"
+
+
+class TestCodedColumnType:
+    """A coded attribute stores its O3 NumericCode in a short string column (#253)."""
+
+    def test_sex_at_birth_is_varchar_32_on_mssql(self):
+        model = O3DataModel(str(_RESOURCES / "O3_20261106_Fixed.json"))
+        col = AttributeToSQLColumn(_find_attribute(model, "Patient_SexAtBirth"), False, SupportedSQLServers.MSSQL)
+        assert (col.column_spec.name, col.column_spec.sql_type) == ("SexAtBirthId", "varchar(32)")
+        assert col.column_creation_text.startswith("SexAtBirthId varchar(32) ")
+
+    def test_coded_type_is_the_dialects_short_string_on_psql(self):
+        # no-change guard: PostgreSQL string_type_short is already text
+        model = O3DataModel(str(_RESOURCES / "O3_20261106_Fixed.json"))
+        col = AttributeToSQLColumn(_find_attribute(model, "Patient_SexAtBirth"), False, SupportedSQLServers.PSQL)
+        assert col.column_spec.sql_type == col.dialect.string_type_short(32) == "text"
+
+    @pytest.mark.parametrize("server", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    @pytest.mark.parametrize("phi_allowed", [False, True])
+    def test_every_coded_attribute_has_the_short_type_and_no_other_does(self, buildable_model, server, phi_allowed):
+        coded = 0
+        for ke in buildable_model.key_elements.values():
+            for attr in ke.list_attributes:
+                col = AttributeToSQLColumn(attr, phi_allowed, server)
+                if len(attr.standard_values_list) > 0:
+                    coded += 1
+                    assert col.column_spec.sql_type == col.dialect.string_type_short(32)
+                    assert col.column_name.endswith("Id")
+                else:
+                    assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
+        assert coded > 0
+
+    def test_non_coded_string_keeps_the_unbounded_type(self):
+        attr = _make_attribute(string_code="Patient_Note", value_data_type="String")
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec.sql_type == "varchar(max)"
+
+
+class TestEqualToDefault:
+    """The DEFAULT EqualTo wording defaults a coded column to the code of its own '=' member (#253)."""
+
+    @pytest.mark.parametrize("schema, name, code", [("O3_20261106_Fixed", "=", "O3_0560040_00011"),
+                                                    ("O3_20250709", "EqualTo", "O3_0560040_00005")])
+    @pytest.mark.parametrize("server", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
+    def test_comparison_type_defaults_to_its_equal_code(self, schema, name, code, server):
+        model = O3DataModel(str(_RESOURCES / f"{schema}.json"))
+        attr = _find_attribute(model, "ReirradiationEvaluation_DVHMetric_ComparisonType")
+        col = AttributeToSQLColumn(attr, False, server)
+        # byte for byte the code the lookup stores and the writers resolve (task-03's resolver)
+        assert col.column_spec.default == f"'{StandardValueCodes(model).code_for(attr.string_code, name)}'"
+        assert col.column_spec.nullable is False
+        assert col.column_spec.default == f"'{code}'"
+        assert col.column_nullable == f"NOT NULL DEFAULT '{code}'"
+
+    @pytest.mark.parametrize("name", ["=", "EqualTo", "equalto", "EQUALTO"])
+    def test_member_name_is_matched_case_insensitively(self, name):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Cmp", allow_null=_DEFAULT_EQUALS,
+                               standard_values_list=[_member("<", "O3_9000001_00001"), _member(name, "O3_9000001_00002")])
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec == ColumnSpec("CmpId", "varchar(32)", nullable=False, default="'O3_9000001_00002'")
+
+    def test_the_code_is_sanitised_as_the_lookup_stores_it(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Cmp", allow_null=_DEFAULT_EQUALS,
+                               standard_values_list=[_member("=", "O3_9000001-00002'x")])
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec.default == "'O3_900000100002x'"
+
+    def test_a_repeated_equal_member_with_the_same_code_resolves(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Cmp", allow_null=_DEFAULT_EQUALS,
+                               standard_values_list=[_member("=", "O3_9000001_00002"), _member("=", "O3_9000001_00002")])
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec.default == "'O3_9000001_00002'"
+
+    def test_coded_attribute_without_an_equal_member_raises_naming_the_attribute(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Cmp", allow_null=_DEFAULT_EQUALS,
+                               standard_values_list=[_member("<", "O3_9000001_00001"), _member(">", "O3_9000001_00003")])
+        with pytest.raises(ValueError, match="SYNTHETICPatient_Cmp"):
+            AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+
+    def test_two_equal_members_with_different_codes_raise_naming_the_attribute(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Cmp", allow_null=_DEFAULT_EQUALS,
+                               standard_values_list=[_member("=", "O3_9000001_00002"),
+                                                     _member("EqualTo", "O3_9000001_00004")])
+        with pytest.raises(ValueError, match="SYNTHETICPatient_Cmp"):
+            AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+
+    def test_non_coded_attribute_keeps_the_literal_equals_default(self):
+        attr = _make_attribute(string_code="SYNTHETICPatient_Eq", allow_null=_DEFAULT_EQUALS)
+        col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
+        assert col.column_spec == ColumnSpec("Eq", "varchar(max)", nullable=False, default="'='")
 
 
 class TestColumnSpec:
@@ -389,7 +496,8 @@ class TestColumnSpec:
                 col = AttributeToSQLColumn(attr, phi_allowed, server)
                 assert col.column_creation_text == render_column(col.column_spec, col.dialect)
                 assert col.column_spec.name == col.column_name
-                assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
+                if len(attr.standard_values_list) == 0:
+                    assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
 
 
 # ---------------------------------------------------------------------------

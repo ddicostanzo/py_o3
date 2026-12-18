@@ -347,5 +347,154 @@
       "value": "TODO",
       "reason": "TODO"
     }
+  ],
+  "relabels": [
+    {
+      "code": "O3_0020280_00001",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Never Smoker (Individuals who have never smoked a cigarette or who smoked fewer than 100 cigarettes in their entire lifetime)",
+      "to_label": "Never Smoker (Individuals who have never smoked a cigarette or who smoked fewer than 100 cigarettes in their entire lifetime)",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0020280_00002",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Former Smoker (Individual who have smoked at least 100 cigarettes in their lifetime, but say they currently do not smoke)",
+      "to_label": "Former Smoker (Individual who have smoked at least 100 cigarettes in their lifetime, but say they currently do not smoke)",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0020280_00003",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Nonsmoker (Individuals who currently do not smoke cigarettes, including both former smokers and never smokers)",
+      "to_label": "Nonsmoker (Individuals who currently do not smoke cigarettes, including both former smokers and never smokers)",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0020280_00004",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Current Smoker (Individuals who have smoked 100 cigarettes in their lifetime and currently smoke cigarettes every day (daily) or some days (nondaily)).",
+      "to_label": "Current Smoker (Individuals who have smoked 100 cigarettes in their lifetime and currently smoke cigarettes every day (daily) or some days (nondaily)).",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0020280_00005",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Smoker, current status unknown",
+      "to_label": "Smoker, current status unknown",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0020280_00006",
+      "table": "PatientInformation",
+      "column": "HistoryOfTobaccoUseId",
+      "from_label": "Unknown if ever smoked",
+      "to_label": "Unknown if ever smoked",
+      "from_table": "PatientInformation",
+      "from_column": "AlchoholDrinksPerWeekId"
+    },
+    {
+      "code": "O3_0060040_00006",
+      "table": "PatientTreatmentOutcome",
+      "column": "EvaluationBasisOfDiseaseStatusId",
+      "from_label": "Computed Tomograph",
+      "to_label": "Computed Tomography"
+    },
+    {
+      "code": "O3_0070030_00001",
+      "table": "ProviderReportedToxicity",
+      "column": "ToxicityCodingSystemId",
+      "from_label": "CTCAE v5.0",
+      "to_label": "CTCAE v5.0",
+      "from_table": "ProviderReportedToxicity",
+      "from_column": "ToxictyCodingSystemId"
+    },
+    {
+      "code": "O3_0070040_00005",
+      "table": "ProviderReportedToxicity",
+      "column": "ToxicityMeasureId",
+      "from_label": "Erectile Disfunction (Priority 1)",
+      "to_label": "Erectile Dysfunction (Priority 1)"
+    },
+    {
+      "code": "O3_0310030_00004",
+      "table": "Image",
+      "column": "TypeId",
+      "from_label": "Single Photon Emission Computed Tomograph",
+      "to_label": "Single Photon Emission Computed Tomography"
+    },
+    {
+      "code": "O3_0460030_00006",
+      "table": "SysTherCycleDrugsHT",
+      "column": "DrugNameId",
+      "from_label": "Histerlin",
+      "to_label": "Histrelin"
+    },
+    {
+      "code": "O3_0460030_00014",
+      "table": "SysTherCycleDrugsHT",
+      "column": "DrugNameId",
+      "from_label": "Methylprednisone",
+      "to_label": "Methylprednisolone"
+    },
+    {
+      "code": "O3_0460030_00016",
+      "table": "SysTherCycleDrugsHT",
+      "column": "DrugNameId",
+      "from_label": "darotalutamide",
+      "to_label": "Darolutamide"
+    },
+    {
+      "code": "O3_0390030_00006",
+      "table": "SysTherCycleDrugsImmuno",
+      "column": "DrugNameId",
+      "from_label": "Avelumemab",
+      "to_label": "Avelumab"
+    },
+    {
+      "code": "O3_0500050_00010",
+      "table": "HCO_SiteUnitCount",
+      "column": "SiteUnitCountTypeId",
+      "from_label": "Mamography Units",
+      "to_label": "Mammography Units"
+    },
+    {
+      "code": "O3_0520070_00003",
+      "table": "HCO_SiteCapabilities",
+      "column": "SiteCapabilitiesTPSSupportId",
+      "from_label": "Centralized with 3D Party Vendor",
+      "to_label": "Centralized with 3rd Party Vendor"
+    },
+    {
+      "code": "O3_0530060_00012",
+      "table": "HCO_SiteStaff",
+      "column": "SiteStaffTypeId",
+      "from_label": "Imaging Technologist - Imagina",
+      "to_label": "Imaging Technologist - Imaging"
+    },
+    {
+      "code": "O3_0530120_00002",
+      "table": "HCO_SiteStaff",
+      "column": "SiteStaffEmployerCatId",
+      "from_label": "3D Party Vendor",
+      "to_label": "3rd Party Vendor"
+    },
+    {
+      "code": "O3_0540060_00016",
+      "table": "HCO_SiteImgTrtUnitInfo",
+      "column": "SiteImgTrtUnitInfoTypeId",
+      "from_label": "Fluro Unit",
+      "to_label": "Fluoro Unit"
+    }
   ]
 }

@@ -67,14 +67,17 @@ def _good_plan(root, number=1, **kw):
 
 
 class _Cursor:
-    def __init__(self, log):
+    def __init__(self, log, coded_fk=True):
         self.log = log
+        self.coded_fk = coded_fk
         self.rowcount = 1
         self._rows = []
 
     def execute(self, sql, *params):
         self.log.append((sql, params))
-        if "OUTPUT INSERTED" in sql or "FROM Patient" in sql:
+        if "sys.foreign_keys" in sql:
+            self._rows = [(1 if self.coded_fk else 0,)]
+        elif "OUTPUT INSERTED" in sql or "FROM Patient" in sql:
             self._rows = [(7,)]
         elif "FROM RTTreatedPlan p" in sql:
             self._rows = [(11, 7)]
@@ -90,13 +93,14 @@ class _Cursor:
 
 
 class _Conn:
-    def __init__(self, log):
+    def __init__(self, log, coded_fk=True):
         self.log = log
+        self.coded_fk = coded_fk
         self.committed = 0
         self.closed = False
 
     def cursor(self):
-        return _Cursor(self.log)
+        return _Cursor(self.log, self.coded_fk)
 
     def commit(self):
         self.committed += 1
@@ -114,7 +118,8 @@ class FakeMSSQL:
     created: list = []
     log: list = []
     conns: list = []
-    fail = False
+    fail_from: int | None = None  # 1-based number of the first connection() call that raises; 1 is the probe
+    coded_fk = True  # the O3 database has the Patient.SexAtBirthId -> StandardValuesLookup foreign key
 
     @classmethod
     def create_connection(cls, server):
@@ -122,16 +127,17 @@ class FakeMSSQL:
         return cls()
 
     def connection(self):
-        if FakeMSSQL.fail:
+        if FakeMSSQL.fail_from is not None and len(FakeMSSQL.conns) + 1 >= FakeMSSQL.fail_from:
             raise RuntimeError(f"cannot reach {MRN} {NAME}")
-        conn = _Conn(FakeMSSQL.log)
+        conn = _Conn(FakeMSSQL.log, FakeMSSQL.coded_fk)
         FakeMSSQL.conns.append(conn)
         return conn
 
 
 @pytest.fixture
 def fake_db(monkeypatch):
-    FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail = [], [], [], False
+    FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail_from, FakeMSSQL.coded_fk = (
+        [], [], [], None, True)
     monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=FakeMSSQL))
     return FakeMSSQL
 
@@ -201,7 +207,8 @@ class TestReal:
         _good_plan(tmp_path / "in")
         assert _run(tmp_path / "in", "--template", "default") == 0
         assert fake_db.created == [ServerToConnect.O3]
-        assert len(fake_db.conns) == 1 and fake_db.conns[0].committed == 1 and fake_db.conns[0].closed
+        probe, plan = fake_db.conns  # the coded-schema probe opens its own short connection, the plan another
+        assert probe.committed == 0 and probe.closed and plan.committed == 1 and plan.closed
         sidecar = [p for sql, p in fake_db.log if sql.startswith("INSERT INTO DVHIngestSource")]
         assert sidecar and sidecar[0][1] == "Default"
         assert any(r.getMessage().startswith("plan #1: written") for r in caplog.records)
@@ -211,9 +218,18 @@ class TestReal:
         caplog.set_level(logging.DEBUG)
         _good_plan(tmp_path / "in")
         _good_plan(tmp_path / "in", number=2)
-        fake_db.fail = True
+        fake_db.fail_from = 2  # the coded-schema probe (connection 1) succeeds, each plan's connection fails
         assert _run(tmp_path / "in", "--template", "Default") == 1
         assert len([r for r in caplog.records if "refused (RuntimeError)" in r.getMessage()]) == 2
+        _assert_no_phi(caplog, capsys, tmp_path)
+
+    def test_unreachable_database_at_the_probe_aborts_the_run_without_phi(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        fake_db.fail_from = 1
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        assert "ingest failed (RuntimeError)" in capsys.readouterr().err
+        assert not [r for r in caplog.records if r.getMessage().startswith("plan #")]
         _assert_no_phi(caplog, capsys, tmp_path)
 
     def test_partial_exits_zero(self, tmp_path, fake_db):
@@ -250,7 +266,7 @@ class TestReal:
         d, r = (json.loads(p.read_text())["plans"][0] for p in (dry, out))
         assert r["outcome"] == "refused" and r["reasons"] == ["slot result incomplete"]
         assert d["outcome"] == "dry-run refused" and d["reasons"] == r["reasons"]
-        assert fake_db.conns == []  # refused before connecting
+        assert len(fake_db.conns) == 1  # only the coded-schema probe: the plan was refused before connecting
 
     @pytest.mark.parametrize("dose_kw", [dict(orientation=(0.9, 0.1, 0, 0, 1, 0)), dict(dose_units="RELATIVE")],
                              ids=["oblique", "relative"])
@@ -276,6 +292,44 @@ class TestReal:
         assert _run(tmp_path / "in", "--template", "Pelvis - Prostate") == 0
         rows = [p for s, p in fake_db.log if s.startswith("INSERT INTO RTPlanningStructure ")]
         assert sorted((p[1], p[2]) for p in rows) == sorted([("Rectum", "Rectum1"), (ROI_PTV, ROI_PTV)])
+
+
+class TestCodedSchemaCheck:
+    def test_a_database_without_the_coded_foreign_key_aborts_before_any_write(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        _good_plan(tmp_path / "in")
+        report = tmp_path / "r.csv"
+        report.write_text("old report")
+        fake_db.coded_fk = False
+        assert _run(tmp_path / "in", "--template", "Default", "--report", report) == 2
+        err = capsys.readouterr().err
+        assert err.strip() == ingest_cli.CODED_SCHEMA_REFUSAL
+        statements = [sql for sql, _ in fake_db.log]
+        assert len(statements) == 1 and "sys.foreign_keys" in statements[0]  # the probe, then nothing
+        assert [c.committed for c in fake_db.conns] == [0] and fake_db.conns[0].closed
+        assert not [r for r in caplog.records if r.getMessage().startswith("plan #")]
+        assert report.read_text() == "old report"
+
+    def test_the_fixed_message_carries_no_dicom_data(self):
+        text = ingest_cli.CODED_SCHEMA_REFUSAL
+        for secret in (MRN, NAME, ROI_PTV, "SYNTHETIC", "UID"):
+            assert secret not in text
+
+    def test_the_readme_documents_the_fixed_message(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        assert f"`{ingest_cli.CODED_SCHEMA_REFUSAL}`" in readme
+
+    def test_the_probe_runs_once_before_the_first_plan_statement(self, tmp_path, fake_db):
+        _good_plan(tmp_path / "in")
+        _good_plan(tmp_path / "in", number=2)
+        assert _run(tmp_path / "in", "--template", "Default") == 0
+        statements = [sql for sql, _ in fake_db.log]
+        assert ["sys.foreign_keys" in sql for sql in statements].index(True) == 0
+        assert sum("sys.foreign_keys" in sql for sql in statements) == 1
+
+    def test_a_dry_run_never_probes(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run") == 0
 
 
 class TestAbort:
@@ -596,7 +650,7 @@ class TestSlotIsolation:
         assert _run(tmp_path / "in", "--template", "Pelvis - Prostate", "--json-out", js) == 0
         (plan,) = json.loads(js.read_text())["plans"]
         assert plan["outcome"] == "partial" and plan["reasons"] == ["1 slot(s) skipped"]
-        assert fake_db.conns[0].committed == 1
+        assert fake_db.conns[1].committed == 1  # conns[0] is the coded-schema probe
         msgs = [r.getMessage() for r in caplog.records]
         assert any("skipped, nothing written (DVH computation failed (RuntimeError))" in m for m in msgs)
         _assert_no_phi(caplog, capsys, tmp_path)
@@ -635,7 +689,8 @@ class TestSlotIsolation:
         assert plan["outcome"] == ("dry-run refused" if dry else "refused")
         assert plan["reasons"] == ["every DVH slot failed"]
         assert len(plan["slots"]) == 2
-        assert fake_db.conns == []
+        # a dry run opens nothing; a real run opens only the coded-schema probe, never the plan's connection
+        assert len(fake_db.conns) == (0 if dry else 1)
         assert any(r.getMessage() == f"plan #1: {plan['outcome']} (every DVH slot failed)"
                    and r.levelno == logging.ERROR for r in caplog.records)
         assert "0 written, 0 partial, 1 refused" in capsys.readouterr().out

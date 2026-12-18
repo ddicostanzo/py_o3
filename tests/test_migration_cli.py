@@ -80,7 +80,7 @@ class TestMigrate:
     def test_build_flags_recorded_in_script(self, tmp_path):
         out = tmp_path / "o"
         assert _synth(out) == 0
-        assert "-- build flags: include_lookup,include_patient_hash,phi_allowed\n" in (out / (SYNTH_STEM + ".sql")).read_text()
+        assert "-- build flags: include_lookup,include_patient_hash,phi_allowed\n" in (out / (SYNTH_STEM + ".sql")).read_text(encoding="utf-8")
 
     def test_non_step_files_ignored_and_chain_walk(self, chain, tmp_path):
         out = tmp_path / "o"
@@ -185,6 +185,44 @@ class TestMigrate:
         assert rc == 1
 
 
+class TestIncludeLookupIsDeprecated:
+    """--include-lookup is a no-op on every migrations subcommand: same output, one stderr warning."""
+
+    def _run(self, argv, capsys):
+        assert cli.main(argv) == 0
+        return capsys.readouterr().err
+
+    def test_migrate_output_is_identical_with_and_without_the_flag(self, tmp_path, capsys):
+        base = ["migrate", "--from", "SYNTHETIC_O3_A.json", "--migrations-dir", str(SYNTH), "--schemas-dir", str(SYNTH),
+                "--phi-allowed", "--include-patient-hash"]
+        assert "deprecated" not in self._run([*base, "-o", str(tmp_path / "a")], capsys)
+        err = self._run([*base, "-o", str(tmp_path / "b"), "--include-lookup"], capsys)
+        assert err.count("--include-lookup is deprecated and ignored") == 1
+        name = SYNTH_STEM + ".sql"
+        assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
+
+    def test_draft_output_is_identical_with_and_without_the_flag(self, tmp_path, capsys):
+        base = ["migration-draft", "--from", str(SYNTH / "SYNTHETIC_O3_A.json"),
+                "--to", str(SYNTH / "SYNTHETIC_O3_B.json")]
+        assert "deprecated" not in self._run([*base, "-o", str(tmp_path / "a.json")], capsys)
+        err = self._run([*base, "-o", str(tmp_path / "b.json"), "--include-lookup"], capsys)
+        assert err.count("--include-lookup is deprecated and ignored") == 1
+        assert (tmp_path / "a.json").read_bytes() == (tmp_path / "b.json").read_bytes()
+
+    def test_adopt_output_is_identical_with_and_without_the_flag(self, tmp_path, capsys):
+        base = ["migrate", "--adopt-build-flags", "--phi-allowed"]
+        assert "deprecated" not in self._run([*base, "-o", str(tmp_path / "a.sql")], capsys)
+        err = self._run([*base, "-o", str(tmp_path / "b.sql"), "--include-lookup"], capsys)
+        assert err.count("--include-lookup is deprecated and ignored") == 1
+        assert (tmp_path / "a.sql").read_bytes() == (tmp_path / "b.sql").read_bytes()
+        assert "'include_lookup,phi_allowed'" in (tmp_path / "a.sql").read_text(encoding="ascii")
+
+    def test_refresh_lookup_prints_the_warning_once(self, tmp_path, capsys):
+        err = self._run(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o",
+                         str(tmp_path / "r.sql"), "--include-lookup"], capsys)
+        assert err.count("--include-lookup is deprecated and ignored") == 1
+
+
 class TestAdopt:
     @pytest.mark.parametrize("flags", [[], ["--phi-allowed"], ["--clean", "--include-lookup", "--phi-allowed"]])
     def test_writes_adopt_script(self, tmp_path, flags):
@@ -263,9 +301,16 @@ class TestRefreshLookup:
         assert out.read_bytes() == lookup_refresh_script(RESOURCES / "O3_20261106_Fixed.json",
                                                          "include_lookup").encode("ascii")
 
-    @pytest.mark.parametrize("extra", [(), ("--include-lookup", "--adopt-build-flags"),
+    def test_refresh_needs_no_include_lookup_flag(self, tmp_path, capsys):
+        out = tmp_path / "refresh.sql"
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out)]) == 0
+        assert out.read_bytes() == lookup_refresh_script(RESOURCES / "O3_20261106_Fixed.json",
+                                                         "include_lookup").encode("ascii")
+        assert "deprecated" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize("extra", [("--include-lookup", "--adopt-build-flags"),
                                        ("--include-lookup", "-s", "psql")],
-                             ids=["no_include_lookup", "with_adopt", "psql"])
+                             ids=["with_adopt", "psql"])
     def test_refusals_write_nothing(self, tmp_path, capsys, extra):
         out = tmp_path / "refresh.sql"
         assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out),

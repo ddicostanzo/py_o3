@@ -21,8 +21,13 @@ from pathlib import Path
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags
 from helpers.enums import SupportedSQLServers
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
-from sql.data_model_to_sql.foreign_keys import ForeignKeysConstraints
+from sql.data_model_to_sql.foreign_keys import (
+    LOOKUP_TABLE_NAME,
+    CodedForeignKey,
+    ForeignKeysConstraints,
+)
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialect import ColumnGenerator
 
@@ -73,9 +78,14 @@ class ColumnDef:
     coded : bool
         Whether the attribute has a standard value list (the column is then named ``<Name>Id``).
     values : tuple[str, ...]
-        The target value list: raw O3 value names, in schema order, as the writer stores them. Empty unless coded.
+        The value list: raw O3 value names, in schema order. Empty unless coded. A decisions file names values by
+        these names; the column stores the matching ``codes`` entry.
     source : str
         ``"attribute"`` or ``"relationship"``.
+    codes : tuple[str, ...]
+        The NumericCode of each ``values`` entry, index-parallel, spelled as ``StandardValuesLookup`` stores it
+        (sanitized like the lookup rows). The list is deduplicated by (name, code) pair, so a raw release that gives
+        one name two codes keeps both. Value-list comparisons and membership checks use the codes.
     """
 
     name: str
@@ -91,21 +101,23 @@ class ColumnDef:
     coded: bool
     values: tuple[str, ...]
     source: str
+    codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class ForeignKey:
     """
-    A foreign key as ``ForeignKeysConstraints`` generates it.
+    A foreign key as the generator emits it: a relationship FK (``ForeignKeysConstraints``) or the FK from a coded
+    column to ``StandardValuesLookup (NumericCode)`` (``CodedForeignKey``).
 
     Attributes
     ----------
     name : str
-        Constraint name (``fk_<subject>_<predicate>``).
+        Constraint name (``fk_<subject>_<predicate>``, or ``coded_foreign_key_name`` for a coded column).
     table : str
         The referencing (subject) table.
     referenced_table : str
-        The referenced (predicate) table.
+        The referenced (predicate) table; ``StandardValuesLookup`` for a coded column.
     text : str
         The generator's full ``ALTER TABLE ... ADD CONSTRAINT`` statement.
     """
@@ -130,7 +142,8 @@ class TableSnapshot:
     columns : tuple[ColumnDef, ...]
         Generated columns in emission order (foreign key columns, then attribute columns).
     foreign_keys : tuple[ForeignKey, ...]
-        The table's foreign keys (it is the subject).
+        The table's foreign keys (it is the subject): the relationship FKs, then one FK to ``StandardValuesLookup``
+        per coded column.
     """
 
     name: str
@@ -158,6 +171,37 @@ class SchemaSnapshot:
     tables: dict[str, TableSnapshot]
     build_flags: tuple[str, ...] = ()
     schema_file: str | None = None
+
+
+def value_codes(column: ColumnDef, name: str) -> tuple[str, ...]:
+    """
+    The distinct codes a coded column's value list gives one value name.
+
+    A decisions file names values by their human-readable name; the column stores the code. Normally the result has
+    one code; it is empty for a name the list does not hold and longer than one for an ambiguous name (a raw release
+    that lists one name under two codes).
+
+    Parameters
+    ----------
+    column : ColumnDef
+        A coded column definition with ``values`` and ``codes`` index-parallel.
+    name : str
+        The value name, matched exactly.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The codes in list order.
+
+    Raises
+    ------
+    ValueError
+        If ``values`` and ``codes`` differ in length (a hand-built definition without codes); the message names the
+        column only.
+    """
+    if len(column.values) != len(column.codes):
+        raise ValueError(f"column {column.name} has {len(column.values)} value(s) but {len(column.codes)} code(s)")
+    return tuple(dict.fromkeys(c for v, c in zip(column.values, column.codes, strict=True) if v == name))
 
 
 # ---------------------------------------------------------------- type parsing and comparison
@@ -240,7 +284,8 @@ class DefinitionDiff:
     old_nullable, new_nullable : bool
         Nullability before and after.
     values_added, values_removed : tuple[str, ...]
-        Value-list difference; only filled when both columns are coded.
+        Value-list difference as NumericCodes (a value whose name changes but whose code stays is not a change);
+        only filled when both columns are coded.
     """
 
     old_type: str
@@ -266,6 +311,9 @@ def compare_columns(old: ColumnDef, new: ColumnDef) -> DefinitionDiff:
     """
     Compare two column definitions (type family, length, precision, nullability, value list).
 
+    The value lists are compared by NumericCode: a changed name under an unchanged code is a relabel (``find_relabels``),
+    not a list change.
+
     Parameters
     ----------
     old, new : ColumnDef
@@ -274,13 +322,13 @@ def compare_columns(old: ColumnDef, new: ColumnDef) -> DefinitionDiff:
     Returns
     -------
     DefinitionDiff
-        The comparison.
+        The comparison; ``values_added`` and ``values_removed`` hold codes.
     """
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
     if old.coded and new.coded:
-        added = tuple(v for v in new.values if v not in old.values)
-        removed = tuple(v for v in old.values if v not in new.values)
+        added = tuple(dict.fromkeys(c for c in new.codes if c not in old.codes))
+        removed = tuple(dict.fromkeys(c for c in old.codes if c not in new.codes))
     return DefinitionDiff(old.sql_type, new.sql_type, _type_category(old, new), old.nullable, new.nullable,
                           added, removed)
 
@@ -362,7 +410,7 @@ class NullabilityChange:
 
 @dataclass(frozen=True)
 class ValueListChange:
-    """Values added to or removed from the list of a surviving coded column."""
+    """NumericCodes added to or removed from the list of a surviving coded column (names are not compared)."""
 
     table: str
     column: str
@@ -431,12 +479,79 @@ class MigrationDiff(ColumnDiff):
         return any(getattr(self, f.name) for f in fields(self))
 
 
+@dataclass(frozen=True)
+class Relabel:
+    """
+    A NumericCode present in both snapshots whose lookup row changes: its label or the attribute that lists it.
+
+    Information only: it needs no decision. The ``StandardValuesLookup`` MERGE rewrites the row; stored codes are
+    untouched. The attribute is identified by its column (the column name derives from the attribute's string code)
+    and the key element by its table.
+
+    Attributes
+    ----------
+    code : str
+        The NumericCode as the lookup stores it.
+    old_table, old_column, old_label : str
+        Where the code and its label were in the ``from`` snapshot.
+    new_table, new_column, new_label : str
+        Where the code and its label are in the ``to`` snapshot.
+    """
+
+    code: str
+    old_table: str
+    old_column: str
+    old_label: str
+    new_table: str
+    new_column: str
+    new_label: str
+
+
+def _code_index(snapshot: SchemaSnapshot) -> dict[str, tuple[str, str, str]]:
+    """``code -> (table, column, label)`` over every coded column; the first listing of a code wins."""
+    index: dict[str, tuple[str, str, str]] = {}
+    for table in snapshot.tables.values():
+        for column in table.columns:
+            for label, code in zip(column.values, column.codes, strict=True):
+                index.setdefault(code, (table.name, column.name, label))
+    return index
+
+
+def find_relabels(old: SchemaSnapshot, new: SchemaSnapshot) -> tuple[Relabel, ...]:
+    """
+    List the codes in both snapshots whose (attribute, label) differs.
+
+    Parameters
+    ----------
+    old, new : SchemaSnapshot
+        The ``from`` and ``to`` snapshots.
+
+    Returns
+    -------
+    tuple[Relabel, ...]
+        One entry per such code, in the ``to`` snapshot's table and column order.
+
+    Raises
+    ------
+    ValueError
+        If a snapshot has a coded column whose ``values`` and ``codes`` differ in length.
+    """
+    before = _code_index(old)
+    out = []
+    for code, (table, column, label) in _code_index(new).items():
+        found = before.get(code)
+        if found is not None and found != (table, column, label):
+            out.append(Relabel(code, *found, table, column, label))
+    return tuple(out)
+
+
 # ---------------------------------------------------------------- snapshotting
 
 
 def _flags(phi_allowed: bool, clean: bool, include_lookup: bool, include_patient_hash: bool) -> tuple[str, ...]:
-    flags = canonical_build_flags(clean=clean, include_lookup=include_lookup,
-                                  include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
+    # include_lookup is accepted and ignored: canonical_build_flags always includes it (every coded column references
+    # StandardValuesLookup, #253)
+    flags = canonical_build_flags(clean=clean, include_patient_hash=include_patient_hash, phi_allowed=phi_allowed)
     return tuple(filter(None, flags.split(",")))
 
 
@@ -445,13 +560,17 @@ def _column_def(column: ColumnGenerator) -> ColumnDef:
     family, length, precision, scale = parse_sql_type(spec.sql_type)
     if isinstance(column, AttributeToSQLColumn):
         attribute = column.attribute
-        values = tuple(dict.fromkeys(str(v) for v in attribute.standard_values_list))
+        # one entry per (name, code) pair, the lookup's own code spelling: a raw release can list one name under two
+        # codes, and values and codes must stay index-parallel
+        pairs = tuple(dict.fromkeys((str(v), leave_only_letters_numbers_or_underscore(str(v.numeric_code)))
+                                    for v in attribute.standard_values_list))
+        values, codes = tuple(n for n, _ in pairs), tuple(c for _, c in pairs)
         numeric_code, coded, source = attribute.numeric_code, bool(values), "attribute"
     else:
-        numeric_code, coded, values, source = None, False, (), "relationship"
+        numeric_code, coded, values, codes, source = None, False, (), (), "relationship"
     return ColumnDef(name=spec.name, text=column.column_creation_text, sql_type=spec.sql_type, family=family,
                      length=length, precision=precision, scale=scale, nullable=spec.nullable, default=spec.default,
-                     numeric_code=numeric_code, coded=coded, values=values, source=source)
+                     numeric_code=numeric_code, coded=coded, values=values, source=source, codes=codes)
 
 
 def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool = False,
@@ -468,7 +587,8 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
     clean : bool
         Recorded only: the model must have been built with it (see ``snapshot_schema``).
     include_lookup, include_patient_hash : bool
-        Recorded only: they add py_o3-owned tables, which are outside the diff.
+        Recorded only: they add py_o3-owned tables, which are outside the diff. ``include_lookup`` is deprecated and
+        ignored: the flag is always recorded.
 
     Returns
     -------
@@ -497,6 +617,11 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
             fk = ForeignKeysConstraints(rel, _DIALECT)
             fks[fk.fk_name] = ForeignKey(fk.fk_name, fk.subject_table_name, fk.predicate_table_name,
                                          fk.column_creation_text)
+        for column in columns:  # one FK to the lookup per coded column, named and spelled by the generator
+            if column.coded:
+                coded_fk = CodedForeignKey(name, column.name, _DIALECT)
+                fks[coded_fk.fk_name] = ForeignKey(coded_fk.fk_name, name, LOOKUP_TABLE_NAME,
+                                                   coded_fk.column_creation_text)
         tables[name] = TableSnapshot(name, element.numeric_code, columns, tuple(fks.values()))
     schema_file = model.json_file.name if model.json_file is not None else None
     return SchemaSnapshot(tables, _flags(phi_allowed, clean, include_lookup, include_patient_hash), schema_file)
@@ -639,9 +764,9 @@ def classify_diff(old: SchemaSnapshot, new: SchemaSnapshot) -> MigrationDiff:
 
 __all__ = [
     "ColumnDef", "ColumnDiff", "ColumnRef", "DefinitionDiff", "ForeignKey", "MigrationDiff", "NullabilityChange",
-    "RenameCandidate", "SchemaSnapshot", "TableRenameCandidate", "TableSnapshot", "Toggle", "TypeChange",
-    "ValueListChange", "classify_diff", "compare_columns", "diff_table_pair", "parse_sql_type", "snapshot_model",
-    "snapshot_schema",
+    "Relabel", "RenameCandidate", "SchemaSnapshot", "TableRenameCandidate", "TableSnapshot", "Toggle", "TypeChange",
+    "ValueListChange", "classify_diff", "compare_columns", "diff_table_pair", "find_relabels", "parse_sql_type",
+    "snapshot_model", "snapshot_schema", "value_codes",
 ]
 
 if __name__ == "__main__":

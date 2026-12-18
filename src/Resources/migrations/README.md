@@ -18,12 +18,16 @@ scripts can leave the earlier ones behind.
 1. **Draft.** `py-o3 migration-draft --from <old schema>.json --to <new schema>.json -o NNNN_<from>_to_<to>.json
    [build flags]`. The draft lists only what needs a decision. Each entry is `"TODO"` unless pre-filled.
 2. **Curate.** Replace every `"TODO"` decision and reason. A coded backfill value must be a member of the new
-   column's value list. Re-run `migrate` (step 4) as often as you like: it names each remaining problem and the
-   entry to add.
+   column's value list, written as the human-readable value name; the script stores the value's NumericCode, because
+   a coded column holds the code (#253). A name the list gives two codes is refused. Re-run `migrate` (step 4) as
+   often as you like: it names each remaining problem and the entry to add. The draft's `relabels` section needs no
+   curation (see "Relabels" below).
 3. **Commit** the decisions file here, next to the other steps. A step's `from` must be the previous step's `to`.
 4. **Migrate.** `py-o3 migrate --from <basename of the schema the database was built from> -o <dir> [--server mssql]
-   [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-lookup] [--include-patient-hash] [--clean]`.
-   The build flags must be the ones the database was built with. One `<dir>/<decisions file stem>.sql` is written
+   [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-patient-hash] [--clean]`.
+   The build flags must be the ones the database was built with. Every build includes `StandardValuesLookup` now
+   (every coded column has a foreign key to it), so `--include-lookup` is a deprecated no-op that only prints a
+   warning. One `<dir>/<decisions file stem>.sql` is written
    per step, in order. Every step is validated first; if any step is invalid, no file is written. When the database
    is already at the last schema, the command says it is up to date and writes nothing. PostgreSQL is not supported
    yet.
@@ -35,15 +39,51 @@ scripts can leave the earlier ones behind.
 
 A database built before `O3SchemaVersion.BuildFlags` existed needs one extra script first:
 `py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`, with the flags the database was built with.
+It records `include_lookup` in the flags even on an old database that has no `StandardValuesLookup` and no coded
+foreign keys; a later `migrate` or `--refresh-lookup` then stops at the catalog guard, so rebuild such a database
+instead of adopting it.
+
+## Coded columns store O3 codes
+
+A coded `...Id` column holds the value's NumericCode (`varchar(32)`) with a foreign key to
+`StandardValuesLookup (NumericCode)`, not the value name (#253). Consequences for a migration:
+
+- The snapshot lists one foreign key per coded column, named by `coded_foreign_key_name`
+  (`fk_<table>_<column>`). A changed table drops and re-adds them like the relationship foreign keys, which covers
+  renames, coded/plain toggles, `new_empty` asides, removals and new tables.
+- The `StandardValuesLookup` MERGE runs right after the pre-checks, before any foreign key is dropped or added, so a
+  new coded column's foreign key finds its lookup rows. The MERGE never deletes a row (it deactivates).
+- Value lists are compared by code. A value whose name changes under the same code is not a value-list change.
+  Drift counts and the membership pre-check of a coded column list codes; a decisions file still names values by
+  name.
+- A `copy` toggle between a coded and a plain column (either direction) never moves a stored value: a coded column
+  holds a code and a plain one a value name, and the script does not UPDATE O3 rows (so it adds no history rows and
+  needs no translation). Its pre-check batch aborts with `pre-check coded-plain-copy failed` (naming only table,
+  column and `current` or `history`) when the source column holds any non-NULL value in the current or the history
+  table. When every value is NULL (for a NOT NULL source column: when the table, current and history, is empty) the
+  copy is a plain `sp_rename` and `ALTER COLUMN`. For a populated column choose
+  `new_empty` (the new column starts empty and the old one follows the `removals` rule); the existing O3 database is
+  rebuilt for #253 rather than migrated.
+- The migration refuses a pair in which the `from` or the `to` schema has more than 253 coded columns: the MERGE runs
+  while the `from` schema's coded foreign keys still reference the lookup, and SQL Server cannot MERGE into a table
+  referenced by more than 253 foreign keys.
+
+## Relabels
+
+A code present in both schemas whose label or attribute differs is a relabel: the MERGE rewrites the lookup row and
+the stored codes stay as they are. `migration-draft` lists every relabel (code, table, column, old and new label; a
+code that moved to another column also carries `from_table` and `from_column`) in a `relabels` section at the end of
+the draft, and the generated script lists them in its header. They are information only: no decision is needed and
+`migrate` ignores the section, so a hand-decided file without it stays valid. A renamed column lists every code of its
+value list, with equal labels.
 
 ## Refreshing StandardValuesLookup without a schema change
 
-A database built with `--include-lookup` before #40 lacks rows in `StandardValuesLookup` (229 for the 2026-11-06
-schema). A migration step's MERGE fixes that, but a database already on the newest schema has no step to run. For
-that case:
+A database built before #40 lacks rows in `StandardValuesLookup` (229 for the 2026-11-06 schema). A migration
+step's MERGE fixes that, but a database already on the newest schema has no step to run. For that case:
 
 `py-o3 migrate --refresh-lookup --from <basename of the schema the database was built from> -o refresh.sql
---include-lookup [--phi-allowed] [--include-patient-hash] [--clean] [--schemas-dir S]`
+[--phi-allowed] [--include-patient-hash] [--clean] [--schemas-dir S]`
 
 `--from` must name a file in the schemas directory, `-o` is a file, and the build flags must be the ones the
 database was built with. The script runs the same MERGE a migration step does: it inserts missing codes,
@@ -51,8 +91,11 @@ re-activates and relabels changed ones, and deactivates codes that are not in th
 the newest `O3SchemaVersion` row records this schema file's SHA-256 and build flags and `StandardValuesLookup` is
 system-versioned with its `StandardValuesLookupHistory`. It writes no `O3SchemaVersion` row, because the schema
 version does not change, and running it again changes nothing. Back up first and run it with `sqlcmd -b`, as above.
-MSSQL only. The MERGE carries one row per NumericCode: a value listed twice verbatim (O3_20250128_Fixed lists
-`O3_0030070_00015` twice, #20) is merged once; a NumericCode used by two different values is refused, naming the code.
+MSSQL only. Since #254 the lookup stores the raw O3 value names, so the first `--refresh-lookup` (or migration step)
+after it rewrites the labels that the old build had stripped of symbols: about 125 labels for the 2026-11-06 schema
+and about 90 for the 2025 schemas, each with a `StandardValuesLookupHistory` row. Later runs change nothing. The MERGE carries one row per
+NumericCode: a value listed twice verbatim (O3_20250128_Fixed lists `O3_0030070_00015` twice, #20) is merged once; a
+NumericCode used by two different values is refused, naming the code.
 
 ## Decisions file shape
 
@@ -88,4 +131,7 @@ Decision values:
 - **backfills**: the value for existing rows of a new NOT NULL column. When a coded column's value list has no
   Unknown, Not documented, Not specified or Other member, do not invent a value: use `"nullable": true` instead of
   `value` (never both). The column is added NULL, existing rows stay NULL, and the migrated database differs from the
-  fresh build on that column's nullability. New writes still supply a value.
+  fresh build on that column's nullability. New writes still supply a value. A coded backfill names the value; the
+  column stores its code.
+- **relabels** (draft only): the codes whose lookup row changes, listed for information; there is no decision to make
+  and a curated file may omit the section.

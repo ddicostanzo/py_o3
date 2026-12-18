@@ -44,7 +44,7 @@ def gen(tmp_path_factory):
                 warnings.simplefilter("always")
                 rc = main(argv)
             assert rc == 0, err.getvalue()
-            with open(out, newline="") as f:
+            with open(out, encoding="utf-8", newline="") as f:
                 cache[key] = (f.read(), [str(w.message) for w in caught], err.getvalue())
         return cache[key]
 
@@ -127,8 +127,8 @@ _CHANGED = [
 @pytest.mark.parametrize("server", _SERVERS)
 def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
     clean = gen(_FIXED, server, True)[0]
-    assert clean.endswith(", 'clean');\n")  # only the recorded BuildFlags value differs
-    assert gen(_FIXED, server, False)[0] == clean[:-len("'clean');\n")] + "'');\n"
+    assert clean.endswith(", 'clean,include_lookup');\n")  # only the recorded BuildFlags value differs
+    assert gen(_FIXED, server, False)[0] == clean[:-len("'clean,include_lookup');\n")] + "'include_lookup');\n"
 
 
 # (table, column) of the 21 columns that rule 6 (tools/fix_o3_schema.py, spec 2026-12-04 section 6.1) makes nullable;
@@ -163,13 +163,13 @@ def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_colum
     }
 
     col = 2 if server == "mssql" else 3
-    string_type = "varchar(max)" if server == "mssql" else "text"
+    coded_type = "varchar(32)" if server == "mssql" else "text"  # the former ...Id column stores a code (#253)
     expected = {}
     for row in _CHANGED:
         table, name, typed = row[0], row[1], row[col]
         null = "NOT NULL" if typed.endswith("NOT NULL") or (table, name) in _RULE6_IN_CHANGED else "NULL"
         expected[(table, name)] = (None, typed)  # new typed/plain column
-        expected[(table, name + "Id")] = (f"{string_type} {null}", None)  # the former ...Id column
+        expected[(table, name + "Id")] = (f"{coded_type} {null}", None)  # the former ...Id column
     for table, name in _RULE6:
         if (table, name) in _RULE6_IN_CHANGED:
             assert expected[(table, name)][1].endswith(" NULL") and not expected[(table, name)][1].endswith("NOT NULL")
@@ -214,8 +214,10 @@ def test_fixed_real_file_guid_comparison_type_and_reserved_word(gen, server, cle
     assert sum(d.startswith(f"{guid_type} ") for cols in tables.values() for d in cols.values()) == 9
 
     string_type = "varchar(max)" if server == "mssql" else "text"
+    coded_type = "varchar(32)" if server == "mssql" else "text"
+    # the coded column defaults to the code of its own '=' member (#253)
     assert tables["ReirradiationEvaluation_DVHMetric"]["DVHMetricComparisonTypeId"] == (
-        f"{string_type} NOT NULL DEFAULT '='"
+        f"{coded_type} NOT NULL DEFAULT 'O3_0560040_00011'"
     )
 
     reserved = "[References]" if server == "mssql" else '"References"'

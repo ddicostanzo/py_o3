@@ -45,12 +45,29 @@ from tests.aria_load.aria_fakes import (
     WriterFakeDb,
     skip_row,
 )
-from tests.aria_load.test_rows import make_anat, make_rx, rx_bundle
+from tests.aria_load.test_rows import (
+    BRACHY_TECH,
+    POS,
+    XRT_DEV,
+    XRT_TECH,
+    build,
+    ebrt_bundle,
+    make_anat,
+    make_rx,
+    o3code,
+    rx_bundle,
+)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FIXED_SCHEMA = ROOT / "src" / "Resources" / "O3_20261106_Fixed.json"
 RUN_START = datetime(2026, 12, 4, 6, 30, 0)
 EARLIER = datetime(2026, 11, 1, 3, 0, 0)
+
+# Coded columns hold O3 codes, so do the shared columns and the SharedValues the sidecar keeps (#253). The writer is
+# generic over values; these are real codes of the column's own attribute so the tests read like a real run.
+SUPINE, PRONE, DECUBITUS = (o3code(POS, name) for name in ("Supine", "Prone", "Decubitus"))
+LINAC, RING_LINAC, KV = (o3code(XRT_DEV, name) for name in ("Linac", "Ring Linac", "kV"))
+CODE_RE = re.compile(r"O3_\d{7}_\d{5}")
 
 
 @pytest.fixture(scope="module")
@@ -106,7 +123,7 @@ def _course(schema: RowSchema, name: str | None = "SYNTHETIC_COURSE_A", key: str
                  parent=RowRef(PATIENT, "5001"), parent_column=schema.parent_column(COURSE, PATIENT))
 
 
-def _plan(schema: RowSchema, position: str | None = "HFS", uid: str | None = "SYNTHETIC_UID_1", **owned: Any) -> O3Row:
+def _plan(schema: RowSchema, position: str | None = SUPINE, uid: str | None = "SYNTHETIC_UID_1", **owned: Any) -> O3Row:
     c = schema.column
     values = {c(PLAN, "RTTreatedPlan_Name"): "SYNTHETIC_PLAN", c(PLAN, "RTTreatedPlan_NFractionsDelivered"): 5,
               c(PLAN, "RTTreatedPlan_IsPlanSum"): 0, c(PLAN, "RTTreatedPlan_IsPlanRepCumulativePhase"): 0,
@@ -119,11 +136,11 @@ def _plan(schema: RowSchema, position: str | None = "HFS", uid: str | None = "SY
                  parent=RowRef(COURSE, "6001"), parent_column=schema.parent_column(PLAN, COURSE))
 
 
-def _xrt(schema: RowSchema, device: str | None = "SYNTHETIC_LINAC") -> O3Row:
+def _xrt(schema: RowSchema, device: str | None = LINAC) -> O3Row:
     c = schema.column
     return O3Row(table=XRT_DETAILS, natural_key={}, natural_scope="parent", source_table="DimPlan",
                  source_key="7001", patient_source_key="5001",
-                 owned={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"): "IMRT"},
+                 owned={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"): o3code(XRT_TECH, "IMRT")},
                  shared={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice"): device},
                  parent=RowRef(PLAN, "7001"), parent_column=schema.parent_column(XRT_DETAILS, PLAN))
 
@@ -132,7 +149,7 @@ def _brachy(schema: RowSchema) -> O3Row:
     c = schema.column
     return O3Row(table=BRACHY_DETAILS, natural_key={}, natural_scope="parent", source_table="DimPlan",
                  source_key="7001", patient_source_key="5001",
-                 owned={c(BRACHY_DETAILS, "RTTreatedPlanDetailsBrachytherapy_Technique"): "HDR"},
+                 owned={c(BRACHY_DETAILS, "RTTreatedPlanDetailsBrachytherapy_Technique"): o3code(BRACHY_TECH, "INSTIT")},
                  shared={}, parent=RowRef(PLAN, "7001"),
                  parent_column=schema.parent_column(BRACHY_DETAILS, PLAN))
 
@@ -224,9 +241,9 @@ class TestInsertAndTransaction:
 
     def test_shared_column_is_inserted_when_not_none_and_omitted_when_none(self, writer, db, schema):
         position = schema.column(PLAN, "RTTreatedPlan_PatientPosition")
-        writer.write_patient([_patient(schema), _course(schema), _plan(schema, position="HFS")])
+        writer.write_patient([_patient(schema), _course(schema), _plan(schema, position=SUPINE)])
         (sql, params), = _inserts(db, PLAN)
-        assert position in sql and "HFS" in params
+        assert position in sql and SUPINE in params
         db.statements.clear()
         writer.write_patient([_patient(schema), _course(schema), _plan(schema, position=None)])
         (sql, _), = _inserts(db, PLAN)
@@ -259,8 +276,8 @@ class TestInsertAndTransaction:
         device = schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice")
         writer.write_patient([_patient(schema), _course(schema), _plan(schema), _xrt(schema)])
         by_table = {p[2]: p for _, p in db.sql("INSERT INTO AriaSourceKey")}
-        assert json.loads(by_table[PLAN][5]) == {position: "HFS"}
-        assert json.loads(by_table[XRT_DETAILS][5]) == {device: "SYNTHETIC_LINAC"}
+        assert json.loads(by_table[PLAN][5]) == {position: SUPINE}
+        assert json.loads(by_table[XRT_DETAILS][5]) == {device: LINAC}
         assert by_table[PATIENT][5] is None
 
     def test_counts_per_table(self, writer, schema):
@@ -538,7 +555,7 @@ class TestSharedColumns:
     def _position(schema):
         return schema.column(PLAN, "RTTreatedPlan_PatientPosition")
 
-    def _run(self, writer, db, schema, *, current, stored, position="HFS"):
+    def _run(self, writer, db, schema, *, current, stored, position=SUPINE):
         pos = self._position(schema)
         row = _plan(schema, position=position)
         _known(db, row, 42, _current(row, **{pos: current}), shared=stored)
@@ -550,45 +567,45 @@ class TestSharedColumns:
 
     def test_written_when_current_is_null(self, writer, db, schema):
         pos = self._position(schema)
-        self._run(writer, db, schema, current=None, stored=None, position="HFS")
+        self._run(writer, db, schema, current=None, stored=None, position=SUPINE)
         (sql, params), = _updates(db, PLAN)
-        assert f"{pos} = ?" in sql and params[0] == "HFS"
-        assert self._stored(db) == {pos: "HFS"}
+        assert f"{pos} = ?" in sql and params[0] == SUPINE
+        assert self._stored(db) == {pos: SUPINE}
 
     def test_written_when_current_equals_the_loaders_last_value(self, writer, db, schema):
         pos = self._position(schema)
-        self._run(writer, db, schema, current="FFS", stored={pos: "FFS"}, position="HFS")
+        self._run(writer, db, schema, current=PRONE, stored={pos: PRONE}, position=SUPINE)
         (sql, params), = _updates(db, PLAN)
-        assert params[0] == "HFS"
-        assert self._stored(db) == {pos: "HFS"}
+        assert params[0] == SUPINE
+        assert self._stored(db) == {pos: SUPINE}
 
     def test_left_alone_when_current_differs_from_the_loaders_last_value(self, writer, db, schema):
         pos = self._position(schema)
-        self._run(writer, db, schema, current="HFP", stored={pos: "FFS"}, position="HFS")
+        self._run(writer, db, schema, current=DECUBITUS, stored={pos: PRONE}, position=SUPINE)
         assert not _updates(db, PLAN)
-        assert self._stored(db) == {pos: "FFS"}  # the loader's last write is kept, not the unwritten value
+        assert self._stored(db) == {pos: PRONE}  # the loader's last write is kept, not the unwritten value
 
     def test_left_alone_when_no_sidecar_entry_and_current_is_set(self, writer, db, schema):
-        self._run(writer, db, schema, current="HFP", stored=None, position="HFS")
+        self._run(writer, db, schema, current=DECUBITUS, stored=None, position=SUPINE)
         assert not _updates(db, PLAN)
         assert self._stored(db) is None
 
     def test_never_written_with_none_even_when_current_equals_the_sidecar(self, writer, db, schema):
         pos = self._position(schema)
-        self._run(writer, db, schema, current="FFS", stored={pos: "FFS"}, position=None)
+        self._run(writer, db, schema, current=PRONE, stored={pos: PRONE}, position=None)
         assert not _updates(db, PLAN)
-        assert self._stored(db) == {pos: "FFS"}
+        assert self._stored(db) == {pos: PRONE}
 
     def test_same_value_is_not_rewritten(self, writer, db, schema):
         pos = self._position(schema)
-        self._run(writer, db, schema, current="HFS", stored={pos: "HFS"}, position="HFS")
+        self._run(writer, db, schema, current=SUPINE, stored={pos: SUPINE}, position=SUPINE)
         assert not _updates(db, PLAN)
         assert writer.counts[PLAN].unchanged == 1
 
     def test_shared_and_owned_changes_share_one_update(self, writer, db, schema):
         pos = self._position(schema)
         name = schema.column(PLAN, "RTTreatedPlan_Name")
-        row = _plan(schema, position="HFS")
+        row = _plan(schema, position=SUPINE)
         _known(db, row, 42, _current(row, **{pos: None, name: "Old"}))
         writer.write_patient([_patient(schema), _course(schema), row])
         (sql, params), = _updates(db, PLAN)
@@ -597,18 +614,41 @@ class TestSharedColumns:
 
     def test_xrt_delivery_device_follows_the_same_rule(self, writer, db, schema):
         device = schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice")
-        row = _xrt(schema, device="SYNTHETIC_LINAC")
-        _known(db, row, 42, _current(row, **{device: "FAKE_HAND_EDIT"}), shared={device: "SYNTHETIC_OLD"})
+        row = _xrt(schema, device=LINAC)
+        _known(db, row, 42, _current(row, **{device: KV}), shared={device: RING_LINAC})
         writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
         assert not _updates(db, XRT_DETAILS)
 
+    def test_built_shared_values_are_codes(self, schema):
+        """The rows the loader builds hold codes, so SharedValues never holds a value name (#253)."""
+        built = build(ebrt_bundle(), load_maps(), schema)
+        by = {r.table: r for r in built.rows}
+        shared = {**by[PLAN].shared, **by[XRT_DETAILS].shared}
+        assert set(shared) == {"PatientPositionId", "DeliveryDeviceId"}
+        assert all(CODE_RE.fullmatch(v) for v in shared.values())
+
+    def test_sidecar_shared_values_hold_codes_written_through_the_writer(self, writer, db, schema):
+        built = build(ebrt_bundle(), load_maps(), schema)
+        writer.write_patient(list(built.rows))
+        stored = {p[2]: json.loads(p[5]) for _, p in db.sql("INSERT INTO AriaSourceKey") if p[5]}
+        assert stored == {PLAN: {"PatientPositionId": SUPINE}, XRT_DETAILS: {"DeliveryDeviceId": LINAC}}
+        assert all(CODE_RE.fullmatch(v) for values in stored.values() for v in values.values())
+
+    def test_a_code_ingest_dicom_wrote_is_compared_as_a_code(self, writer, db, schema):
+        """ingest-dicom stores codes too: a held code that is not the loader's last one is left alone; the loader's
+        own last code is replaced."""
+        pos = self._position(schema)
+        self._run(writer, db, schema, current=PRONE, stored={pos: SUPINE}, position=DECUBITUS)
+        assert not _updates(db, PLAN)
+        assert self._stored(db) == {pos: SUPINE}
+
     def test_malformed_shared_values_json_counts_as_empty(self, writer, db, schema):
         pos = self._position(schema)
-        row = _plan(schema, position="HFS")
+        row = _plan(schema, position=SUPINE)
         db.when(f"{SIDECAR_SELECT} = CAST(? AS varchar(64)) AND SourceKey = CAST(? AS varchar(64)) AND O3Table = CAST(? AS varchar(64))",
                 lambda p: [(900, 42, "{not json")] if p[2] == PLAN else [])
         columns = list(row.owned) + list(row.shared)
-        db.when(f"FROM {PLAN} WHERE", [tuple(_current(row, **{pos: "FFS"}).get(n) for n in columns)])
+        db.when(f"FROM {PLAN} WHERE", [tuple(_current(row, **{pos: PRONE}).get(n) for n in columns)])
         writer.write_patient([_patient(schema), _course(schema), row])
         assert not _updates(db, PLAN)
 

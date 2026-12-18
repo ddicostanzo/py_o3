@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Container harness for the generated O3 DDL, the DICOM writer (issue #8, task-09) and the schema migrations (AC6-AC13).
-#  1. Generates the CLI DDL on the host for 2025 and 2026 _Fixed, both dialects.
+#  1. Generates the CLI DDL on the host for 2025 and 2026 _Fixed, both dialects. Every build holds StandardValuesLookup
+#     and one foreign key per coded column (#253), so no command passes --include-lookup (a deprecated no-op).
 #  2. Loads each file into a fresh SQL Server 2022 / PostgreSQL 16 database (sqlcmd -b / psql ON_ERROR_STOP=1) and
-#     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence) and the O3SchemaVersion row
-#     (file, hash and the literal BuildFlags of each load). On PostgreSQL it also counts the <T>History tables and
+#     asserts base-table count, FK count (per CREATE TABLE / FOREIGN KEY occurrence), the foreign keys that reference
+#     the lookup (one per coded column), the O3SchemaVersion row (file, hash and the literal BuildFlags of each load),
+#     that a value name ('Male') in Patient.SexAtBirthId is refused by the FK while its O3 code is accepted, and that the
+#     one non-ASCII label (O3_0030070_00026, curly quotes) reads back as the model's raw value name (compared in the
+#     server on the bytes of its UTF-8 / UTF-16 form, so no client encoding can hide a mangled label, #255).
+#     On PostgreSQL it also counts the <T>History tables and
 #     the history triggers (#44) and, for 2026 _Fixed, runs one synthetic row through INSERT, UPDATE, DELETE and
 #     TRUNCATE on StandardValuesLookup to check the trigger-based history periods and the read-only history guard (#92).
 #  3. Runs tests/test_o3_writer_mssql.py, tests/test_migration_mssql.py and tests/test_aria_load_mssql.py (pyodbc and
 #     sqlcmd; the server image doubles as the client) in one pytest run and fails on any skip in any file.
+#     The writer and migration tests build their own databases from the CLI DDL; the migration tests also check the
+#     coded foreign keys and codes after a 2025 -> 2026 migration and that a coded <-> plain copy fails closed.
 #     The load-aria test builds its own databases on the same instance: a synthetic Aria DWH (tests/fixtures/aria_dwh)
 #     and an O3 database from the CLI DDL (--phi-allowed --clean). It points MSSQLConnection at both by patching
 #     create_connection per ServerToConnect (the AURA_* and O3_* keys), so no .env file exists under /work.
@@ -48,16 +55,17 @@ sqlcmd_() { docker exec -e SQLCMDPASSWORD "$TAG-db" /opt/mssql-tools18/bin/sqlcm
 # -h 127.0.0.1: the image's temporary init server listens on the socket only, so this waits for the real one
 psql_() { docker exec -e PGPASSWORD "$TAG-pg" psql -h 127.0.0.1 -U postgres -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
 
-# 1. DDL on the host (flags as in the README; both schemas take --include-lookup, the 2025 duplicate NumericCode is one row, #20)
+# 1. DDL on the host (flags as in the README; the lookup is always built, so there is no --include-lookup; the 2025
+# duplicate NumericCode is one row, #20)
 gen() { # <schema file> <server> <out> [extra flags]
   local schema=$1 server=$2 out=$3; shift 3
   (cd "$REPO" && uv run --locked py-o3 -i "src/Resources/$schema" -o "$out" -s "$server" --phi-allowed \
     --include-patient-hash "$@" >/dev/null)
 }
-VARIANTS=("O3_20250128_Fixed.json:--include-lookup" "O3_20261106_Fixed.json:--include-lookup")
+VARIANTS=(O3_20250128_Fixed.json O3_20261106_Fixed.json)
 for v in "${VARIANTS[@]}"; do
   for server in mssql psql; do
-    gen "${v%%:*}" "$server" "$WORK/${v%%:*}.$server.sql" ${v#*:}
+    gen "$v" "$server" "$WORK/$v.$server.sql"
   done
 done
 
@@ -83,7 +91,7 @@ load() { # <schema file> <server> <sql file>
   local schema=$1 server=$2 file=$3 db out tables fks row
   db="o3_${schema:3:8}_$server"  # e.g. o3_20261106_mssql
   local want_tables want_fks want_hash want_flags
-  case "$schema" in  # literal, mirroring the flags gen() passes: --phi-allowed --include-patient-hash --include-lookup
+  case "$schema" in  # literal, mirroring the flags gen() passes: --phi-allowed --include-patient-hash (+ the lookup, always)
     O3_20250128_Fixed.json) want_flags=include_lookup,include_patient_hash,phi_allowed ;;
     O3_20261106_Fixed.json) want_flags=include_lookup,include_patient_hash,phi_allowed ;;
     *) fail "no expected BuildFlags for $schema" ;;
@@ -118,6 +126,8 @@ load() { # <schema file> <server> <sql file>
   fi
   check "version" "$schema $want_hash" "$row"
   check "build flags" "$want_flags" "$(q 'SELECT BuildFlags FROM O3SchemaVersion')"
+  coded_foreign_keys "$schema" "$server" "$file" q
+  coded_values_round_trip "$schema" "$server" "$db"
   if [ "$server" = psql ]; then  # trigger-based history (#44): every table but the plain owned ones
     # counted in the database, not the file: every base table but O3SchemaVersion and AriaSourceKey (plain, not
     # versioned) has exactly one history table
@@ -134,6 +144,70 @@ load() { # <schema file> <server> <sql file>
     if [ "$schema" = O3_20261106_Fixed.json ]; then
       psql_history_lifecycle "$db"
     fi
+  fi
+}
+
+# Every coded column references the lookup (#253): the foreign keys that reference it are the file's
+# "REFERENCES StandardValuesLookup (NumericCode)" statements, in both dialects
+coded_foreign_keys() { # <schema file> <server> <sql file> <query function>
+  local schema=$1 server=$2 file=$3 query=$4 want
+  want=$(occurrences 'REFERENCES StandardValuesLookup (NumericCode)' "$file")
+  [ "$want" -gt 100 ] || fail "$schema on $server: only $want coded foreign keys in the DDL"
+  if [ "$server" = mssql ]; then
+    check "coded fks" "$want" "$($query "SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID('StandardValuesLookup')")"
+  else
+    check "coded fks" "$want" "$($query "SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND confrelid = 'standardvalueslookup'::regclass")"
+  fi
+}
+
+LABEL_CODE=O3_0030070_00026  # DiagStaging_Histology: the one value name with non-ASCII characters (curly quotes)
+MALE_CODE=O3_0010100_00001   # Patient_SexAtBirth: Male
+
+label_hex() { # <schema file>: the model's raw value name of LABEL_CODE as "<UTF-8 hex> <UTF-16LE hex>" (ASCII only)
+  (cd "$REPO" && uv run --locked python - "src/Resources/$1" "$LABEL_CODE" <<'PY'
+import sys
+import warnings
+
+warnings.simplefilter("ignore")
+from api.workflow import create_model
+
+model = create_model(sys.argv[1], clean=False)  # the DDL is generated without --clean
+(label,) = {x.value_name for values in model.standard_value_lists.values() for x in values
+            if str(x.numeric_code) == sys.argv[2]}
+assert not label.isascii()
+print(label.encode("utf-8").hex(), label.encode("utf-16-le").hex().upper())
+PY
+  )
+}
+
+coded_values_round_trip() { # <schema file> <server> <db>: the FK refuses a value name; the curly-quote label reads back
+  local schema=$1 server=$2 db=$3 hexes hex8 hex16 cols="MRN, PatIDS, SexAtBirthId, HistoryUser" extra="" out
+  if [ "$schema" = O3_20250128_Fixed.json ]; then  # the 2025 Patient has more NOT NULL columns (synthetic values)
+    cols="$cols, DateOfBirth, YearOfBirth, AgeAtDeath"
+    extra=", '1900-01-01', 1900, 0"
+  fi
+  insert() { echo "INSERT INTO Patient ($cols) VALUES ('SYNTHETIC_MRN', 'FAKE', '$1', 'FAKE'$extra)"; }
+  # the O3 code is accepted (rolled back), the value name is refused by the foreign key, and nothing is stored
+  if [ "$server" = mssql ]; then
+    sqlcmd_ -d "$db" -Q "BEGIN TRAN; $(insert "$MALE_CODE"); ROLLBACK TRAN" >/dev/null || fail "$schema: Patient insert with a code failed"
+    if out=$(sqlcmd_ -d "$db" -Q "$(insert Male)" 2>&1); then fail "$schema on mssql: a value name was accepted in SexAtBirthId"; fi
+  else
+    psql_ -d "$db" -c "BEGIN; $(insert "$MALE_CODE"); ROLLBACK" >/dev/null || fail "$schema: Patient insert with a code failed"
+    if out=$(psql_ -d "$db" -c "$(insert Male)" 2>&1); then fail "$schema on psql: a value name was accepted in SexAtBirthId"; fi
+  fi
+  out=${out,,}  # SQL Server: ... conflicted with the FOREIGN KEY constraint "fk_Patient_SexAtBirthId"; PostgreSQL: ... violates
+                # foreign key constraint "fk_patient_sexatbirthid"
+  case "$out" in
+    *'foreign key constraint "fk_patient_sexatbirthid"'*) ;;
+    *) echo "$out" >&2; fail "$schema on $server: the value name was refused, but not by the SexAtBirthId foreign key" ;;
+  esac
+  hexes=$(label_hex "$schema") || fail "could not read the model's label of $LABEL_CODE"
+  hex8=${hexes% *}
+  hex16=${hexes#* }
+  if [ "$server" = mssql ]; then
+    check "curly label" 1 "$(q "SELECT COUNT(*) FROM StandardValuesLookup WHERE NumericCode = '$LABEL_CODE' AND CONVERT(varchar(max), CONVERT(varbinary(max), CONVERT(nvarchar(max), StandardValueItemName)), 2) = '$hex16'")"
+  else
+    check "curly label" 1 "$(q "SELECT COUNT(*) FROM StandardValuesLookup WHERE NumericCode = '$LABEL_CODE' AND encode(convert_to(StandardValueItemName, 'UTF8'), 'hex') = '$hex8'")"
   fi
 }
 
@@ -187,9 +261,12 @@ psql_history_lifecycle() { # <db>: one synthetic row (no PHI) through the histor
       WHERE NumericCode = 'SYNTHETIC_45'")"
   check "no backwards" 0 "$(hq "SELECT COUNT(*) FROM StandardValuesLookupHistory WHERE ValidTo < HistoryDateTime")"
   psql_ -d "$db" -c "DELETE FROM StandardValuesLookup WHERE NumericCode = 'SYNTHETIC_45'" >/dev/null
-  # TRUNCATE is refused, as SQL Server refuses it on a temporal table; the lookup rows survive
+  # TRUNCATE is refused, as SQL Server refuses it on a temporal table; the lookup rows survive. The coded columns'
+  # foreign keys reference the lookup, and PostgreSQL refuses a plain TRUNCATE of a referenced table before any trigger
+  # runs ("cannot truncate a table referenced in a foreign key constraint"); CASCADE lists every referencing table,
+  # whose BEFORE TRUNCATE guard raises, so the statement still fails by o3_history_no_truncate and removes nothing
   local out
-  if out=$(psql_ -d "$db" -c "TRUNCATE StandardValuesLookup" 2>&1); then fail "TRUNCATE on a history table succeeded"; fi
+  if out=$(psql_ -d "$db" -c "TRUNCATE StandardValuesLookup CASCADE" 2>&1); then fail "TRUNCATE on a history table succeeded"; fi
   case "$out" in
     *"TRUNCATE is not allowed on history-tracked table"*) ;;
     *) echo "$out" >&2; fail "TRUNCATE failed, but not by the o3_history_no_truncate trigger" ;;
