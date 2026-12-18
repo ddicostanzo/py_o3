@@ -358,3 +358,20 @@ Gotchas:
 - task-10: migrations spec script order (MERGE now always, after pre-checks), coded-plain-copy abort, code-based value
   lists, relabels, from+to 253 limit; AGENTS.md --refresh-lookup command line.
 Verify: full suite 5311 passed, 93 skipped (task-08 branch); targeted migration tests 366 passed after final edit; ruff clean.
+
+## review-group-6b (task-08)
+
+Verdict: PASS (no BLOCKING); amended criteria 1-8 MET; migration tests 370 passed; merged suite (task-07 + task-08):
+5332 passed, 93 skipped; ruff clean. Safety sweep found no path that commits a name in a coded column or a code in a plain
+column (current or history); probes covered table rename, coded<->plain new_empty, plain->coded backfill.
+- WARNING 1 (fixed by the orchestrator in the README): 10 of the 11 real copy sources (the HCO_* ones) are
+  varchar(32) NOT NULL, so "all NULL" means the table (current and history) is empty; the real 0001 aborts on any
+  database with a row in those 7 HCO tables. Intended under fail closed. task-09 seeds those tables empty for the pass
+  case and keeps seeded-current / seeded-history-only abort cases.
+- NOTE 2: a `keep`-removed table untouched by later steps keeps its coded FKs but leaves the next step's `from` snapshot,
+  so the 253 count misses them (218 vs 253 today).
+- NOTE 3: _membership's plain-source branch is unreachable (only called when coded-ness is equal); README phrase removed.
+- NOTE 4: coded->coded same-type rename gets no membership pre-check, only drift warnings (pre-existing).
+- NOTE 5: a pre-#253 database stamped with the right SHA/flags could pass a future step that touches no coded column;
+  rebuild is the decision; say so in the task-10 spec note.
+- NOTE 6: value_codes/_code_index raise a bare ValueError on a hand-built ColumnDef without codes (cosmetic).

@@ -54,13 +54,14 @@ A coded `...Id` column holds the value's NumericCode (`varchar(32)`) with a fore
 - The `StandardValuesLookup` MERGE runs right after the pre-checks, before any foreign key is dropped or added, so a
   new coded column's foreign key finds its lookup rows. The MERGE never deletes a row (it deactivates).
 - Value lists are compared by code. A value whose name changes under the same code is not a value-list change.
-  Drift counts and the membership pre-check of a coded source column list codes (the membership pre-check of a plain
-  source column lists names); a decisions file still names values by name.
+  Drift counts and the membership pre-check of a coded column list codes; a decisions file still names values by
+  name.
 - A `copy` toggle between a coded and a plain column (either direction) never moves a stored value: a coded column
   holds a code and a plain one a value name, and the script does not UPDATE O3 rows (so it adds no history rows and
   needs no translation). Its pre-check batch aborts with `pre-check coded-plain-copy failed` (naming only table,
   column and `current` or `history`) when the source column holds any non-NULL value in the current or the history
-  table. When every value is NULL the copy is a plain `sp_rename` and `ALTER COLUMN`. For a populated column choose
+  table. When every value is NULL (for a NOT NULL source column: when the table, current and history, is empty) the
+  copy is a plain `sp_rename` and `ALTER COLUMN`. For a populated column choose
   `new_empty` (the new column starts empty and the old one follows the `removals` rule); the existing O3 database is
   rebuilt for #253 rather than migrated.
 - The migration refuses a pair in which the `from` or the `to` schema has more than 253 coded columns: the MERGE runs
