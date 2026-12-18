@@ -208,3 +208,14 @@ Gotchas:
 - Container tests still assert names (tests/test_aria_load_mssql.py ~388, ~529-530; tests/test_o3_writer_mssql.py ~212):
   task-09. The FK probe SQL first runs for real in integration.yml.
 Verify: full suite 5142 passed, 93 skipped (task-06 alone); tests/aria_load + docs + hygiene 2680 passed after last edits.
+
+## review-group-4 (task-04, task-06)
+
+Verdict: PASS (no BLOCKING); every criterion of both tasks MET. Merged suite: 5207 passed, 93 skipped; ruff clean.
+- NOTE 1: tests/aria_load/test_maps.py RULES_LITERALS AST guard covers four named rules.py functions only; a new
+  function returning a name into a coded column is caught at run time (patient refused), not by a test.
+- NOTE 2: preflight FK probe does not check the referenced column is NumericCode; first real run is integration.yml.
+- NOTE 3: AttributeToSQLColumn.is_coded docstring lacks a NumPy Returns section.
+- NOTE 4: UnknownStandardValue messages carry the value name; callers pass only O3 names and the runner logs only the
+  class name; keep it that way.
+- NOTE 5: ValueError when '=' and 'EqualTo' carry different codes is beyond the plan (reasonable, recorded in task-04).
