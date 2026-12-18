@@ -416,3 +416,27 @@ Gotchas / first-run risk list (most likely first):
   stay empty); still covered by catalog comparison and script-text tests.
 - Three extra container builds; integration.yml timeout is 30 min: watch runtime.
 Verify: full suite 5338 passed, 107 skipped; ruff clean; bash -n clean.
+
+## final verification (2.6) and PR
+6c3ea63: compileall clean; 5338 passed, 107 skipped; ruff clean. PR #257 opened with the `integration` label.
+- Integration 50379867952 on 6c3ea63: green on the first real run (85 container tests, none skipped, ~1m45s; coded fks
+  162/162 (2025) and 218/218 (2026) on both servers; curly label 1/1 on all four loads).
+- CI on 6c3ea63: Windows test jobs failed (8 tests): generated PSQL DDL now always carries the UTF-8 curly-quote
+  lookup label and tests read it with the cp1252 default. Local runs hid it (UTF-8 mode on). Fixed in e699ca5 (explicit
+  encoding="utf-8" on every generated DDL/migration-script read in tests); verified locally with `python -X utf8=0`
+  (5338 passed). CI and integration green on e699ca5.
+
+## review-group-7 (task-09, task-10)
+
+Verdict: PASS (no BLOCKING); task-09 and task-10 criteria MET (container tests confirmed by the green integration run).
+- WARNING 1: AGENTS.md and README architecture bullet say StandardValueCodes serves the ComparisonTypeId DEFAULT / the
+  DDL; the DEFAULT is built from the attribute's member list (a test pins it equal to code_for).
+- WARNING 2: README migrate section: "cannot be migrated; the catalog guard stops it" overstates; a step touching no
+  coded column passes the guard; rebuild regardless.
+- WARNING 3: tests/test_migration_mssql.py:631 ToxictyCodingSystemId list has one code, so the rename check cannot tell
+  current from history rows by value.
+- WARNING 4: test_ac7_real_values_and_periods coverage fell (due 24 -> 12; int-copy and YearOfInstallation/SiteStaffCountID
+  value checks gone; MLCModel backfill assert on an empty table); consequence of fail closed; stated in the PR body.
+- NOTES: migrated join total only asserted > 0 (pin exact); no accepted-code control in the 2026 value-name rejection
+  test; _curly_label_rows compares under CI_AS (shell byte check is strict); test reads private RowSchema._attribute_of;
+  writer test _insert filler "FAKE" would hit a future NOT NULL coded column.
