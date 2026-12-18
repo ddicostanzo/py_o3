@@ -316,3 +316,45 @@ user confirmed keeping it (2026-12-18). Duplicated _CODED_FK_SQL / O3_SCHEMA_PAT
   O3 connection (<Class>)"; optional parity message.
 - NOTE 3: probe runs after DICOM discovery (as the criterion places it); optional to move earlier.
 - NOTE 4: RED not observed first.
+
+## task-08
+Files: src/migrations/{diff,decisions,mssql_script}.py, tests/test_migration_{diff,decisions,script}.py,
+tests/fixtures/migrations/expected_draft_20250128_to_20261106.json (regenerated via migration-draft: +149 lines, the
+appended `relabels` section only), src/Resources/migrations/README.md. Listed but unchanged: tests/test_migration_fixtures.py.
+Both 0001 decisions files byte-unchanged (sha256 compared) and validate.
+PLAN BUG (resolved by the user, 2026-12-18): criterion 6 asked for name<->code translating UPDATEs on coded<->plain copy
+toggles, which contradicts the migrations spec premise (2026-12-03: the script never UPDATEs an O3 row or adds history
+rows); _count checks run on <T> and <T>History, so an UPDATE leaves the old value in history and the checks abort.
+Translation could not help anyway: 10 of the 11 real copy columns are 2025 coded lists holding only a 'None'
+placeholder (the 11th has an empty list after clean). The first build carried codes silently into the 2 coded ->
+varchar(max) copies (blocking-tier mislabel). User chose fail closed; plan.json criterion 6 amended (f9b831c).
+Decisions:
+- ColumnDef.codes (last field), index-parallel with values; snapshot dedupes by (name, code); codes spelled as the lookup
+  stores them. compare_columns, _membership, drift counts use codes (a name change under one code is not a value-list
+  change). New public: value_codes(column, name), Relabel, find_relabels. ValueListChange/DefinitionDiff values_* carry codes.
+- Relabels: a code in both snapshots whose (table, column, label) differs. Real 2025->2026: 19 (12 label changes + 7 codes
+  moved by the accepted AlchoholDrinksPerWeekId -> HistoryOfTobaccoUseId rename). draft_decisions appends `relabels`
+  (code, table, column, from_label, to_label, from_table/from_column when moved), no decision keys; validation ignores
+  it; the script header lists them as comments (labels via string_literal: ASCII, no `$(`).
+- snapshot_model adds one ForeignKey per coded column built from CodedForeignKey (coded_foreign_key_name).
+- MERGE batch runs right after the pre-check batch, before every FK drop, rename, DDL and FK add.
+- Backfill names resolve to codes from the target ColumnDef; an ambiguous name is a validation problem. Real 0001:
+  DVHMetric.ComparisonTypeId '=' -> DEFAULT 'O3_0430040_00011' WITH VALUES.
+- coded<->plain copy: _count(..., "coded-plain-copy", "[col] IS NOT NULL") on current and history, THROW 50002 naming
+  table/column/scope only; replaces membership, convert-text-to-number and length checks for these copies; all-NULL
+  stays sp_rename + ALTER; no UPDATE. TestCodedPlainCopy covers all 11 real copy toggles (synthetic 0001 has none).
+- 253 guard: migration checks max(to coded count, from FKs referencing the lookup), since the MERGE runs before the FK drops.
+- #255: migrations README (label rewrite ~125/89 clean/91 raw, --include-lookup deprecated no-op, --adopt-build-flags note,
+  relabels, "Coded columns store O3 codes" section); mssql_script uses get_dialect.
+Gotchas:
+- Real 0001 conversion-count test now expects 2 convert-text-to-number checks (YearOfInstallation only).
+- Three `keep` removals are coded columns that keep codes but lose their lookup FK (DiagStaging.PathologyMolecularTestNameId,
+  DiagStagingHN.MarginStatusId, ReirradiationEvaluation.StructureNameId).
+- task-09 (tests/test_migration_mssql.py): the 11 copy columns must be NULL in current and history seeds; Seeder _filler
+  must use real lookup codes for NOT NULL coded columns; replace the AC7 "copy-toggled columns keep their values"
+  assertion with an all-NULL pass + seeded-current and seeded-history-only abort cases; --include-lookup at ~40-41, 834,
+  848, 862; catalog FK comparison now includes coded FKs; "one FK per coded column" applies to target coded columns
+  only; the refresh test deletes 229 lookup rows, which referenced rows now block.
+- task-10: migrations spec script order (MERGE now always, after pre-checks), coded-plain-copy abort, code-based value
+  lists, relabels, from+to 253 limit; AGENTS.md --refresh-lookup command line.
+Verify: full suite 5311 passed, 93 skipped (task-08 branch); targeted migration tests 366 passed after final edit; ruff clean.
