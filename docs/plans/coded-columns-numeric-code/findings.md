@@ -104,3 +104,26 @@ CR-1 VERIFIED: SETs are the first statements of every PSQL DDL; no other PSQL pa
 bytes untranslated and the server decodes with client_encoding. CR-2 VERIFIED: 200k fuzz inputs through
 string_literal and _lit, never `$(`, always ASCII, round-trips; every MSSQL label path goes through it. Tests fail
 without the fixes (17 failures) and the rewritten tests are not weaker. Run CLEAN.
+
+# Run 2 (PR B: task-03..task-10, closes #253)
+
+Branch feat/coded-columns-numeric-code from master b97995c (2026-12-18; #256 rt_dvh v0.7.0 bump landed after PR A).
+Each task worktree uses its own local-disk venv via UV_PROJECT_ENVIRONMENT (never written into a tracked file).
+
+Orchestrator notes for run 2:
+- The lookup stores `leave_only_letters_numbers_or_underscore(numeric_code)` (table_generator.py, mssql_script.py).
+  Codes the resolver hands to writers and DEFAULTs must equal the stored lookup code byte for byte, so they go through
+  the same sanitizer (identity for every real O3_\d{7}_\d{5} code and for the synthetic fixture codes).
+- Checked before dispatch: the type_changes in real and synthetic 0001 decisions files (from_type/to_type) touch only
+  non-coded columns (HPVStatus, LocationOfBiopsyAtDiagnosis, SiteStaffCountID, Value, YearOfInstallation, KeyElementGUID*,
+  PlanDose, PlanFractions, PlanFlagged), so varchar(32) on coded columns does not collide with "0001 validates unchanged".
+- integration.yml re-runs on `synchronize` once the PR carries the `integration` label.
+
+#255 items folded into run 2 (tick them in #255 once they are in the diff):
+- task-08: src/Resources/migrations/README.md notes that the first --refresh-lookup after #254 rewrites about 125 (2026)
+  or about 90 (2025) labels to the raw value names, each with a history row.
+- task-08: src/migrations/mssql_script.py calls get_dialect(...) instead of constructing MSSQLDialect() directly.
+- task-09: tests/test_migration_mssql.py adds a variant migrating a 2025 database built with the lookup.
+- task-09: scripts/mssql_integration.sh / tests/test_integration.py read the curly-quote label O3_0030070_00026 back on
+  SQL Server and PostgreSQL (round trip).
+- task-09: remove the extra blank line at the end of tests/test_integration.py.
