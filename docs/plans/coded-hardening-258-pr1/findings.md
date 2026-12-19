@@ -197,3 +197,28 @@ Verdict: PASS (no BLOCKING); 216 targeted tests pass, container module collects,
   The "is gone" tests in `test_dicom_*`/`aria_load/test_preflight.py` still name them on purpose, so the grep is not
   widened to all of `tests/`.
 - **Known limit.** An alias rebound locally to something else is still resolved as the module (no scope analysis).
+
+## review-group-3 (task-04; 6ad692f)
+
+Verdict: PASS (no BLOCKING). W1 README "the default --clean build is unchanged" (--clean is not the CLI default); W2
+README load-aria read-access paragraph omitted O3SchemaVersion/AriaSourceKey for load-aria; N1 AGENTS.md probe wording
+put O3SchemaVersion under "not visible"; N2 README "the real 2025 to 2026 migration step" vague; N3 README:104/:568 old
+coded definition; N4 container-name checker limits (string patch targets, class attributes, tests.* helpers).
+
+## review-integration (PR #261, seams + spec axis, head 6ad692f)
+
+Verdict: PASS, every plan criterion met, seams consistent; CI and integration green on 6ad692f (86 container tests, both
+FAKE_ login tests ran: settles group-1 W1). S1 README:104 coded definition contradicts the non-clean paragraph
+(= g3-N3); S2 two long AGENTS.md lines; S3 PR body inaccuracies (PSQL differs only by FK lines; "merged tasks 01+02"
+wording); S4 o3_attribute.py:70 third copy of the 'Reference System' wording (extraction, not coded).
+
+## review-loop-pass-1 (PR #261)
+
+- /code-review high: 1 finding (cr-1, "important"): tests/test_container_test_names.py imports src modules that import
+  pyodbc, so a host without libodbc errors instead of skipping. Classified trivial (one line in a file the PR adds; the
+  existing test_preflight imports pyodbc the same way), not BLOCKING.
+- Spec axis + integration (Opus): no BLOCKING.
+- Trivial fixes in 375446a: cr-1, s-1/g3-N3, g3-W1, g3-W2, g3-N1, g3-N2, S2 (coded bullet re-wrapped), g1-W2, g1-W3,
+  g1-N8, g2-N1. S3: PR body edited.
+- Deferred: #262 (g2-W2, g1-N4, g1-N5, g1-N6 + S4, g1-N9, g1-N10, g2-N3, g3-N4).
+- No BLOCKING fix made, so no verification pass. Round CLEAN.
