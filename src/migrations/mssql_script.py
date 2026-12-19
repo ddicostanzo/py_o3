@@ -39,7 +39,7 @@ from migrations.diff import (
     value_codes,
 )
 from sql.data_model_to_sql.foreign_keys import LOOKUP_TABLE_NAME, check_lookup_foreign_key_limit, coded_columns
-from sql.data_model_to_sql.table_generator import KeyElementTableCreator, PatientIdentifierHash
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator, PatientIdentifierHash
 from sql.dialects import get_dialect
 from sql.dialects.mssql_dialect import MSSQL_SCHEMA
 from sql.owned_tables import DVHIngestSource
@@ -276,8 +276,9 @@ def _lookup_merge_lines(model: O3DataModel, referencing: int = 0) -> list[str]:
                       leave_only_letters_numbers_or_underscore(x.attribute.string_code),
                       x.value_name, code)
     user = _lit(HISTORY_USER)
-    lines = ["DECLARE @src TABLE (KeyElement varchar(256) NOT NULL, Attribute varchar(256) NOT NULL, "
-             "StandardValueItemName varchar(1024) NOT NULL, NumericCode varchar(32) NOT NULL PRIMARY KEY);"]
+    columns = LookupTableCreator(_MSSQL, []).static_columns  # @src types are the built lookup's (#255)
+    lines = [f"DECLARE @src TABLE ({columns['key_element']}, {columns['attribute']}, "
+             f"{columns['standard_value_item']}, {columns['numeric_code']} PRIMARY KEY);"]
     values = ["(" + ", ".join(_lit(v) for v in row) + ")" for row in rows.values()]
     for i in range(0, len(values), _ROWS_PER_INSERT):
         lines.append("INSERT INTO @src (KeyElement, Attribute, StandardValueItemName, NumericCode) VALUES\n"

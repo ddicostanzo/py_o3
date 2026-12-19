@@ -70,6 +70,11 @@ class TestMSSQLDialect:
     def test_string_type_short_custom(self):
         assert self.dialect.string_type_short(128) == "varchar(128)"
 
+    def test_unicode_string_type_short_is_nvarchar(self):
+        # NCHAR literals outside the database code page would become '?' in varchar (#255)
+        assert self.dialect.unicode_string_type_short() == "nvarchar(256)"
+        assert self.dialect.unicode_string_type_short(1024) == "nvarchar(1024)"
+
     def test_unique_constraint(self):
         result = self.dialect.unique_constraint("AK_Code", "CodeColumn")
         assert result == "CONSTRAINT AK_Code Unique(CodeColumn)"
@@ -200,6 +205,10 @@ class TestPSQLDialect:
 
     def test_string_type_short_ignores_max_length(self):
         assert self.dialect.string_type_short(128) == "text"
+
+    def test_unicode_string_type_short_is_text(self):
+        assert self.dialect.unicode_string_type_short() == "text"
+        assert self.dialect.unicode_string_type_short(1024) == "text"
 
     def test_unique_constraint(self):
         result = self.dialect.unique_constraint("AK_Code", "CodeColumn")

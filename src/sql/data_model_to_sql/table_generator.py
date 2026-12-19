@@ -252,20 +252,24 @@ def distinct_standard_values(items: list[O3StandardValue]) -> list[O3StandardVal
     ------
     ValueError
         if one NumericCode is used by values that differ in attribute string code or value name; the message names
-        the code and the two attribute string codes, never a value name
+        the code and the two attribute string codes (one, when only the value name differs), never a value name
     """
     seen: dict[str, tuple[str, str]] = {}
     distinct: list[O3StandardValue] = []
     for item in items:
         code = leave_only_letters_numbers_or_underscore(str(item.numeric_code))
         identity = (item.attribute.string_code, item.value_name)
-        first = seen.setdefault(code, identity)
-        if first != identity:
-            raise ValueError(f"NumericCode {code} is used by more than one standard value "
-                             f"(attributes {first[0]} and {item.attribute.string_code}); a code must name one "
-                             f"(attribute, value name) pair, because the table keeps one row per NumericCode")
-        if first is identity:
+        if code not in seen:
+            seen[code] = identity
             distinct.append(item)
+            continue
+        first = seen[code]
+        if first == identity:
+            continue
+        where = (f"two value names under attribute {first[0]}" if first[0] == identity[0]
+                 else f"attributes {first[0]} and {identity[0]}")
+        raise ValueError(f"NumericCode {code} is used by more than one standard value ({where}); a code must name one "
+                         f"(attribute, value name) pair, because the table keeps one row per NumericCode")
     return distinct
 
 
@@ -306,7 +310,8 @@ class StandardListTableCreator(CustomTable):
         static_columns = {
             "key_element": f"KeyElement {dialect.string_type_short(256)} NOT NULL",
             "attribute": f"Attribute {dialect.string_type_short(256)} NOT NULL",
-            "standard_value_item": f"StandardValueItemName {dialect.string_type_short(1024)} NOT NULL",
+            # the raw O3 value name (#19), Unicode so no label is narrowed to the database code page (#255)
+            "standard_value_item": f"StandardValueItemName {dialect.unicode_string_type_short(1024)} NOT NULL",
             "numeric_code": f"NumericCode {dialect.string_type_short(32)} NOT NULL",
             "active_flag": f"ActiveFlag {dialect.boolean_type} NOT NULL {dialect.boolean_default_true}",
             "unique_constraint": dialect.unique_constraint(unique_constraint_name, "NumericCode"),

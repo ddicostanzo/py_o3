@@ -9,6 +9,7 @@ from sql.data_model_to_sql.table_generator import (
     LookupTableCreator,
     PatientIdentifierHash,
     SQLTable,
+    StandardListTableCreator,
 )
 from sql.dialect import SQLDialect
 
@@ -235,10 +236,14 @@ class TestPatientIdentifierHash:
 
 
 class TestLookupTableValueColumn:
-    """The lookup table's StandardValueItemName is 1024 wide (PostgreSQL text is unbounded)."""
+    """The lookup table's StandardValueItemName is 1024 wide and Unicode (PostgreSQL text is unbounded, #255)."""
 
-    @pytest.mark.parametrize("server, col_type", [(SupportedSQLServers.MSSQL, "varchar(1024)"),
+    @pytest.mark.parametrize("server, col_type", [(SupportedSQLServers.MSSQL, "nvarchar(1024)"),
                                                    (SupportedSQLServers.PSQL, "text")])
     def test_standard_value_item_name_is_1024(self, server, col_type):
         sql = LookupTableCreator(server, []).sql_table()
         assert f"StandardValueItemName {col_type} NOT NULL" in sql
+
+    def test_per_list_tables_share_the_column(self):
+        sql = StandardListTableCreator(SupportedSQLServers.MSSQL, "FAKE_List", []).sql_table()
+        assert "StandardValueItemName nvarchar(1024) NOT NULL" in sql

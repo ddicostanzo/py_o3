@@ -118,6 +118,12 @@ stored codes keep resolving. `ingest-dicom` and `load-aria` write the code for t
 attribute, and the migration scripts (`migrate`) keep the columns, their foreign keys and the lookup in step. A
 database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
 
+`StandardValueItemName` holds the raw O3 value name. On MSSQL it is `nvarchar(1024)` (#255), so a label outside the
+database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. On a CP1252
+collation that is lossless for the current schemas, and `migrate --refresh-lookup` works against it. Under another
+code page, a label holding a character that code page lacks is stored as `?`. The MERGE then finds it different on
+every run and rewrites it each time, with a history row, so rebuild such a database from the current DDL.
+
 ## Command line
 
 From a source checkout, run the CLI as `uv run py-o3 ...`; an installed `py-o3` console script takes the same
@@ -968,7 +974,8 @@ read-only guard; rebuild them, or run the current `history_preamble()` and, for 
 `CREATE TRIGGER ... ON <T>History` statements from `table_suffix`. Migration scripts (`migrate`) are MSSQL-only; PostgreSQL migrations (#33)
 will have to change `<T>` and `<T>History` together.
 
-A custom `SQLDialect` must implement `history_preamble()` (#44), `identifier()` (#80) and `string_literal()` (#19):
+A custom `SQLDialect` must implement `history_preamble()` (#44), `identifier()` (#80), `string_literal()` (#19) and
+`unicode_string_type_short()` (#255):
 `SQLTable` checks the protocol with `isinstance`, so an object written against the older protocol is refused (#93).
 
 The PostgreSQL DDL is UTF-8 and starts with `SET client_encoding = 'UTF8'` and `SET standard_conforming_strings = on`:
