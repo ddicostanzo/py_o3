@@ -12,11 +12,16 @@
   here from the file's bytes at run time (no hash is written into the code);
 * its ``BuildFlags`` contain ``phi_allowed``;
 * ``AriaSourceKey`` exists;
-* a coded column is a foreign key to ``StandardValuesLookup``: ``sys.foreign_keys`` has a foreign key from
-  ``Patient.SexAtBirthId`` to ``StandardValuesLookup`` (#253). The coded columns hold the O3 ``NumericCode``; a
-  database built by the older generator has the same schema SHA and ``BuildFlags`` but holds value names, so this
-  check is what tells the two apart. The names are bound as parameters and resolve like the ``AriaSourceKey`` check
-  (the login's default schema).
+* ``Patient`` and ``StandardValuesLookup`` exist and the O3 login can see them (``OBJECT_ID`` is NULL for a table the
+  login has no permission on, so a missing permission is reported as such and not as an old database, #258);
+* a coded column is a foreign key to ``StandardValuesLookup(NumericCode)``: ``sys.foreign_keys`` has a foreign key from
+  ``Patient.SexAtBirthId`` to that column (#253). The coded columns hold the O3 ``NumericCode``; a database built by
+  the older generator has the same schema SHA and ``BuildFlags`` but holds value names, so this check is what tells
+  the two apart. The names are bound as parameters and resolve like the ``AriaSourceKey`` check (the login's default
+  schema).
+
+The version, visibility and coded foreign key steps are ``sql.o3_probes`` (no ODBC driver; ``ingest-dicom`` runs the
+same steps). The order is version, ``AriaSourceKey``, visibility, coded foreign key, clock.
 
 It also reads the run start, ``SELECT SYSUTCDATETIME()`` on the O3 server (naive UTC), which the orphan count uses.
 ``--dry-run`` skips every O3 step and never asks for the O3 connection.
@@ -32,7 +37,6 @@ value: a driver message can quote a bound value or a connection string.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,12 +48,14 @@ from api.data_model import O3DataModel
 from aria_load.maps import AriaMaps, MapError, load_maps
 from aria_load.patient_class import DEFAULT_RULES_PATH, PatientClassRules, load_patient_class_rules
 from aria_load.queries import DWH_COLUMNS
-from aria_load.rows import PATIENT, RowSchema
+from aria_load.rows import RowSchema
 from helpers.enums import ServerToConnect
+from sql import o3_probes
 from sql.connection.mssql import MSSQLConnection
 
-SCHEMA_FILE = Path(__file__).resolve().parent.parent / "Resources" / "O3_20261106_Fixed.json"
-PHI_FLAG = "phi_allowed"
+SCHEMA_FILE = o3_probes.PACKAGED_SCHEMA_FILE
+PHI_FLAG = o3_probes.PHI_FLAG
+expected_schema_sha256 = o3_probes.expected_schema_sha256
 
 MSG_MAPS = "the Aria map files do not validate: {detail}"
 MSG_PATIENT_CLASS = "the patient class rules file does not validate: {detail}"
@@ -57,49 +63,26 @@ MSG_SCHEMA = "the packaged O3 schema file cannot be read or parsed ({error_class
 MSG_AURA = "cannot open the DWH (Aura) connection ({error_class})"
 MSG_DWH = "the DWH lacks {table}.{column}, which load-aria reads"
 MSG_DWH_READ = "the DWH schema cannot be read ({error_class})"
-MSG_O3 = "cannot open the O3 connection ({error_class})"
-MSG_VERSION_READ = "O3SchemaVersion cannot be read or has no row"
-MSG_VERSION = "the O3 database was not built from the packaged O3_20261106_Fixed.json"
-MSG_PHI = "the O3 database was not built with --phi-allowed"
+# the messages of the shared steps (sql/o3_probes.py), named here so the README table check finds them
+MSG_O3 = o3_probes.MSG_O3
+MSG_VERSION_READ = o3_probes.MSG_VERSION_READ
+MSG_VERSION = o3_probes.MSG_VERSION
+MSG_PHI = o3_probes.MSG_PHI
+MSG_NOT_VISIBLE = o3_probes.MSG_NOT_VISIBLE
+MSG_CODED_FK = o3_probes.MSG_CODED_FK
 MSG_SIDECAR = "the AriaSourceKey table does not exist in the O3 database"
-MSG_CODED_FK = ("the O3 database was built before coded columns stored O3 codes "
-                "(Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL")
 MSG_CLOCK = "cannot read the O3 server time"
 
 DWH_SCHEMA = "DWH"
 _DWH_COLUMNS_SQL = "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ?"
-_VERSION_SQL = "SELECT TOP (1) SchemaSha256, BuildFlags FROM O3SchemaVersion ORDER BY O3SchemaVersionId DESC"
 _SIDECAR_SQL = "SELECT CASE WHEN OBJECT_ID(N'AriaSourceKey', N'U') IS NULL THEN 0 ELSE 1 END"
-_CODED_FK_SQL = (
-    "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.foreign_keys fk "
-    "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id "
-    "JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id "
-    "WHERE fk.parent_object_id = OBJECT_ID(?, N'U') AND fk.referenced_object_id = OBJECT_ID(?, N'U') "
-    "AND c.name = ?) THEN 1 ELSE 0 END")
-CODED_FK_PARENT_TABLE = PATIENT
+CODED_FK_PARENT_TABLE = o3_probes.CODED_FK_PARENT_TABLE
 CODED_FK_ATTRIBUTE = "Patient_SexAtBirth"
-CODED_FK_LOOKUP_TABLE = "StandardValuesLookup"
 _CLOCK_SQL = "SELECT SYSUTCDATETIME()"
 
 
 class PreflightError(Exception):
     """A preflight check failed. The message is fixed text without any value."""
-
-
-def expected_schema_sha256(schema_file: str | Path = SCHEMA_FILE) -> str:
-    """The lowercase hex SHA-256 of the schema file's bytes, computed now.
-
-    Parameters
-    ----------
-    schema_file : str or Path, default the packaged ``O3_20261106_Fixed.json``
-        The O3 schema file the target database must have been built from.
-
-    Returns
-    -------
-    str
-        The 64-character digest, the same value ``O3SchemaVersion.SchemaSha256`` holds for that file.
-    """
-    return hashlib.sha256(Path(schema_file).read_bytes()).hexdigest()
 
 
 @dataclass
@@ -190,38 +173,26 @@ def _o3_checks(connection: Any, expected_sha: str, coded_fk_column: str) -> date
     """Run the O3 checks (read-only) and return the server's UTC time; raises ``PreflightError``.
 
     ``coded_fk_column`` is the DDL name of the coded column whose foreign key to ``StandardValuesLookup`` must exist.
+    The order is version (``phi_allowed`` required), ``AriaSourceKey``, visibility of ``Patient`` and the lookup,
+    coded foreign key, clock; the first failure is raised.
     """
     failure: str | None = None
     run_start = None
     cursor = connection.cursor()
     try:
-        try:
-            cursor.execute(_VERSION_SQL)
-            row = cursor.fetchone()
-            if row is None:
-                failure = MSG_VERSION_READ
-            elif str(row[0]).strip().lower() != expected_sha:
-                failure = MSG_VERSION
-            elif PHI_FLAG not in [flag.strip() for flag in str(row[1] or "").split(",")]:
-                failure = MSG_PHI
-        except Exception:  # noqa: BLE001 - the table is missing or unreadable; the driver message is not printed
-            failure = MSG_VERSION_READ
+        failure = o3_probes.check_version(cursor, expected_sha, require_phi=True)
         if failure is None:
             try:
                 cursor.execute(_SIDECAR_SQL)
                 present = cursor.fetchone()
                 if present is None or not present[0]:
                     failure = MSG_SIDECAR
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the driver message is not printed
                 failure = MSG_SIDECAR
         if failure is None:
-            try:
-                cursor.execute(_CODED_FK_SQL, CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, coded_fk_column)
-                present = cursor.fetchone()
-                if present is None or not present[0]:
-                    failure = MSG_CODED_FK
-            except Exception:  # noqa: BLE001
-                failure = MSG_CODED_FK
+            failure = o3_probes.check_visible(cursor)
+        if failure is None:
+            failure = o3_probes.check_coded_fk(cursor, coded_fk_column)
         if failure is None:
             try:
                 cursor.execute(_CLOCK_SQL)

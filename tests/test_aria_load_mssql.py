@@ -23,6 +23,7 @@ import io
 import json
 import os
 import re
+import time
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -41,6 +42,7 @@ from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from dicom_ingest.private_output import open_private  # noqa: E402
 from helpers.enums import ServerToConnect, SupportedSQLServers  # noqa: E402
+from sql import o3_probes  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
 from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
 from tests.aria_load.sql_script import run_script  # noqa: E402
@@ -466,22 +468,86 @@ def test_a_value_name_in_a_coded_column_is_rejected_by_the_foreign_key(databases
 
 
 def test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database(databases):
-    """The probe load-aria's preflight runs (MSG_CODED_FK) finds the foreign key of Patient.SexAtBirthId, and only
-    a column that has one."""
+    """The probe load-aria's preflight runs (MSG_CODED_FK) finds the foreign key of Patient.SexAtBirthId to
+    StandardValuesLookup.NumericCode, and only a column that has one."""
     conn = _connect(databases.o3)
     try:
         cur = conn.cursor()
         column = _row_schema().column(preflight.CODED_FK_PARENT_TABLE, preflight.CODED_FK_ATTRIBUTE)
-
-        def probe(name):
-            return _scalar(cur, preflight._CODED_FK_SQL, preflight.CODED_FK_PARENT_TABLE,
-                           preflight.CODED_FK_LOOKUP_TABLE, name)
-
         assert column == "SexAtBirthId"
-        assert probe(column) == 1
-        assert probe("MRN") == 0  # no FK on a plain column
+        assert o3_probes.check_coded_fk(cur, column) is None
+        assert o3_probes.check_coded_fk(cur, "MRN") == o3_probes.MSG_CODED_FK  # no FK on a plain column
+        assert o3_probes.check_visible(cur) is None
     finally:
         conn.close()
+
+
+def _drop_login(master, login, attempts=20):
+    """Drop a test login once its sessions are gone (the pattern of tests/test_o3_writer_mssql.py, #84)."""
+    cursor = master.cursor()
+    for attempt in range(attempts):
+        sessions = cursor.execute(
+            "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login).fetchall()
+        for (sid,) in sessions:
+            with contextlib.suppress(pyodbc.Error):  # already ended (Msg 6106)
+                cursor.execute(f"KILL {int(sid)}")
+        try:
+            cursor.execute(f"DROP LOGIN [{login}]")
+            return
+        except pyodbc.Error:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.25)
+
+
+def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(databases):
+    """#258: a SQL login that can read O3SchemaVersion, Patient and AriaSourceKey but has nothing on
+    StandardValuesLookup gets OBJECT_ID NULL for the lookup. The preflight says so, naming the table, and not that the
+    database was built before coded columns stored O3 codes; once the login is granted SELECT it passes."""
+    login = f"FAKE_py_o3_it_{uuid.uuid4().hex[:8]}"
+    password = f"FAKE_{uuid.uuid4().hex}Aa1!"
+    master = _connect("master")
+    master.autocommit = True
+    admin = None
+    login_created = user_created = False
+    try:
+        master.cursor().execute(f"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF")
+        login_created = True
+        admin = _connect(databases.o3)
+        admin.autocommit = True
+        admin.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        user_created = True
+        admin.cursor().execute(f"GRANT SELECT ON dbo.O3SchemaVersion TO [{login}]")
+        admin.cursor().execute(f"GRANT SELECT ON dbo.Patient TO [{login}]")
+        admin.cursor().execute(f"GRANT SELECT ON dbo.AriaSourceKey TO [{login}]")  # no role, nothing on the lookup
+
+        def run_preflight_checks():
+            restricted = MSSQLConnection(_config(databases.o3) | {"USERID": login, "PASSWORD": password}).connection()
+            try:
+                return preflight._o3_checks(restricted, preflight.expected_schema_sha256(), "SexAtBirthId")
+            finally:
+                restricted.close()
+
+        with pytest.raises(preflight.PreflightError) as refused:
+            run_preflight_checks()
+        assert str(refused.value) == preflight.MSG_NOT_VISIBLE.format(table="StandardValuesLookup")
+        assert str(refused.value) != preflight.MSG_CODED_FK
+
+        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")  # positive control
+        assert run_preflight_checks().tzinfo is None  # passes: the server time comes back
+    finally:
+        try:
+            if admin is not None:
+                if user_created:
+                    with contextlib.suppress(pyodbc.Error):
+                        admin.cursor().execute(f"DROP USER [{login}]")
+                admin.close()
+        finally:
+            try:
+                if login_created:
+                    _drop_login(master, login)
+            finally:
+                master.close()
 
 
 def test_output_carries_no_synthetic_value(runs):

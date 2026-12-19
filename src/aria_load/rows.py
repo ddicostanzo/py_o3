@@ -287,8 +287,9 @@ class RowSchema:
         """The value to store in ``column`` of ``table``: the O3 code of ``value`` for a coded column, else ``value``.
 
         The attribute is the column's own (read from the table's ``KeyElementTableCreator`` columns), so only a code
-        of that attribute can be returned. A column is coded when its attribute has standard values (the ``Id``
-        suffix of ``column_name_for``); the check is made here, not left to ``code_for``.
+        of that attribute can be returned. A column is coded when ``StandardValueCodes.is_coded`` says so (its list holds a
+        value that is not a placeholder, ``base.o3_standard_value.is_coded``); the ``Id`` suffix alone does not mean
+        coded. The check is made here, not left to ``code_for``.
 
         Parameters
         ----------
@@ -302,7 +303,7 @@ class RowSchema:
         Returns
         -------
         object
-            ``value`` unchanged for a column without standard values; for a coded column None, or the NumericCode of
+            ``value`` unchanged for a column that is not coded; for a coded column None, or the NumericCode of
             the value name, as the lookup table stores it.
 
         Raises

@@ -64,6 +64,8 @@ src/
     column_spec.py             # ColumnSpec (name, sql_type, nullable, default) and render_column(spec, dialect)
     owned_tables.py            # py_o3-owned non-O3 tables: DVHIngestSource, AriaSourceKey (not system-versioned),
                                #   O3SchemaVersion builders
+    o3_probes.py               # driver-free shared O3 probes (no pyodbc import): schema version/SHA, Patient and lookup
+                               #   visibility, coded FK to NumericCode; used by load-aria preflight and ingest-dicom
     dialect.py                 # SQLDialect protocol: the members a custom dialect must implement (#93)
     dialects/                  # get_dialect() factory; mssql_dialect.py (MSSQL_SCHEMA = dbo, type map, temporal
                                #   history), psql_dialect.py (type map, history triggers, 63-byte identifier
@@ -137,11 +139,14 @@ tests/                         # One line per group; not every file is listed
   owner_only_commands.py       # icacls/chmod command constants: run by the tests, compared with the README
   test_migration_*.py          # Schema diff, decisions, MSSQL script generation, CLI, release pins
   test_ddl_golden.py           # Generated DDL against tests/fixtures/ddl/ goldens
+  test_coded_predicate.py      # has_standard_values / is_coded / is_placeholder_value and their consumers
+  test_o3_probes.py            # sql/o3_probes.py: statements, messages, driver-free import
   test_docs_commands.py        # Documented commands must run; README ingest reason table must list every REASON_*;
                                #   README load-aria options, refusal reasons and preflight messages must match the code
   test_installed_entry_point.py # Wheel install test (runs only with PY_O3_PACKAGING_TEST=1; CI `package` job)
   test_integration.py, test_o3_writer_mssql.py, test_aria_load_mssql.py  # Container tests
                                #   (scripts/mssql_integration.sh); skipped by default
+  test_container_test_names.py # AST: every name the container test modules use from src resolves locally
   test_gen_dwh_fixture_ddl.py  # tests/fixtures/aria_dwh/dwh_schema.sql matches the schema CSVs and DWH_COLUMNS
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
   test_rt_dvh_boundary.py      # Public-API boundary (AST): imports, first attribute after a name bound to rt_dvh, and
@@ -223,19 +228,28 @@ SQLTable (base: table_name, columns, sql_server_type)
     the top of the DDL; see README "PostgreSQL history", #44)
 - `ForeignKeysConstraints` generates ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY commands
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with INSERT commands
-- **Coded columns hold O3 codes (#253)**: a coded `...Id` column (its attribute lists standard values;
-  `AttributeToSQLColumn.is_coded`) stores the value's `NumericCode` as `varchar(32)` (`text` in PSQL), not its name, with an
-  FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names). `workflow.coded_foreign_key_constraints`
-  emits the FKs after the relationship FKs, named by `foreign_keys.coded_foreign_key_name` (never rebuild that name
-  elsewhere); the lookup is always emitted (`--include-lookup` is a deprecated no-op, `include_lookup` is always in
-  `BuildFlags`); on MSSQL a build fails above 253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`)
-  turns a value name into the code under the column's own attribute: the writers (`load-aria` `RowSchema.coded_value`,
-  `dicom_ingest` `coded_values`) use it (the `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned
-  equal to it by a test), while maps, rules and
-  `delivery_device_map.json` keep names. Both writers probe for the coded FK and abort or refuse on an older database,
-  which is rebuilt (no data migration); the O3 login needs read access to `StandardValuesLookup` for that probe.
-  Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy` toggle
-  (`src/Resources/migrations/README.md`)
+- **Coded columns hold O3 codes (#253)**: a coded `...Id` column (its attribute lists at least one non-placeholder
+  standard value; `AttributeToSQLColumn.is_coded`) stores the value's `NumericCode` as `varchar(32)` (`text` in PSQL),
+  not its name, with an FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names).
+  `workflow.coded_foreign_key_constraints` emits the FKs after the relationship FKs, named by
+  `foreign_keys.coded_foreign_key_name` (never rebuild that name elsewhere); the lookup is always emitted
+  (`--include-lookup` is a deprecated no-op, `include_lookup` is always in `BuildFlags`); on MSSQL a build fails above
+  253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`) turns a value name into the code under the
+  column's own attribute: the writers (`load-aria` `RowSchema.coded_value`, `dicom_ingest` `coded_values`) use it (the
+  `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned equal to it by a test), while maps, rules and
+  `delivery_device_map.json` keep names. Both writers probe (`sql/o3_probes.py`, shared and driver-free) for the schema
+  SHA, for `Patient` and `StandardValuesLookup` being visible, and for the coded FK to `NumericCode`, and abort or
+  refuse on an older database, which is rebuilt (no data migration). The probe tells "not visible" (the O3 login needs
+  `SELECT` on `Patient` and `StandardValuesLookup`: grant it) from "rebuild"; it also needs `SELECT` on
+  `O3SchemaVersion`, whose read failure is `O3SchemaVersion cannot be read or has no row`, and load-aria needs access to
+  `AriaSourceKey`. The rule has two predicates in `base/o3_standard_value.py`: `has_standard_values` (the naming
+  predicate: a non-empty list gives the `Id` suffix and the String type) and `is_coded` (the coding predicate: the list
+  holds a value that `is_placeholder_value` does not match). Every consumer derives from them; none re-tests
+  `len(standard_values_list)`. In a non-clean build an `Id` suffix therefore no longer implies coded: a placeholder-only
+  list ("Reference System..." / "Current ICD standard...") is text (`varchar(max)` / `text`) with no FK, and a mixed
+  list stays coded. `--clean` removes the placeholders with the same `is_placeholder_value`. A non-clean database built
+  before this is rebuilt. Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy`
+  toggle (`src/Resources/migrations/README.md`)
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient
 
 ### Key Design Patterns

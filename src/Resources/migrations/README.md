@@ -46,7 +46,10 @@ instead of adopting it.
 ## Coded columns store O3 codes
 
 A coded `...Id` column holds the value's NumericCode (`varchar(32)`) with a foreign key to
-`StandardValuesLookup (NumericCode)`, not the value name (#253). Consequences for a migration:
+`StandardValuesLookup (NumericCode)`, not the value name (#253). In a non-clean build a list that holds only
+placeholders (`Reference System...`, `Current ICD standard...`) is not coded: the column is plain text and has no foreign
+key (#258), so a database built non-clean before that is rebuilt, and a step that touches such a column stops at the
+catalog guard. Consequences for a migration:
 
 - The snapshot lists one foreign key per coded column, named by `coded_foreign_key_name`
   (`fk_<table>_<column>`). A changed table drops and re-adds them like the relationship foreign keys, which covers

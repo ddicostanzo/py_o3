@@ -95,6 +95,30 @@ class TestCodedColumnSet:
                     if codes.is_coded(a.string_code)]
         assert coded_columns(model_2026, _MSSQL) == expected
 
+    @pytest.mark.parametrize("path, clean, expected", [(_RESOURCES / "O3_20261106.json", False, 236),
+                                                       (_RESOURCES / "O3_20261106.json", True, 236),
+                                                       (_FIXED_2025, False, 161), (_FIXED_2025, True, 161),
+                                                       (_FIXED_2026, False, 218), (_FIXED_2026, True, 218)])
+    def test_coded_counts_do_not_depend_on_clean(self, path, clean, expected):
+        """#258: a placeholder-only list is not coded, so the non-clean count equals the clean count."""
+        assert len(coded_columns(_load(path, clean), _MSSQL)) == expected
+
+    @pytest.mark.parametrize("schema", ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709",
+                                        "O3_20261106", "O3_20261106_Fixed"])
+    def test_every_buildable_schema_has_the_same_coded_count_clean_and_raw(self, schema):
+        for sql_type in _SERVERS:
+            assert (len(coded_columns(_load(_RESOURCES / f"{schema}.json", False), sql_type))
+                    == len(coded_columns(_load(_RESOURCES / f"{schema}.json", True), sql_type)))
+
+    def test_no_foreign_key_is_emitted_for_a_placeholder_only_column(self):
+        raw = _load(_FIXED_2025, False)
+        pairs = coded_columns(raw, _MSSQL)
+        assert ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId") not in pairs
+        for sql_type in _SERVERS:
+            statements = coded_foreign_key_constraints(raw, sql_type)
+            assert len(statements) == 161
+            assert not [s for s in statements if "PrimaryICDCodesWhenTreatingSecondaryId" in s]
+
 
 class TestCodedForeignKeyStatements:
     @pytest.mark.parametrize("sql_type", _SERVERS)
@@ -325,7 +349,8 @@ class TestLookupForeignKeyLimit:
         with pytest.raises(ValueError, match="218"):
             ddl_commands(model_2026, _MSSQL, str(_FIXED_2026), clean=True)
 
-    def test_the_raw_2026_schema_would_be_248(self):
+    def test_the_raw_2026_schema_is_236_coded_columns(self):
+        # 248 before #258: the 12 placeholder-only lists of the raw release were coded, uncodably
         raw = _load(_RESOURCES / "O3_20261106.json", clean=False)
-        assert len(coded_columns(raw, _MSSQL)) == 248
-        check_lookup_foreign_key_limit(248, _MSSQL)
+        assert len(coded_columns(raw, _MSSQL)) == 236
+        check_lookup_foreign_key_limit(236, _MSSQL)

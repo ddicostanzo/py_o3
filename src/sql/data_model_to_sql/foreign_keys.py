@@ -109,8 +109,10 @@ def coded_columns(model: O3DataModel, sql_server_type: SupportedSQLServers,
     """
     The (table, column) pair of every coded column, in key element then attribute order.
 
-    A column is coded when ``AttributeToSQLColumn.is_coded`` says so: the same predicate that gives it the ``Id`` name
-    suffix and the ``varchar(32)`` type, so the foreign keys and the column types cannot disagree.
+    A column is coded when ``AttributeToSQLColumn.is_coded`` says so (``base.o3_standard_value.is_coded``): the same
+    predicate that gives it the ``varchar(32)`` type, so the foreign keys and the column types cannot disagree. The
+    ``Id`` name suffix is the broader naming predicate (``has_standard_values``): a column whose list holds only
+    placeholders keeps the suffix but is not coded and has no foreign key (#258).
 
     Parameters
     ----------

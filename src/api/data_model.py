@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from base.o3_attribute import O3Attribute
 from base.o3_key_element import O3KeyElement
+from base.o3_standard_value import has_standard_values
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -169,7 +170,7 @@ class O3DataModel:
         self.__standard_value_lists = {}
         for ke in self.__key_element_generator():
             for ele_attr in ke.list_attributes:
-                if len(ele_attr.standard_values_list) > 0:
+                if has_standard_values(ele_attr):
                     self.__standard_value_lists[(ke.string_code, ele_attr.string_code)] = ele_attr.standard_values_list
 
     def __collect_all_attribute_properties(self) -> None:

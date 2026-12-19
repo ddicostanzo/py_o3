@@ -19,6 +19,13 @@
         "reason": "TODO"
       },
       {
+        "table": "DiagStaging",
+        "from": "PrimaryICDCodesWhenTreatingSecondaryId",
+        "to": "PrimaryICDCodesWhenTreatingSecondary",
+        "decision": "TODO",
+        "reason": "TODO"
+      },
+      {
         "table": "PatientInformation",
         "from": "AlchoholDrinksPerWeekId",
         "to": "HistoryOfTobaccoUseId",
@@ -56,13 +63,6 @@
     ]
   },
   "toggles": [
-    {
-      "table": "DiagStaging",
-      "from": "PrimaryICDCodesWhenTreatingSecondaryId",
-      "to": "PrimaryICDCodesWhenTreatingSecondary",
-      "decision": "TODO",
-      "reason": "TODO"
-    },
     {
       "table": "HCO_SiteCapabilities",
       "from": "SiteCapabilitiesTimePointValueId",

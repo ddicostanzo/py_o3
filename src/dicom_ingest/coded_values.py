@@ -13,8 +13,9 @@ from pathlib import Path
 
 from api.data_model import O3DataModel
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
+from sql.o3_probes import PACKAGED_SCHEMA_FILE
 
-O3_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "Resources" / "O3_20261106_Fixed.json"
+O3_SCHEMA_PATH = PACKAGED_SCHEMA_FILE  # the file load-aria checks the database against
 
 # The attribute (string code) behind each coded column the ingest writes. The same column name can exist on other
 # tables with another attribute (TypeId, DoseUnitsId), so a column's code is always looked up under its own attribute.

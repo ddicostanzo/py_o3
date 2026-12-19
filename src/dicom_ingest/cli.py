@@ -27,18 +27,21 @@ from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
 from helpers.enums import ServerToConnect
+from sql import o3_probes
 
 logger = logging.getLogger(__name__)
 
 EXIT_REFUSED = 1  # at least one plan refused, or nothing to ingest
-EXIT_ABORT = 2  # bad template, delivery map, folder, pre-codes O3 database, or an unexpected error: nothing ingested
+EXIT_ABORT = 2  # bad template, delivery map, folder, unusable O3 database, or an unexpected error: nothing ingested
 SCHEMA_VERSION = 1
 REPORT_HEADER = ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
 PRIVATE_OUTPUT_REFUSAL = ("Error: cannot make the --report/--json-out file readable by its owner only; "
                           "nothing was written to it")
-CODED_SCHEMA_REFUSAL = ("Error: the O3 database was built before coded columns stored O3 codes "
-                        "(Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the "
-                        "current DDL. Nothing was written")
+
+
+def refusal(message: str) -> str:
+    """The line a run that aborts before writing prints for a fixed ``sql.o3_probes`` message."""
+    return f"Error: {message}. Nothing was written"
 
 
 class _QuietArgumentParser(argparse.ArgumentParser):
@@ -211,12 +214,17 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
 
     writer = None
     if not args.dry_run:
-        from sql.connection.mssql import MSSQLConnection  # lazy: pyodbc needs the ODBC driver, a dry run does not
+        message = None  # what stops the run; set by the probe or by a failed connection
+        try:
+            from sql.connection.mssql import MSSQLConnection  # lazy: pyodbc needs the ODBC driver, a dry run does not
 
-        conn = MSSQLConnection.create_connection(ServerToConnect.O3)
-        writer = O3Writer(conn.connection, template.name, machine_map)
-        if not writer.check_coded_schema():  # run-level abort: every plan would write codes into text columns
-            print(CODED_SCHEMA_REFUSAL, file=sys.stderr)
+            conn = MSSQLConnection.create_connection(ServerToConnect.O3)
+            writer = O3Writer(conn.connection, template.name, machine_map)
+            message = writer.schema_refusal()  # run-level abort: an unusable database fails every plan
+        except Exception as exc:  # noqa: BLE001 - the driver message can quote a connection string; class name only
+            message = o3_probes.MSG_O3.format(error_class=type(exc).__name__)
+        if message is not None:
+            print(refusal(message), file=sys.stderr)
             return EXIT_ABORT
 
     rows: list[list] = []  # [ordinal, directory, outcome, reason]

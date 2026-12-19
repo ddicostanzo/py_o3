@@ -17,6 +17,7 @@ import cli as top_cli
 from dicom_ingest import cli as ingest_cli
 from dicom_ingest import private_output, run_log, templates
 from helpers.enums import ServerToConnect
+from sql import o3_probes
 from tests.dicom_ingest_fixtures import (
     DoseRef,
     RoiSpec,
@@ -67,16 +68,23 @@ def _good_plan(root, number=1, **kw):
 
 
 class _Cursor:
-    def __init__(self, log, coded_fk=True):
+    def __init__(self, log, db):
         self.log = log
-        self.coded_fk = coded_fk
+        self.db = db
         self.rowcount = 1
         self._rows = []
 
     def execute(self, sql, *params):
         self.log.append((sql, params))
-        if "sys.foreign_keys" in sql:
-            self._rows = [(1 if self.coded_fk else 0,)]
+        for key, exc in self.db.fail_on:  # a driver error that quotes a value
+            if key in sql:
+                raise exc
+        if sql == o3_probes.VERSION_SQL:
+            self._rows = list(self.db.version_rows)
+        elif sql == o3_probes.VISIBLE_SQL:
+            self._rows = [(0 if params[0] in self.db.invisible else 1,)]
+        elif sql == o3_probes.CODED_FK_SQL:
+            self._rows = [(1 if self.db.coded_fk else 0,)]
         elif "OUTPUT INSERTED" in sql or "FROM Patient" in sql:
             self._rows = [(7,)]
         elif "FROM RTTreatedPlan p" in sql:
@@ -93,14 +101,16 @@ class _Cursor:
 
 
 class _Conn:
-    def __init__(self, log, coded_fk=True):
+    def __init__(self, log, db):
         self.log = log
-        self.coded_fk = coded_fk
+        self.db = db
         self.committed = 0
         self.closed = False
 
     def cursor(self):
-        return _Cursor(self.log, self.coded_fk)
+        if self.db.cursor_error is not None:
+            raise self.db.cursor_error
+        return _Cursor(self.log, self.db)
 
     def commit(self):
         self.committed += 1
@@ -119,25 +129,35 @@ class FakeMSSQL:
     log: list = []
     conns: list = []
     fail_from: int | None = None  # 1-based number of the first connection() call that raises; 1 is the probe
-    coded_fk = True  # the O3 database has the Patient.SexAtBirthId -> StandardValuesLookup foreign key
+    coded_fk = True  # the O3 database has the Patient.SexAtBirthId -> StandardValuesLookup NumericCode foreign key
+    # the newest O3SchemaVersion row: the packaged schema's SHA and BuildFlags without phi_allowed (ingest needs none)
+    version_rows: list = [(o3_probes.expected_schema_sha256(), "include_lookup")]
+    invisible: set = set()  # tables OBJECT_ID cannot see for the login
+    fail_on: list = []  # (statement substring, exception raised by execute)
+    cursor_error: Exception | None = None  # raised by conn.cursor()
+    create_error: Exception | None = None  # raised by MSSQLConnection.create_connection
 
     @classmethod
     def create_connection(cls, server):
         cls.created.append(server)
+        if cls.create_error is not None:
+            raise cls.create_error
         return cls()
 
     def connection(self):
         if FakeMSSQL.fail_from is not None and len(FakeMSSQL.conns) + 1 >= FakeMSSQL.fail_from:
             raise RuntimeError(f"cannot reach {MRN} {NAME}")
-        conn = _Conn(FakeMSSQL.log, FakeMSSQL.coded_fk)
+        conn = _Conn(FakeMSSQL.log, FakeMSSQL)
         FakeMSSQL.conns.append(conn)
         return conn
 
 
 @pytest.fixture
 def fake_db(monkeypatch):
-    FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail_from, FakeMSSQL.coded_fk = (
-        [], [], [], None, True)
+    (FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail_from, FakeMSSQL.coded_fk,
+     FakeMSSQL.version_rows, FakeMSSQL.invisible, FakeMSSQL.fail_on, FakeMSSQL.cursor_error,
+     FakeMSSQL.create_error) = ([], [], [], None, True, [(o3_probes.expected_schema_sha256(), "include_lookup")],
+                                set(), [], None, None)
     monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=FakeMSSQL))
     return FakeMSSQL
 
@@ -228,7 +248,8 @@ class TestReal:
         _good_plan(tmp_path / "in")
         fake_db.fail_from = 1
         assert _run(tmp_path / "in", "--template", "Default") == 2
-        assert "ingest failed (RuntimeError)" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert err.strip() == ingest_cli.refusal(o3_probes.MSG_O3.format(error_class="RuntimeError"))
         assert not [r for r in caplog.records if r.getMessage().startswith("plan #")]
         _assert_no_phi(caplog, capsys, tmp_path)
 
@@ -294,42 +315,128 @@ class TestReal:
         assert sorted((p[1], p[2]) for p in rows) == sorted([("Rectum", "Rectum1"), (ROI_PTV, ROI_PTV)])
 
 
-class TestCodedSchemaCheck:
-    def test_a_database_without_the_coded_foreign_key_aborts_before_any_write(self, tmp_path, fake_db, caplog, capsys):
+PROBE_STATEMENTS = [o3_probes.VERSION_SQL, o3_probes.VISIBLE_SQL, o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL]
+README = Path(__file__).resolve().parent.parent / "README.md"
+
+
+class TestSchemaProbe:
+    def _abort(self, tmp_path, fake_db, caplog, capsys, expected, statements):
+        """The run exits 2 printing the one refusal line, with nothing written and no plan connection opened."""
         caplog.set_level(logging.DEBUG)
         _good_plan(tmp_path / "in")
         report = tmp_path / "r.csv"
         report.write_text("old report")
-        fake_db.coded_fk = False
         assert _run(tmp_path / "in", "--template", "Default", "--report", report) == 2
-        err = capsys.readouterr().err
-        assert err.strip() == ingest_cli.CODED_SCHEMA_REFUSAL
-        statements = [sql for sql, _ in fake_db.log]
-        assert len(statements) == 1 and "sys.foreign_keys" in statements[0]  # the probe, then nothing
+        out = capsys.readouterr()
+        assert out.err.strip() == f"Error: {expected}. Nothing was written" == ingest_cli.refusal(expected)
+        assert out.out == ""
+        assert [sql for sql, _ in fake_db.log] == statements  # the probe, then nothing
         assert [c.committed for c in fake_db.conns] == [0] and fake_db.conns[0].closed
         assert not [r for r in caplog.records if r.getMessage().startswith("plan #")]
         assert report.read_text() == "old report"
 
-    def test_the_fixed_message_carries_no_dicom_data(self):
-        text = ingest_cli.CODED_SCHEMA_REFUSAL
-        for secret in (MRN, NAME, ROI_PTV, "SYNTHETIC", "UID"):
-            assert secret not in text
+    def test_a_database_without_the_coded_foreign_key_aborts_before_any_write(self, tmp_path, fake_db, caplog, capsys):
+        fake_db.coded_fk = False
+        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_CODED_FK, PROBE_STATEMENTS)
 
-    def test_the_readme_documents_the_fixed_message(self):
-        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
-        assert f"`{ingest_cli.CODED_SCHEMA_REFUSAL}`" in readme
+    def test_a_row_with_another_sha_aborts(self, tmp_path, fake_db, caplog, capsys):
+        fake_db.version_rows = [("0" * 64, "phi_allowed")]
+        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_VERSION, PROBE_STATEMENTS[:1])
+
+    @pytest.mark.parametrize("how", ["no row", "unreadable"])
+    def test_a_missing_or_unreadable_version_table_aborts(self, tmp_path, fake_db, caplog, capsys, how):
+        if how == "no row":
+            fake_db.version_rows = []
+        else:
+            fake_db.fail_on = [("O3SchemaVersion", RuntimeError(f"Invalid object name {MRN}"))]
+        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_VERSION_READ, PROBE_STATEMENTS[:1])
+
+    @pytest.mark.parametrize("table,statements", [("Patient", 2), ("StandardValuesLookup", 3)])
+    def test_an_invisible_table_aborts_naming_it(self, tmp_path, fake_db, caplog, capsys, table, statements):
+        fake_db.invisible = {table}
+        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_NOT_VISIBLE.format(table=table),
+                    PROBE_STATEMENTS[:statements])
+
+    def test_a_version_row_without_phi_allowed_passes(self, tmp_path, fake_db):
+        _good_plan(tmp_path / "in")
+        assert fake_db.version_rows[0][1] == "include_lookup"
+        assert _run(tmp_path / "in", "--template", "Default") == 0
+
+    def test_the_refusal_messages_carry_no_dicom_data(self):
+        for message in (o3_probes.MSG_VERSION, o3_probes.MSG_VERSION_READ, o3_probes.MSG_CODED_FK,
+                        o3_probes.MSG_NOT_VISIBLE.format(table="Patient"),
+                        o3_probes.MSG_O3.format(error_class="RuntimeError")):
+            for secret in (MRN, NAME, ROI_PTV, "SYNTHETIC", "UID"):
+                assert secret not in ingest_cli.refusal(message)
+
+    def test_the_readme_lists_every_message_ingest_can_print(self):
+        readme = README.read_text(encoding="utf-8")
+        printed = [o3_probes.MSG_VERSION, o3_probes.MSG_VERSION_READ, o3_probes.MSG_CODED_FK,
+                   o3_probes.MSG_NOT_VISIBLE.format(table="<Table>"),
+                   o3_probes.MSG_O3.format(error_class="<ClassName>")]
+        for message in printed:
+            assert f"`{message}`" in readme, message
+        assert "`Error: <message>. Nothing was written`" in readme
+        assert not hasattr(ingest_cli, "CODED_SCHEMA_REFUSAL")
 
     def test_the_probe_runs_once_before_the_first_plan_statement(self, tmp_path, fake_db):
         _good_plan(tmp_path / "in")
         _good_plan(tmp_path / "in", number=2)
         assert _run(tmp_path / "in", "--template", "Default") == 0
         statements = [sql for sql, _ in fake_db.log]
-        assert ["sys.foreign_keys" in sql for sql in statements].index(True) == 0
-        assert sum("sys.foreign_keys" in sql for sql in statements) == 1
+        assert statements[:4] == PROBE_STATEMENTS
+        assert sum(sql in (o3_probes.VERSION_SQL, o3_probes.CODED_FK_SQL) for sql in statements) == 2  # once each
 
     def test_a_dry_run_never_probes(self, tmp_path, no_db):
         _good_plan(tmp_path / "in")
         assert _run(tmp_path / "in", "--template", "Default", "--dry-run") == 0
+
+
+class TestO3ConnectionFailure:
+    """Any exception from the import, the connection or the probe prints MSG_O3 with its class name and exits 2."""
+
+    SENTINEL = "FAKE_DRIVER_SECRET_SENTINEL"
+
+    def _check(self, tmp_path, fake_db, caplog, capsys, error_class):
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        out = capsys.readouterr()
+        assert out.err.strip() == f"Error: cannot open the O3 connection ({error_class}). Nothing was written"
+        assert self.SENTINEL not in out.out + out.err + caplog.text and "Traceback" not in out.err
+        assert not [sql for sql, _ in fake_db.log if "INSERT" in sql or "UPDATE" in sql or "DELETE" in sql]
+        assert len(fake_db.conns) <= 1  # no plan connection
+
+    def test_create_connection_raising(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        fake_db.create_error = ValueError(f"Data source name not found {self.SENTINEL}")
+        self._check(tmp_path, fake_db, caplog, capsys, "ValueError")
+
+    def test_the_connection_factory_raising(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        fake_db.fail_from = 1  # the factory raises RuntimeError(f"cannot reach <MRN> <name>")
+        self._check(tmp_path, fake_db, caplog, capsys, "RuntimeError")
+
+    def test_the_cursor_raising(self, tmp_path, fake_db, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        fake_db.cursor_error = OSError(f"{self.SENTINEL} Login timeout")
+        self._check(tmp_path, fake_db, caplog, capsys, "OSError")
+
+    def test_the_lazy_import_raising(self, tmp_path, monkeypatch, caplog, capsys):
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setitem(sys.modules, "sql.connection.mssql", None)  # `from ... import` raises ImportError
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        out = capsys.readouterr()
+        assert out.err.strip() == "Error: cannot open the O3 connection (ModuleNotFoundError). Nothing was written"
+
+    def test_the_message_is_printed_outside_the_except_block(self, tmp_path, fake_db, monkeypatch):
+        """No exception context chains onto the print, so no driver text can reach a traceback."""
+        fake_db.create_error = ValueError(self.SENTINEL)
+        seen = []
+        monkeypatch.setattr(ingest_cli, "refusal", lambda message: seen.append(sys.exc_info()[1]) or message)
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        assert seen == [None]
 
 
 class TestAbort:

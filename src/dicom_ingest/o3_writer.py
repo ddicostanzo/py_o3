@@ -34,21 +34,12 @@ from dicom_ingest.coded_values import (
 )
 from dicom_ingest.models import PlanFacts, PlanOutcome, PlanStatus, SlotResult
 from dicom_ingest.slots import RX_TYPES
+from sql import o3_probes
 
 logger = logging.getLogger(__name__)
 
-# The coded-schema probe: 1 when a foreign key from the parent table's column to the lookup table exists. Same
-# statement as aria_load.preflight._CODED_FK_SQL (a test pins them equal); not imported from there because that
-# module needs the ODBC driver and an ingest dry run must not.
-_CODED_FK_SQL = (
-    "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.foreign_keys fk "
-    "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id "
-    "JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id "
-    "WHERE fk.parent_object_id = OBJECT_ID(?, N'U') AND fk.referenced_object_id = OBJECT_ID(?, N'U') "
-    "AND c.name = ?) THEN 1 ELSE 0 END")
-CODED_FK_PARENT_TABLE = "Patient"
+CODED_FK_PARENT_TABLE = o3_probes.CODED_FK_PARENT_TABLE
 CODED_FK_COLUMN = "SexAtBirthId"  # the DDL name of Patient_SexAtBirth
-CODED_FK_LOOKUP_TABLE = "StandardValuesLookup"
 
 _SELECT_PATIENT = "SELECT PatientId FROM Patient WHERE MRN = ?"
 _SELECT_PLAN = (
@@ -176,30 +167,31 @@ class O3Writer:
         self._template_name = template_name
         self._machine_map = normalize_delivery_device_map(machine_map or {})
 
-    def check_coded_schema(self) -> bool:
-        """Whether the O3 database stores codes in its coded columns (read-only probe, one short connection).
+    def schema_refusal(self) -> str | None:
+        """Why this O3 database cannot take the writer's codes, or None (read-only probe, one short connection).
 
-        Looks for a foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup`` in ``sys.foreign_keys``;
-        a database built before the coded columns stored O3 codes (#253) has none, and writing codes into it would
-        fail or store text it cannot join. The probe's own error counts as "no key": its message can quote a value.
+        Runs the shared ``sql.o3_probes`` steps in order and returns the first failure: the newest
+        ``O3SchemaVersion`` row has the packaged schema's SHA (``phi_allowed`` is not required), ``Patient`` and
+        ``StandardValuesLookup`` are visible to the login, and ``Patient.SexAtBirthId`` is a foreign key to
+        ``StandardValuesLookup.NumericCode``. Each step catches its own SQL error, so a driver message (it can quote
+        a value) is never kept.
 
-        Returns:
-            True when the foreign key exists; False when it is missing or the probe failed. Opening the connection
-            is not guarded: its failure propagates.
+        Returns
+        -------
+        str or None
+            The fixed message of the first step that failed; None when all three pass. Opening the connection and
+            its cursor is not guarded: their failure propagates (the CLI prints ``o3_probes.MSG_O3``).
         """
         conn = self._connection_factory()
         try:
-            try:
-                cur = conn.cursor()
-                cur.execute(_CODED_FK_SQL, CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, CODED_FK_COLUMN)
-                row = cur.fetchone()
-                present = row is not None and bool(row[0])
-            except Exception:  # noqa: BLE001 - the driver message is not printed; any probe error means "not coded"
-                present = False
+            cur = conn.cursor()
+            return (o3_probes.check_version(cur, o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE),
+                                            require_phi=False)
+                    or o3_probes.check_visible(cur)
+                    or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN))
         finally:
             self._rollback(conn)  # ends the read transaction
             self._close(conn)
-        return present
 
     def _resolve_codes(self, facts: PlanFacts) -> _PlanCodes:
         """Every O3 code the plan binds; raises ``UnknownStandardValue`` for a name its attribute does not list."""

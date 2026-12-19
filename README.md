@@ -101,10 +101,11 @@ write_sql_to_text("output.sql", fk_commands)
 
 ### Coded columns
 
-A coded column is an `...Id` column whose O3 attribute lists standard values (`Patient.SexAtBirthId`; 218 columns in
-the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for example `O3_0010100_00001` for `Male`, not
-the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key to `StandardValuesLookup (NumericCode)`.
-The column keeps its `Id` name; the lookup is always part of the DDL (#253). To read the names, join the lookup:
+A coded column is an `...Id` column whose O3 attribute lists at least one standard value that is not a placeholder (see
+below; `Patient.SexAtBirthId`; 218 columns in the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for
+example `O3_0010100_00001` for `Male`, not the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key
+to `StandardValuesLookup (NumericCode)`. The column keeps its `Id` name; the lookup is always part of the DDL (#253). To
+read the names, join the lookup:
 
 ```sql
 SELECT p.PatientId, l.StandardValueItemName AS SexAtBirth
@@ -117,6 +118,18 @@ lookup does not list. A code a later schema drops is deactivated in the lookup (
 stored codes keep resolving. `ingest-dicom` and `load-aria` write the code for the value under each column's own
 attribute, and the migration scripts (`migrate`) keep the columns, their foreign keys and the lookup in step. A
 database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
+
+An `Id` suffix does not always mean coded in a non-clean build (no `--clean`). There a standard values list can hold only
+placeholders (entries naming a reference system or an ICD standard, `Reference System...` or `Current ICD standard...`,
+which `--clean` removes). An `...Id` column with such a list is not coded: it has no foreign key to the lookup and holds
+text (`varchar(max)` on MSSQL, `text` in PostgreSQL), even where a clean build gives the same attribute a numeric type
+(for example `DistanceToPatientPrimaryResidenceDriving`, or the `HER2`, `G` and `ODXRS` columns of
+`DiagStagingBreast`). A list with a placeholder next to real values stays coded, and the placeholder's code is one of the
+codes its column accepts. The lookup rows do not change. A `--clean` build is unchanged, and so is any build of the
+packaged `O3_20261106_Fixed.json`, which has no placeholder-only list. A database built non-clean before this change has
+those placeholder-only columns as `varchar(32)` with a lookup foreign key; there is no migration for that, so rebuild it
+from the current DDL. A migration step that touches such a column stops at the catalog guard (the 2025 to 2026 step
+renames `DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId`).
 
 `StandardValueItemName` holds the raw O3 value name. On MSSQL it is `nvarchar(1024)` (#255), so a label outside the
 database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. On a CP1252
@@ -345,7 +358,8 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
-| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
+| `Patient` and `StandardValuesLookup` exist and the O3 login can see them (checked in that order; the first one it cannot see is named) | `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL` |
+| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
 
 The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
 run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
@@ -354,10 +368,12 @@ as missing.
 
 Existing O3 databases are scratch: one built before rule 6, without `AriaSourceKey` or before the coded columns stored O3
 codes is rebuilt from the current DDL (the coded columns are foreign keys to `StandardValuesLookup`).
-The O3 login needs read access to `StandardValuesLookup` (`SELECT` or `VIEW DEFINITION`): the foreign key probe reads the
-catalog, and for a login with no permission on the table `OBJECT_ID('StandardValuesLookup')` is NULL, so the probe
-reports the database as built before coded columns stored O3 codes although it is current. `ingest-dicom` has the same
-requirement.
+The O3 login needs `SELECT` on `O3SchemaVersion`, read access to `Patient` and `StandardValuesLookup` (`SELECT` or
+`VIEW DEFINITION`) and access to `AriaSourceKey` (with no permission on it `OBJECT_ID` is NULL and the check reports the
+table as missing): the foreign key probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is
+NULL, as it is for a table that does not exist. The visibility check runs first and reports the missing permission as
+such, naming the table, so a current database is no longer reported as built before coded columns stored O3 codes.
+`ingest-dicom` needs the same on `O3SchemaVersion`, `Patient` and `StandardValuesLookup`.
 There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
@@ -552,11 +568,11 @@ one only while it is NULL or still holds the value the loader last wrote (kept i
 value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
 Every other column the loader writes is overwritten when the DWH value changes.
 
-A coded `...Id` column (a column whose O3 attribute lists standard values) holds the `NumericCode` of the value, for
-example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name; `AriaSourceKey.SharedValues` holds the same
-codes. The maps and rules keep the readable O3 value names and the loader converts them to codes when it builds a row,
-for the column's own attribute. A name its attribute does not list refuses that patient as `internal error:
-UnknownStandardValue`; it is never written as NULL or as text.
+A coded `...Id` column (a column whose O3 attribute lists a standard value that is not a placeholder) holds the
+`NumericCode` of the value, for example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name;
+`AriaSourceKey.SharedValues` holds the same codes. The maps and rules keep the readable O3 value names and the loader
+converts them to codes when it builds a row, for the column's own attribute. A name its attribute does not list refuses
+that patient as `internal error: UnknownStandardValue`; it is never written as NULL or as text.
 
 ### Refusal reasons
 
@@ -692,13 +708,25 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   `delivery_device_map.json` stay readable value names; every `delivery_device_map.json` output must resolve to a
   code when the map is loaded (otherwise the run exits 2 before any DICOM is read), and a name that does not resolve
   at write time refuses the plan by its exception class name (`UnknownStandardValue`) before the writer connects.
-- Before the first plan, a real run (not `--dry-run`) checks that the O3 database was built with coded columns: it
-  looks for a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` in `sys.foreign_keys`. A database
-  built before that (it has the same schema SHA-256 but no such key) exits 2 with
-  `Error: the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL. Nothing was written`,
-  before any plan is computed or written. This is a run-level abort, not a per-plan reason. A probe that fails for any
-  other reason gives the same message, including a login without read access to `StandardValuesLookup` (see the
-  `load-aria` preflight section); a connection that cannot be opened exits 2 with `Error: ingest failed (<ClassName>)`.
+- Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
+  checks `load-aria` runs (see its preflight table): the newest `O3SchemaVersion` row has the SHA-256 of
+  `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and
+  `StandardValuesLookup` exist and the O3 login can see them, and `sys.foreign_keys` has a foreign key from
+  `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (a database built before coded columns stored O3 codes
+  has the same schema SHA but no such key). The first check that fails aborts the run, before any plan is computed or
+  written: exit 2 and `Error: <message>. Nothing was written` on stderr, where `<message>` is one of these (`<Table>` is
+  `Patient` or `StandardValuesLookup`; `<ClassName>` is the exception class of the connection failure, never its
+  text):
+  - `the O3 database was not built from the packaged O3_20261106_Fixed.json`
+  - `O3SchemaVersion cannot be read or has no row`
+  - `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL`
+  - `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
+  - `cannot open the O3 connection (<ClassName>)`
+
+  This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
+  and the O3 login needs read access to `O3SchemaVersion` (read for the schema SHA; without it the run aborts with
+  `O3SchemaVersion cannot be read or has no row`), `Patient` and `StandardValuesLookup` (see the `load-aria` preflight
+  section).
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

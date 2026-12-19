@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from api.data_model import O3DataModel
+from base.o3_standard_value import has_standard_values
 from etl.pipeline.extractor import ExtractQuery
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import column_name_for
@@ -72,7 +73,7 @@ class Loader:
             if not entry.is_active:
                 continue
             attr = self.__resolve_attribute(entry.o3_key_element, entry.o3_attribute)
-            o3_col = column_name_for(attr.string_code, len(attr.standard_values_list) > 0)
+            o3_col = column_name_for(attr.string_code, has_standard_values(attr))
             source_alias = entry.model_alias or entry.dwh_column
 
             mapping = mappings.get(entry.o3_key_element)

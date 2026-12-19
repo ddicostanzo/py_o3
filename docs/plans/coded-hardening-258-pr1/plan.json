@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "One coded predicate in base/ (placeholder-only lists keep the Id name but are not coded), with its migration fallout",
+      "depends_on": [],
+      "files": [
+        "src/base/o3_standard_value.py",
+        "src/base/o3_attribute.py",
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "src/api/standard_value_codes.py",
+        "src/api/data_model.py",
+        "src/migrations/diff.py",
+        "src/etl/pipeline/loader.py",
+        "src/aria_load/rows.py",
+        "tests/test_coded_predicate.py",
+        "tests/test_attribute_to_column.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_standard_value_codes.py",
+        "tests/test_coded_foreign_keys.py",
+        "tests/test_migration_diff.py",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json",
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json",
+        "tests/test_migration_decisions.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_fixtures.py",
+        "tests/test_migration_mssql.py",
+        "tests/test_o3_2026_ddl.py"
+      ],
+      "file_ops": {
+        "src/base/o3_standard_value.py": "modify",
+        "src/base/o3_attribute.py": "modify",
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "src/api/standard_value_codes.py": "modify",
+        "src/api/data_model.py": "modify",
+        "src/migrations/diff.py": "modify",
+        "src/etl/pipeline/loader.py": "modify",
+        "src/aria_load/rows.py": "modify",
+        "tests/test_coded_predicate.py": "create",
+        "tests/test_attribute_to_column.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_standard_value_codes.py": "modify",
+        "tests/test_coded_foreign_keys.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json": "modify",
+        "tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json": "modify",
+        "tests/test_migration_decisions.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_fixtures.py": "modify",
+        "tests/test_migration_mssql.py": "modify",
+        "tests/test_o3_2026_ddl.py": "modify"
+      },
+      "test_approach": "TDD. Unit tests for is_placeholder_value / has_standard_values / is_coded over plain-string and O3StandardValue lists (MagicMock attributes, SYNTHETIC_ names). Column-level tests through AttributeToSQLColumn. Model-level tests build every _BUILDABLE schema clean and raw. Golden tests run against the unchanged tests/fixtures/ddl/*.sql. Spec: docs/specs/2026-12-19-coded-hardening-258-pr1.md (Design > Predicate split; criteria 1-9). Migration fallout (same task, because the predicate change alone moves the draft and the snapshot sql_type): Regenerate fixtures only through `py-o3 migration-draft` (never by hand): draft to a temp file, carry decisions over by entry key with a short script, diff the parsed JSON. Unit tests over the generated real migration script text. The container test (tests/test_migration_mssql.py) cannot run locally (no Docker): it must collect with `pytest --collect-only` and is proven in integration.yml. Spec criteria 8a-8d, 13b (migration part).",
+      "criteria": [
+        "src/base/ exposes is_placeholder_value(name), has_standard_values(attribute) and is_coded(attribute) as module functions with NumPy docstrings, all three in src/base/o3_standard_value.py (no import cycle; not new O3Attribute properties); is_placeholder_value is True exactly when 'Reference System' or 'Current ICD standard' is a substring of the name; is_coded reads entries with str(value); unit tests cover an empty list, a placeholder-only list (each wording), a mixed list, a real-only list and plain-string entries",
+        "O3Attribute's --clean filter (__clean_standard_values_list) uses is_placeholder_value, and __clean_value_data_types and O3DataModel.standard_value_lists (data_model.py ~172) use has_standard_values; the clean DDL goldens still match",
+        "AttributeToSQLColumn.column_name uses has_standard_values and AttributeToSQLColumn.is_coded uses is_coded; for a placeholder-only attribute the column name ends in Id, is_coded is False and the type is the String type-map entry (varchar(max) on MSSQL, text on PSQL), not varchar(32); a mixed list stays coded and varchar(32); is_coded gains a NumPy Returns section",
+        "Generated non-clean 2025 _Fixed DDL (MSSQL and PSQL) holds 'PrimaryICDCodesWhenTreatingSecondaryId varchar(max) NULL' ('text NULL' on PSQL) byte-equal to the golden line and no coded FK on that column; tests/test_ddl_golden.py _narrow_coded_columns and _strip_coded_foreign_keys derive 'coded' from the shared predicate (not attr.standard_values_list), and a test asserts that column's golden line needs no allowance; the 2025 goldens are not edited",
+        "coded_columns (MSSQL) counts: raw O3_20261106.json non-clean 236 (was 248), 2025 _Fixed non-clean 161 (was 162), packaged 2026 _Fixed 218 clean and raw; for every _BUILDABLE schema the non-clean coded count equals the clean count; tests/test_coded_foreign_keys.py pins these and no longer re-derives the old rule (~93)",
+        "A test asserts no value in any standard values list of the packaged O3_20261106_Fixed.json is a placeholder, so has_standard_values == is_coded for every attribute there (structural pin that the default build is unchanged)",
+        "StandardValueCodes for a non-clean model: is_coded is False and codes_for/code_for raise UnknownStandardValue for every placeholder-only attribute; mixed-list attributes are coded and include the placeholder code; tests/test_standard_value_codes.py (~204) no longer re-derives the old rule",
+        "migrations/diff._column_def sets coded from is_coded (placeholder-only column: coded=False, values/codes as before), and _code_index reads only coded columns: a test with a placeholder-only column whose placeholder is relabelled between two snapshots reports no relabel; tests/test_migration_diff.py ~400 asserts coded == is_coded(attribute) (not bool(col.codes)) and the placeholder-only column keeps its codes",
+        "Guardrail [[two-validators-define-valid-differently-derive-dont-duplicate]]: one test asserts, for every attribute of every _BUILDABLE schema clean and raw, that AttributeToSQLColumn.is_coded, membership in foreign_keys.coded_columns, StandardValueCodes.is_coded and the snapshot ColumnDef.coded agree; a grep for any length comparison on standard_values_list (len(...) > 0, == 0, truthiness) and bool(values) in src/ finds each remaining use is the naming predicate via has_standard_values, none re-derives coded outside the base/ functions",
+        "etl/pipeline/loader.py calls column_name_for with has_standard_values; docstrings in standard_value_codes.py, aria_load/rows.py (~290), foreign_keys.coded_columns, AttributeToSQLColumn.is_coded and column_name_for, and the migrations/diff.ColumnDef docstring for coded/values (~79-82, 'Empty unless coded'), no longer say the Id suffix means coded",
+        "tests/test_attribute_to_column.py passes on every _BUILDABLE param (the ~410 assertion uses the shared predicate)",
+        "tests/fixtures/migrations/expected_draft_20250128_to_20261106.json is regenerated with `py-o3 migration-draft --from O3_20250128_Fixed.json --to O3_20261106_Fixed.json --phi-allowed`; tests/test_migration_cli.py reproduces it byte for byte; in it DiagStaging PrimaryICDCodesWhenTreatingSecondaryId -> PrimaryICDCodesWhenTreatingSecondary is under renames.columns, not toggles",
+        "Real 0001 keeps its top-level keys exactly (no relabels section is added); the draft (temp file, `py-o3 migration-draft --phi-allowed`) is used only to confirm that 0001's entry keys per section match the draft's; the only edit is moving the DiagStaging PrimaryICDCodesWhenTreatingSecondaryId -> PrimaryICDCodesWhenTreatingSecondary entry from toggles to renames.columns with decision 'rename' and its old reason; the parsed-JSON diff against the previous 0001 is exactly that one move; check_decisions validates it",
+        "The generated real migration script renames DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId with no type change and no abort pre-check for it; test_copy_toggle_is_a_rename_plus_alter_in_a_later_batch uses as its widening example \"EXEC sp_rename '[dbo].[HCO_SiteUnitUtilizationCount].[SiteUnitUtilizationCountNameOfUnitId]', 'SiteUnitUtilizationCountNameOfUnit', N'COLUMN';\" followed by \"ALTER TABLE [dbo].[HCO_SiteUnitUtilizationCount] ALTER COLUMN [SiteUnitUtilizationCountNameOfUnit] varchar(max) NOT NULL;\"",
+        "A unit test asserts the real 0001 script's catalog guard lists DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId as varchar(max) NULL (what stops a #257-built database with the stale varchar(32) + FK column)",
+        "A new unit test on a hand-built nullable coded->plain copy pair asserts the generated abort pre-check counts both [T] and [THistory] (no real nullable copy toggle remains after the move)",
+        "tests/test_migration_mssql.py: the existing seed row at ~622 (add(\"DiagStaging\", \"PrimaryICDCodesWhenTreatingSecondaryId\", \"PrimaryICDCodesWhenTreatingSecondary\", None, None, None)) gets three SYNTHETIC_ ICD-like text values (v1, v2, gone; like the RTTreatedPlan row), so _assert_checks proves the value arrives in PrimaryICDCodesWhenTreatingSecondary in the current table and in history after the real migration (no FK refuses it on the 2025 non-clean build); test_real_copy_toggle_on_a_nullable_source_aborts_on_any_stored_code is removed (its premise is gone; nullable fail-closed coverage is the new unit test); the REAL_OVERRIDES comment (~588) and the test_ac7 comments say 10 copy columns, none seeded; len(copies) == 10 and due stays 12 (renames 7 + converts, no seeded copy); no _real_book().codes(...) call asks for the PrimaryICD column; the module collects locally with pytest --collect-only",
+        "tests/test_o3_2026_ddl.py test_raw_plus_edits_vs_fixed (~166-172): the expected type of a former ...Id column comes from the shared predicate (varchar(32) / text when is_coded, else the String type-map entry, same nullability); passes for mssql and psql",
+        "At the end of task-01 the full local suite is green (the simulated predicate change made 25 failures and 44 errors, all in task-01's files)",
+        "Every pinned migration count follows (7 column renames and 11 toggles in the draft; real 0001 copy toggles 11 -> 10): tests/test_migration_decisions.py (~120), tests/test_migration_diff.py (~500, ~507 and the kinds counts), tests/test_migration_script.py (~263: 7 + 10 + 7; ~1221: 10 and the test name), tests/test_migration_mssql.py (~718: len(copies) == 10; due at ~732 stays 12); a grep for other pins finds none left"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Driver-free sql/o3_probes.py; load-aria preflight composes its steps (visibility of Patient and the lookup, NumericCode FK)",
+      "depends_on": [],
+      "files": [
+        "src/sql/o3_probes.py",
+        "src/aria_load/preflight.py",
+        "src/dicom_ingest/coded_values.py",
+        "tests/test_o3_probes.py",
+        "tests/aria_load/test_preflight.py",
+        "tests/test_aria_load_mssql.py",
+        "README.md",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_docs_commands.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/sql/o3_probes.py": "create",
+        "src/aria_load/preflight.py": "modify",
+        "src/dicom_ingest/coded_values.py": "modify",
+        "tests/test_o3_probes.py": "create",
+        "tests/aria_load/test_preflight.py": "modify",
+        "tests/test_aria_load_mssql.py": "modify",
+        "README.md": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_docs_commands.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "TDD with mocked cursors (tests/aria_load/aria_fakes.py style) that answer each probe statement and can raise a driver error carrying a sentinel. A subprocess test checks sys.modules for pyodbc. The container test (tests/test_aria_load_mssql.py) runs only in integration.yml; it must collect locally. Messages are fixed text: tests assert exact strings and sentinel absence. Spec: Design > Shared probes; criteria 10-13, 16, 17, 18 (preflight table part), 20 (load-aria).",
+      "criteria": [
+        "src/sql/o3_probes.py exists and holds PACKAGED_SCHEMA_FILE, expected_schema_sha256, PHI_FLAG, CODED_FK_PARENT_TABLE = 'Patient', the version / visibility / coded-FK SQL, and the messages MSG_VERSION_READ, MSG_VERSION, MSG_PHI, MSG_CODED_FK, MSG_O3 (texts unchanged from today's preflight) plus MSG_NOT_VISIBLE = \"{table} does not exist or the O3 login cannot see it; grant the login SELECT on {table}, or rebuild the database from the current DDL\"; step functions check_version(cursor, expected_sha, require_phi), check_visible(cursor) and check_coded_fk(cursor, column) each return their failure message or None and map their own SQL error to their own failure without keeping the driver message; CODED_FK_ATTRIBUTE stays in preflight",
+        "Importing sql.o3_probes in a fresh interpreter does not import pyodbc (subprocess test on sys.modules)",
+        "The coded-FK SQL passes only for an FK from Patient.SexAtBirthId to StandardValuesLookup.NumericCode: it joins sys.columns on the referenced column and binds 'NumericCode' as a parameter; a mocked-cursor test checks the bound parameters (parent table, lookup table, column, NumericCode)",
+        "check_visible checks Patient, then StandardValuesLookup (each name bound as a parameter) and returns MSG_NOT_VISIBLE formatted with the first table the login cannot see; the lookup name is foreign_keys.LOOKUP_TABLE_NAME; an error, None or 0 from a table's query returns MSG_NOT_VISIBLE naming that table",
+        "aria_load.preflight runs version (require_phi=True), AriaSourceKey, visible, coded FK, clock in that order; when the lookup is invisible it fails with MSG_NOT_VISIBLE naming StandardValuesLookup (not MSG_CODED_FK), and with Patient invisible it names Patient; its other messages keep their text",
+        "aria_load.preflight has no CODED_FK_LOOKUP_TABLE or _CODED_FK_SQL of its own; the statements it binds are the o3_probes objects (identity checks with `is`); it re-exports every message by name (MSG_VERSION = o3_probes.MSG_VERSION, ...) so tests/test_docs_commands.py still collects them from vars(preflight); preflight.SCHEMA_FILE and dicom_ingest.coded_values.O3_SCHEMA_PATH are aliases of o3_probes.PACKAGED_SCHEMA_FILE; expected_schema_sha256 stays importable from preflight",
+        "Leak tests: a driver error carrying a sentinel in any of the version, visibility or coded-FK steps never reaches the preflight message",
+        "README load-aria preflight table lists the visibility check with its message (templated as <Table>) and the coded-FK row names NumericCode; the paragraph on the O3 login's read access says a missing permission is now reported as such; tests/test_docs_commands.py passes",
+        "tests/test_aria_load_mssql.py (~469-478) uses o3_probes instead of the removed preflight constants, and a new container test: CREATE LOGIN [FAKE_...] WITH PASSWORD ... , CHECK_POLICY = OFF; in the test database CREATE USER FOR LOGIN; GRANT SELECT ON dbo.O3SchemaVersion, dbo.Patient and dbo.AriaSourceKey; no role membership; nothing on StandardValuesLookup. preflight._o3_checks(conn, expected_schema_sha256(), 'SexAtBirthId') over that login fails with MSG_NOT_VISIBLE naming StandardValuesLookup; after GRANT SELECT ON dbo.StandardValuesLookup it passes; finally DROP USER, then _drop_login (pattern of tests/test_o3_writer_mssql.py ~206-248); the module collects locally with pytest --collect-only",
+        "tests/test_dicom_o3_writer.py: test_the_probe_is_the_same_statement_as_the_load_aria_preflight (~455-468) is replaced by `is` checks between the objects preflight binds and o3_probes; the file passes at the end of task-02 (task-03 later rewrites the ingest side)",
+        "tests/test_docs_commands.py: the preflight MSG_ count pin (~190) becomes 13 and the README check covers MSG_NOT_VISIBLE (templated {table} -> <Table>)",
+        "tests/aria_load/aria_fakes.py o3_answers gains invisible: str | None (answers 0 for the visibility statement bound to that table name, distinguishing it from the AriaSourceKey OBJECT_ID statement by its bound parameter); the default answers keep tests/aria_load/test_cli.py and test_runner.py green",
+        "At the end of task-02 the full local suite is green"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "ingest-dicom probe: schema SHA, visibility and NumericCode FK via o3_probes; O3 connection failure message",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "src/dicom_ingest/cli.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_dicom_ingest_cli.py",
+        "tests/test_o3_writer_mssql.py",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "src/dicom_ingest/cli.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify",
+        "tests/test_o3_writer_mssql.py": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "TDD with the existing fake connection/cursor in tests/test_dicom_ingest_cli.py (~76-86), extended to answer the version, visibility and coded-FK statements; failures injected per step; a sentinel-carrying exception proves no driver text is printed. Container tests in tests/test_o3_writer_mssql.py run only in integration.yml and must collect locally. Spec: Design > ingest-dicom; criteria 10, 11, 12, 13, 13a, 13b (writer part), 14, 15, 17, 18 (ingest refusal list), 20 (ingest).",
+      "criteria": [
+        "O3Writer.check_coded_schema is removed; O3Writer.schema_refusal() -> str | None (NumPy docstring) runs o3_probes.check_version(require_phi=False), check_visible and check_coded_fk on one short connection (rollback and close as today) and returns the first failure message or None; each step's execute/fetch errors are caught inside its step, so only the connection factory call and conn.cursor() can raise; dicom_ingest/o3_writer.py has no CODED_FK_LOOKUP_TABLE or _CODED_FK_SQL of its own and binds the o3_probes objects (identity checks with `is`)",
+        "Importing dicom_ingest.o3_writer and dicom_ingest.cli in a fresh interpreter does not import pyodbc (subprocess test on sys.modules)",
+        "ingest aborts with exit 2, nothing written and no plan connection opened, printing 'Error: <message>. Nothing was written' for: a version row with another SHA (MSG_VERSION); a missing table, missing row or unreadable O3SchemaVersion (MSG_VERSION_READ); Patient or StandardValuesLookup invisible (MSG_NOT_VISIBLE naming the table); no FK to StandardValuesLookup.NumericCode (MSG_CODED_FK); a version row whose BuildFlags lack phi_allowed passes",
+        "dicom_ingest/cli.py wraps the lazy import, MSSQLConnection.create_connection(...) and the schema_refusal() call in one try; any exception escaping it prints 'Error: ' + o3_probes.MSG_O3.format(error_class=<ExceptionClass>) + '. Nothing was written' with exit 2; a test raises an exception carrying a sentinel and asserts the sentinel is absent from stdout and stderr",
+        "tests/test_dicom_ingest_cli.py: the fake cursor answers all probe statements, the pinned probe statement (~308) and the 'ingest failed (RuntimeError)' pin (~229-231) follow the new behaviour; tests/test_dicom_o3_writer.py (~35, ~455-468) imports from o3_probes",
+        "CODED_SCHEMA_REFUSAL is removed; cli.refusal(msg) returns 'Error: ' + msg + '. Nothing was written'; a test renders each o3_probes message ingest can print with {table} -> <Table> and {error_class} -> <ClassName> and asserts each is in README.md in backticks; the README ingest-dicom refusal list holds them",
+        "tests/test_o3_writer_mssql.py: the probe tests (~192-197) call schema_refusal() and assert None on the rebuilt database and MSG_CODED_FK on database_without_coded_foreign_keys (which passes the version and visibility steps); a new container test: CREATE LOGIN [FAKE_...] WITH PASSWORD ..., CHECK_POLICY = OFF; CREATE USER FOR LOGIN in the test database; GRANT SELECT ON dbo.O3SchemaVersion and dbo.Patient; no role membership; nothing on StandardValuesLookup; schema_refusal() over that login returns MSG_NOT_VISIBLE formatted with StandardValuesLookup, and after GRANT SELECT ON dbo.StandardValuesLookup it returns None; finally DROP USER then _drop_login; the module collects locally with pytest --collect-only",
+        "Leak tests: for each of the version, visible and coded-FK steps, a driver error carrying a sentinel yields that step's message and the sentinel is absent from stdout and stderr",
+        "At the end of task-03 the full local suite is green"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Docs: non-clean Id columns, old non-clean databases, AGENTS.md predicate and o3_probes",
+      "depends_on": [
+        "task-01",
+        "task-02",
+        "task-03"
+      ],
+      "files": [
+        "README.md",
+        "AGENTS.md",
+        "src/Resources/migrations/README.md",
+        "tests/fixtures/ddl/README.md",
+        "tests/test_container_test_names.py"
+      ],
+      "file_ops": {
+        "README.md": "modify",
+        "AGENTS.md": "modify",
+        "src/Resources/migrations/README.md": "modify",
+        "tests/fixtures/ddl/README.md": "modify",
+        "tests/test_container_test_names.py": "create"
+      },
+      "test_approach": "Docs only; tests/test_docs_commands.py, tests/test_dicom_ingest_cli.py README checks and tests/test_rt_dvh_pin_docs.py must stay green. A final grep over README.md, AGENTS.md and tests/ for the removed constants (CODED_FK_LOOKUP_TABLE, _CODED_FK_SQL, CODED_SCHEMA_REFUSAL if removed) and for container-only references in scripts/mssql_integration.sh heredocs. Spec criteria 13b (grep), 18, 19, 21.",
+      "criteria": [
+        "README states that in a non-clean build an ...Id column whose standard values list holds only placeholders ('Reference System...' / 'Current ICD standard...') is not coded (no lookup FK) and is text (varchar(max) / text) even where a clean build gives it a numeric type, and that a database built non-clean before this change is rebuilt",
+        "AGENTS.md coded-columns bullet says an Id suffix no longer implies coded in non-clean builds and names the base/ predicate functions; its project-structure tree lists sql/o3_probes.py; src/Resources/migrations/README.md and tests/fixtures/ddl/README.md mention the change only where they describe the coded rule",
+        "A new local test (AST over tests/test_o3_writer_mssql.py, tests/test_aria_load_mssql.py, tests/test_migration_mssql.py, tests/test_integration.py) resolves every attribute access <src module alias>.<name> on a src module against the imported module with hasattr, so a removed name (CODED_FK_LOOKUP_TABLE, _CODED_FK_SQL, CODED_SCHEMA_REFUSAL, check_coded_schema, ...) fails locally even inside function bodies; a grep of the scripts/mssql_integration.sh heredocs finds none of those names; scripts/mssql_integration.sh needs no change (it takes the coded FK count from the DDL file)",
+        "tests/test_docs_commands.py, tests/test_dicom_ingest_cli.py and tests/test_rt_dvh_pin_docs.py pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-04"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-19",
+    "spec": "docs/specs/2026-12-19-coded-hardening-258-pr1.md",
+    "profile": "project-profile.yml",
+    "issue": "#258 (PR 1 of 2; Refs, not Closes)",
+    "guardrails": [
+      "Each worktree uses its own venv: UV_PROJECT_ENVIRONMENT=<local-disk>/.venvs/py_o3-258-<task-id> (session: py_o3-258), set in the shell only, never written to a tracked file; never the shared py_o3 venv",
+      "Run tests with `uv run --extra dev python -X utf8=0 -m pytest` and PYTHONUTF8=0 before pushing anything that reads generated DDL",
+      "2025 DDL goldens tests/fixtures/ddl/*.sql are never edited; decisions fixtures change only via migration-draft (plus carrying decisions over by key)",
+      "HIPAA: SYNTHETIC_/FAKE_ test data only; messages are fixed text, never a value",
+      "Leave untracked scripts/clinical_lattice_rerun.py alone; stage files by name",
+      "Vault: [[two-validators-define-valid-differently-derive-dont-duplicate]] (task-01 agreement test)"
+    ],
+    "gates": [
+      "ruff check . clean (except the untracked scripts/clinical_lattice_rerun.py)",
+      "full suite green with PYTHONUTF8=0 and -X utf8=0",
+      "orchestrator: SHA-256 of default MSSQL and PSQL DDL (AGENTS.md flags) equal at base 273f101 and head, reported in the PR body",
+      "merge only when required CI checks and the integration.yml run are green on the head SHA, re-checked after any review-fix commit"
+    ]
+  }
+}

@@ -587,9 +587,10 @@ def _guid(n):
     return str(uuid.UUID(int=n))
 
 
-# Real pair. GUID text for O3Relationship (review-group-3 seed constraints). The 11 coded <-> plain copy columns are never
-# seeded: a copy aborts on any stored value, current or history (#253, task-08), and 10 of the 11 are NOT NULL, so their
-# tables (the HCO_* ones) stay empty in the migrated database; only DiagStaging's nullable one is seeded, as NULL.
+# Real pair. GUID text for O3Relationship (review-group-3 seed constraints). The 10 coded <-> plain copy columns are never
+# seeded: a copy aborts on any stored value, current or history (#253, task-08), and all 10 are NOT NULL, so their
+# tables (the HCO_* ones) stay empty in the migrated database. DiagStaging.PrimaryICDCodesWhenTreatingSecondary is no
+# copy since #258 (a placeholder-only list is plain text on both sides): it is an ordinary rename and is seeded.
 REAL_OVERRIDES = {("O3Relationship", "KeyElementGUID1"): _guid(1), ("O3Relationship", "KeyElementGUID2"): _guid(2)}
 
 
@@ -619,9 +620,10 @@ def _real_seeds():
     add("DVHCurve", "CummulativeDVH", "CumulativeDVH", "SYNTHETIC_dvh_v1", "SYNTHETIC_dvh_v2", "SYNTHETIC_dvh_gone")
     add("DVHMetric", "Name", "Name", "SYNTHETIC_metric_v1", "SYNTHETIC_metric_v2", "SYNTHETIC_metric_gone")
     seeds.append(Seed("DVHIngestSource"))  # FK to DVHCurve is dropped and re-added over a row
-    # the coded -> plain copy column of a table that may hold rows: nullable, so NULL passes the fail-closed pre-check
+    # a placeholder-only list (#258): varchar(max) with no foreign key, so it takes ICD-like text and the rename carries
+    # it over, in the current table and in history
     add("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId", "PrimaryICDCodesWhenTreatingSecondary",
-        None, None, None)
+        "SYNTHETIC_icd_v1", "SYNTHETIC_icd_v2", "SYNTHETIC_icd_gone")
     add("DiagStaging", "HistologyId", "HistologyId", *book.codes("DiagStaging", "HistologyId", 3, stale=True))
     add("DiagStagingHN", "HPVStatus", "HPVStatus", Decimal(1), Decimal(2), Decimal(3), lambda d: f"{d:.9f}")
     add("DiagStagingHN", "LocationOfBiopsyAtDiagnosis", "LocationOfBiopsyAtDiagnosis", 7, 8, 9, str)
@@ -715,9 +717,9 @@ def test_ac7_real_values_and_periods(real):
     seeded = {seed.table for seed in real.seeds}
     copies = {(t["table"], t["to"]) for t in decisions["toggles"] if t["decision"] == "copy"}
     converts = {(t["table"], t["column"]) for t in decisions["type_changes"] if t["decision"] == "convert"}
-    assert len(copies) == 11
-    # A coded <-> plain copy aborts on any stored value, current or history, so the pass case has them all NULL: the
-    # nullable one (DiagStaging) is seeded as NULL, the other ten are NOT NULL and their tables hold no row at all.
+    assert len(copies) == 10
+    # A coded <-> plain copy aborts on any stored value, current or history, so the pass case has them all NULL: all
+    # ten are NOT NULL and their tables hold no row at all (no copy is seeded).
     # A convert in such a table cannot be seeded either; these two (YearOfInstallation, SiteStaffCountID) have no value
     # check here, only the catalog comparison (test_ac6) and the script text (tests/test_migration_script.py).
     empty_tables = {table for table, _ in copies} - seeded
@@ -727,7 +729,7 @@ def test_ac7_real_values_and_periods(real):
     assert unseeded_converts == {("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoYearOfInstallation"),
                                  ("HCO_SiteStaff", "SiteStaffCountID")}
     due = {(r["table"], r["to"]) for r in decisions["renames"]["columns"]}
-    due |= {key for key in copies if key[0] in seeded}  # DiagStaging: NULL stays NULL
+    due |= {key for key in copies if key[0] in seeded}  # none: every copy's table is empty
     due |= converts - unseeded_converts
     assert len(due) == 12 and due <= checked, f"decisions without a value check: {sorted(due - checked)}"
     for table in sorted(empty_tables):  # nothing was seeded, and the migration adds no row
@@ -1063,20 +1065,6 @@ def _assert_value_name_rejected(database, table, column, name, code):
         with pytest.raises(pyodbc.IntegrityError):
             seeder.insert(table, **{column: name})
         seeder.insert(table, **{column: code})
-    finally:
-        seeder.close()
-
-
-def test_real_copy_toggle_on_a_nullable_source_aborts_on_any_stored_code(work, real):
-    """DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId holds a code in the current table, then only in history."""
-    database = _build(work, "cpnull", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
-    (code,) = _real_book().codes("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId")
-    seeder = Seeder(database, REAL_OVERRIDES, _real_book())
-    try:
-        pk = seeder.insert("DiagStaging", PrimaryICDCodesWhenTreatingSecondaryId=code)
-        _copy_abort(database, real.script, work, "DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId", "current", code)
-        seeder.update("DiagStaging", pk, PrimaryICDCodesWhenTreatingSecondaryId=None)  # the code now lives in history only
-        _copy_abort(database, real.script, work, "DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId", "history", code)
     finally:
         seeder.close()
 

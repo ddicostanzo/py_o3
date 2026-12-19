@@ -19,6 +19,13 @@
         "reason": "Spelling fix of the StringCode; same NumericCode and identical definition"
       },
       {
+        "table": "DiagStaging",
+        "from": "PrimaryICDCodesWhenTreatingSecondaryId",
+        "to": "PrimaryICDCodesWhenTreatingSecondary",
+        "decision": "rename",
+        "reason": "2025 list was only a reference-system note; the column held the ICD code text"
+      },
+      {
         "table": "PatientInformation",
         "from": "AlchoholDrinksPerWeekId",
         "to": "HistoryOfTobaccoUseId",
@@ -56,13 +63,6 @@
     ]
   },
   "toggles": [
-    {
-      "table": "DiagStaging",
-      "from": "PrimaryICDCodesWhenTreatingSecondaryId",
-      "to": "PrimaryICDCodesWhenTreatingSecondary",
-      "decision": "copy",
-      "reason": "2025 list was only a reference-system note; the column held the ICD code text"
-    },
     {
       "table": "HCO_SiteCapabilities",
       "from": "SiteCapabilitiesTimePointValueId",

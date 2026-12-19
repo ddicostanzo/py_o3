@@ -9,6 +9,7 @@ import pytest
 
 from api.data_model import O3DataModel
 from api.workflow import coded_foreign_key_constraints, foreign_key_constraints
+from base.o3_standard_value import has_standard_values, is_coded
 from helpers.enums import SupportedSQLServers
 from migrations.diff import (
     ColumnDef,
@@ -397,7 +398,29 @@ class TestCodes:
         for snap in snaps:
             for table in snap.tables.values():
                 for col in table.columns:
-                    assert len(col.values) == len(col.codes) and bool(col.codes) == col.coded, (table.name, col.name)
+                    assert len(col.values) == len(col.codes), (table.name, col.name)
+
+    def test_coded_is_the_shared_predicate_and_a_placeholder_only_column_keeps_its_codes(self):
+        """#258: ``coded`` is ``is_coded(attribute)``, not "has codes"; the 2025 _Fixed raw build has one
+        placeholder-only list, whose column is not coded but still lists its placeholder and its code."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = O3DataModel(str(OLD_REAL), clean=False)
+            snap = snapshot_model(model)
+        placeholder_only = 0
+        for ke in model.key_elements.values():
+            table = KeyElementTableCreator(SupportedSQLServers.MSSQL, ke).table_name
+            columns = {c.name: c for c in snap.tables[table].columns}
+            for attribute in ke.list_attributes:
+                column = AttributeToSQLColumn(attribute, False, SupportedSQLServers.MSSQL)
+                col = columns[column.column_name]
+                assert col.coded == is_coded(attribute), (table, col.name)
+                if has_standard_values(attribute) and not is_coded(attribute):
+                    placeholder_only += 1
+                    assert (table, col.name) == ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId")
+                    assert col.coded is False and len(col.codes) == len(col.values) >= 1
+                    assert col.sql_type == "varchar(max)"
+        assert placeholder_only == 1
 
 
 class TestCodedForeignKeys:
@@ -452,6 +475,31 @@ class TestRelabels:
         new = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Three"), codes=("c1", "c3"))))
         assert find_relabels(old, new) == ()
 
+    def test_a_relabelled_placeholder_in_a_placeholder_only_column_is_no_relabel(self):
+        """#258: the column is not coded, so its placeholder code is stored nowhere and cannot be relabelled."""
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Reference System(s) for Values: SYNTHETIC_ICD",),
+                             codes=("c1",))))
+        new = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Reference System(s) for Values: SYNTHETIC_OTHER",),
+                             codes=("c1",))))
+        column = old.tables["SYNTHETICT"].columns[0]
+        assert column.coded is False and column.codes == ("c1",)  # the codes are kept, the column is not coded
+        assert find_relabels(old, new) == ()
+        assert find_relabels(new, old) == ()
+
+    def test_a_placeholder_code_moved_to_a_coded_column_is_no_relabel(self):
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Current ICD standard value set",), codes=("c1",))))
+        new = _snap(_t(_attr("SYNTHETICT_B", "O3_1_2", values=("One",), codes=("c1",))))
+        assert find_relabels(old, new) == ()
+
+    def test_the_same_change_in_a_mixed_list_is_a_relabel(self):
+        old = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Reference System(s) for Values: SYNTHETIC_ICD", "One"),
+                             codes=("c1", "c2"))))
+        new = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("Reference System(s) for Values: SYNTHETIC_OTHER", "One"),
+                             codes=("c1", "c2"))))
+        assert old.tables["SYNTHETICT"].columns[0].coded is True
+        [r] = find_relabels(old, new)
+        assert r.code == "c1"
+
     def test_a_column_without_codes_fails_loudly(self):
         snap = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One",))))
         table = snap.tables["SYNTHETICT"]
@@ -496,20 +544,23 @@ class TestRealPair:
         assert ("DVHCurve", "CummulativeDVH", "CumulativeDVH") in found
         assert ("PatientInformation", "AlchoholDrinksPerWeekId", "HistoryOfTobaccoUseId") in found
         assert ("RTCourse", "InvolvesReirradiation", "InvolvesReIrradiation") in found  # case-only
-        # findings.md says 7, but names 6 and an independent global NumericCode match finds 6 (plus the 12 toggles)
-        assert len(found) == 6
+        # findings.md says 7; since #258 the PrimaryICD pair (a placeholder-only list becomes plain text) is a plain
+        # rename too, so the independent global NumericCode match finds 7 (plus the 11 toggles)
+        assert ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId", "PrimaryICDCodesWhenTreatingSecondary") in found
+        assert len(found) == 7
         changed = {c.old for c in real_diff.rename_candidates if c.comparison.changed}
         assert changed == {"AlchoholDrinksPerWeekId", "InvolvesReirradiation"}  # the relabel (value list), and rule 6 (nullability)
 
     def test_named_toggle(self, real_diff):
         found = {(t.table, t.old, t.new): t for t in real_diff.toggles}
         assert ("HCO_SiteCount", "SiteCountValueId", "SiteCountValue") in found
-        assert len(found) == 12
+        assert len(found) == 11
+        assert ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId", "PrimaryICDCodesWhenTreatingSecondary") not in found
         kinds = sorted((t.comparison.old_type, t.comparison.new_type) for t in found.values())
-        # a coded column is varchar(32) (#253); the two plain text columns it becomes are varchar(max), a widening
+        # a coded column is varchar(32) (#253); the one plain text column it becomes is varchar(max), a widening
         assert kinds.count(("varchar(32)", "int")) == 9
         assert kinds.count(("decimal(19,9)", "varchar(32)")) == 1
-        assert kinds.count(("varchar(32)", "varchar(max)")) == 2
+        assert kinds.count(("varchar(32)", "varchar(max)")) == 1
         assert not [k for k in kinds if k[0] == "varchar(max)"]
 
     def test_hpv_status_cross_family(self, real_diff):
