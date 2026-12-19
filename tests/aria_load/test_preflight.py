@@ -14,6 +14,8 @@ from aria_load import patient_class, preflight, queries
 from aria_load.maps import MapError
 from aria_load.preflight import PreflightError, expected_schema_sha256, run_preflight
 from helpers.enums import ServerToConnect
+from sql import o3_probes
+from sql.data_model_to_sql import foreign_keys
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
     RUN_START,
@@ -347,7 +349,9 @@ class TestOneCheckFails:
         assert len(probes) == 1
         sql, params = probes[0]
         assert sql.lstrip().upper().startswith("SELECT") and "?" in sql
-        assert params == ("Patient", "StandardValuesLookup", "SexAtBirthId")
+        assert sql is o3_probes.CODED_FK_SQL
+        assert params == ("Patient", foreign_keys.LOOKUP_TABLE_NAME, "SexAtBirthId", "NumericCode")
+        assert params[1] is foreign_keys.LOOKUP_TABLE_NAME
         assert not any(name in sql for name in params), "names are bound, not written into the statement"
 
     def test_coded_fk_probe_column_comes_from_the_schema(self):
@@ -369,6 +373,60 @@ class TestOneCheckFails:
     def test_earlier_checks_win_over_the_coded_fk_check(self):
         assert "O3_20261106_Fixed.json" in str(_fail(Env(o3_answers(sha="0" * 64, coded_fk=False))))
         assert "AriaSourceKey" in str(_fail(Env(o3_answers(sidecar=False, coded_fk=False))))
+
+    @pytest.mark.parametrize("table", ["Patient", "StandardValuesLookup"])
+    def test_a_table_the_login_cannot_see_is_named(self, table):
+        """OBJECT_ID is NULL for a table the login has no permission on; that is not an old database (#258)."""
+        env = Env(o3_answers(invisible=table))
+        err = _fail(env)
+        assert str(err) == preflight.MSG_NOT_VISIBLE.format(table=table) != preflight.MSG_CODED_FK
+        assert err.__cause__ is None and err.__context__ is None
+        assert env.o3_conn.closed and env.aura_conn.closed
+
+    def test_the_lookup_is_not_asked_for_after_patient_is_not_visible(self):
+        env = Env(o3_answers(invisible="Patient"))
+        _fail(env)
+        visible = [params for sql, params in env.o3_conn.statements if sql is o3_probes.VISIBLE_SQL]
+        assert visible == [("Patient",)]
+        assert not any("sys.foreign_keys" in sql for sql, _ in env.o3_conn.statements)
+
+    def test_an_invisible_table_does_not_turn_the_sidecar_check_off(self):
+        """The fake distinguishes the visibility statement from the AriaSourceKey one by the bound name."""
+        env = Env(o3_answers(invisible="Patient"))
+        _fail(env)
+        assert any(sql == preflight._SIDECAR_SQL for sql, _ in env.o3_conn.statements)
+        assert str(_fail(Env(o3_answers(sidecar=False, invisible="Patient")))) == preflight.MSG_SIDECAR
+
+    def test_a_visibility_error_names_the_table_not_the_driver_message(self):
+        env = Env([("OBJECT_ID(?", RuntimeError(LEAK)), *o3_answers()])
+        err = _fail(env)
+        assert str(err) == preflight.MSG_NOT_VISIBLE.format(table="Patient") and LEAK not in str(err)
+        assert err.__cause__ is None and err.__context__ is None
+
+    def test_the_checks_run_in_the_order_version_sidecar_visible_coded_fk_clock(self):
+        env = Env()
+        run_preflight(dry_run=False, create_connection=env.create)
+        statements = [sql for sql, _ in env.o3_conn.statements]
+        assert statements == [o3_probes.VERSION_SQL, preflight._SIDECAR_SQL, o3_probes.VISIBLE_SQL,
+                              o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL, preflight._CLOCK_SQL]
+
+    def test_each_earlier_failure_wins_over_the_later_checks(self):
+        everything_wrong = dict(coded_fk=False, invisible="Patient")
+        assert str(_fail(Env(o3_answers(sha="0" * 64, **everything_wrong)))) == preflight.MSG_VERSION
+        assert str(_fail(Env(o3_answers(flags="clean", **everything_wrong)))) == preflight.MSG_PHI
+        assert str(_fail(Env(o3_answers(sidecar=False, **everything_wrong)))) == preflight.MSG_SIDECAR
+        assert str(_fail(Env(o3_answers(**everything_wrong)))) == preflight.MSG_NOT_VISIBLE.format(table="Patient")
+        assert str(_fail(Env(o3_answers(coded_fk=False)))) == preflight.MSG_CODED_FK
+
+    @pytest.mark.parametrize("answers", [
+        [("O3SchemaVersion", RuntimeError(LEAK))],
+        [("O3SchemaVersion", [(schema_sha(), "phi_allowed")]), ("OBJECT_ID(?", RuntimeError(LEAK))],
+        [("O3SchemaVersion", [(schema_sha(), "phi_allowed")]), ("OBJECT_ID(?", lambda table: [(1,)]),
+         ("sys.foreign_keys", RuntimeError(LEAK))],
+    ], ids=["version", "visibility", "coded_fk"])
+    def test_a_driver_error_in_a_shared_step_never_reaches_the_message(self, answers):
+        err = _fail(Env(answers))
+        assert LEAK not in str(err) and err.__cause__ is None and err.__context__ is None
 
     def test_invalid_map(self, tmp_path):
         (tmp_path / "sex.json").write_text("{not json", encoding="utf-8")
@@ -439,6 +497,40 @@ class TestDryRun:
     def test_run_start_is_a_naive_datetime(self):
         result = run_preflight(dry_run=True, create_connection=Env().create)
         assert result.run_start.tzinfo is None
+
+
+class TestSharedProbes:
+    """The preflight composes ``sql.o3_probes``; it keeps no copy of a statement or a message (#258)."""
+
+    def test_the_names_preflight_binds_are_the_probe_objects(self):
+        assert preflight.SCHEMA_FILE is o3_probes.PACKAGED_SCHEMA_FILE
+        assert preflight.expected_schema_sha256 is o3_probes.expected_schema_sha256
+        assert preflight.PHI_FLAG is o3_probes.PHI_FLAG
+        assert preflight.CODED_FK_PARENT_TABLE is o3_probes.CODED_FK_PARENT_TABLE
+        assert preflight.CODED_FK_ATTRIBUTE == "Patient_SexAtBirth"
+
+    @pytest.mark.parametrize("name", ["MSG_O3", "MSG_VERSION_READ", "MSG_VERSION", "MSG_PHI", "MSG_NOT_VISIBLE",
+                                      "MSG_CODED_FK"])
+    def test_every_shared_message_is_re_exported_by_name(self, name):
+        assert getattr(preflight, name) is getattr(o3_probes, name)
+
+    def test_preflight_has_no_statement_or_lookup_name_of_its_own(self):
+        for name in ("_CODED_FK_SQL", "CODED_FK_LOOKUP_TABLE", "_VERSION_SQL"):
+            assert not hasattr(preflight, name), name
+
+    def test_the_executed_statements_and_names_are_the_probe_objects(self):
+        env = Env()
+        run_preflight(dry_run=False, create_connection=env.create)
+        by_sql = {id(sql): params for sql, params in env.o3_conn.statements}
+        assert id(o3_probes.VERSION_SQL) in by_sql and id(o3_probes.CODED_FK_SQL) in by_sql
+        assert by_sql[id(o3_probes.CODED_FK_SQL)][1] is foreign_keys.LOOKUP_TABLE_NAME
+
+    def test_the_ingest_schema_path_is_the_same_file(self):
+        from dicom_ingest import coded_values
+        assert coded_values.O3_SCHEMA_PATH is o3_probes.PACKAGED_SCHEMA_FILE
+
+    def test_the_module_docstring_names_the_visibility_check(self):
+        assert "StandardValuesLookup" in preflight.__doc__ and "can see them" in preflight.__doc__
 
 
 def test_packaged_schema_file_is_the_2026_fixed_file():

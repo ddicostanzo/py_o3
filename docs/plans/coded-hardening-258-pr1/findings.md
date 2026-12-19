@@ -57,3 +57,39 @@ rewrite what is already here.
 - **SYNTHETIC_/FAKE_ data only.** Messages are fixed text.
 - **No local Docker.** The `*_mssql.py` and `test_integration.py` tests must at least collect locally.
 - **Vault:** [[two-validators-define-valid-differently-derive-dont-duplicate]].
+
+## task-02
+
+- **Files:** `src/sql/o3_probes.py` (new), `src/aria_load/preflight.py`, `src/dicom_ingest/coded_values.py`,
+  `tests/test_o3_probes.py` (new), `tests/aria_load/{test_preflight,aria_fakes}.py`, `tests/test_aria_load_mssql.py`,
+  `tests/test_dicom_o3_writer.py`, `tests/test_docs_commands.py`, `README.md` (preflight table and the read-access
+  paragraph only).
+- **o3_probes** is driver-free (a subprocess test pins `pyodbc not in sys.modules`). Public names: `PACKAGED_SCHEMA_FILE`,
+  `expected_schema_sha256`, `PHI_FLAG`, `CODED_FK_PARENT_TABLE`, `VERSION_SQL`, `VISIBLE_SQL`, `CODED_FK_SQL`,
+  `MSG_O3`, `MSG_VERSION_READ`, `MSG_VERSION`, `MSG_PHI`, `MSG_NOT_VISIBLE`, `MSG_CODED_FK`, and the steps
+  `check_version(cursor, expected_sha, require_phi)`, `check_visible(cursor)`, `check_coded_fk(cursor, column)`.
+  task-03 composes ingest from these: version (`require_phi=False`), visible, coded FK. The ingest writer still holds
+  its own `_CODED_FK_SQL` and `CODED_FK_LOOKUP_TABLE` until task-03 removes them.
+- **Coded-FK SQL** now joins `sys.columns rc` on `fkc.referenced_object_id`/`referenced_column_id` and binds
+  `foreign_keys.LOOKUP_KEY_COLUMN` (`NumericCode`) last. The four `?` bind in text order: parent, lookup, column,
+  referenced column. The join to the lookup's column is also why the lookup must be visible for the FK step to pass.
+- **Visibility** runs `OBJECT_ID(?, N'U')` for `Patient`, then `foreign_keys.LOOKUP_TABLE_NAME`; an error, no row or 0
+  returns `MSG_NOT_VISIBLE` for that table. The lookup is not queried once `Patient` fails.
+- **preflight** keeps `CODED_FK_ATTRIBUTE`, `CODED_FK_PARENT_TABLE` (alias), `SCHEMA_FILE`/`PHI_FLAG`/
+  `expected_schema_sha256` (aliases) and re-exports every shared message by assignment. It no longer defines
+  `_VERSION_SQL`, `_CODED_FK_SQL` or `CODED_FK_LOOKUP_TABLE`. `_SIDECAR_SQL` and `_CLOCK_SQL` stay there.
+- **Fake cursor** (`aria_fakes.FakeCursor`): an answer may now be a callable of the bound params. `o3_answers` has
+  `invisible=<table name>`; the `OBJECT_ID(?` needle sits after `sys.foreign_keys` (the coded-FK SQL also contains it)
+  and before the generic `OBJECT_ID` (the sidecar statement has a literal name and no parameter). A test that overrides
+  the generic `OBJECT_ID` needle (the clock test) now answers the visibility statement too, which is harmless.
+- **Container test** `test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message` creates a `FAKE_`
+  login (`CHECK_POLICY = OFF`), a user in the O3 database, `GRANT SELECT` on `O3SchemaVersion`, `Patient`,
+  `AriaSourceKey` only, expects `MSG_NOT_VISIBLE` for `StandardValuesLookup`, grants the lookup, expects a pass, then
+  `DROP USER` and `_drop_login` (a copy of the `test_o3_writer_mssql.py` helper; the module collects locally, 39 tests).
+  It has not run: no Docker here.
+- **Gotchas:**
+  - A Python text-mode `open(..., 'w')` on Windows writes CRLF into LF files; write with `newline=''`/`'\n'` or
+    convert back (`.gitattributes` is `eol=lf`).
+  - `tests/test_repo_hygiene.py::test_no_tracked_file_names_a_windows_user_profile` fails on this branch because
+    `findings.md` (Guardrails), `plan.json` and the spec name the venv path a user-profile path literally (fixed in 73473d7).
+    It is not caused by task-02 code; those three lines need a placeholder (orchestrator).

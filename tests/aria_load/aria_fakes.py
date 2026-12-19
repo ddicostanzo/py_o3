@@ -39,7 +39,7 @@ class FakeCursor:
             if needle in sql:
                 if isinstance(answer, BaseException):
                     raise answer
-                self._rows = list(answer)
+                self._rows = list(answer(*params) if callable(answer) else answer)  # a callable sees the bound params
                 return self
         self._rows = []
         return self
@@ -60,7 +60,10 @@ class FakeCursor:
 
 
 class FakeConnection:
-    """A DB-API-ish connection. ``answers`` is ``[(sql substring, rows or exception)]``, first match wins."""
+    """A DB-API-ish connection. ``answers`` is ``[(sql substring, rows, exception or callable)]``, first match wins.
+
+    A callable answer is called with the statement's bound parameters and returns the rows.
+    """
 
     def __init__(self, answers: list[tuple[str, Any]] | None = None) -> None:
         self.answers = answers or []
@@ -99,17 +102,20 @@ class FakeConfig:
 
 
 def o3_answers(*, sha: str | None = None, flags: str = "clean,include_lookup,phi_allowed",
-               sidecar: bool = True, coded_fk: bool = True, now: datetime = RUN_START,
-               version_rows: list | None = None, orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
+               sidecar: bool = True, coded_fk: bool = True, invisible: str | None = None,
+               now: datetime = RUN_START, version_rows: list | None = None, orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
     """The answers of a healthy O3 database to the preflight and orphan statements.
 
     ``coded_fk=False`` answers the coded-column foreign key probe as a database built by the older generator would
-    (no foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup``).
+    (no foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup``). ``invisible="Patient"`` answers 0 to
+    the visibility statement (``OBJECT_ID(?, N'U')``) bound to that table name only, as a login with no permission on
+    the table gets it; the ``AriaSourceKey`` statement (its name is a literal, no parameter) is not affected.
     """
     rows = version_rows if version_rows is not None else [(sha or schema_sha(), flags)]
     return [
         ("O3SchemaVersion", rows),
         ("sys.foreign_keys", [(1 if coded_fk else 0,)]),  # before OBJECT_ID: that probe names OBJECT_ID too
+        ("OBJECT_ID(?", lambda table: [(0 if table == invisible else 1,)]),  # the visibility step, name bound
         ("OBJECT_ID", [(1 if sidecar else 0,)]),
         ("SYSUTCDATETIME", [(now,)]),
         ("FROM AriaSourceKey", list(orphan_rows)),

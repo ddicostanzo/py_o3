@@ -345,7 +345,8 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
-| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
+| `Patient` and `StandardValuesLookup` exist and the O3 login can see them (checked in that order; the first one it cannot see is named) | `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL` |
+| `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
 
 The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
 run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
@@ -354,9 +355,10 @@ as missing.
 
 Existing O3 databases are scratch: one built before rule 6, without `AriaSourceKey` or before the coded columns stored O3
 codes is rebuilt from the current DDL (the coded columns are foreign keys to `StandardValuesLookup`).
-The O3 login needs read access to `StandardValuesLookup` (`SELECT` or `VIEW DEFINITION`): the foreign key probe reads the
-catalog, and for a login with no permission on the table `OBJECT_ID('StandardValuesLookup')` is NULL, so the probe
-reports the database as built before coded columns stored O3 codes although it is current. `ingest-dicom` has the same
+The O3 login needs read access to `Patient` and `StandardValuesLookup` (`SELECT` or `VIEW DEFINITION`): the foreign key
+probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is NULL, as it is for a table that
+does not exist. The visibility check runs first and reports the missing permission as such, naming the table, so a
+current database is no longer reported as built before coded columns stored O3 codes. `ingest-dicom` has the same
 requirement.
 There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 

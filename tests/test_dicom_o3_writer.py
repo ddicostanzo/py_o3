@@ -14,7 +14,7 @@ from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
 from api.workflow import create_model, dvh_ingest_source_table
 from aria_load import preflight
 from aria_load.rows import RowSchema
-from dicom_ingest import coded_values, o3_writer
+from dicom_ingest import coded_values
 from dicom_ingest.coded_values import (
     DELIVERY_DEVICES,
     DeliveryDeviceMapError,
@@ -41,6 +41,8 @@ from dicom_ingest.o3_writer import (
 )
 from dicom_ingest.slots import RX_TYPES
 from helpers.enums import SupportedSQLServers
+from sql import o3_probes
+from sql.data_model_to_sql import foreign_keys
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.owned_tables import DVHIngestSource
 
@@ -462,13 +464,14 @@ class TestCheckCodedSchema:
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").check_coded_schema() is False
         assert conn.kinds() == ["rollback", "close"]
 
-    def test_the_probe_is_the_same_statement_as_the_load_aria_preflight(self):
-        assert o3_writer._CODED_FK_SQL == preflight._CODED_FK_SQL
-        assert (CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE) == (preflight.CODED_FK_PARENT_TABLE,
-                                                                  preflight.CODED_FK_LOOKUP_TABLE)
+    def test_the_probe_names_are_the_ones_load_aria_binds(self):
+        """The statement and the names are the ``o3_probes`` objects, which preflight composes (no copy to drift)."""
+        assert CODED_FK_PARENT_TABLE == preflight.CODED_FK_PARENT_TABLE == o3_probes.CODED_FK_PARENT_TABLE
+        assert CODED_FK_LOOKUP_TABLE == foreign_keys.LOOKUP_TABLE_NAME
+        assert preflight.MSG_CODED_FK is o3_probes.MSG_CODED_FK
 
     def test_the_schema_file_is_the_one_load_aria_checks_the_database_against(self):
-        assert coded_values.O3_SCHEMA_PATH == preflight.SCHEMA_FILE
+        assert coded_values.O3_SCHEMA_PATH is preflight.SCHEMA_FILE is o3_probes.PACKAGED_SCHEMA_FILE
 
     def test_shared_columns_get_the_same_code_from_load_aria_and_ingest(self):
         """AriaSourceKey.SharedValues compares PatientPositionId and DeliveryDeviceId across the two writers."""
