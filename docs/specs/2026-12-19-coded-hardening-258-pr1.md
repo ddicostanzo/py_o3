@@ -394,7 +394,7 @@ polish.
   - the `integration.yml` run. It is not a required check, but criteria 8b, 13b and 20 are provable only there.
 
   Re-check both after any review-fix commit.
-- **Venvs.** Each worktree uses its own venv under `C:/Users/dico01/.venvs/` (session: `py_o3-258`; task worktrees:
+- **Venvs.** Each worktree uses its own venv under `<local-disk>/.venvs/` (session: `py_o3-258`; task worktrees:
   `py_o3-258-<task-id>`), set in the shell only. Never the shared `py_o3` venv: `uv run` from a worktree re-points its
   editable install and rt_dvh pin.
 - **Merging does not close #258.** The PR body says "Refs #258", and #258 stays open for PR 2.

@@ -47,7 +47,7 @@ rewrite what is already here.
 
 ## Guardrails
 
-- **One venv per worktree.** Use `UV_PROJECT_ENVIRONMENT=C:/Users/dico01/.venvs/py_o3-258-<task-id>`, set in the shell
+- **One venv per worktree.** Use `UV_PROJECT_ENVIRONMENT=<local-disk>/.venvs/py_o3-258-<task-id>`, set in the shell
   only (`uv sync --extra dev` once in the task worktree). Never use the shared `py_o3` venv, and never write the path
   into a tracked file.
 - **Before pushing anything that reads generated DDL**, run the suite as

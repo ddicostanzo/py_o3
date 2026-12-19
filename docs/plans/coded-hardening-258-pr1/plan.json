@@ -206,7 +206,7 @@
     "profile": "project-profile.yml",
     "issue": "#258 (PR 1 of 2; Refs, not Closes)",
     "guardrails": [
-      "Each worktree uses its own venv: UV_PROJECT_ENVIRONMENT=C:/Users/dico01/.venvs/py_o3-258-<task-id> (session: py_o3-258), set in the shell only, never written to a tracked file; never the shared py_o3 venv",
+      "Each worktree uses its own venv: UV_PROJECT_ENVIRONMENT=<local-disk>/.venvs/py_o3-258-<task-id> (session: py_o3-258), set in the shell only, never written to a tracked file; never the shared py_o3 venv",
       "Run tests with `uv run --extra dev python -X utf8=0 -m pytest` and PYTHONUTF8=0 before pushing anything that reads generated DDL",
       "2025 DDL goldens tests/fixtures/ddl/*.sql are never edited; decisions fixtures change only via migration-draft (plus carrying decisions over by key)",
       "HIPAA: SYNTHETIC_/FAKE_ test data only; messages are fixed text, never a value",
