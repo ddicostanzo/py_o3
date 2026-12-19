@@ -117,3 +117,18 @@ rewrite what is already here.
     raw JSON text, is outside this task's files and was left alone; it is a second placeholder wording to keep in sync.
   - Local run order: container-only modules (`*_mssql.py`, `test_integration.py`) only collect here (119 tests
     collected with `--collect-only`).
+
+## review-group-1 (task-01, task-02; 73473d7..c1bfc21)
+
+Verdict: PASS (no BLOCKING). Full suite on c1bfc21: 5486 passed, 107 skipped. Default DDL (AGENTS.md flags) sha256 equal
+to base 273f101 for MSSQL and PSQL; non-clean DDL differs only by placeholder-only columns varchar(32) -> varchar(max)
+(nullability kept) and their coded FK lines.
+- W1 tests/test_aria_load_mssql.py:530-531 positive control (coded-FK probe under a SELECT-only login) unproven until
+  integration.yml.
+- W2 tests/test_aria_load_mssql.py:505-509 CREATE LOGIN runs before the try; a failed connect leaks the login.
+- W3 tests/test_attribute_to_column.py:500 test_creation_text_is_rendered_from_spec gates on
+  len(standard_values_list) == 0, so placeholder-only columns skip the type-map assertion; use `if not is_coded(attr)`.
+- N4 no container negative for NumericCode (FAKE_NotACol -> 0); N5 tests/test_standard_value_lists.py:42 `coded` names
+  the naming predicate; N6 tools/fix_o3_schema.py keeps its own REFERENCE_PREFIXES (startswith, raw JSON); N8
+  o3_probes.py:3-4 docstring overstates its imports; N9 column_name_for parameter shadows has_standard_values; N10
+  _drop_login duplicated; N11 AGENTS.md coded bullet (task-04).
