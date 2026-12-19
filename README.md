@@ -118,6 +118,17 @@ stored codes keep resolving. `ingest-dicom` and `load-aria` write the code for t
 attribute, and the migration scripts (`migrate`) keep the columns, their foreign keys and the lookup in step. A
 database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
 
+An `Id` suffix does not always mean coded in a non-clean build (no `--clean`). There a standard values list can hold only
+placeholders (entries naming a reference system or an ICD standard, `Reference System...` or `Current ICD standard...`,
+which `--clean` removes). An `...Id` column with such a list is not coded: it has no foreign key to the lookup and holds
+text (`varchar(max)` on MSSQL, `text` in PostgreSQL), even where a clean build gives the same attribute a numeric type
+(for example `DistanceToPatientPrimaryResidenceDriving`, or the `HER2`, `G` and `ODXRS` columns of
+`DiagStagingBreast`). A list with a placeholder next to real values stays coded, and the placeholder's code is one of the
+codes its column accepts. The lookup rows do not change, and the default `--clean` build is unchanged. A database built
+non-clean before this change has those placeholder-only columns as `varchar(32)` with a lookup foreign key; there is no
+migration for that, so rebuild it from the current DDL. The real 2025 to 2026 migration step that touches such a column
+stops at the catalog guard.
+
 `StandardValueItemName` holds the raw O3 value name. On MSSQL it is `nvarchar(1024)` (#255), so a label outside the
 database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. On a CP1252
 collation that is lossless for the current schemas, and `migrate --refresh-lookup` works against it. Under another
@@ -359,7 +370,7 @@ The O3 login needs read access to `Patient` and `StandardValuesLookup` (`SELECT`
 probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is NULL, as it is for a table that
 does not exist. The visibility check runs first and reports the missing permission as such, naming the table, so a
 current database is no longer reported as built before coded columns stored O3 codes. `ingest-dicom` has the same
-requirement.
+requirement and also reads `O3SchemaVersion`, so its login needs `SELECT` on that table too.
 There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
@@ -710,7 +721,9 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   - `cannot open the O3 connection (<ClassName>)`
 
   This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
-  and the O3 login needs read access to `StandardValuesLookup` and `Patient` (see the `load-aria` preflight section).
+  and the O3 login needs read access to `O3SchemaVersion` (read for the schema SHA; without it the run aborts with
+  `O3SchemaVersion cannot be read or has no row`), `Patient` and `StandardValuesLookup` (see the `load-aria` preflight
+  section).
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

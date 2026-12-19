@@ -173,3 +173,27 @@ Verdict: PASS (no BLOCKING); 216 targeted tests pass, container module collects,
 - N1 tests/test_o3_writer_mssql.py:227 a redundant `!= MSG_CODED_FK` assert opens an extra connection. N3
   test_dicom_o3_writer.py probe_conn keys on SQL substrings (exact-statement test backs it). N4 ingest refuses a
   database built from any other schema file (SHA only, as decided).
+
+## task-04
+
+- **Files.** `README.md`, `AGENTS.md`, `src/Resources/migrations/README.md`, the new
+  `tests/test_container_test_names.py`. `tests/fixtures/ddl/README.md` is unchanged: it does not describe the coded rule.
+- **README.** The "Coded columns" section gains a paragraph: in a non-clean build a placeholder-only `...Id` list is not
+  coded (no FK) and is `varchar(max)` / `text` even where a clean build is numeric; mixed lists stay coded; the default
+  build is unchanged; an older non-clean database is rebuilt and the real 0001 step stops at the catalog guard on such a
+  column. Wave review W1: the ingest-dicom read-access sentence now names `O3SchemaVersion` (with the abort text), and
+  the load-aria section says ingest also reads it.
+- **AGENTS.md.** The coded bullet names `has_standard_values` (naming), `is_coded` (coding) and `is_placeholder_value`,
+  says an `Id` suffix no longer implies coded in non-clean builds, and that the probe separates "not visible" (grant
+  SELECT) from "rebuild". The tree lists `sql/o3_probes.py`, `test_coded_predicate.py`, `test_o3_probes.py` and
+  `test_container_test_names.py`. The rt_dvh marker lines are untouched. (Review N11.)
+- **migrations README.** One sentence at the start of "Coded columns store O3 codes".
+- **Test.** `test_container_test_names.py` walks the four container modules with `ast`, binds `import x`,
+  `import a.b as c` and `from pkg import module` to the imported src module, resolves each `<alias>.<name>` chain (also
+  inside functions) with `hasattr` until it leaves module objects, and checks each `from module import name`. Self-tests
+  cover a missing attribute in a function body, a missing from-import name, `as` and dotted aliases, and non-src imports.
+  It also asserts that the four modules and `scripts/mssql_integration.sh` (heredocs included) name none of
+  `CODED_FK_LOOKUP_TABLE`, `_CODED_FK_SQL`, `CODED_SCHEMA_REFUSAL`, `check_coded_schema`, and README.md/AGENTS.md neither.
+  The "is gone" tests in `test_dicom_*`/`aria_load/test_preflight.py` still name them on purpose, so the grep is not
+  widened to all of `tests/`.
+- **Known limit.** An alias rebound locally to something else is still resolved as the module (no scope analysis).
