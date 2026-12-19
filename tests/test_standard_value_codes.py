@@ -6,6 +6,7 @@ import pytest
 
 from api.data_model import O3DataModel
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
+from base.o3_standard_value import has_standard_values, is_coded
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -196,14 +197,24 @@ class TestIsCoded:
     def test_an_unknown_attribute(self, codes_2026):
         assert codes_2026.is_coded("FAKE_Attribute") is False
 
-    def test_matches_the_predicate_the_id_suffix_uses(self, model_2026, codes_2026, model_2025, codes_2025):
+    def test_matches_the_shared_coding_predicate(self, model_2026, codes_2026, model_2025, codes_2025):
         for model, codes in ((model_2026, codes_2026), (model_2025, codes_2025)):
             seen = 0
             for key_element in model.key_elements.values():
                 for attribute in key_element.list_attributes:
-                    assert codes.is_coded(attribute.string_code) == (len(attribute.standard_values_list) > 0)
+                    assert codes.is_coded(attribute.string_code) == is_coded(attribute)
                     seen += 1
             assert seen > 400
+
+    def test_a_placeholder_only_attribute_is_not_coded_on_a_non_clean_model(self):
+        raw = O3DataModel(str(_RESOURCES / "O3_20250128_Fixed.json"), clean=False)
+        attribute = next(a for ke in raw.key_elements.values() for a in ke.list_attributes
+                         if a.string_code == "DiagStaging_PrimaryICDCodesWhenTreatingSecondary")
+        assert has_standard_values(attribute) and not is_coded(attribute)
+        codes = StandardValueCodes(raw)
+        assert codes.is_coded(attribute.string_code) is False
+        with pytest.raises(UnknownStandardValue):
+            codes.codes_for(attribute.string_code)
 
 
 class TestSanitizedCodes:

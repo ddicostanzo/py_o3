@@ -28,6 +28,7 @@ import pytest
 
 from api.data_model import O3DataModel
 from api.workflow import o3_schema_version_table
+from base.o3_standard_value import is_coded
 from cli import main
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import (
@@ -108,10 +109,16 @@ def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O
         assert by_code[code] == f"('{ke}', '{attr}', {dialect.string_literal(item.value_name)}, '{code}', 'db_creation')"
 
 
+def _coded_pairs(model: O3DataModel) -> set[tuple[str, str]]:
+    """The (table, column) pairs of the model's coded attributes, from the shared predicate (#258): a placeholder-only
+    list keeps its ``Id`` name and its String type, so it is neither narrowed nor given a foreign key."""
+    return {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
+            for ke in model.key_elements.values() for attr in ke.list_attributes if is_coded(attr)}
+
+
 def _narrow_coded_columns(golden: str, model: O3DataModel) -> str:
     """#253: the MSSQL golden with ``varchar(max)`` replaced by ``varchar(32)`` on exactly the model's coded columns."""
-    coded = {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
-             for ke in model.key_elements.values() for attr in ke.list_attributes if attr.standard_values_list}
+    coded = _coded_pairs(model)
     lines, table, narrowed = [], None, set()
     for line in golden.split("\n"):
         if m := re.fullmatch(r"CREATE TABLE (\w+) \(", line):
@@ -137,8 +144,7 @@ _CODED_FK = re.compile(r"^ALTER TABLE (\w+) ADD CONSTRAINT (\w+) FOREIGN KEY \((
 def _strip_coded_foreign_keys(actual: str, model: O3DataModel) -> str:
     """#253: the DDL without its coded foreign key block, which must be one contiguous block of exactly one statement
     per coded (table, column) of the model."""
-    coded = {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
-             for ke in model.key_elements.values() for attr in ke.list_attributes if attr.standard_values_list}
+    coded = _coded_pairs(model)
     matches = list(_CODED_FK.finditer(actual))
     assert len(matches) == len(coded) > 0
     assert {(m.group(1), m.group(3)) for m in matches} == coded
@@ -154,6 +160,28 @@ _CASES = [
     ("o3_20250128_fixed_psql.sql", ["-s", "psql"], SupportedSQLServers.PSQL, 0, "include_lookup"),
     ("o3_20250128_fixed_psql_clean.sql", ["-s", "psql", "--clean"], SupportedSQLServers.PSQL, 0, "clean,include_lookup"),
 ]
+
+
+@pytest.mark.parametrize("golden, flags, server, type_text", [
+    ("o3_20250128_fixed_mssql.sql", ["-s", "mssql"], SupportedSQLServers.MSSQL, "varchar(max)"),
+    ("o3_20250128_fixed_psql.sql", ["-s", "psql"], SupportedSQLServers.PSQL, "text")])
+def test_a_placeholder_only_column_needs_no_allowance(tmp_path, golden, flags, server, type_text):
+    """#258: the one placeholder-only list of the 2025 _Fixed schema keeps its golden line byte for byte (type text and
+    NULL), has no coded foreign key, and is not in the set the narrowing allowance and the FK strip work from."""
+    out = tmp_path / "out.sql"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert main(["-i", _SCHEMA, "-o", str(out), *flags]) == 0
+        model = O3DataModel(_SCHEMA, clean=False)
+    with open(out, newline="", encoding="utf-8") as f:
+        actual = f.read()
+    with open(os.path.join(_GOLDEN_DIR, golden), newline="", encoding="utf-8") as f:
+        expected = f.read()
+    line = f"PrimaryICDCodesWhenTreatingSecondaryId {type_text} NULL,"
+    assert line in expected.split("\n")  # the golden line, unedited
+    assert line in actual.split("\n")  # the generated line, with no allowance applied
+    assert "FOREIGN KEY (PrimaryICDCodesWhenTreatingSecondaryId)" not in actual
+    assert ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId") not in _coded_pairs(model)
 
 
 @pytest.mark.parametrize("golden, flags, server, widened, build_flags", _CASES, ids=[c[0] for c in _CASES])

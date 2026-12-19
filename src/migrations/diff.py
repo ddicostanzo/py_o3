@@ -20,6 +20,7 @@ from pathlib import Path
 
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags
+from base.o3_standard_value import is_coded
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
@@ -76,10 +77,13 @@ class ColumnDef:
     numeric_code : str | None
         The attribute's NumericCode; ``None`` for relationship (foreign key) columns.
     coded : bool
-        Whether the attribute has a standard value list (the column is then named ``<Name>Id``).
+        Whether the column stores an O3 code: ``base.o3_standard_value.is_coded`` of the attribute (a value list with
+        at least one entry that is not a placeholder). The ``<Name>Id`` suffix follows the broader naming predicate, so
+        a column of placeholders only has ``values`` and ``codes`` but is not coded.
     values : tuple[str, ...]
-        The value list: raw O3 value names, in schema order. Empty unless coded. A decisions file names values by
-        these names; the column stores the matching ``codes`` entry.
+        The value list: raw O3 value names, in schema order. Empty unless the attribute has standard values (a
+        placeholder-only column lists its placeholders and is not coded). A decisions file names values by these names;
+        a coded column stores the matching ``codes`` entry.
     source : str
         ``"attribute"`` or ``"relationship"``.
     codes : tuple[str, ...]
@@ -508,10 +512,15 @@ class Relabel:
 
 
 def _code_index(snapshot: SchemaSnapshot) -> dict[str, tuple[str, str, str]]:
-    """``code -> (table, column, label)`` over every coded column; the first listing of a code wins."""
+    """``code -> (table, column, label)`` over every coded column; the first listing of a code wins.
+
+    A column that is not coded (a placeholder-only list) is skipped: its placeholder codes are not stored anywhere.
+    """
     index: dict[str, tuple[str, str, str]] = {}
     for table in snapshot.tables.values():
         for column in table.columns:
+            if not column.coded:
+                continue
             for label, code in zip(column.values, column.codes, strict=True):
                 index.setdefault(code, (table.name, column.name, label))
     return index
@@ -565,7 +574,7 @@ def _column_def(column: ColumnGenerator) -> ColumnDef:
         pairs = tuple(dict.fromkeys((str(v), leave_only_letters_numbers_or_underscore(str(v.numeric_code)))
                                     for v in attribute.standard_values_list))
         values, codes = tuple(n for n, _ in pairs), tuple(c for _, c in pairs)
-        numeric_code, coded, source = attribute.numeric_code, bool(values), "attribute"
+        numeric_code, coded, source = attribute.numeric_code, is_coded(attribute), "attribute"
     else:
         numeric_code, coded, values, codes, source = None, False, (), (), "relationship"
     return ColumnDef(name=spec.name, text=column.column_creation_text, sql_type=spec.sql_type, family=family,

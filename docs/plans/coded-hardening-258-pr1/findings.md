@@ -93,3 +93,27 @@ rewrite what is already here.
   - `tests/test_repo_hygiene.py::test_no_tracked_file_names_a_windows_user_profile` fails on this branch because
     `findings.md` (Guardrails), `plan.json` and the spec name the venv path a user-profile path literally (fixed in 73473d7).
     It is not caused by task-02 code; those three lines need a placeholder (orchestrator).
+
+## task-01
+
+- **Files changed.** `src/base/o3_standard_value.py` (the three functions), `o3_attribute.py`, `attribute_to_column.py`,
+  `foreign_keys.py` (docstring), `api/standard_value_codes.py`, `api/data_model.py`, `migrations/diff.py`,
+  `etl/pipeline/loader.py`, `aria_load/rows.py` (docstring); the new `tests/test_coded_predicate.py`; edits to the
+  attribute, golden, coded-FK, standard-value-codes, migration (diff, decisions, script, mssql) and 2026 DDL tests;
+  the regenerated expected draft and the one-entry move in real 0001.
+- **Decisions.**
+  - `has_standard_values` and `is_coded` take the attribute and read `standard_values_list` only; `is_coded` reads
+    entries with `str(value)`. They are module functions because tests mock attributes with `MagicMock`.
+  - `diff._code_index` skips columns that are not coded, so a placeholder-only column's placeholder never counts as a
+    relabel. `ColumnDef.values`/`codes` are unchanged for such a column; only `coded` flips.
+  - Real 0001: the PrimaryICD entry sits where `migration-draft` puts it (between DVHCurve and PatientInformation).
+    Parsed-JSON diff against the old 0001: only that move and `decision: rename`.
+- **Gotchas.**
+  - `6 + 11 + 7` and `7 + 10 + 7` are both 24, so the `test_real_guard_lists_every_decided_column...` pin passes
+    before and after; it was changed only so its terms say what they count.
+  - `tests/test_o3_2026_ddl.py` takes `server` as a string ("mssql"/"psql"), not a `SupportedSQLServers` value;
+    map it before `get_dialect`.
+  - `tools/fix_o3_schema.py` has its own `REFERENCE_PREFIXES = ("Reference System", "Current ICD standard")`. It works on
+    raw JSON text, is outside this task's files and was left alone; it is a second placeholder wording to keep in sync.
+  - Local run order: container-only modules (`*_mssql.py`, `test_integration.py`) only collect here (119 tests
+    collected with `--collect-only`).

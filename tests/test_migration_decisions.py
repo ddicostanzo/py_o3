@@ -117,7 +117,7 @@ class TestRealPairDraft:
         assert draft["to"] == {"file": NEW_REAL.name, "sha256": sha256_of(NEW_REAL)}
 
     def test_counts_and_numeric_code_pairs_only_in_renames_and_toggles(self, draft):
-        assert len(draft["renames"]["columns"]) == 6 and len(draft["toggles"]) == 12
+        assert len(draft["renames"]["columns"]) == 7 and len(draft["toggles"]) == 11
         assert len(draft["type_changes"]) == 7 and len(draft["removals"]) == 14 and len(draft["backfills"]) == 9
         paired = {(e["table"], c) for e in draft["renames"]["columns"] + draft["toggles"] for c in (e["from"], e["to"])}
         listed = {(e["table"], e["column"]) for e in draft["removals"] + draft["backfills"]}

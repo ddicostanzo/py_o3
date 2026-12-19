@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from base.o3_standard_value import has_standard_values, is_coded
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
@@ -39,12 +40,15 @@ def column_name_for(string_code: str, has_standard_values: bool) -> str:
     ``Id`` is appended when the attribute has standard values, and characters other than letters,
     numbers and underscores are removed. The name is never quoted; dialects quote at emission.
 
+    The suffix is the naming predicate (``base.o3_standard_value.has_standard_values``), not the coding predicate: an
+    attribute whose list holds only placeholders keeps the ``Id`` name but is not coded (``is_coded``, #258).
+
     Parameters
     ----------
     string_code: str
         The attribute's string code, e.g. ``Patient_MRN``.
     has_standard_values: bool
-        Whether the attribute has a non-empty standard values list.
+        Whether the attribute has a non-empty standard values list (``has_standard_values``), placeholders included.
 
     Returns
     -------
@@ -103,15 +107,23 @@ class AttributeToSQLColumn:
         """
         The column name of this attribute
         """
-        return column_name_for(self.attribute.string_code, self.is_coded)
+        return column_name_for(self.attribute.string_code, has_standard_values(self.attribute))
 
     @property
     def is_coded(self) -> bool:
         """
-        Whether the attribute has standard values, so its column stores an O3 NumericCode (the predicate that adds
-        the ``Id`` suffix to the column name).
+        Whether the column stores an O3 NumericCode: ``base.o3_standard_value.is_coded`` of the attribute.
+
+        This is the coding predicate (``varchar(32)``, the lookup FK, the ``EqualTo`` DEFAULT code). It is not the
+        naming predicate: a list that holds only placeholders keeps the ``Id`` suffix and the String type but is not
+        coded (#258).
+
+        Returns
+        -------
+        bool
+            True when at least one entry of the standard values list is not a placeholder
         """
-        return len(self.attribute.standard_values_list) > 0
+        return is_coded(self.attribute)
 
     @property
     def column_spec(self) -> ColumnSpec:
@@ -235,7 +247,7 @@ class AttributeToSQLColumn:
         """
         Sets the column data type to String if the standard value list has values
         """
-        if len(self.attribute.standard_values_list) > 0:
+        if has_standard_values(self.attribute):
             self.column_data_type = "String"
 
     def __set_empty_value_types(self) -> None:

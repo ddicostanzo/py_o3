@@ -10,6 +10,7 @@ import pytest
 from api.data_model import O3DataModel
 from api.standard_value_codes import StandardValueCodes
 from base.o3_attribute import O3Attribute
+from base.o3_standard_value import has_standard_values, is_coded
 from helpers.enums import SupportedSQLServers
 from sql.column_spec import ColumnSpec, render_column
 from sql.data_model_to_sql.attribute_to_column import (
@@ -407,11 +408,11 @@ class TestCodedColumnType:
         for ke in buildable_model.key_elements.values():
             for attr in ke.list_attributes:
                 col = AttributeToSQLColumn(attr, phi_allowed, server)
-                if len(attr.standard_values_list) > 0:
+                assert col.column_name.endswith("Id") is has_standard_values(attr)
+                if is_coded(attr):
                     coded += 1
                     assert col.column_spec.sql_type == col.dialect.string_type_short(32)
-                    assert col.column_name.endswith("Id")
-                else:
+                else:  # no values, or placeholders only (#258): the type map entry of the column's data type
                     assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
         assert coded > 0
 

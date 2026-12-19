@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from base.o3_standard_value import is_coded
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 
 if TYPE_CHECKING:
@@ -29,8 +30,9 @@ class StandardValueCodes:
     O3 code); no format is enforced on it.
 
     Attributes are identified by ``O3Attribute.string_code`` (for example ``Patient_SexAtBirth``), which is unique in a
-    model. An attribute is coded when its standard values list is not empty, the same predicate that adds the ``Id``
-    suffix to the column name (``column_name_for``).
+    model. An attribute is coded when ``base.o3_standard_value.is_coded`` says so: its standard values list holds at least
+    one entry that is not a placeholder. The ``Id`` suffix of the column name follows the broader naming predicate
+    (``has_standard_values``), so a list of placeholders only keeps the suffix but is absent here (#258).
 
     Parameters
     ----------
@@ -44,7 +46,7 @@ class StandardValueCodes:
         self._by_name: dict[str, dict[str, set[str]]] = {}
         for key_element in model.key_elements.values():
             for attribute in key_element.list_attributes:
-                if len(attribute.standard_values_list) == 0:
+                if not is_coded(attribute):
                     continue
                 string_code = attribute.string_code
                 by_name = self._by_name.setdefault(string_code, {})
@@ -57,7 +59,7 @@ class StandardValueCodes:
 
     def is_coded(self, attribute_string_code: str) -> bool:
         """
-        Whether the attribute has standard values, so its column stores a code.
+        Whether the attribute is coded (``base.o3_standard_value.is_coded``), so its column stores a code.
 
         Parameters
         ----------
@@ -67,7 +69,8 @@ class StandardValueCodes:
         Returns
         -------
         bool
-            True when the attribute's standard values list is not empty; False for any other or unknown attribute
+            True when the attribute's standard values list holds at least one entry that is not a placeholder; False
+            for any other attribute (empty or placeholder-only list) and for an unknown one
         """
         return attribute_string_code in self._codes
 

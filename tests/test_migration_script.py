@@ -260,7 +260,7 @@ class TestGuard:
         wanted += [(e["table"], e["from"]) for e in d["toggles"] if e["decision"] == "copy"]
         wanted += [(e["table"], e["column"]) for e in d["type_changes"]]
         wanted += [(e["table"], e["column"]) for e in d["removals"] if e["column"]]
-        assert len(wanted) == 6 + 11 + 7 + len([e for e in d["removals"] if e["column"]])
+        assert len(wanted) == 7 + 10 + 7 + len([e for e in d["removals"] if e["column"]])
         old_cols = {(t.name, c.name): c for t in validated.old.tables.values() for c in t.columns}
         for table, column in wanted:
             col = old_cols[(table, column)]
@@ -526,10 +526,27 @@ class TestDdlMapping:
         alter = "ALTER TABLE [dbo].[HCO_SiteCount] ALTER COLUMN [SiteCountValue] int NOT NULL;"
         assert _first(b, rename) < _first(b, alter)
         # coded varchar(32) -> plain varchar(max) (#253): the rename is followed by a widening ALTER
-        rename = "'[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', 'PrimaryICDCodesWhenTreatingSecondary'"
-        widen = "ALTER TABLE [dbo].[DiagStaging] ALTER COLUMN [PrimaryICDCodesWhenTreatingSecondary] varchar(max) NULL;"
+        rename = ("EXEC sp_rename '[dbo].[HCO_SiteUnitUtilizationCount].[SiteUnitUtilizationCountNameOfUnitId]', "
+                  "'SiteUnitUtilizationCountNameOfUnit', N'COLUMN';")
+        widen = ("ALTER TABLE [dbo].[HCO_SiteUnitUtilizationCount] "
+                 "ALTER COLUMN [SiteUnitUtilizationCountNameOfUnit] varchar(max) NOT NULL;")
         assert rename in real[1] and widen in real[1]
         assert _first(b, rename) < _first(b, widen)
+
+    def test_the_placeholder_only_pair_is_a_bare_rename_with_no_type_change_and_no_abort(self, real):
+        """#258: PrimaryICD was a coded varchar(32) before; as a placeholder-only list it is varchar(max) both sides."""
+        _, script, b = real
+        rename = "EXEC sp_rename '[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', " \
+                 "'PrimaryICDCodesWhenTreatingSecondary', N'COLUMN';"
+        assert rename in script
+        assert "ALTER COLUMN [PrimaryICDCodesWhenTreatingSecondary]" not in script
+        assert "DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId" not in _precheck(b)
+
+    def test_the_catalog_guard_lists_the_placeholder_only_column_as_varchar_max_null(self, real):
+        """#258: a #257-built database holds this column as varchar(32) with an FK; the guard stops it."""
+        _, _, b = real
+        guard = b[1]
+        assert "('DiagStaging', 'PrimaryICDCodesWhenTreatingSecondaryId', 'varchar', -1, NULL, NULL, 1)" in guard
 
     def test_convert_is_alter_column(self, real):
         _, script, _ = real
@@ -1217,8 +1234,8 @@ class TestCodedPlainCopy:
                        f"IF @n > 0 BEGIN SET @msg = CONCAT('{self.CHECK}{t.table}.{t.old} ({scope}): '" in pre, (t, scope)
         assert pre.count(self.CHECK) == 2 * len(copies)  # and no other copy has the check (the synthetic pair has none)
 
-    def test_the_real_pair_has_eleven_copies_and_the_synthetic_pair_none(self):
-        assert len(self._copies(_generated("real")[0])) == 11
+    def test_the_real_pair_has_ten_copies_and_the_synthetic_pair_none(self):
+        assert len(self._copies(_generated("real")[0])) == 10
         assert self._copies(_generated("syn")[0]) == []
 
     def test_the_abort_precedes_every_change_and_names_no_value(self, both):
@@ -1240,6 +1257,16 @@ class TestCodedPlainCopy:
             text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
             assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE)
         assert "CASE WHEN" not in script and "not translated" not in script
+
+    def test_a_nullable_coded_to_plain_copy_aborts_on_any_value_in_both_tables(self):
+        """#258: no real nullable copy toggle remains, so a hand-built pair pins the fail-closed pre-check."""
+        old, new = _pair([_a("Level", 1, values=("Low", "High"), allow="Yes")], [_a("Level", 1, allow="Yes")])
+        assert old.tables[T].columns[0].nullable and old.tables[T].columns[0].coded
+        pre = _precheck(_small(old, new, toggles=[_tog("LevelId", "Level")]))
+        for name, scope in ((T, "current"), (f"{T}History", "history")):
+            assert f"SELECT @n = COUNT(*) FROM [dbo].[{name}] WHERE [LevelId] IS NOT NULL;\n" \
+                   f"IF @n > 0 BEGIN SET @msg = CONCAT('{self.CHECK}{T}.LevelId ({scope}): '" in pre, scope
+        assert pre.count(self.CHECK) == 2
 
     def test_a_copy_that_is_a_plain_rename_has_no_such_check(self):
         old, new = _pair([_a("Old", 1)], [_a("New", 1)])

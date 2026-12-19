@@ -5,7 +5,7 @@ import warnings
 from typing import TYPE_CHECKING
 
 from base.o3_element import O3Element
-from base.o3_standard_value import O3StandardValue
+from base.o3_standard_value import O3StandardValue, has_standard_values, is_placeholder_value
 
 if TYPE_CHECKING:
     from base.o3_key_element import O3KeyElement
@@ -82,7 +82,7 @@ class O3Attribute(O3Element):
         """
         self.standard_values_list = [
             item for item in self.standard_values_list
-            if 'Reference System' not in item.value_name and 'Current ICD standard' not in item.value_name
+            if not is_placeholder_value(item.value_name)
         ]
 
     def __clean_value_data_types(self) -> None:
@@ -94,10 +94,10 @@ class O3Attribute(O3Element):
         -------
         None
         """
-        if len(self.standard_values_list) > 0:
+        if has_standard_values(self):
             self.value_data_type = "String"
 
-        if len(self.standard_values_list) == 0 and self.value_data_type == "":
+        if not has_standard_values(self) and self.value_data_type == "":
             self.value_data_type = "String"
             warnings.warn(f"Setting value data type to string for attribute: {self.value_name}.", UserWarning, stacklevel=2)
 

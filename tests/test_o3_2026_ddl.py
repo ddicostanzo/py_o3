@@ -10,7 +10,13 @@ import warnings
 
 import pytest
 
+from api.data_model import O3DataModel
+from base.o3_standard_value import is_coded
 from cli import main
+from helpers.enums import SupportedSQLServers
+from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+from sql.dialects import get_dialect
 
 _RES = os.path.join(os.path.dirname(__file__), "..", "src", "Resources")
 _RAW = os.path.join(_RES, "O3_20261106.json")
@@ -163,13 +169,24 @@ def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_colum
     }
 
     col = 2 if server == "mssql" else 3
-    coded_type = "varchar(32)" if server == "mssql" else "text"  # the former ...Id column stores a code (#253)
+    server_type = SupportedSQLServers.MSSQL if server == "mssql" else SupportedSQLServers.PSQL
+    dialect = get_dialect(server_type)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        raw_model = O3DataModel(raw_plus_edits, clean=False)
+    coded_ids = {(KeyElementTableCreator(server_type, ke).table_name,
+                  column_name_for(a.string_code, True))
+                 for ke in raw_model.key_elements.values() for a in ke.list_attributes if is_coded(a)}
+    # the former ...Id column: a coded one stores a code (#253), a placeholder-only one keeps the String type (#258)
+    coded_type = dialect.string_type_short(32)
+    plain_type = dialect.type_map["String"]
     expected = {}
     for row in _CHANGED:
         table, name, typed = row[0], row[1], row[col]
         null = "NOT NULL" if typed.endswith("NOT NULL") or (table, name) in _RULE6_IN_CHANGED else "NULL"
         expected[(table, name)] = (None, typed)  # new typed/plain column
-        expected[(table, name + "Id")] = (f"{coded_type} {null}", None)  # the former ...Id column
+        former_type = coded_type if (table, name + "Id") in coded_ids else plain_type
+        expected[(table, name + "Id")] = (f"{former_type} {null}", None)  # the former ...Id column
     for table, name in _RULE6:
         if (table, name) in _RULE6_IN_CHANGED:
             assert expected[(table, name)][1].endswith(" NULL") and not expected[(table, name)][1].endswith("NOT NULL")
