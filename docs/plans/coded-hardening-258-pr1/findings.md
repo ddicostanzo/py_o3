@@ -161,3 +161,15 @@ to base 273f101 for MSSQL and PSQL; non-clean DDL differs only by placeholder-on
   collects locally.
 - **Gotchas.** `export UV_PROJECT_ENVIRONMENT` does not persist between bash calls here; without it `uv run` creates a
   `.venv` in the worktree. ruff SIM300 rejects `PROBE_SHA == o3_probes.expected_schema_sha256()` ordering.
+
+## review-group-2 (task-03; 863ac6b)
+
+Verdict: PASS (no BLOCKING); 216 targeted tests pass, container module collects, ruff clean.
+- W1 README.md:712-713 says the ingest login needs read access to StandardValuesLookup and Patient; it now also reads
+  O3SchemaVersion (an ingest-only login without it aborts with MSG_VERSION_READ). Add O3SchemaVersion.
+- W2 dicom_ingest/cli.py:224 the one try (as criterion 4 asks) reports any fault inside it, e.g. a missing packaged
+  schema file (FileNotFoundError in expected_schema_sha256) or a bug in schema_refusal, as "cannot open the O3
+  connection (<Class>)"; before, such faults printed "ingest failed (<Class>)". Accepted against the spec; known limit.
+- N1 tests/test_o3_writer_mssql.py:227 a redundant `!= MSG_CODED_FK` assert opens an extra connection. N3
+  test_dicom_o3_writer.py probe_conn keys on SQL substrings (exact-statement test backs it). N4 ingest refuses a
+  database built from any other schema file (SHA only, as decided).
