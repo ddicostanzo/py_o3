@@ -508,11 +508,13 @@ def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(d
     password = f"FAKE_{uuid.uuid4().hex}Aa1!"
     master = _connect("master")
     master.autocommit = True
-    master.cursor().execute(f"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF")
-    admin = _connect(databases.o3)
-    admin.autocommit = True
-    user_created = False
+    admin = None
+    login_created = user_created = False
     try:
+        master.cursor().execute(f"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF")
+        login_created = True
+        admin = _connect(databases.o3)
+        admin.autocommit = True
         admin.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
         user_created = True
         admin.cursor().execute(f"GRANT SELECT ON dbo.O3SchemaVersion TO [{login}]")
@@ -535,13 +537,15 @@ def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(d
         assert run_preflight_checks().tzinfo is None  # passes: the server time comes back
     finally:
         try:
-            if user_created:
-                with contextlib.suppress(pyodbc.Error):
-                    admin.cursor().execute(f"DROP USER [{login}]")
-            admin.close()
+            if admin is not None:
+                if user_created:
+                    with contextlib.suppress(pyodbc.Error):
+                        admin.cursor().execute(f"DROP USER [{login}]")
+                admin.close()
         finally:
             try:
-                _drop_login(master, login)
+                if login_created:
+                    _drop_login(master, login)
             finally:
                 master.close()
 

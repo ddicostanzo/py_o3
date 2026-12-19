@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+# the container modules import src modules that import pyodbc; like them, skip (not error) on a host without libodbc
+pytest.importorskip("pyodbc", exc_type=ImportError)
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 TESTS = ROOT / "tests"

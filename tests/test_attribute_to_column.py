@@ -497,7 +497,7 @@ class TestColumnSpec:
                 col = AttributeToSQLColumn(attr, phi_allowed, server)
                 assert col.column_creation_text == render_column(col.column_spec, col.dialect)
                 assert col.column_spec.name == col.column_name
-                if len(attr.standard_values_list) == 0:
+                if not is_coded(attr):  # a placeholder-only column has the type map's type too (#258)
                     assert col.column_spec.sql_type == col.dialect.type_map[col.column_data_type]
 
 

@@ -101,10 +101,11 @@ write_sql_to_text("output.sql", fk_commands)
 
 ### Coded columns
 
-A coded column is an `...Id` column whose O3 attribute lists standard values (`Patient.SexAtBirthId`; 218 columns in
-the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for example `O3_0010100_00001` for `Male`, not
-the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key to `StandardValuesLookup (NumericCode)`.
-The column keeps its `Id` name; the lookup is always part of the DDL (#253). To read the names, join the lookup:
+A coded column is an `...Id` column whose O3 attribute lists at least one standard value that is not a placeholder (see
+below; `Patient.SexAtBirthId`; 218 columns in the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for
+example `O3_0010100_00001` for `Male`, not the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key
+to `StandardValuesLookup (NumericCode)`. The column keeps its `Id` name; the lookup is always part of the DDL (#253). To
+read the names, join the lookup:
 
 ```sql
 SELECT p.PatientId, l.StandardValueItemName AS SexAtBirth
@@ -124,10 +125,11 @@ which `--clean` removes). An `...Id` column with such a list is not coded: it ha
 text (`varchar(max)` on MSSQL, `text` in PostgreSQL), even where a clean build gives the same attribute a numeric type
 (for example `DistanceToPatientPrimaryResidenceDriving`, or the `HER2`, `G` and `ODXRS` columns of
 `DiagStagingBreast`). A list with a placeholder next to real values stays coded, and the placeholder's code is one of the
-codes its column accepts. The lookup rows do not change, and the default `--clean` build is unchanged. A database built
-non-clean before this change has those placeholder-only columns as `varchar(32)` with a lookup foreign key; there is no
-migration for that, so rebuild it from the current DDL. The real 2025 to 2026 migration step that touches such a column
-stops at the catalog guard.
+codes its column accepts. The lookup rows do not change. A `--clean` build is unchanged, and so is any build of the
+packaged `O3_20261106_Fixed.json`, which has no placeholder-only list. A database built non-clean before this change has
+those placeholder-only columns as `varchar(32)` with a lookup foreign key; there is no migration for that, so rebuild it
+from the current DDL. A migration step that touches such a column stops at the catalog guard (the 2025 to 2026 step
+renames `DiagStaging.PrimaryICDCodesWhenTreatingSecondaryId`).
 
 `StandardValueItemName` holds the raw O3 value name. On MSSQL it is `nvarchar(1024)` (#255), so a label outside the
 database code page is kept rather than stored as `?`. A database built earlier has `varchar(1024)`. On a CP1252
@@ -366,11 +368,12 @@ as missing.
 
 Existing O3 databases are scratch: one built before rule 6, without `AriaSourceKey` or before the coded columns stored O3
 codes is rebuilt from the current DDL (the coded columns are foreign keys to `StandardValuesLookup`).
-The O3 login needs read access to `Patient` and `StandardValuesLookup` (`SELECT` or `VIEW DEFINITION`): the foreign key
-probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is NULL, as it is for a table that
-does not exist. The visibility check runs first and reports the missing permission as such, naming the table, so a
-current database is no longer reported as built before coded columns stored O3 codes. `ingest-dicom` has the same
-requirement and also reads `O3SchemaVersion`, so its login needs `SELECT` on that table too.
+The O3 login needs `SELECT` on `O3SchemaVersion`, read access to `Patient` and `StandardValuesLookup` (`SELECT` or
+`VIEW DEFINITION`) and access to `AriaSourceKey` (with no permission on it `OBJECT_ID` is NULL and the check reports the
+table as missing): the foreign key probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is
+NULL, as it is for a table that does not exist. The visibility check runs first and reports the missing permission as
+such, naming the table, so a current database is no longer reported as built before coded columns stored O3 codes.
+`ingest-dicom` needs the same on `O3SchemaVersion`, `Patient` and `StandardValuesLookup`.
 There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
@@ -565,11 +568,11 @@ one only while it is NULL or still holds the value the loader last wrote (kept i
 value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
 Every other column the loader writes is overwritten when the DWH value changes.
 
-A coded `...Id` column (a column whose O3 attribute lists standard values) holds the `NumericCode` of the value, for
-example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name; `AriaSourceKey.SharedValues` holds the same
-codes. The maps and rules keep the readable O3 value names and the loader converts them to codes when it builds a row,
-for the column's own attribute. A name its attribute does not list refuses that patient as `internal error:
-UnknownStandardValue`; it is never written as NULL or as text.
+A coded `...Id` column (a column whose O3 attribute lists a standard value that is not a placeholder) holds the
+`NumericCode` of the value, for example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name;
+`AriaSourceKey.SharedValues` holds the same codes. The maps and rules keep the readable O3 value names and the loader
+converts them to codes when it builds a row, for the column's own attribute. A name its attribute does not list refuses
+that patient as `internal error: UnknownStandardValue`; it is never written as NULL or as text.
 
 ### Refusal reasons
 

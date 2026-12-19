@@ -1,7 +1,8 @@
 """Probes of an O3 database that both writers (``load-aria`` and ``ingest-dicom``) run before they write.
 
-This module needs no ODBC driver: it takes an open DB-API cursor and imports only ``hashlib``, ``pathlib`` and the
-foreign key names. ``ingest-dicom`` imports it, and an ingest dry run must not import ``pyodbc``.
+This module needs no ODBC driver: it takes an open DB-API cursor, and nothing it imports (``foreign_keys`` pulls in the
+driver-free DDL generator) loads ``pyodbc``. ``ingest-dicom`` imports it, and an ingest dry run must not import
+``pyodbc``.
 
 Each step runs on a cursor the caller opened and returns its fixed failure message, or None when it passes. A SQL
 error in a step is that step's failure; the driver message is never kept, because it can quote a bound value or a

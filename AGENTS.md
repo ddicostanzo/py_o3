@@ -229,26 +229,27 @@ SQLTable (base: table_name, columns, sql_server_type)
 - `ForeignKeysConstraints` generates ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY commands
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with INSERT commands
 - **Coded columns hold O3 codes (#253)**: a coded `...Id` column (its attribute lists at least one non-placeholder
-  standard value; `AttributeToSQLColumn.is_coded`) stores the value's `NumericCode` as `varchar(32)` (`text` in PSQL), not its name, with an
-  FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names). `workflow.coded_foreign_key_constraints`
-  emits the FKs after the relationship FKs, named by `foreign_keys.coded_foreign_key_name` (never rebuild that name
-  elsewhere); the lookup is always emitted (`--include-lookup` is a deprecated no-op, `include_lookup` is always in
-  `BuildFlags`); on MSSQL a build fails above 253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`)
-  turns a value name into the code under the column's own attribute: the writers (`load-aria` `RowSchema.coded_value`,
-  `dicom_ingest` `coded_values`) use it (the `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned
-  equal to it by a test), while maps, rules and
-  `delivery_device_map.json` keep names. Both writers probe (`sql/o3_probes.py`, shared and driver-free) for the schema SHA, for `Patient` and
-  `StandardValuesLookup` being visible, and for the coded FK to `NumericCode`, and abort or refuse on an older database,
-  which is rebuilt (no data migration). The probe tells "not visible" (the O3 login needs `SELECT` on `O3SchemaVersion`,
-  `Patient` and `StandardValuesLookup`: grant it) from "rebuild".
-  The rule has two predicates in `base/o3_standard_value.py`: `has_standard_values` (the naming predicate: a non-empty
-  list gives the `Id` suffix and the String type) and `is_coded` (the coding predicate: the list holds a value that
-  `is_placeholder_value` does not match). Every consumer derives from them; none re-tests `len(standard_values_list)`.
-  In a non-clean build an `Id` suffix therefore no longer implies coded: a placeholder-only list ("Reference System..." /
-  "Current ICD standard...") is text (`varchar(max)` / `text`) with no FK, and a mixed list stays coded. `--clean` removes
-  the placeholders with the same `is_placeholder_value`. A non-clean database built before this is rebuilt.
-  Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy` toggle
-  (`src/Resources/migrations/README.md`)
+  standard value; `AttributeToSQLColumn.is_coded`) stores the value's `NumericCode` as `varchar(32)` (`text` in PSQL),
+  not its name, with an FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names).
+  `workflow.coded_foreign_key_constraints` emits the FKs after the relationship FKs, named by
+  `foreign_keys.coded_foreign_key_name` (never rebuild that name elsewhere); the lookup is always emitted
+  (`--include-lookup` is a deprecated no-op, `include_lookup` is always in `BuildFlags`); on MSSQL a build fails above
+  253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`) turns a value name into the code under the
+  column's own attribute: the writers (`load-aria` `RowSchema.coded_value`, `dicom_ingest` `coded_values`) use it (the
+  `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned equal to it by a test), while maps, rules and
+  `delivery_device_map.json` keep names. Both writers probe (`sql/o3_probes.py`, shared and driver-free) for the schema
+  SHA, for `Patient` and `StandardValuesLookup` being visible, and for the coded FK to `NumericCode`, and abort or
+  refuse on an older database, which is rebuilt (no data migration). The probe tells "not visible" (the O3 login needs
+  `SELECT` on `Patient` and `StandardValuesLookup`: grant it) from "rebuild"; it also needs `SELECT` on
+  `O3SchemaVersion`, whose read failure is `O3SchemaVersion cannot be read or has no row`, and load-aria needs access to
+  `AriaSourceKey`. The rule has two predicates in `base/o3_standard_value.py`: `has_standard_values` (the naming
+  predicate: a non-empty list gives the `Id` suffix and the String type) and `is_coded` (the coding predicate: the list
+  holds a value that `is_placeholder_value` does not match). Every consumer derives from them; none re-tests
+  `len(standard_values_list)`. In a non-clean build an `Id` suffix therefore no longer implies coded: a placeholder-only
+  list ("Reference System..." / "Current ICD standard...") is text (`varchar(max)` / `text`) with no FK, and a mixed
+  list stays coded. `--clean` removes the placeholders with the same `is_placeholder_value`. A non-clean database built
+  before this is rebuilt. Migrations compare value lists by code, list relabels, and fail closed on a coded/plain `copy`
+  toggle (`src/Resources/migrations/README.md`)
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient
 
 ### Key Design Patterns

@@ -224,7 +224,6 @@ def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(d
             TEMPLATE)
 
         assert restricted.schema_refusal() == o3_probes.MSG_NOT_VISIBLE.format(table="StandardValuesLookup")
-        assert restricted.schema_refusal() != o3_probes.MSG_CODED_FK
 
         admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")  # positive control
         assert restricted.schema_refusal() is None
