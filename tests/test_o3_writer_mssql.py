@@ -26,6 +26,7 @@ from dicom_ingest import cli as ingest_cli  # noqa: E402
 from dicom_ingest import coded_values  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from helpers.enums import SupportedSQLServers  # noqa: E402
+from sql import o3_probes  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
 from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
 from tests.dicom_ingest_fixtures import DoseRef, RoiSpec, box_contours, build_plan_set, plane_centers  # noqa: E402
@@ -189,12 +190,57 @@ def _writer(database):
     return O3Writer(lambda: MSSQLConnection(_config(database)).connection(), TEMPLATE)
 
 
-def test_check_coded_schema_is_true_on_the_rebuilt_database(database):
-    assert _writer(database).check_coded_schema() is True
+def test_schema_refusal_is_none_on_the_rebuilt_database(database):
+    """The version row has the packaged SHA, Patient and the lookup are visible, and the NumericCode FK exists."""
+    assert _writer(database).schema_refusal() is None
 
 
-def test_check_coded_schema_is_false_without_the_coded_foreign_key(database_without_coded_foreign_keys):
-    assert _writer(database_without_coded_foreign_keys).check_coded_schema() is False
+def test_schema_refusal_is_the_coded_fk_message_without_the_coded_foreign_key(database_without_coded_foreign_keys):
+    """That database passes the version and visibility steps and fails only the coded-FK step."""
+    assert _writer(database_without_coded_foreign_keys).schema_refusal() == o3_probes.MSG_CODED_FK
+
+
+def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(database):
+    """#258: a SQL login that can read O3SchemaVersion and Patient but has nothing on StandardValuesLookup gets
+    OBJECT_ID NULL for the lookup. The writer's probe says so, naming the table, and not that the database was built
+    before coded columns stored O3 codes; once the login is granted SELECT it passes."""
+    login = f"FAKE_py_o3_it_{uuid.uuid4().hex[:8]}"
+    password = f"FAKE_{uuid.uuid4().hex}Aa1!"
+    master = MSSQLConnection(_config("master")).connection()
+    master.autocommit = True
+    admin = None
+    login_created = user_created = False
+    try:
+        master.cursor().execute(f"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF")
+        login_created = True
+        admin = MSSQLConnection(_config(database)).connection()
+        admin.autocommit = True
+        admin.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        user_created = True
+        admin.cursor().execute(f"GRANT SELECT ON dbo.O3SchemaVersion TO [{login}]")
+        admin.cursor().execute(f"GRANT SELECT ON dbo.Patient TO [{login}]")  # no role, nothing on the lookup
+        restricted = O3Writer(
+            lambda: MSSQLConnection(_config(database) | {"USERID": login, "PASSWORD": password}).connection(),
+            TEMPLATE)
+
+        assert restricted.schema_refusal() == o3_probes.MSG_NOT_VISIBLE.format(table="StandardValuesLookup")
+        assert restricted.schema_refusal() != o3_probes.MSG_CODED_FK
+
+        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")  # positive control
+        assert restricted.schema_refusal() is None
+    finally:
+        try:
+            if user_created:
+                with contextlib.suppress(pyodbc.Error):
+                    admin.cursor().execute(f"DROP USER [{login}]")
+            if admin is not None:
+                admin.close()
+        finally:
+            try:
+                if login_created:
+                    _drop_login(master, login)
+            finally:
+                master.close()
 
 
 def test_factory_connection_is_not_autocommit(database):

@@ -132,3 +132,32 @@ to base 273f101 for MSSQL and PSQL; non-clean DDL differs only by placeholder-on
   the naming predicate; N6 tools/fix_o3_schema.py keeps its own REFERENCE_PREFIXES (startswith, raw JSON); N8
   o3_probes.py:3-4 docstring overstates its imports; N9 column_name_for parameter shadows has_standard_values; N10
   _drop_login duplicated; N11 AGENTS.md coded bullet (task-04).
+
+## task-03
+
+- **Files:** `src/dicom_ingest/o3_writer.py`, `src/dicom_ingest/cli.py`, `tests/test_dicom_o3_writer.py`,
+  `tests/test_dicom_ingest_cli.py`, `tests/test_o3_writer_mssql.py`, `README.md` (the ingest-dicom probe bullet only).
+  Same set as the plan's `files`.
+- **Writer.** `O3Writer.check_coded_schema` is gone. `schema_refusal() -> str | None` opens one connection, takes a
+  cursor, and returns `check_version(require_phi=False) or check_visible or check_coded_fk('SexAtBirthId')`; the
+  `finally` rolls back and closes as before. `o3_writer` keeps only `CODED_FK_PARENT_TABLE` (an alias of the
+  `o3_probes` one) and `CODED_FK_COLUMN`; `_CODED_FK_SQL` and `CODED_FK_LOOKUP_TABLE` are removed. The expected SHA is
+  computed per call from `o3_probes.PACKAGED_SCHEMA_FILE` (a dry run never reads the file).
+- **CLI.** `CODED_SCHEMA_REFUSAL` is replaced by `refusal(message)` (`Error: <message>. Nothing was written`). The lazy
+  import, `create_connection` and `schema_refusal()` sit in one `try`; the `except` only builds
+  `MSG_O3.format(error_class=type(exc).__name__)` and the print and `return EXIT_ABORT` happen after it, so nothing
+  is chained (a test records `sys.exc_info()` inside `refusal`). A missing `pyodbc` module therefore prints
+  `ModuleNotFoundError`, not `ImportError`.
+- **README.** The ingest refusal list holds the five messages in backticks (`<Table>`, `<ClassName>` placeholders);
+  `test_the_readme_lists_every_message_ingest_can_print` renders `o3_probes` messages and checks each.
+- **Tests.** The CLI fake cursor answers `VERSION_SQL`, `VISIBLE_SQL` (by the bound table) and `CODED_FK_SQL` by
+  identity; `FakeMSSQL` has `version_rows`, `invisible`, `fail_on`, `cursor_error`, `create_error`. The writer tests
+  use `probe_conn()` in `test_dicom_o3_writer.py`, which answers the two visibility queries one after the other
+  (their statement text is identical; the coded-FK statement also contains `OBJECT_ID`, so its key is matched first).
+- **Container test** `test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message` in
+  `test_o3_writer_mssql.py` creates the FAKE_ login inside the `try` (flags track what was created), grants
+  `O3SchemaVersion` and `Patient` only, expects `MSG_NOT_VISIBLE` for the lookup, grants it, expects None; `finally`
+  drops the user, then `_drop_login`. The two probe tests call `schema_refusal()`. Not run (no Docker here); the module
+  collects locally.
+- **Gotchas.** `export UV_PROJECT_ENVIRONMENT` does not persist between bash calls here; without it `uv run` creates a
+  `.venv` in the worktree. ruff SIM300 rejects `PROBE_SHA == o3_probes.expected_schema_sha256()` ordering.

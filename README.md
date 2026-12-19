@@ -694,13 +694,23 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   `delivery_device_map.json` stay readable value names; every `delivery_device_map.json` output must resolve to a
   code when the map is loaded (otherwise the run exits 2 before any DICOM is read), and a name that does not resolve
   at write time refuses the plan by its exception class name (`UnknownStandardValue`) before the writer connects.
-- Before the first plan, a real run (not `--dry-run`) checks that the O3 database was built with coded columns: it
-  looks for a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup` in `sys.foreign_keys`. A database
-  built before that (it has the same schema SHA-256 but no such key) exits 2 with
-  `Error: the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL. Nothing was written`,
-  before any plan is computed or written. This is a run-level abort, not a per-plan reason. A probe that fails for any
-  other reason gives the same message, including a login without read access to `StandardValuesLookup` (see the
-  `load-aria` preflight section); a connection that cannot be opened exits 2 with `Error: ingest failed (<ClassName>)`.
+- Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
+  checks `load-aria` runs (see its preflight table): the newest `O3SchemaVersion` row has the SHA-256 of
+  `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and
+  `StandardValuesLookup` exist and the O3 login can see them, and `sys.foreign_keys` has a foreign key from
+  `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (a database built before coded columns stored O3 codes
+  has the same schema SHA but no such key). The first check that fails aborts the run, before any plan is computed or
+  written: exit 2 and `Error: <message>. Nothing was written` on stderr, where `<message>` is one of these (`<Table>` is
+  `Patient` or `StandardValuesLookup`; `<ClassName>` is the exception class of the connection failure, never its
+  text):
+  - `the O3 database was not built from the packaged O3_20261106_Fixed.json`
+  - `O3SchemaVersion cannot be read or has no row`
+  - `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL`
+  - `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
+  - `cannot open the O3 connection (<ClassName>)`
+
+  This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
+  and the O3 login needs read access to `StandardValuesLookup` and `Patient` (see the `load-aria` preflight section).
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

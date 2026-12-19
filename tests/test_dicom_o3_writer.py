@@ -6,6 +6,8 @@ All data is synthetic.
 import json
 import logging
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,7 @@ from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
 from api.workflow import create_model, dvh_ingest_source_table
 from aria_load import preflight
 from aria_load.rows import RowSchema
-from dicom_ingest import coded_values
+from dicom_ingest import coded_values, o3_writer
 from dicom_ingest.coded_values import (
     DELIVERY_DEVICES,
     DeliveryDeviceMapError,
@@ -32,7 +34,6 @@ from dicom_ingest.models import (
 )
 from dicom_ingest.o3_writer import (
     CODED_FK_COLUMN,
-    CODED_FK_LOOKUP_TABLE,
     CODED_FK_PARENT_TABLE,
     REASON_CLI_TARGET_SLOT,
     O3Writer,
@@ -448,26 +449,126 @@ class TestCodesResolveBeforeAnyWrite:
             assert secret not in caplog.text and secret not in str(outcome.reasons)
 
 
-class TestCheckCodedSchema:
-    @pytest.mark.parametrize("answer,expected", [((1,), True), ((0,), False), (None, False)])
-    def test_reads_the_foreign_key_probe(self, answer, expected):
+PROBE_SHA = o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE)
+# Statement keys of FakeCursor.script (first substring match wins; "CASE WHEN EXISTS" is the coded-FK statement, whose
+# text also holds OBJECT_ID, so it must come before the visibility key).
+_VERSION_KEY, _FK_KEY, _VISIBLE_KEY = "FROM O3SchemaVersion", "CASE WHEN EXISTS", "CASE WHEN OBJECT_ID"
+SRC = Path(__file__).resolve().parent.parent / "src"
+
+
+def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=()):
+    """A fake connection answering the version, the two visibility and the coded-FK statements."""
+    conn = FakeConnection(raise_on=raise_on)
+    answers = iter(visible)
+    conn.script[:0] = [(_VERSION_KEY, list(version)), (_FK_KEY, [(coded_fk,)])]
+
+    class Cursor(FakeCursor):
+        def execute(self, sql, *params):
+            super().execute(sql, *params)
+            if _VISIBLE_KEY in sql and _FK_KEY not in sql:  # one answer per visibility query: Patient, lookup
+                self._rows = [(next(answers),)]
+
+    conn.cursor = lambda: Cursor(conn)
+    return conn
+
+
+class TestSchemaRefusal:
+    def test_check_coded_schema_is_gone(self):
+        assert not hasattr(O3Writer, "check_coded_schema")
+
+    def test_a_database_that_passes_every_step_returns_none(self):
+        conn = probe_conn()
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() is None
+        assert [(sql, params) for _, sql, params in conn.statements] == [
+            (o3_probes.VERSION_SQL, ()),
+            (o3_probes.VISIBLE_SQL, ("Patient",)),
+            (o3_probes.VISIBLE_SQL, (foreign_keys.LOOKUP_TABLE_NAME,)),
+            (o3_probes.CODED_FK_SQL, (CODED_FK_PARENT_TABLE, foreign_keys.LOOKUP_TABLE_NAME, CODED_FK_COLUMN,
+                                      foreign_keys.LOOKUP_KEY_COLUMN))]
+        assert conn.kinds() == ["rollback", "close"]  # the read transaction ends and the connection closes
+
+    def test_the_statements_are_the_o3_probes_objects(self):
+        conn = probe_conn()
+        O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
+        sent = {id(sql) for _, sql, _ in conn.statements}
+        assert {id(o3_probes.VERSION_SQL), id(o3_probes.VISIBLE_SQL), id(o3_probes.CODED_FK_SQL)} <= sent
+
+    def test_the_expected_sha_is_the_packaged_schema_files(self):
+        assert o3_probes.expected_schema_sha256() == PROBE_SHA
+        other = probe_conn(version=(("0" * 64, "phi_allowed"),))
+        assert O3Writer(lambda: other, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_VERSION
+
+    @pytest.mark.parametrize("flags", ["", None, "clean,include_lookup"])
+    def test_a_version_row_without_phi_allowed_passes(self, flags):
+        conn = probe_conn(version=((PROBE_SHA, flags),))
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() is None
+
+    def test_a_missing_row_is_the_read_message(self):
+        conn = probe_conn(version=())
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_VERSION_READ
+
+    def test_an_unreadable_version_table_is_the_read_message(self):
+        conn = probe_conn(raise_on=[(_VERSION_KEY, RuntimeError("Invalid object name"))])
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_VERSION_READ
+        assert conn.kinds() == ["rollback", "close"]
+        assert len(conn.statements) == 1  # the first failure stops the probe
+
+    @pytest.mark.parametrize("visible,table", [((0, 1), "Patient"), ((1, 0), "StandardValuesLookup")])
+    def test_an_invisible_table_is_named(self, visible, table):
+        conn = probe_conn(visible=visible)
+        message = O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
+        assert message == o3_probes.MSG_NOT_VISIBLE.format(table=table)
+        assert not [1 for _, sql, _ in conn.statements if sql is o3_probes.CODED_FK_SQL]
+
+    @pytest.mark.parametrize("answer", [0, None])
+    def test_a_missing_coded_foreign_key_is_the_coded_fk_message(self, answer):
+        conn = probe_conn(coded_fk=answer)
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
+
+    @pytest.mark.parametrize("key,expected", [
+        (_VERSION_KEY, o3_probes.MSG_VERSION_READ),
+        (_VISIBLE_KEY, o3_probes.MSG_NOT_VISIBLE.format(table="Patient")),
+        (_FK_KEY, o3_probes.MSG_CODED_FK)])
+    def test_a_driver_error_gives_the_step_message_and_never_its_text(self, key, expected, capsys, caplog):
+        caplog.set_level(logging.DEBUG)
+        conn = probe_conn(raise_on=[(key, RuntimeError(f"driver text {EXC_TEXT} {MRN}"))])
+        message = O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
+        assert message == expected
+        out = capsys.readouterr()
+        for text in (message, out.out, out.err, caplog.text):
+            assert EXC_TEXT not in text and MRN not in text
+
+    def test_the_connection_factory_failure_propagates(self):
+        def factory():
+            raise RuntimeError(EXC_TEXT)
+
+        with pytest.raises(RuntimeError):
+            O3Writer(factory, "FAKE_TEMPLATE").schema_refusal()
+
+    def test_a_cursor_failure_propagates_after_the_connection_is_closed(self):
         conn = FakeConnection()
-        conn.script.insert(0, ("sys.foreign_keys", [answer] if answer is not None else []))
-        factory = lambda: conn  # noqa: E731
-        assert O3Writer(factory, "FAKE_TEMPLATE").check_coded_schema() is expected
-        (probe,) = conn.statements
-        assert probe[2] == (CODED_FK_PARENT_TABLE, CODED_FK_LOOKUP_TABLE, CODED_FK_COLUMN)
+        conn.cursor = lambda: (_ for _ in ()).throw(RuntimeError(EXC_TEXT))
+        with pytest.raises(RuntimeError):
+            O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
         assert conn.kinds() == ["rollback", "close"]
 
-    def test_a_probe_error_means_missing_and_is_not_raised(self):
-        conn = FakeConnection(raise_on=[("sys.foreign_keys", RuntimeError(f"cannot read {MRN}"))])
-        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").check_coded_schema() is False
-        assert conn.kinds() == ["rollback", "close"]
+    def test_the_module_owns_no_probe_statement_or_lookup_name(self):
+        for name in ("_CODED_FK_SQL", "CODED_FK_LOOKUP_TABLE"):
+            assert not hasattr(o3_writer, name)
+        assert o3_writer.o3_probes is o3_probes
+        assert CODED_FK_PARENT_TABLE is o3_probes.CODED_FK_PARENT_TABLE
+
+    def test_importing_the_writer_and_the_cli_does_not_import_pyodbc(self):
+        """An ingest dry run needs no ODBC driver."""
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import dicom_ingest.o3_writer, dicom_ingest.cli; "
+                "print('pyodbc' in sys.modules)")
+        result = subprocess.run([sys.executable, "-I", "-c", code, str(SRC)], capture_output=True, text=True,
+                                check=True)
+        assert result.stdout.strip() == "False", result.stderr
 
     def test_the_probe_names_are_the_ones_load_aria_binds(self):
         """The statement and the names are the ``o3_probes`` objects, which preflight composes (no copy to drift)."""
         assert CODED_FK_PARENT_TABLE == preflight.CODED_FK_PARENT_TABLE == o3_probes.CODED_FK_PARENT_TABLE
-        assert CODED_FK_LOOKUP_TABLE == foreign_keys.LOOKUP_TABLE_NAME
         assert preflight.MSG_CODED_FK is o3_probes.MSG_CODED_FK
 
     def test_the_schema_file_is_the_one_load_aria_checks_the_database_against(self):
