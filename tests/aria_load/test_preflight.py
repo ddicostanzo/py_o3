@@ -302,6 +302,32 @@ class TestExpectedSha:
         assert not re.search(r"[0-9a-f]{64}", text)
 
 
+class TestSchemaStringCodeNotUnique:
+    """A StandardValueCodes ValueError during the schema build is MSG_SCHEMA: the class name only (D8)."""
+
+    def _schema_with_shared_code(self, tmp_path: Path) -> tuple[Path, str]:
+        data = json.loads(FIXED_SCHEMA.read_text(encoding="utf-8"))
+        attributes = [a for ke in data for a in ke["list_attributes"]]
+        coded = next(a for a in attributes if a.get("StandardValuesList"))
+        # Patient_MRN and Patient_AnonPatID are special-cased by code in the column build: leave them alone
+        plain = next(a for a in attributes if not a.get("StandardValuesList")
+                     and a["StringCode"] not in ("Patient_MRN", "Patient_AnonPatID"))
+        plain["StringCode"] = coded["StringCode"]
+        other = tmp_path / "SYNTHETIC_O3_shared_code.json"
+        other.write_text(json.dumps(data), encoding="utf-8")
+        return other, coded["StringCode"]
+
+    def test_the_value_error_becomes_msg_schema_without_the_code_or_a_value(self, tmp_path):
+        other, string_code = self._schema_with_shared_code(tmp_path)
+        env = Env()
+        err = _fail(env, schema_file=other)
+        assert str(err) == preflight.MSG_SCHEMA.format(error_class="ValueError")
+        assert string_code not in str(err)
+        assert "not unique" not in str(err)
+        assert env.requested == []  # stopped before any connection
+        # the exact fixed text above is the whole output: it names neither the string code nor any value
+
+
 class TestOneCheckFails:
     def test_wrong_schema_sha(self):
         env = Env(o3_answers(sha="0" * 64))

@@ -88,3 +88,23 @@ rewrite what is already here.
 (`pytest -q`): 5563 passed, 108 skipped (container modules). With the three `src/migrations` files stashed, the three
 test modules fail at collection (`SnapshotError` import), which is the RED state. Source was written before the tests
 (deviation from test-first, see the report). No DDL change (no generator file touched); no fixture touched.
+
+## task-02
+
+- **Files.** `src/api/standard_value_codes.py`, `tests/test_standard_value_codes.py`, `tests/aria_load/test_preflight.py`.
+- **Change.** `StandardValueCodes.__init__` first counts `string_code` over every attribute (coded or plain), then raises
+  `ValueError(f"Attribute string code {string_code} is not unique in the model")` for a coded attribute used more than
+  once. The old merge-by-string-code logic (`setdefault`, carry-over of earlier codes) is gone: each coded attribute now
+  writes its own `_by_name` / `_codes` entry. Two plain attributes sharing a code are not refused (only coded ones are
+  keyed). The class docstring has a `Raises` section.
+- **Tests.** `TestSharedStringCode` (coded+plain, coded+coded, message text, plain+plain allowed, docstring, packaged
+  schema, every `_BUILDABLE` schema clean and raw, imported from `tests.test_attribute_to_column`); the `codes_for`
+  unknown-attribute test asserts `"O3_" not in str(exc)`; `TestSchemaStringCodeNotUnique` in `test_preflight.py`
+  builds a modified copy of the packaged schema (a plain attribute given a coded attribute's code) and asserts the
+  error is exactly `MSG_SCHEMA.format(error_class="ValueError")` and no connection was requested.
+- **Gotcha.** The preflight test must not pick `Patient_MRN` or `Patient_AnonPatID` as the plain attribute: the column
+  build special-cases them by string code, so renaming one fails with a different `ValueError` (nullability wording)
+  and the test would pass without exercising `StandardValueCodes` (it did, before the fix, until I excluded them).
+  `StandardValueCodes` is built first in `RowSchema.__init__`, so its error is the one `run_preflight` sees.
+- **Results.** `tests/test_standard_value_codes.py`, `tests/test_coded_predicate.py`, `tests/aria_load`,
+  `tests/test_dicom_*.py`: 3309 passed, 2 skipped. `ruff check .`: clean.
