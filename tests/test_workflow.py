@@ -403,7 +403,7 @@ class TestCanonicalBuildFlags:
 
     def test_all_flags_sorted_without_spaces(self):
         assert canonical_build_flags(
-            phi_allowed=True, include_patient_hash=True, include_lookup=True, clean=True
+            phi_allowed=True, include_patient_hash=True, clean=True
         ) == "clean,include_lookup,include_patient_hash,phi_allowed"
 
     @pytest.mark.parametrize("kwargs, expected", [

@@ -110,7 +110,7 @@ class TestPostgresDdlParses:
 
 class TestRefreshScript:
     def test_refresh_carries_equals_beside_its_code(self):
-        script = lookup_refresh_script(_SCHEMA, canonical_build_flags(include_lookup=True, phi_allowed=True))
+        script = lookup_refresh_script(_SCHEMA, canonical_build_flags(phi_allowed=True))
         assert f", '=', '{_EQUALS_CODE}')" in script
         assert script.isascii()
         labels = [m[2] for m in _ROW_MERGE.findall(script)]
@@ -192,7 +192,7 @@ class TestRefreshOneRowPerNumericCode:
 
     @pytest.mark.parametrize("clean, distinct", [(False, 1055), (True, 1053)], ids=["raw", "clean"])
     def test_2025_fixed_refresh_carries_each_code_once(self, clean, distinct):
-        flags = canonical_build_flags(include_lookup=True, clean=clean, phi_allowed=True)
+        flags = canonical_build_flags(clean=clean, phi_allowed=True)
         script = lookup_refresh_script(_SCHEMA_2025, flags)
         labels = _ROW_MERGE.findall(script)
         assert len(labels) == distinct
@@ -227,7 +227,7 @@ class TestSqlcmdVariablesCannotFormInMssqlOutput:
         from api.workflow import create_model, ddl_commands
         path = str(_RESOURCES / schema)
         ddl = "".join(ddl_commands(create_model(path, True), SupportedSQLServers.MSSQL, path, clean=True,
-                                   phi_allowed=True, include_lookup=True, include_patient_hash=True))
+                                   phi_allowed=True, include_patient_hash=True))
         assert "$(" not in ddl
 
 
@@ -238,7 +238,7 @@ class TestPostgresDdlDeclaresItsEncoding:
         from api.workflow import create_model, ddl_commands
         path = str(_RESOURCES / "O3_20250128_Fixed.json")
         ddl = "".join(ddl_commands(create_model(path, True), SupportedSQLServers.PSQL, path, clean=True,
-                                   phi_allowed=True, include_lookup=True, include_patient_hash=True))
+                                   phi_allowed=True, include_patient_hash=True))
         first, second = (s.stmt for s in pglast.parse_sql(ddl)[:2])
         assert (first.name, first.args[0].val.sval) == ("client_encoding", "UTF8")
         assert (second.name, second.args[0].val.sval) == ("standard_conforming_strings", "on")

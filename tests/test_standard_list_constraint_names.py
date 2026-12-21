@@ -75,6 +75,6 @@ def test_full_cli_build_has_unique_constraint_and_index_names(server, tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         assert cli_main(["-i", str(_RESOURCES / "O3_20261106_Fixed.json"), "-o", str(out), "-s", server,
-                         "--include-lookup", "--include-patient-hash"]) == 0
+                         "--include-patient-hash"]) == 0
     names = _names(out.read_text(encoding="utf-8"), SupportedSQLServers[server.upper()])
     assert names and not {n: c for n, c in names.items() if c > 1}

@@ -296,3 +296,30 @@ heredoc follows `label_hex`. Every fixture resolves (88 container tests collect)
   sentences are still correct.
 - **Results.** `tests/test_docs_commands.py`, `test_rt_dvh_pin_docs.py`, `test_repo_hygiene.py`, `test_line_endings.py`,
   `test_migration_cli.py`: 123 passed. `ruff check .`: clean. Nothing committed.
+
+## task-08
+
+- **Files.** `tests/test_repo_hygiene.py`, `tests/test_psql_history.py`, `tests/test_installed_entry_point.py`,
+  `tests/test_migration_fixtures.py`, `tests/test_lookup_labels.py`, `tests/test_migration_cli.py`,
+  `tests/test_cli.py`, `tests/test_workflow.py`, `tests/test_coded_foreign_keys.py`,
+  `tests/test_standard_list_constraint_names.py`, `tests/fixtures/ddl/README.md`. No golden `.sql` changed.
+- **Hygiene test.** `TestDeprecatedFlag` in `test_repo_hygiene.py`: `_scan_tests(root)` reads every file under
+  `tests/` (skips `__pycache__` and files with a NUL; other bytes decode as UTF-8 with `replace`), and
+  `_flag_violations(rel, text)` maps each regex match in a `.py` file to its innermost def/class with `ast` (span
+  starts at the earliest decorator). A match passes when the qualified name or any enclosing class/function key is in
+  `DEPRECATION_TESTS` (keys are `test_cli.py::Class::test`, so a class key covers its tests and docstring). A
+  module-level match, an unparsable `.py` with a match, and any match in a non-`.py` file fail. The pattern is built
+  from split strings (like `test_migration_coverage_local.py`), so the hygiene file does not match itself and needs no
+  self-exemption. `test_every_deprecation_test_still_names_the_flag` fails on a stale allowlist entry.
+- **Test edits.** The flag was dropped without a behaviour change (it is a no-op). `test_cli.py`: the INSERT test is
+  now `test_lookup_insert_commands_are_emitted_by_default`; `TestSchemaVersionLast` and
+  `test_every_flag_is_recorded_in_the_version_row` lose the flag (the expected `BuildFlags` still name
+  `include_lookup`). `test_migration_cli.py`: `SYNTH_FLAGS`; `TestAdopt` parametrization and its `expected` (no
+  `include_lookup=` argument); `TestRefreshLookup` (refusal cases are now `("--adopt-build-flags",)` and
+  `("-s", "psql")`, which still refuse). `test_coded_foreign_keys.py`: `include_lookup=False`. The README says "Default
+  flags (the lookup is always emitted)" and its four commands drop the flag. `test_migration_script.py`,
+  `test_migration_mssql.py` and `test_migration_coverage_local.py` were already clean (task-01, task-06).
+- **Gotcha.** The installed-wheel test runs only with `PY_O3_PACKAGING_TEST=1`; it collects (10 tests) and skips
+  locally, so its edit is covered by review, not by a run.
+- **Results.** RED: with the other edits stashed, the scan test failed. After: the touched modules plus
+  `test_ddl_golden.py` and `test_docs_commands.py`: 347 passed, 10 skipped. `ruff check .`: clean. Full suite: 5676 passed, 110 skipped.

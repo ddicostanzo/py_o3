@@ -2,7 +2,12 @@
 
 ``git ls-files -ci`` catches committed generated output (``Sql_Commands/``), but not tracked files under an ignored
 parent folder, so the ``scripts/`` case (the venv block's ``[Ss]cripts`` used to swallow it) has its own probe.
+
+``TestDeprecatedFlag`` keeps the deprecated lookup flag (a no-op since #253) out of ``tests/`` except in the tests that
+check the deprecation itself (``DEPRECATION_TESTS``).
 """
+import ast
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +15,22 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+
+# Both spellings of the deprecated flag (the CLI option and the keyword argument). The pattern is built from pieces so
+# this file does not match itself, and so no exception for it is needed.
+_FLAG = "--include" + "-lookup"
+_FLAG_PATTERN = re.compile(_FLAG + "|include_" + "lookup=True")
+
+# The only places under tests/ that may name the flag: the tests that check the deprecation itself. A key is
+# "<file under tests/>::<Class>::<test>" (a function) or "<file>::<Class>" (a class: its tests and docstring).
+DEPRECATION_TESTS = frozenset({
+    "test_cli.py::TestMainIntegration::test_include_lookup_is_a_deprecated_no_op",
+    "test_cli.py::TestMainIntegration::test_include_lookup_raises_no_python_deprecation_warning",
+    "test_migration_cli.py::TestIncludeLookupIsDeprecated",
+})
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 class TestGitignore:
@@ -34,3 +55,147 @@ class TestPersonalPaths:
                            cwd=ROOT, capture_output=True, text=True)
         assert r.returncode in (0, 1), r.stderr
         assert r.stdout == ""
+
+
+def _spans(tree: ast.AST) -> list[tuple[int, int, tuple[str, ...]]]:
+    """(first line, last line, qualified name) of every function and class; a span starts at its earliest decorator."""
+    found: list[tuple[int, int, tuple[str, ...]]] = []
+
+    def visit(node: ast.AST, path: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _DEFS):
+                inner = (*path, child.name)
+                first = min([child.lineno, *(d.lineno for d in child.decorator_list)])
+                found.append((first, child.end_lineno, inner))
+                visit(child, inner)
+            else:
+                visit(child, path)
+
+    visit(tree, ())
+    return found
+
+
+def _flag_violations(rel: str, text: str) -> list[str]:
+    """One line per match of the deprecated flag that is not inside a ``DEPRECATION_TESTS`` entry.
+
+    A .py file maps each match to its innermost enclosing function or class (a function's span starts at its earliest
+    decorator); the match is allowed when that qualified name, or one of its enclosing classes or functions, is a
+    ``DEPRECATION_TESTS`` key. A module-level match fails, and any match in another kind of file fails outright.
+    """
+    lines = [(number, line) for number, line in enumerate(text.splitlines(), 1) if _FLAG_PATTERN.search(line)]
+    if not lines:
+        return []
+    if not rel.endswith(".py"):
+        return [f"{rel}:{number}: not a .py file, so no test can be allowed to name the deprecated flag"
+                for number, _ in lines]
+    try:
+        spans = _spans(ast.parse(text))
+    except SyntaxError:
+        return [f"{rel}:{number}: unparsable, so the match cannot be mapped to a test" for number, _ in lines]
+    problems = []
+    for number, _ in lines:
+        path = max((p for first, last, p in spans if first <= number <= last), key=len, default=())
+        keys = ["::".join((rel, *path[:i])) for i in range(1, len(path) + 1)]
+        if not path:
+            problems.append(f"{rel}:{number}: module-level match")
+        elif not any(key in DEPRECATION_TESTS for key in keys):
+            problems.append(f"{rel}:{number}: in {keys[-1]}, which is not in DEPRECATION_TESTS")
+    return problems
+
+
+def _scan_tests(root: Path) -> list[str]:
+    """Violations over every text file under ``root`` (skips ``__pycache__`` and binary files, those with a NUL)."""
+    problems = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.relative_to(root).parts:
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            continue
+        problems += _flag_violations(path.relative_to(root).as_posix(), data.decode("utf-8", errors="replace"))
+    return problems
+
+
+class TestDeprecatedFlag:
+    def test_no_file_under_tests_names_the_deprecated_flag_outside_the_deprecation_tests(self):
+        assert _scan_tests(TESTS) == []
+
+    def test_every_deprecation_test_still_names_the_flag(self):
+        """A stale allowlist entry (renamed or cleaned test) is an exemption for nothing."""
+        for key in sorted(DEPRECATION_TESTS):
+            rel, *path = key.split("::")
+            text = (TESTS / rel).read_text(encoding="utf-8")
+            spans = {p: (first, last) for first, last, p in _spans(ast.parse(text))}
+            assert tuple(path) in spans, key
+            first, last = spans[tuple(path)]
+            body = text.splitlines()[first - 1:last]
+            assert any(_FLAG_PATTERN.search(line) for line in body), key
+
+    def test_the_flag_pattern_matches_both_spellings_and_nothing_else(self):
+        assert _FLAG_PATTERN.search("main(['" + _FLAG + "'])")
+        assert _FLAG_PATTERN.search("canonical_build_flags(include_" + "lookup=True)")
+        assert not _FLAG_PATTERN.search("canonical_build_flags(include_" + "lookup=False)")
+        assert not _FLAG_PATTERN.search("a build flag named include_lookup, and no_include_lookup")
+
+    def test_a_listed_function_may_name_the_flag(self):
+        src = "class TestMainIntegration:\n    def test_include_lookup_is_a_deprecated_no_op(self):\n" \
+              f"        run('{_FLAG}')\n"
+        assert _flag_violations("test_cli.py", src) == []
+
+    def test_an_unlisted_function_in_a_listed_file_fails(self):
+        src = "class TestMainIntegration:\n    def test_something_else(self):\n" \
+              f"        run('{_FLAG}')\n"
+        (problem,) = _flag_violations("test_cli.py", src)
+        assert problem.startswith("test_cli.py:3:") and "test_cli.py::TestMainIntegration::test_something_else" in problem
+
+    def test_the_same_function_name_in_another_file_fails(self):
+        src = "class TestMainIntegration:\n    def test_include_lookup_is_a_deprecated_no_op(self):\n" \
+              f"        run('{_FLAG}')\n"
+        assert len(_flag_violations("test_other.py", src)) == 1
+
+    def test_a_listed_class_covers_its_tests_and_its_docstring(self):
+        src = f'class TestIncludeLookupIsDeprecated:\n    """{_FLAG} is a no-op."""\n\n' \
+              f"    def test_a(self):\n        run('{_FLAG}')\n"
+        assert _flag_violations("test_migration_cli.py", src) == []
+
+    def test_a_module_level_match_fails(self):
+        problems = _flag_violations("test_cli.py", f"FLAGS = ['{_FLAG}']\n")
+        assert problems == ["test_cli.py:1: module-level match"]
+
+    def test_a_match_in_a_class_body_outside_a_listed_class_fails(self):
+        assert len(_flag_violations("test_cli.py", f"class TestX:\n    FLAGS = ['{_FLAG}']\n")) == 1
+
+    def test_a_function_span_starts_at_its_earliest_decorator(self):
+        src = (f"class TestMainIntegration:\n    @decorator('{_FLAG}')\n    @other\n"
+               "    def test_include_lookup_is_a_deprecated_no_op(self):\n        pass\n")
+        assert _flag_violations("test_cli.py", src) == []
+        unlisted = src.replace("test_include_lookup_is_a_deprecated_no_op", "test_other")
+        (problem,) = _flag_violations("test_cli.py", unlisted)
+        assert problem.startswith("test_cli.py:2:")
+
+    def test_a_nested_function_is_covered_by_its_listed_enclosing_test(self):
+        src = ("class TestMainIntegration:\n    def test_include_lookup_is_a_deprecated_no_op(self):\n"
+               f"        def inner():\n            return '{_FLAG}'\n")
+        assert _flag_violations("test_cli.py", src) == []
+
+    def test_a_match_in_a_file_that_is_not_python_fails_outright(self):
+        (problem,) = _flag_violations("fixtures/ddl/README.md", f"run it with `{_FLAG}`\n")
+        assert problem.startswith("fixtures/ddl/README.md:1:") and "not a .py file" in problem
+        assert len(_flag_violations("test_cli.py.txt", f"{_FLAG}\n")) == 1
+
+    def test_an_unparsable_python_file_with_a_match_fails(self):
+        (problem,) = _flag_violations("test_x.py", f"def broken(:\n    '{_FLAG}'\n")
+        assert "unparsable" in problem
+
+    def test_a_python_file_without_a_match_is_not_parsed(self):
+        assert _flag_violations("test_x.py", "def broken(:\n") == []
+
+    def test_the_scan_reads_text_files_and_skips_pycache_and_binary_files(self, tmp_path):
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "__pycache__").mkdir()
+        (tmp_path / "__pycache__" / "a.py").write_text(_FLAG, encoding="utf-8")
+        (tmp_path / "sub" / "blob.bin").write_bytes(b"\0" + _FLAG.encode())
+        (tmp_path / "sub" / "notes.md").write_text(f"use {_FLAG}\n", encoding="utf-8")
+        (tmp_path / "sub" / "latin.txt").write_bytes(b"\xe9 " + _FLAG.encode())
+        problems = _scan_tests(tmp_path)
+        assert sorted(p.split(":")[0] for p in problems) == ["sub/latin.txt", "sub/notes.md"]

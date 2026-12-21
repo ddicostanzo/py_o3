@@ -26,7 +26,7 @@ _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 # not; the last parses as a model but has a "Decimial" data type)
 _BUILDABLE = ["O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
               "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
-_ALL_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
+_ALL_FLAGS = ["--include-patient-hash", "--phi-allowed"]
 _PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; the PSQL dialect shortens longer names (#80)
 _PLAIN = {"o3schemaversion", "ariasourcekey"}  # owned tables without history
 _FUNCTIONS = {"o3_history_stamp", "o3_history_capture", "o3_history_no_truncate", "o3_history_read_only"}

@@ -133,14 +133,14 @@ class TestMainIntegration:
         not os.path.exists(_SCHEMA_PATH),
         reason="Schema file O3_20250128.json not available in Resources/"
     )
-    def test_include_lookup_generates_insert_commands(self):
+    def test_lookup_insert_commands_are_emitted_by_default(self):
         with tempfile.NamedTemporaryFile(suffix='.sql', delete=False) as f:
             output_path = f.name
 
         try:
             result = main([
                 "-i", _SCHEMA_PATH, "-o", output_path,
-                "-s", "psql", "--clean", "--include-lookup",
+                "-s", "psql", "--clean",
             ])
             assert result == 0
             with open(output_path, encoding="utf-8") as f:
@@ -199,7 +199,7 @@ class TestSchemaVersionLast:
     @pytest.mark.parametrize("server", ["mssql", "psql"])
     def test_schema_version_statements_are_last(self, tmp_path, server):
         out = tmp_path / "out.sql"
-        assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", server, "--include-lookup"]) == 0
+        assert main(["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", server]) == 0
 
         content = out.read_text(encoding="utf-8")
         create, insert = o3_schema_version_table(_FIXED_SCHEMA_PATH, SQL_SERVERS[server], "include_lookup")
@@ -216,7 +216,7 @@ class TestSchemaVersionLast:
     def test_every_flag_is_recorded_in_the_version_row(self, tmp_path):
         out = tmp_path / "out.sql"
         args = ["-i", _FIXED_SCHEMA_PATH, "-o", str(out), "-s", "mssql", "--phi-allowed", "--include-patient-hash",
-                "--include-lookup", "--clean"]
+                "--clean"]
         with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
             warnings.simplefilter("ignore")
             assert main(args) == 0
