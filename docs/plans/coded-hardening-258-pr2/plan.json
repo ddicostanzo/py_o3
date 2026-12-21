@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Migration script hardening: include_lookup flag, 253 guards, _membership, SnapshotError",
+      "depends_on": [],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "src/migrations/diff.py",
+        "src/migrations/decisions.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_diff.py",
+        "tests/test_migration_decisions.py"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "modify",
+        "src/migrations/diff.py": "modify",
+        "src/migrations/decisions.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/test_migration_decisions.py": "modify"
+      },
+      "test_approach": "Unit tests (no database): script text of the synthetic, real and refresh scripts; monkeypatched limit / coded_columns and a dataclasses.replace'd old snapshot for the kept-table count; hand-built ColumnDefs for SnapshotError. Spec sections D1-D3, Design > Migrations, AC1-AC7.",
+      "criteria": [
+        "_check_flags requires include_lookup: _check_flags(\"phi_allowed\") and _check_flags(\"\") raise ValueError with the message f\"build flags {build_flags!r} are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)\" (one message for both failure kinds, pinned by a test); migration_script, lookup_refresh_script and adopt_build_flags_script all refuse flags without include_lookup; _check_flags(canonical_build_flags()) passes; _Builder.__init__ runs _check_flags before its 'differ' check",
+        "Existing tests in tests/test_migration_script.py that passed flags without include_lookup (the 'differ' test with \"phi_allowed\", the adopt tests with \"include_patient_hash,phi_allowed\" and \"\") are updated to canonical flags, and a new test asserts adopt refuses flags without include_lookup",
+        "Every generated migration script and refresh script holds the run-time 253 guard in its guard batch before BEGIN TRANSACTION: a COUNT over sys.foreign_keys referencing OBJECT_ID(N'dbo.StandardValuesLookup') that THROWs 50001 with the fixed text 'guard: more than 253 foreign keys reference StandardValuesLookup; SQL Server cannot MERGE into it'; the 253 is rendered from foreign_keys.MSSQL_MAX_LOOKUP_FOREIGN_KEYS read through the module attribute; script-text tests pin it for the real pair, the synthetic pair and the refresh script, and the existing THROW-shape tests still pass; the guard batch declares no @n int (it uses the inline IF (SELECT COUNT(*) ...) > {limit} form), so _precheck's batch match is unchanged",
+        "The migration script's last batch counts the FKs referencing StandardValuesLookup after the FK adds and before the O3SchemaVersion INSERT and COMMIT, with an inline IF (SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(N'dbo.StandardValuesLookup')) > {limit} (no DECLARE @n int in that batch) followed exactly by THROW 50002, N'guard: after this step more than {limit} foreign keys reference StandardValuesLookup; the step is rolled back', 1; with {limit} rendered from foreign_keys.MSSQL_MAX_LOOKUP_FOREIGN_KEYS (253); the text differs from the 50001 guard text and test_messages_never_carry_a_stored_value still passes; a script-text test pins the line and _precheck's batch match is unchanged",
+        "A module-level helper _kept_lookup_fks counts every FK to the lookup on the kept tables of a snapshot and has its own unit test; _Builder.lookup_merge passes referencing = max(old_fks, len(coded_columns(model)) + _kept_lookup_fks(...)); a migration_script test with a keep-removed table carrying coded FKs (old snapshot via dataclasses.replace, limit or coded_columns monkeypatched) raises MigrationScriptError above the limit and passes with one FK fewer; the _lookup_merge_lines referencing docstring describes both counts",
+        "_membership has no plain-source branch: it always compares against _target_codes(new) and raises MigrationScriptError (not assert) when old.coded is false; a unit test covers the raise",
+        "A unit test (synthetic snapshots) renames a coded column whose target list drops a code: the script holds the drift warning naming the column by its pre-rename name and holds no membership check for it; the _drift docstring says a coded->coded rename gets drift warnings only, like a same-name column",
+        "diff.py defines SnapshotError(ValueError), raised by value_codes and _code_index on a values/codes length mismatch (explicit length check, message names the column only); check_decisions turns it into a DecisionsError problem, draft_decisions raises DecisionsError (test reaches it by monkeypatching the snapshot), migration_script raises MigrationScriptError (_backfill_literal and _relabel_lines); each path is unit-tested and no message names a code",
+        "The deprecated --include-lookup / include_lookup=True is dropped from tests/test_migration_script.py (module constants included)",
+        "No generated DDL changes; uv run --extra dev ruff check . is clean; the touched test modules pass",
+        "SnapshotError has a NumPy docstring and is in diff.__all__"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "StandardValueCodes refuses a coded attribute whose string_code is shared",
+      "depends_on": [],
+      "files": [
+        "src/api/standard_value_codes.py",
+        "tests/test_standard_value_codes.py",
+        "tests/aria_load/test_preflight.py"
+      ],
+      "file_ops": {
+        "src/api/standard_value_codes.py": "modify",
+        "tests/test_standard_value_codes.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify"
+      },
+      "test_approach": "Unit tests over synthetic models (O3DataModel.from_dict) and the bundled schemas. Spec D8, AC8, AC9.",
+      "criteria": [
+        "StandardValueCodes.__init__ raises ValueError(f\"Attribute string code {string_code} is not unique in the model\") when a coded attribute's string_code is used by any other attribute, coded or plain; the class docstring has a Raises section naming it",
+        "A synthetic model where a coded attribute shares its string code with a plain one raises, and one where two coded attributes share it raises; each message names only the string code (no O3_ code, no value name)",
+        "StandardValueCodes constructs without error for the packaged schema (O3_20261106_Fixed.json) and for every schema in tests/test_attribute_to_column.py _BUILDABLE, clean and raw",
+        "The codes_for unknown-attribute test asserts \"O3_\" not in str(exc)",
+        "A load-aria preflight unit test shows a StandardValueCodes construction ValueError becomes MSG_SCHEMA (preflight.py), with no string code or value in the printed text",
+        "ruff clean; tests/test_standard_value_codes.py, tests/test_coded_predicate.py and tests/aria_load pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "ingest-dicom: narrow the O3 setup try; O3Unreachable; probe_conn keyed on statements",
+      "depends_on": [],
+      "files": [
+        "src/dicom_ingest/cli.py",
+        "src/dicom_ingest/o3_writer.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_dicom_ingest_cli.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/cli.py": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify"
+      },
+      "test_approach": "Unit tests with the existing fake connections and FakeMSSQL; monkeypatch the SHA computation and the O3Writer constructor. Spec D5, Design > ingest-dicom, AC10, AC11; #262 probe_conn item.",
+      "criteria": [
+        "The CLI's setup try covers only the lazy import and create_connection; O3Writer is constructed after it; schema_refusal computes the expected schema SHA before opening its connection",
+        "schema_refusal raises O3Unreachable (new, in o3_writer.py, carrying only the original exception class name) when the connection factory or cursor() fails; it is raised outside the except that caught the driver error, so its __cause__ and __context__ are None (pinned by a writer test); when cursor() fails the connection is still closed first",
+        "test_the_connection_factory_failure_propagates and test_a_cursor_failure_propagates_after_the_connection_is_closed expect O3Unreachable carrying the original class name; the second still proves the close",
+        "CLI: create_connection raising, the factory raising inside schema_refusal, and cursor() raising each print MSG_O3 with the original class name (never 'O3Unreachable'); the message is built in the except and printed after it (existing sys.exc_info test still passes)",
+        "CLI: the packaged schema SHA computation raising FileNotFoundError prints 'Error: ingest failed (FileNotFoundError)', and the O3Writer constructor raising RuntimeError prints 'Error: ingest failed (RuntimeError)'; neither prints MSG_O3",
+        "probe_conn in tests/test_dicom_o3_writer.py keys its answers on o3_probes.VERSION_SQL, VISIBLE_SQL and CODED_FK_SQL by identity or equality, not by SQL substrings",
+        "The docstrings of O3Writer.schema_refusal and TestO3ConnectionFailure describe the narrowed behaviour",
+        "O3Unreachable has a NumPy docstring; MRN, ROI_PTV, _dose and pydicom_state stay importable from tests/test_dicom_ingest_cli.py (the container modules import them)",
+        "ruff clean; tests/test_dicom_*.py pass, including test_docs_commands' ingest message checks"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Placeholder wording pinned, column_name_for parameter rename, small test renames",
+      "depends_on": [],
+      "files": [
+        "src/base/o3_standard_value.py",
+        "src/base/o3_attribute.py",
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "tests/test_fix_o3_schema.py",
+        "tests/test_attribute_to_column.py",
+        "tests/test_standard_value_lists.py",
+        "tests/test_ddl_golden.py"
+      ],
+      "file_ops": {
+        "src/base/o3_standard_value.py": "modify",
+        "src/base/o3_attribute.py": "modify",
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "tests/test_fix_o3_schema.py": "modify",
+        "tests/test_attribute_to_column.py": "modify",
+        "tests/test_standard_value_lists.py": "modify",
+        "tests/test_ddl_golden.py": "modify"
+      },
+      "test_approach": "Unit tests; the existing fix_o3_schema byte-identical test and the DDL golden tests guard behaviour. Spec D7, item 10, AC12, AC13, AC23 (naming), AC25.",
+      "criteria": [
+        "o3_standard_value.py exports REFERENCE_SYSTEM_MARKER = 'Reference System' and _PLACEHOLDER_MARKERS = (REFERENCE_SYSTEM_MARKER, 'Current ICD standard'); o3_attribute.py __check_reference_system uses REFERENCE_SYSTEM_MARKER and holds no 'Reference System' literal",
+        "tests/test_fix_o3_schema.py asserts fx.REFERENCE_PREFIXES == o3_standard_value._PLACEHOLDER_MARKERS; tools/fix_o3_schema.py is unchanged and the Fixed JSON byte-identical test still passes",
+        "column_name_for's second parameter is renamed has_values (no parameter named has_standard_values); every caller still works (all are positional); a test asserts the parameter names with inspect.signature",
+        "In tests/test_standard_value_lists.py the variable holding the naming predicate is renamed from coded to named",
+        "The tests/test_ddl_golden.py module docstring lists item (6) before (6a)",
+        "No generated DDL changes (test_ddl_golden passes); ruff clean"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "RULES_LITERALS guard covers every rules.py function; RowSchema.attribute_of",
+      "depends_on": [],
+      "files": [
+        "tests/aria_load/test_maps.py",
+        "src/aria_load/rows.py",
+        "tests/aria_load/test_rows.py"
+      ],
+      "file_ops": {
+        "tests/aria_load/test_maps.py": "modify",
+        "src/aria_load/rows.py": "modify",
+        "tests/aria_load/test_rows.py": "modify"
+      },
+      "test_approach": "AST unit tests over src/aria_load/rules.py with a synthetic-source self-test; RowSchema unit tests with the existing fakes. Spec Design > Tests (RULES_LITERALS, RowSchema accessor), AC14, AC20 (accessor part).",
+      "criteria": [
+        "The guard walks every function in rules.py that can return a string literal (same collector); each must be in RULES_LITERALS or in a new NOT_CODED_FUNCTIONS allowlist; NOT_CODED_FUNCTIONS == {'_fold', 'classify_plan'}, each with a one-line reason confirmed against its call sites in rows.py (its result never reaches coded_value); a function in neither fails the test",
+        "A self-test runs the guard over a synthetic source holding a new literal-returning function and the guard flags it",
+        "RowSchema has a public attribute_of(table, column) -> str with a NumPy docstring; rows.py uses it internally where it read self._attribute_of[table][column]; unit tests cover a known column and an unknown one (raises KeyError, as today)",
+        "ruff clean; tests/aria_load pass"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Migration container tests: 253 guards, test_ac7 coverage map, join total, accepted-code control, BIN2",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/test_migration_mssql.py",
+        "tests/test_migration_coverage_local.py"
+      ],
+      "file_ops": {
+        "tests/test_migration_mssql.py": "modify",
+        "tests/test_migration_coverage_local.py": "create"
+      },
+      "test_approach": "Container tests (run only in integration.yml; locally they must collect and their pure-Python helpers are exercised where possible). Spec D2/D4, Design > Tests, AC3, AC15, AC16, AC17. Vault: follow [[string-agg-concat-over-bin2-columns-throws-collation-conflict]] (collate both sides of a BIN2 comparison). The DB-free parts (coverage map, FAKE_ FK arithmetic, DDL text) are factored into pure helpers and run locally from tests/test_migration_coverage_local.py.",
+      "criteria": [
+        "A container test on a dedicated database (not the module-scoped real one) adds FAKE_ FKs to StandardValuesLookup until exactly 253 reference it and the refresh script passes; with one more, the script stops at the guard with the fixed guard message and the database unchanged (_run_unchanged, both MODES). The FAKE_ FKs live in one non-temporal FAKE_LookupRefs table whose columns FAKE_c<i> are typed as StandardValuesLookup.NumericCode (read from sys.columns), each with FK FAKE_fk_<i> to NumericCode; the number to add is computed from sys.foreign_keys at run time",
+        "A container test builds an empty O3_20250128_Fixed database, adds F FAKE_ FKs (the FAKE_LookupRefs construction) with 161+F <= 253 and 218+F > 253 (F computed from sys.foreign_keys), runs the real 0001 step and expects the pre-COMMIT 50002 message with the database unchanged (_run_unchanged, both MODES); no rows are seeded",
+        "test_ac7 holds a COVERED_ELSEWHERE mapping: its keys equal the unseeded HCO_* converts (from the decisions type_changes) plus the HCO_* backfills, and each covering (table, column) is in real.checks / real.backfills or the synthetic checks with the same from/to type pair or backfill kind (coded or plain, NOT NULL) read from the decisions file and snapshots; the comments that say these columns have no value check are reworded",
+        "test_real_migrated_database_has_one_coded_foreign_key_per_coded_column asserts the join total > 0 and emits N and a per-table breakdown (built in Python, not with STRING_AGG) on one line prefixed JOIN_TOTAL: via print(\"\\nJOIN_TOTAL: ...\", flush=True) inside `with capsys.disabled():`, placed before any pinned-equality assert, so it reaches the integration log at column 0 (pytest runs without -s); the orchestrator pins the exact literal after the first integration run (spec AC16)",
+        "test_a_value_name_in_a_coded_column_is_rejected_on_the_2026_build also inserts the Male code resolved through StandardValueCodes and expects success: it sets the seeder connection's autocommit = False before the insert, rolls back in finally, and asserts SELECT COUNT(*) FROM Patient is 0 afterwards",
+        "_curly_label_rows compares StandardValueItemName COLLATE Latin1_General_BIN2 = ? COLLATE Latin1_General_BIN2 (both sides)",
+        "Any server-side CONCAT or STRING_AGG over lookup columns in the touched tests collates each column explicitly (vault [[string-agg-concat-over-bin2-columns-throws-collation-conflict]])",
+        "The comment in tests/test_migration_mssql.py that names --include-lookup is reworded so the regex --include-lookup|include_lookup=True does not match the file",
+        "A new local (no database) test module tests/test_migration_coverage_local.py imports the pure helpers from tests/test_migration_mssql.py and runs: the COVERED_ELSEWHERE assertion (over _real_book()/_real_seeds()/_syn_checks() and the decisions file), the FAKE_ FK count arithmetic (F such that 161+F <= 253 < 218+F, and the 'exactly 253' count) and the FAKE_LookupRefs DDL text builder; so the coverage map and the arithmetic are proven before the PR opens. It skips cleanly where pyodbc cannot be imported, like the container modules",
+        "The module collects locally (uv run --extra dev pytest --collect-only tests/test_migration_mssql.py) and ruff is clean"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Writer container tests, shared _drop_login, _insert refusal, NumericCode negative, shell FK name, name checker",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "tests/mssql_logins.py",
+        "tests/test_o3_writer_mssql.py",
+        "tests/test_aria_load_mssql.py",
+        "tests/test_container_test_names.py",
+        "scripts/mssql_integration.sh"
+      ],
+      "file_ops": {
+        "tests/mssql_logins.py": "create",
+        "tests/test_o3_writer_mssql.py": "modify",
+        "tests/test_aria_load_mssql.py": "modify",
+        "tests/test_container_test_names.py": "modify",
+        "scripts/mssql_integration.sh": "modify"
+      },
+      "test_approach": "Container modules must collect locally; test_container_test_names self-tests run locally. Spec D6, D11, Design > Tests, AC18, AC20-AC24.",
+      "criteria": [
+        "_drop_login is defined once, in the new tests/mssql_logins.py, and both tests/test_o3_writer_mssql.py and tests/test_aria_load_mssql.py import it",
+        "_insert in tests/test_o3_writer_mssql.py fails with a fixed message (pass a code for the column) when a NOT NULL column with an FK to StandardValuesLookup (read from sys.foreign_keys with the table bound as a parameter, OBJECT_ID(?), not an f-string) is not among the caller's values; other columns keep today's fillers; its docstring states the limit",
+        "tests/test_aria_load_mssql.py reads RowSchema.attribute_of, not _attribute_of",
+        "test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database also asserts o3_probes.CODED_FK_SQL gives 0 for a FAKE_NotACol referenced column (via _scalar, argument order per CODED_FK_SQL)",
+        "scripts/mssql_integration.sh holds no fk_patient_sexatbirthid in any case (code or comment); coded_values_round_trip gets the FK name from foreign_keys.coded_foreign_key_name through Python, passing the branch's server type, lowercased for the match; a pytest in test_container_test_names.py asserts re.search('fk_patient_sexatbirthid', script, re.I) is None",
+        "test_container_test_names.py resolves patch targets: mock.patch(\"pkg.mod.NAME\") and monkeypatch.setattr(\"pkg.mod.NAME\", ...) with a src top-level first segment, and mock.patch.object(alias, \"NAME\") / monkeypatch.setattr(alias, \"NAME\", ...) with a module alias and literal name; self-tests show a missing patched name fails and a present one passes",
+        "test_container_test_names.py checks each from tests.x import name in the container modules resolves, including the existing ones (tests.dicom_ingest_fixtures, tests.test_dicom_ingest_cli, tests.aria_load.sql_script) and the new tests.mssql_logins; its docstring lists the remaining limits (class or instance attributes, attribute chains through tests.* aliases, locally rebound aliases); the container modules still pass it",
+        "Every container module collects locally; ruff clean; bash -n scripts/mssql_integration.sh passes"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "Drop the deprecated --include-lookup from tests/, with a DEPRECATION_TESTS hygiene check",
+      "depends_on": [
+        "task-01",
+        "task-06"
+      ],
+      "files": [
+        "tests/test_repo_hygiene.py",
+        "tests/test_psql_history.py",
+        "tests/test_installed_entry_point.py",
+        "tests/test_migration_fixtures.py",
+        "tests/test_lookup_labels.py",
+        "tests/test_migration_cli.py",
+        "tests/test_cli.py",
+        "tests/test_workflow.py",
+        "tests/test_coded_foreign_keys.py",
+        "tests/test_standard_list_constraint_names.py",
+        "tests/fixtures/ddl/README.md"
+      ],
+      "file_ops": {
+        "tests/test_repo_hygiene.py": "modify",
+        "tests/test_psql_history.py": "modify",
+        "tests/test_installed_entry_point.py": "modify",
+        "tests/test_migration_fixtures.py": "modify",
+        "tests/test_lookup_labels.py": "modify",
+        "tests/test_migration_cli.py": "modify",
+        "tests/test_cli.py": "modify",
+        "tests/test_workflow.py": "modify",
+        "tests/test_coded_foreign_keys.py": "modify",
+        "tests/test_standard_list_constraint_names.py": "modify",
+        "tests/fixtures/ddl/README.md": "modify"
+      },
+      "test_approach": "A repo-hygiene test (ast-mapped regex matches) plus the existing tests of every touched file. Spec D10, Design > Tests (deprecated flag), AC19.",
+      "criteria": [
+        "No file under tests/ matches --include-lookup|include_lookup=True outside DEPRECATION_TESTS, which lists test_cli.py::TestMainIntegration::test_include_lookup_is_a_deprecated_no_op, test_cli.py::TestMainIntegration::test_include_lookup_raises_no_python_deprecation_warning and test_migration_cli.py::TestIncludeLookupIsDeprecated (class: its tests and docstring)",
+        "A test in tests/test_repo_hygiene.py scans every text file under tests/ (skipping __pycache__ and binary files): in a .py file each regex match is mapped to its enclosing function or class with ast (a function's span starts at its earliest decorator) and fails unless in DEPRECATION_TESTS (the hygiene test itself excepted); module-level matches fail; any match in a file that is not .py fails outright",
+        "test_cli.py test_include_lookup_generates_insert_commands drops the flag and is renamed to say the lookup INSERTs are emitted by default; test_coded_foreign_keys.py test_canonical_build_flags_always_include_the_lookup passes include_lookup=False",
+        "The installed-wheel test (tests/test_installed_entry_point.py) builds without the flag; tests/fixtures/ddl/README.md regeneration commands drop it; no golden file changes",
+        "ruff clean; every touched test module passes"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Docs: migrations README, AGENTS.md, README where a sentence became wrong",
+      "depends_on": [
+        "task-01",
+        "task-03",
+        "task-07"
+      ],
+      "files": [
+        "src/Resources/migrations/README.md",
+        "AGENTS.md",
+        "README.md"
+      ],
+      "file_ops": {
+        "src/Resources/migrations/README.md": "modify",
+        "AGENTS.md": "modify",
+        "README.md": "modify"
+      },
+      "test_approach": "tests/test_docs_commands.py, tests/test_rt_dvh_pin_docs.py and tests/test_repo_hygiene.py pass. Spec Design > Docs, AC29.",
+      "criteria": [
+        "src/Resources/migrations/README.md describes the run-time 253 guard (50001) and the pre-COMMIT count check (50002) with their exact messages, how to recover when either fires (list the FKs referencing StandardValuesLookup with the sys.foreign_keys query and drop the extra ones, or rebuild), and include_lookup as a required build flag for migrate, refresh and adopt",
+        "AGENTS.md lists tests/mssql_logins.py in the project structure and its coded bullet names the run-time 253 guard; the rt_dvh marker lines are untouched; no user-profile path is added",
+        "README.md is changed only where an existing sentence became wrong (for example the ingest connection message); test_docs_commands passes",
+        "ruff clean; the docs tests pass"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02",
+      "task-03",
+      "task-05"
+    ],
+    [
+      "task-04",
+      "task-06",
+      "task-07"
+    ],
+    [
+      "task-08",
+      "task-09"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-21",
+    "spec": "docs/specs/2026-12-21-coded-hardening-258-pr2.md",
+    "profile": "project-profile.yml",
+    "issues": [
+      "#258",
+      "#262"
+    ],
+    "orchestrator_steps": [
+      "Open the PR with the integration label already applied. Do not push while an integration run is in progress (integration.yml cancels in-progress runs on push, which would lose the JOIN_TOTAL line). After the first integration run: read the JOIN_TOTAL: line and every container failure, then push the pin and all container fixes together in one commit. The orchestrator fixes container failures itself for at most 2 integration rounds, then halts per Step 2.11. Never weaken a container assertion: if 'exactly 253 passes' fails on the real server, that is a finding about the limit and the run halts.",
+      "After the PR opens with the integration label: grep the integration log for the line prefixed JOIN_TOTAL:, pin the exact join total in test_real_migrated_database_has_one_coded_foreign_key_per_coded_column with a comment giving the breakdown, push, and wait for integration to pass again on the head SHA (spec AC16). Never merge on the placeholder.",
+      "Before pushing: full suite with PYTHONUTF8=0 and uv run --extra dev python -X utf8=0 -m pytest; default-build DDL SHA-256 (MSSQL and PSQL, AGENTS.md flags) equal at 24c8f5e and HEAD (AC27).",
+      "Merge gate: every required check plus integration on the head SHA; the container test count rises by exactly the number of new container tests, computed as `pytest --collect-only -q` over tests/test_migration_mssql.py, tests/test_o3_writer_mssql.py, tests/test_aria_load_mssql.py and tests/test_integration.py at HEAD minus the same at 4e474a0 (parametrized cases count), compared with the integration log's passed count (86 at 4e474a0) (AC28).",
+      "PR body says Closes #258 and Closes #262."
+    ],
+    "guardrails": [
+      "One venv per worktree on a local disk via UV_PROJECT_ENVIRONMENT, set in the shell only; never write a user-profile path into a tracked file",
+      "Create each task venv with uv venv --python 3.13 (the lowest CI Python), not the default interpreter",
+      "2025 DDL goldens and every migration fixture (real and synthetic) are never edited",
+      "SYNTHETIC_/FAKE_ data only; every new message is fixed text naming no stored value or code",
+      "No local Docker: container modules must collect locally",
+      "Stage files by name"
+    ],
+    "base": "4e474a0 (origin/master, rt_dvh v0.9.0)"
+  }
+}
