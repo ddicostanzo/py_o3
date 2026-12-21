@@ -10,10 +10,11 @@ one more because one value is listed twice), and (5) the lookup labels are the r
 ``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
 golden row the generated row is the model's row rendered through ``string_literal`` while
 ``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
-set), and (6a) the coded foreign keys (#253): one ALTER TABLE per coded column to StandardValuesLookup (NumericCode),
-stripped before the comparison and counted against the model's coded columns (the goldens already have the lookup, and
-the 2025 goldens were built with it, so the lookup block itself needs no allowance), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
-model's coded (table, column) set only, each one line (PostgreSQL already has ``text``), and (7) PostgreSQL
+set), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
+model's coded (table, column) set only, each one line (PostgreSQL already has ``text``), and (6a) the coded foreign
+keys (#253): one ALTER TABLE per coded column to StandardValuesLookup (NumericCode), stripped before the comparison and
+counted against the model's coded columns (the goldens already have the lookup, and the 2025 goldens were built with
+it, so the lookup block itself needs no allowance), and (7) PostgreSQL
 trigger-based history (#44): the trigger
 functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
 exactly the dialect's text for that table and exactly 56 of them (every golden table). The goldens stay unedited, so
@@ -224,3 +225,8 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n", then the AriaSourceKey
     # table, then the version table
     assert actual == expected + "\n" + aria_source_key_create(server) + create + insert
+
+
+def test_module_docstring_lists_item_6_before_6a():
+    doc = __doc__
+    assert doc.index("(6)") < doc.index("(6a)")

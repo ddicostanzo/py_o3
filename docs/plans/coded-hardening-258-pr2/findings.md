@@ -146,3 +146,23 @@ test modules fail at collection (`SnapshotError` import), which is the RED state
   or a non-attribute (identity/parent) column. `coded_value` uses it. `_attribute_of` stays as the internal dict, so
   `tests/test_aria_load_mssql.py` (task-07) keeps working.
 - **Results:** `tests/aria_load` 2685 passed, 2 skipped; ruff clean.
+
+## task-04
+
+- **Files.** `src/base/o3_standard_value.py`, `src/base/o3_attribute.py`, `src/sql/data_model_to_sql/attribute_to_column.py`,
+  `tests/test_fix_o3_schema.py`, `tests/test_attribute_to_column.py`, `tests/test_standard_value_lists.py`,
+  `tests/test_ddl_golden.py`. `tools/fix_o3_schema.py` untouched.
+- **Change.** `REFERENCE_SYSTEM_MARKER = 'Reference System'` in `o3_standard_value.py`, used by `_PLACEHOLDER_MARKERS`
+  and by `O3Attribute.__check_reference_system` (imported by name). `column_name_for(string_code, has_values)`; the
+  docstring parameter is renamed too. In `test_standard_value_lists.py` both comprehension variables that held the
+  naming predicate (`a.get("StandardValuesList")`, `a.standard_values_list`) are now `named`. The `test_ddl_golden.py`
+  docstring now has (6) before (6a), reflowed to 120 columns.
+- **Tests (new).** `test_fix_tool_prefixes_equal_the_shared_placeholder_markers`;
+  `TestColumnNameForSignature`; `TestPlaceholderMarkers` (marker values, an AST scan of `o3_attribute.py` for a
+  `Reference System` string constant that is not a multi-line docstring, `__check_reference_system` behaviour);
+  `test_module_docstring_lists_item_6_before_6a`.
+- **Gotcha.** The literal scan skips strings that contain a newline so docstring prose is not flagged; the check
+  method's docstring says "reference system" in lower case anyway.
+- **Results.** The seven plan test files plus `test_coded_predicate.py`, `test_o3_2026_ddl.py`, `tests/etl`: 531
+  passed, both normally and with `PYTHONUTF8=0 python -X utf8=0 -m pytest`. `ruff check .` clean. RED seen first
+  (4 new tests failed before the source change). No generated DDL change.
