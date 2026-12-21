@@ -323,3 +323,27 @@ heredoc follows `label_hex`. Every fixture resolves (88 container tests collect)
   locally, so its edit is covered by review, not by a run.
 - **Results.** RED: with the other edits stashed, the scan test failed. After: the touched modules plus
   `test_ddl_golden.py` and `test_docs_commands.py`: 347 passed, 10 skipped. `ruff check .`: clean. Full suite: 5676 passed, 110 skipped.
+
+## review-group-3 (task-08, task-09; b8d28e1..91c62b1)
+
+**Verdict: PASS.**
+- The README guard texts match `mssql_script.py` character for character.
+- The hygiene test is not vacuous: it scans 123 files and finds 12 matches, all allowlisted, and a stale entry is caught.
+- The flag-free regeneration commands give byte-identical goldens.
+- AGENTS.md is accurate.
+
+Findings:
+- **W1 (fixed, `fix(review)`).** The recovery step named "the current schema". It now names the schema the database is
+  at (the failing step's `from` schema) and says never to drop an FK of a table that schema has. The ragged reflow (N2)
+  is fixed with it.
+- **N1.** `test_workflow.py:411` passes `{"include_lookup": True}` as a dict key. It is harmless, because the test
+  proves the argument is ignored.
+- **N3.** `_scan_tests` also reads untracked local files under tests/.
+
+## Final verification (2.6) on the head before push
+
+- **Lint:** `ruff check .` is clean.
+- **Suite:** with `PYTHONUTF8=0 python -X utf8=0 -m pytest`, 5676 passed and 110 skipped (the container modules).
+- **DDL:** the default build is byte-identical to 4e474a0 for MSSQL (sha256 `ec217f34...`) and PSQL (`f109d531...`).
+- **Container tests:** 121 collected at 4e474a0 and 123 at HEAD (+2), so integration should report 86 + 2 = 88 passed,
+  none skipped.

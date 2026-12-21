@@ -109,10 +109,10 @@ ORDER BY referencing_table, foreign_key;
 ```
 
 The O3 ones are named `fk_<table>_<column>` (`coded_foreign_key_name`). Two kinds are extra: a foreign key with any
-other name, and an O3-named one on a table the current schema no longer has (a table an earlier step kept). Drop
-the extra ones you no longer need with `ALTER TABLE ... DROP CONSTRAINT`, then run the script again; or rebuild the
-database from the current DDL. Neither message names a table,
-column or value.
+other name, and an O3-named one on a table that the schema the database is at (its newest `O3SchemaVersion` row: the
+failing step's `from` schema) does not have, which is a table an earlier step kept. Never drop a foreign key of a
+table that schema has. Drop the extra ones you no longer need with `ALTER TABLE ... DROP CONSTRAINT`, then run the
+script again; or rebuild the database from the current DDL. Neither message names a table, column or value.
 
 ## Relabels
 
