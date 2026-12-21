@@ -1006,6 +1006,27 @@ def _returned_literals(function: ast.FunctionDef) -> set[str]:
     return found
 
 
+# A function of rules.py that returns a string literal but whose result never reaches ``RowSchema.coded_value``, so
+# the literal is not an O3 value name. The reason is confirmed against the call sites in rows.py.
+NOT_CODED_REASONS: dict[str, str] = {
+    "_fold": "a case-folding helper used only inside rules.py comparisons; its result is never a column value",
+    "classify_plan": ("its 'ebrt'/'brachy'/'radpharm' result is only compared in rows.py and counted in the report "
+                      "(RowFacts.plan_class); it is never written to a column"),
+}
+NOT_CODED_FUNCTIONS = frozenset(NOT_CODED_REASONS)
+
+
+def _functions_of(tree: ast.AST) -> dict[str, ast.FunctionDef]:
+    return {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+
+def _unlisted_literal_functions(source: str) -> list[str]:
+    """The functions of ``source`` that can return a string literal and are in neither list, in source order."""
+    functions = _functions_of(ast.parse(source))
+    return [name for name, function in functions.items()
+            if _returned_literals(function) and name not in RULES_LITERALS and name not in NOT_CODED_FUNCTIONS]
+
+
 class TestCodedValuesResolve:
     """Database-free: every value name a coded column can receive resolves for the attribute it feeds."""
 
@@ -1073,7 +1094,42 @@ class TestCodedValuesResolve:
     def test_rules_functions_return_no_literal_that_is_not_listed(self):
         """A new literal in a function that feeds a coded column must be added to ``RULES_LITERALS`` (and so resolved)."""
         tree = ast.parse(RULES_SOURCE.read_text(encoding="utf-8"))
-        functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        functions = _functions_of(tree)
         for name, (_, listed) in RULES_LITERALS.items():
             returned = _returned_literals(functions[name])
             assert returned == listed, (name, sorted(returned ^ listed))
+
+    def test_every_literal_returning_function_in_rules_is_listed_or_allowed(self):
+        """Every function of ``rules.py`` that can return a string literal is in ``RULES_LITERALS`` or allowed."""
+        assert _unlisted_literal_functions(RULES_SOURCE.read_text(encoding="utf-8")) == []
+
+    def test_the_not_coded_allowlist_is_exactly_the_confirmed_pair(self):
+        assert {"_fold", "classify_plan"} == NOT_CODED_FUNCTIONS
+        assert set(NOT_CODED_REASONS) == NOT_CODED_FUNCTIONS
+        assert all(reason and "\n" not in reason for reason in NOT_CODED_REASONS.values())
+        assert not NOT_CODED_FUNCTIONS & set(RULES_LITERALS)
+
+    def test_the_not_coded_functions_really_return_literals(self):
+        """An allowlist entry that no longer returns a literal is stale: it must be dropped."""
+        functions = _functions_of(ast.parse(RULES_SOURCE.read_text(encoding="utf-8")))
+        for name in NOT_CODED_FUNCTIONS:
+            assert _returned_literals(functions[name]), name
+
+    def test_the_guard_flags_a_new_literal_returning_function(self):
+        """Self-test: the guard flags a synthetic function that is in neither ``RULES_LITERALS`` nor the allowlist."""
+        source = (
+            "def vital_status(x):\n    return 'Dead' if x else 'Alive'\n"
+            "def _fold(x):\n    return ''\n"
+            "def brand_new_category(x):\n    return 'SYNTHETIC_VALUE'\n"
+            "def conditional_new(x):\n    return ('A' if x else None)\n"
+            "def no_literal(x):\n    return x\n"
+        )
+        assert _unlisted_literal_functions(source) == ["brand_new_category", "conditional_new"]
+
+    def test_the_guard_flags_a_new_literal_in_a_nested_function(self):
+        source = "def outer(x):\n    def inner():\n        return 'SYNTHETIC_VALUE'\n    return inner\n"
+        assert "inner" in _unlisted_literal_functions(source)
+
+    def test_the_guard_is_quiet_for_listed_and_allowed_functions_only(self):
+        source = "def course_objective(x):\n    return 'Palliative'\ndef classify_plan(x):\n    return 'ebrt'\n"
+        assert _unlisted_literal_functions(source) == []

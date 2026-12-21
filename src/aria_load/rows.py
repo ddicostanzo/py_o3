@@ -283,6 +283,28 @@ class RowSchema:
         """
         return self._by_code[table][string_code]
 
+    def attribute_of(self, table: str, column: str) -> str:
+        """The O3 string code of the attribute stored in ``column`` of ``table`` (the inverse of ``column``).
+
+        Parameters
+        ----------
+        table : str
+            An O3 table name from ``WRITTEN_TABLES``.
+        column : str
+            The DDL column name of an attribute column, e.g. ``SexAtBirthId``.
+
+        Returns
+        -------
+        str
+            The attribute's O3 string code, e.g. ``Patient_SexAtBirth``.
+
+        Raises
+        ------
+        KeyError
+            The table is unknown, or the column is not an attribute column of it (a parent or identity column).
+        """
+        return self._attribute_of[table][column]
+
     def coded_value(self, table: str, column: str, value: object) -> object:
         """The value to store in ``column`` of ``table``: the O3 code of ``value`` for a coded column, else ``value``.
 
@@ -314,7 +336,7 @@ class RowSchema:
             A coded column's value is not a name its attribute lists (or is listed under two codes). The message
             names the attribute and the value name, never a patient value.
         """
-        attribute = self._attribute_of[table][column]
+        attribute = self.attribute_of(table, column)
         if not self._codes.is_coded(attribute):
             return value
         if value is None:

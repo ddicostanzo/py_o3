@@ -118,6 +118,23 @@ class TestRowSchema:
         with pytest.raises(KeyError):
             schema.column(rows.PATIENT, "Patient_NoSuchThing")
 
+    def test_attribute_of_gives_the_string_code_of_a_known_column(self, schema):
+        assert schema.attribute_of(rows.PATIENT, "SexAtBirthId") == "Patient_SexAtBirth"
+        assert schema.attribute_of(rows.PATIENT, "MRN") == "Patient_MRN"
+        assert schema.attribute_of(rows.PLAN, "DoseDeliveryCategoryId") == "RTTreatedPlan_DoseDeliveryCategory"
+
+    def test_attribute_of_inverts_column(self, schema):
+        assert schema.attribute_of(rows.PATIENT, schema.column(rows.PATIENT, "Patient_Race")) == "Patient_Race"
+
+    @pytest.mark.parametrize(("table", "column"), [
+        (rows.PATIENT, "NoSuchColumn"),
+        ("NoSuchTable", "MRN"),
+        (rows.PLAN, "RTTreatedPlanId"),  # the identity column is not an attribute column
+    ])
+    def test_attribute_of_an_unknown_column_raises_key_error(self, schema, table, column):
+        with pytest.raises(KeyError):
+            schema.attribute_of(table, column)
+
     def test_parent_and_identity_columns(self, schema):
         assert schema.parent_column(rows.COURSE, rows.PATIENT) == "PatientId"
         assert schema.parent_column(rows.PLAN, rows.COURSE) == "RTCourseId"

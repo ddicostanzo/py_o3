@@ -128,3 +128,21 @@ test modules fail at collection (`SnapshotError` import), which is the RED state
   change.
 - **Results.** `tests/test_dicom_*.py`, `test_docs_commands.py`, `test_container_test_names.py`, `test_line_endings.py`,
   `test_repo_hygiene.py`: 569 passed. `ruff check .`: clean. Nothing committed.
+
+## task-05
+
+- **Files:** `tests/aria_load/test_maps.py`, `src/aria_load/rows.py`, `tests/aria_load/test_rows.py`.
+- **Guard.** `_unlisted_literal_functions(source)` walks every function (same `_returned_literals` collector) and returns
+  those in neither `RULES_LITERALS` nor `NOT_CODED_FUNCTIONS`. Today the literal-returning functions in `rules.py` are
+  the four listed plus `_fold` and `classify_plan`. `NOT_CODED_REASONS` (name -> one-line reason) defines
+  `NOT_CODED_FUNCTIONS = frozenset(NOT_CODED_REASONS)`. Reasons checked against rows.py: `classify_plan` results are
+  only compared (`== "ebrt"`, `!= "ebrt"`, `== "radpharm"`, `== "brachy"`) and stored in `RowFacts.plan_class`, which
+  `runner.py` only counts in the report; `_fold` is not called from rows.py at all.
+- **Self-tests** feed synthetic sources (new function, new literal in a conditional, listed/allowed-only source).
+- **Gotcha.** The collector walks nested functions, so an outer function that merely defines a literal-returning inner
+  one is flagged too (conservative; the nested self-test asserts `inner` is in the result, not equality).
+- **Gotcha.** ruff SIM300 flags `NOT_CODED_FUNCTIONS == {...}` (treats the constant as a literal); written literal-first.
+- **`RowSchema.attribute_of(table, column)`.** Public, NumPy docstring, raises `KeyError` for an unknown table, column,
+  or a non-attribute (identity/parent) column. `coded_value` uses it. `_attribute_of` stays as the internal dict, so
+  `tests/test_aria_load_mssql.py` (task-07) keeps working.
+- **Results:** `tests/aria_load` 2685 passed, 2 skipped; ruff clean.
