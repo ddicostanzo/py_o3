@@ -16,11 +16,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import migrations.mssql_script as mssql_script
+import sql.data_model_to_sql.foreign_keys as fk_module
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, create_standard_value_lookup_table
 from helpers.enums import SupportedSQLServers
 from migrations.decisions import ValidatedDecisions, check_decisions, load_decisions, sha256_of
-from migrations.diff import CROSS_FAMILY, NARROWING, ColumnDef, ForeignKey, compare_columns, parse_sql_type
+from migrations.diff import (
+    CROSS_FAMILY,
+    NARROWING,
+    ColumnDef,
+    ForeignKey,
+    SnapshotError,
+    compare_columns,
+    parse_sql_type,
+)
 from migrations.mssql_script import (
     PREFIX,
     MigrationScriptError,
@@ -39,7 +48,7 @@ SYN_FILE = FIXTURES / "synthetic" / "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json"
 REAL_DIR = ROOT / "src" / "Resources"
 SYN_DIR = FIXTURES / "synthetic"
 REAL_FLAGS = dict(phi_allowed=True, include_patient_hash=True)
-SYN_FLAGS = dict(phi_allowed=True, include_lookup=True, include_patient_hash=True)
+SYN_FLAGS = dict(phi_allowed=True, include_patient_hash=True)
 STEM = "SYNTHETIC_O3_B"
 
 
@@ -395,13 +404,25 @@ class TestPreChecks:
         lists = re.findall(r"NOT IN \(([^)]*)\);", pre)
         assert lists and all(re.fullmatch(r"'O3_\d{7}_\d{5}'(, 'O3_\d{7}_\d{5}')*", items) for items in lists)
 
-    def test_membership_lists_the_target_codes_for_a_coded_source_and_names_for_a_plain_one(self):
+    def test_membership_lists_the_target_codes_of_a_coded_pair(self):
         coded = _col(coded=True, values=("Low", "O'High"), codes=("c1", "c2"))
         assert mssql_script._membership(coded, coded) == (
             "[C] IS NOT NULL AND [C] COLLATE Latin1_General_BIN2 NOT IN ('c1', 'c2')")
+        number = _col(coded=True, family="number", sql_type="int", values=("Low",), codes=("c9",))
+        text = mssql_script._membership(number, coded)
+        assert "CONVERT(varchar(max), [C])" in text and "NOT IN ('c1', 'c2')" in text
+        assert "'Low'" not in text and "O''High" not in text  # never the names
+
+    def test_membership_has_no_plain_source_branch_and_refuses_one(self):
+        coded = _col(coded=True, values=("Low", "O'High"), codes=("c1", "c2"))
         plain = _col(coded=False, family="number", sql_type="int")
-        text = mssql_script._membership(plain, coded)
-        assert "CONVERT(varchar(max), [C])" in text and "NOT IN ('Low', 'O''High')" in text
+        with pytest.raises(MigrationScriptError, match="not coded"):
+            mssql_script._membership(plain, coded)
+        with pytest.raises(MigrationScriptError, match="not coded"):  # refused whatever the target holds
+            mssql_script._membership(plain, plain)
+        with pytest.raises(MigrationScriptError) as info:  # the message names the column and no value or code
+            mssql_script._membership(_col(coded=False, values=("FAKE_Value",), codes=("FAKE_code",)), coded)
+        assert "column C is not coded" in str(info.value) and "FAKE_" not in str(info.value)
 
     def test_a_coded_definition_without_one_code_per_value_is_refused(self):
         broken = _col(coded=True, values=("Low", "High"), codes=("c1",))
@@ -701,7 +722,14 @@ class TestDdlMapping:
         with pytest.raises(ValueError, match="not canonical"):
             migration_script(validated, "phi_allowed,include_lookup", schemas_dir=SYN_DIR)
         with pytest.raises(ValueError, match="differ"):
-            migration_script(validated, "phi_allowed", schemas_dir=SYN_DIR)
+            migration_script(validated, "include_lookup,phi_allowed", schemas_dir=SYN_DIR)
+
+    def test_the_flag_check_runs_before_the_differ_check(self):
+        validated, _ = _generated("syn")  # validated with include_lookup,include_patient_hash,phi_allowed
+        for bad in ("phi_allowed", "include_patient_hash,phi_allowed", ""):
+            with pytest.raises(ValueError, match="not canonical: include_lookup is required") as info:
+                migration_script(validated, bad, schemas_dir=SYN_DIR)
+            assert "differ" not in str(info.value)
 
     def test_a_column_with_a_default_that_must_change_is_refused(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1)])
@@ -854,8 +882,8 @@ class TestLookupMerge:
         assert fresh and sorted((k, a, v, n) for k, a, v, n in fresh) == sorted(_merge_rows(script))
 
     def test_large_target_is_chunked_below_the_values_cap(self):
-        validated = load_decisions(REAL_FILE, REAL_DIR, include_lookup=True, **REAL_FLAGS)
-        flags = canonical_build_flags(include_lookup=True, **REAL_FLAGS)
+        validated = load_decisions(REAL_FILE, REAL_DIR, **REAL_FLAGS)
+        flags = canonical_build_flags(**REAL_FLAGS)
         script = migration_script(validated, flags, schemas_dir=REAL_DIR)
         model = O3DataModel(str(REAL_DIR / validated.new.schema_file))
         count = len(create_standard_value_lookup_table(model, SupportedSQLServers.MSSQL).items)
@@ -977,7 +1005,7 @@ class TestLiterals:
 
 class TestAdoptBuildFlags:
     def test_guard_then_one_transaction_with_a_temporary_default(self):
-        script = adopt_build_flags_script("include_patient_hash,phi_allowed")
+        script = adopt_build_flags_script("include_lookup,include_patient_hash,phi_allowed")
         b = _batches(script)
         assert b[0].splitlines()[0] == ":on error exit" and script.isascii()
         guard = b[1]
@@ -989,15 +1017,15 @@ class TestAdoptBuildFlags:
         assert guard.count("THROW 50001") == 2 and guard.rindex("THROW") < guard.index("BEGIN TRANSACTION")
         assert all(x.startswith(PREFIX + "\n") for x in b[2:])
         assert _body(b[2]) == ("ALTER TABLE [dbo].[O3SchemaVersion] ADD [BuildFlags] varchar(256) NOT NULL "
-                               "CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp DEFAULT 'include_patient_hash,phi_allowed' "
+                               "CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp DEFAULT 'include_lookup,include_patient_hash,phi_allowed' "
                                "WITH VALUES;")
         assert _body(b[3]) == ("ALTER TABLE [dbo].[O3SchemaVersion] DROP CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp;\n"
                                "COMMIT TRANSACTION;")
         assert len(b) == 4
         assert "UPDATE" not in script and "DELETE" not in script
 
-    def test_empty_flags_are_an_empty_default(self):
-        assert "DEFAULT '' WITH VALUES;" in adopt_build_flags_script("")
+    def test_the_lookup_only_flags_are_the_default(self):
+        assert "DEFAULT 'include_lookup' WITH VALUES;" in adopt_build_flags_script("include_lookup")
 
     def test_non_canonical_flags_are_refused(self):
         for bad in ("phi_allowed,clean", "bogus", "phi_allowed,phi_allowed"):
@@ -1007,7 +1035,7 @@ class TestAdoptBuildFlags:
 
 class TestRefreshLookup:
     """``lookup_refresh_script``: the step MERGE on a same-version database, guarded on its schema SHA (#56)."""
-    FLAGS = dict(include_lookup=True, phi_allowed=True, include_patient_hash=True)
+    FLAGS = dict(phi_allowed=True, include_patient_hash=True)
     PATH = REAL_DIR / "O3_20261106_Fixed.json"
 
     def test_guards_on_the_schema_sha_and_merges_every_row(self):
@@ -1054,6 +1082,210 @@ class TestRefreshLookup:
     def test_non_canonical_flags_are_refused(self):
         with pytest.raises(ValueError, match="not canonical"):
             lookup_refresh_script(self.PATH, "phi_allowed,include_lookup")
+
+
+class TestCheckFlags:
+    """``_check_flags`` needs ``include_lookup``: every build has the lookup (#253)."""
+
+    @staticmethod
+    def _message(flags: str) -> str:
+        return (f"build flags {flags!r} are not canonical: include_lookup is required "
+                f"(use api.workflow.canonical_build_flags)")
+
+    def test_flags_without_include_lookup_are_refused_with_the_one_pinned_message(self):
+        for bad in ("phi_allowed", "", "include_patient_hash,phi_allowed", "clean"):
+            with pytest.raises(ValueError) as info:
+                mssql_script._check_flags(bad)
+            assert str(info.value) == self._message(bad)
+
+    def test_the_other_failure_kinds_have_the_same_message(self):
+        for bad in ("phi_allowed,include_lookup", "include_lookup,bogus", "include_lookup,include_lookup"):
+            with pytest.raises(ValueError) as info:
+                mssql_script._check_flags(bad)
+            assert str(info.value) == self._message(bad)
+
+    def test_the_canonical_flags_pass(self):
+        mssql_script._check_flags(canonical_build_flags())
+        mssql_script._check_flags(canonical_build_flags(clean=True, include_patient_hash=True, phi_allowed=True))
+        mssql_script._check_flags("include_lookup")
+
+    def test_every_public_function_refuses_flags_without_include_lookup(self):
+        validated, _ = _generated("syn")
+        with pytest.raises(ValueError, match="include_lookup is required"):
+            migration_script(validated, "include_patient_hash,phi_allowed", schemas_dir=SYN_DIR)
+        with pytest.raises(ValueError, match="include_lookup is required"):
+            lookup_refresh_script(TestRefreshLookup.PATH, "include_patient_hash,phi_allowed")
+        with pytest.raises(ValueError, match="include_lookup is required"):
+            adopt_build_flags_script("include_patient_hash,phi_allowed")
+        with pytest.raises(ValueError, match="include_lookup is required"):
+            adopt_build_flags_script("")
+
+
+GUARD_LINES = ("IF (SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = "
+               "OBJECT_ID(N'dbo.StandardValuesLookup')) > {limit}\n"
+               "    THROW 50001, N'guard: more than {limit} foreign keys reference StandardValuesLookup; "
+               "SQL Server cannot MERGE into it', 1;")
+RECHECK_LINES = ("IF (SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = "
+                 "OBJECT_ID(N'dbo.StandardValuesLookup')) > {limit}\n"
+                 "    THROW 50002, N'guard: after this step more than {limit} foreign keys reference "
+                 "StandardValuesLookup; the step is rolled back', 1;")
+
+
+class TestLookupForeignKeyGuards:
+    """The run-time 253 guard (before BEGIN TRANSACTION) and the count after the FK adds (last batch)."""
+
+    def test_every_migration_script_holds_the_guard_in_its_guard_batch_before_begin_transaction(self, both):
+        _, _, b = both
+        guard = b[1]
+        text = GUARD_LINES.format(limit=253)
+        assert guard.count(text) == 1
+        assert guard.index(text) < guard.index("BEGIN TRANSACTION;") and guard.rstrip().endswith("BEGIN TRANSACTION;")
+        assert guard.index(text) > guard.index("guard: column missing")  # after the version and catalog guards
+        assert "DECLARE @n" not in guard
+
+    def test_the_refresh_script_holds_the_guard_in_its_guard_batch(self):
+        script = lookup_refresh_script(TestRefreshLookup.PATH, canonical_build_flags(**TestRefreshLookup.FLAGS))
+        guard = _batches(script)[1]
+        assert guard.count(GUARD_LINES.format(limit=253)) == 1
+        assert guard.index(GUARD_LINES.format(limit=253)) < guard.index("BEGIN TRANSACTION;")
+        assert "DECLARE @n" not in guard
+
+    def test_the_guard_leaves_the_precheck_batch_match_unchanged(self, both):
+        _, _, b = both
+        assert [i for i, batch in enumerate(b) if "DECLARE @n int" in batch] == [_first(b, "DECLARE @n int", 2)]
+
+    def test_the_limit_is_read_from_the_foreign_keys_module_when_the_script_is_generated(self, monkeypatch):
+        validated, _ = _generated("syn")
+        flags = canonical_build_flags(**SYN_FLAGS)
+        monkeypatch.setattr(fk_module, "MSSQL_MAX_LOOKUP_FOREIGN_KEYS", 250)
+        script = migration_script(validated, flags, schemas_dir=SYN_DIR)
+        b = _batches(script)
+        assert GUARD_LINES.format(limit=250) in b[1] and RECHECK_LINES.format(limit=250) in b[-1]
+        assert "253" not in b[1] and "253" not in b[-1]
+        refresh = lookup_refresh_script(TestRefreshLookup.PATH, canonical_build_flags(**TestRefreshLookup.FLAGS))
+        assert GUARD_LINES.format(limit=250) in refresh and "253" not in _batches(refresh)[1]
+
+    def test_the_guard_message_differs_from_the_recheck_message_and_carries_no_value(self):
+        assert GUARD_LINES.format(limit=253).split("N'")[1] != RECHECK_LINES.format(limit=253).split("N'")[1]
+        assert "THROW 50001" in GUARD_LINES and "THROW 50002" in RECHECK_LINES
+
+    def test_the_last_batch_counts_after_the_fk_adds_and_before_the_version_insert_and_commit(self, both):
+        _, _, b = both
+        text = RECHECK_LINES.format(limit=253)
+        last = b[-1]
+        assert last.startswith(PREFIX + "\n") and last.count(text) == 1
+        assert last.index(text) < last.index("INSERT INTO [dbo].[O3SchemaVersion]") < last.index("COMMIT TRANSACTION;")
+        assert "DECLARE @n" not in last and "FOREIGN KEY" not in last
+        assert sum("THROW 50002, N'guard:" in batch for batch in b) == 1  # the pre-checks' 50002 THROWs use @msg
+        assert _first(b, "ADD CONSTRAINT fk_") < len(b) - 1  # the FK adds are an earlier batch
+
+    def test_the_refresh_script_has_no_recheck_because_it_adds_no_foreign_key(self):
+        script = lookup_refresh_script(TestRefreshLookup.PATH, canonical_build_flags(**TestRefreshLookup.FLAGS))
+        assert "THROW 50002" not in script
+
+
+class TestKeptTableForeignKeys:
+    """The count after the step: the ``to`` coded columns plus the coded FKs of the tables the step keeps."""
+
+    @staticmethod
+    def _kept_pair():
+        old = _snap(_ke(T, "O3_1", [_a("X", 1, values=("Low",))]),
+                    _ke("SYNTHETICKid", "O3_3", [_attr("SYNTHETICKid_W", "O3_3_1", values=("A", "B")),
+                                                 _attr("SYNTHETICKid_V", "O3_3_2", values=("C",)),
+                                                 _attr("SYNTHETICKid_N", "O3_3_3")], parents=(T,)))
+        return old
+
+    def test_kept_lookup_fks_counts_every_fk_to_the_lookup_on_the_kept_tables_only(self):
+        old = self._kept_pair()
+        assert mssql_script._kept_lookup_fks(old, {"SYNTHETICKid"}) == 2  # the parent FK and the plain column are not
+        assert mssql_script._kept_lookup_fks(old, {T}) == 1
+        assert mssql_script._kept_lookup_fks(old, {T, "SYNTHETICKid"}) == 3
+        assert mssql_script._kept_lookup_fks(old, set()) == 0
+        assert mssql_script._kept_lookup_fks(old, frozenset()) == 0
+
+    @staticmethod
+    def _with_kept_fks(count: int) -> ValidatedDecisions:
+        """The synthetic pair with its removed table kept (not dropped) and carrying ``count`` coded FKs."""
+        validated, _ = _generated("syn")
+        [name] = validated.diff.removed_tables
+        assert name not in validated.new.tables  # the table the step removes from the schema
+        table = validated.old.tables[name]
+        fake = tuple(ForeignKey(f"fk_FAKE{i}", name, "StandardValuesLookup", "") for i in range(count))
+        old = dataclasses.replace(validated.old, tables={**validated.old.tables, name: dataclasses.replace(
+            table, foreign_keys=table.foreign_keys + fake)})
+        decisions = copy.deepcopy(validated.decisions)
+        [entry] = [e for e in decisions["removals"] if (e["table"], e["column"]) == (name, None)]
+        assert entry["decision"] == "drop"
+        entry["decision"] = "keep"
+        return ValidatedDecisions(decisions, old, validated.new, validated.diff)
+
+    def test_a_kept_table_with_coded_fks_pushes_the_count_over_the_limit(self, monkeypatch):
+        flags = canonical_build_flags(**SYN_FLAGS)
+        kept = self._with_kept_fks(3)
+        assert kept.decisions["removals"][0]["decision"] == "keep"
+        assert mssql_script._Builder(kept, flags, SYN_DIR).kept_tables == set(kept.diff.removed_tables)
+        # 250 coded columns in the "to" model, three kept FKs: exactly 253 after the step
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(250)])
+        assert "MERGE [dbo].[StandardValuesLookup]" in migration_script(self._with_kept_fks(3), flags,
+                                                                         schemas_dir=SYN_DIR)
+        with pytest.raises(MigrationScriptError, match=r"254 foreign keys.*253 foreign keys"):
+            migration_script(self._with_kept_fks(4), flags, schemas_dir=SYN_DIR)
+
+    def test_the_same_pair_without_a_kept_table_is_not_pushed_over(self, monkeypatch):
+        validated, _ = _generated("syn")
+        monkeypatch.setattr(mssql_script, "coded_columns",
+                            lambda *a, **k: [(f"FAKETable{i}", f"FAKEColumn{i}Id") for i in range(253)])
+        assert "MERGE" in migration_script(validated, canonical_build_flags(**SYN_FLAGS), schemas_dir=SYN_DIR)
+
+    def test_the_referencing_docstring_describes_both_counts(self):
+        doc = " ".join(mssql_script._lookup_merge_lines.__doc__.split())
+        assert "at MERGE time" in doc and "after the step" in doc and "keeps" in doc
+
+
+class TestRenamedCodedColumnDrift:
+    def test_a_coded_rename_that_drops_a_code_warns_under_the_old_name_and_has_no_membership_check(self):
+        old, new = _pair([_a("Old", 1, values=("Low", "High"), codes=("c1", "c2"))],
+                         [_a("New", 1, values=("Low",), codes=("c1",))])
+        b = _small(old, new, columns=[_ren("OldId", "NewId")])
+        pre = _precheck(b)
+        for scope in ("current", "history"):
+            assert f"warning drift: {T}.OldId ({scope}): " in pre
+        assert "NOT IN ('c1')" in pre
+        assert "pre-check membership" not in pre and "membership" not in pre
+        assert "NewId" not in pre
+        assert f"EXEC sp_rename '[dbo].[{T}].[OldId]', 'NewId', N'COLUMN';" in "\n".join(b)
+
+    def test_the_drift_docstring_says_a_coded_rename_gets_drift_warnings_only(self):
+        doc = " ".join(mssql_script._Builder._drift.__doc__.split())
+        assert "coded -> coded rename gets drift warnings only, like a same-name column" in doc
+
+
+class TestSnapshotErrors:
+    @staticmethod
+    def _broken() -> ColumnDef:
+        return _col(coded=True, values=("FAKE_One", "FAKE_Two"), codes=("FAKE_c1",))
+
+    def test_a_backfill_over_a_broken_definition_is_a_script_error_naming_no_code(self):
+        with pytest.raises(MigrationScriptError) as info:
+            mssql_script._backfill_literal(self._broken(), "FAKE_One")
+        assert isinstance(info.value.__cause__, SnapshotError)
+        assert "C has 2 value(s) but 1 code(s)" in str(info.value) and "FAKE_" not in str(info.value)
+
+    def test_the_relabel_header_over_a_broken_snapshot_is_a_script_error_naming_no_code(self):
+        validated, _ = _generated("syn")
+        table = next(t for t in validated.old.tables.values() if any(c.coded for c in t.columns))
+        columns = tuple(dataclasses.replace(c, codes=c.codes[:-1]) if c.coded else c for c in table.columns)
+        old = dataclasses.replace(validated.old, tables={**validated.old.tables, table.name: dataclasses.replace(
+            table, columns=columns)})  # the "from" side: nothing before the header reads its codes
+        broken = ValidatedDecisions(validated.decisions, old, validated.new, validated.diff)
+        with pytest.raises(MigrationScriptError) as info:
+            mssql_script._relabel_lines(broken)
+        assert isinstance(info.value.__cause__, SnapshotError)
+        assert "value(s) but" in str(info.value) and "O3_" not in str(info.value)
+        with pytest.raises(MigrationScriptError) as info:
+            migration_script(broken, canonical_build_flags(**SYN_FLAGS), schemas_dir=SYN_DIR)
+        assert isinstance(info.value.__cause__, SnapshotError)
 
 
 class TestTextConversionPredicates:

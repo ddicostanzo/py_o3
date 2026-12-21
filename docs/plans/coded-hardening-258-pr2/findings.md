@@ -45,3 +45,46 @@ rewrite what is already here.
 - **Staging.** Stage files by name.
 - **Vault.** [[string-agg-concat-over-bin2-columns-throws-collation-conflict]]: collate both sides of a BIN2 comparison.
   The py_o3 note says NumericCodes are reused across versions, so match on StringCode.
+
+## task-01
+
+**Files.** `src/migrations/mssql_script.py`, `src/migrations/diff.py`, `src/migrations/decisions.py`,
+`tests/test_migration_script.py`, `tests/test_migration_diff.py`, `tests/test_migration_decisions.py`. No other file.
+
+**Decisions.**
+- `_check_flags` has one message for every failure kind (unsorted, repeated, unknown, no `include_lookup`):
+  `build flags {x!r} are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)`. It runs
+  first in `_Builder.__init__`, so a flag string without `include_lookup` never reaches the "differ" check.
+- The two guards share `_LOOKUP_FK_COUNT` (the inline `IF (SELECT COUNT(*) ...)`, no `DECLARE @n`). The limit is read
+  through `fk_module.MSSQL_MAX_LOOKUP_FOREIGN_KEYS` at call time (module imported as `fk_module`, not a from-import).
+  Both are an `IF` line followed by an indented `THROW` line, as the other guard THROWs are. 50001 sits after the
+  catalog guard and before `BEGIN TRANSACTION` (migration and refresh); 50002 opens the last batch, before the version
+  INSERT. The refresh script has no 50002 check (it adds no FK).
+- `_kept_lookup_fks(snapshot, kept_tables)` indexes `snapshot.tables[name]` directly (validated decisions name only
+  tables of the `from` snapshot). `lookup_merge` passes `max(old_fks, len(coded_columns(model)) + kept)`.
+- `_membership` raises `MigrationScriptError` ("column C is not coded") when `old.coded` is false; `new` without a
+  value list is still refused by `_target_codes`.
+- `SnapshotError` and a shared `_check_parallel(column)` in `diff.py`; `value_codes` and `_code_index` call it.
+  `check_decisions` adds a problem line per backfill ("backfills entry T.C: column C has 2 value(s) but 1 code(s)"),
+  and `draft_decisions` computes the relabels right after `classify_diff` and raises `DecisionsError`.
+  `_relabel_lines` and `_backfill_literal` raise `MigrationScriptError` (the cause is the `SnapshotError`).
+- `include_lookup=True` is gone from `tests/test_migration_script.py` (`SYN_FLAGS`, `TestRefreshLookup.FLAGS`, the
+  chunked-target test). `load_decisions` ignores the argument, so flags and snapshots are unchanged.
+
+**Gotchas.**
+- The 50001 and 50002 `IF` lines are identical text; a test that counts the `IF` line across batches finds two. Count
+  the `THROW` instead.
+- `test_membership_lists_the_target_codes_for_a_coded_source_and_names_for_a_plain_one` is replaced (its plain-source
+  half tested the removed branch).
+- `test_empty_flags_are_an_empty_default` became `test_the_lookup_only_flags_are_the_default` (`""` is now refused).
+- Docstring tests normalise whitespace (`" ".join(doc.split())`) because the docstrings wrap.
+- The kept-table test builds its `ValidatedDecisions` by hand: the pair's removed table (`SYNTHETIC_Legacy`, a `drop`
+  in the decisions) is flipped to `keep` in a deep-copied decisions dict and gets FAKE_ FKs to the lookup on the `from`
+  snapshot via `dataclasses.replace`. The relabel-header SnapshotError test breaks the `from` side: `_Builder.__init__`
+  reads the `to` codes first (`_drift` -> `_target_codes`), so a broken `to` column never reaches `_relabel_lines`.
+
+**Results.** `ruff check .`: clean. `tests/test_migration_*.py` (without `test_migration_mssql.py`),
+`tests/test_lookup_labels.py`, `tests/test_coded_foreign_keys.py`, `tests/test_docs_commands.py`: pass. Full suite
+(`pytest -q`): 5563 passed, 108 skipped (container modules). With the three `src/migrations` files stashed, the three
+test modules fail at collection (`SnapshotError` import), which is the RED state. Source was written before the tests
+(deviation from test-first, see the report). No DDL change (no generator file touched); no fixture touched.

@@ -177,6 +177,32 @@ class SchemaSnapshot:
     schema_file: str | None = None
 
 
+class SnapshotError(ValueError):
+    """
+    A schema snapshot holds a column definition that is not index-parallel.
+
+    Its ``values`` and ``codes`` differ in length. Snapshots built from a schema file always carry one code per
+    value, so this means a hand-built or damaged definition. It subclasses ``ValueError``, so a caller that catches
+    ``ValueError`` is unaffected.
+
+    Attributes
+    ----------
+    args : tuple[str, ...]
+        The message: the column name and the two counts, never a value or a code.
+
+    See Also
+    --------
+    value_codes : Raises it when a coded column's values and codes differ in length.
+    find_relabels : Raises it through the code index.
+    """
+
+
+def _check_parallel(column: ColumnDef) -> None:
+    """Raise ``SnapshotError`` (naming the column and the two counts only) unless ``values`` and ``codes`` pair up."""
+    if len(column.values) != len(column.codes):
+        raise SnapshotError(f"column {column.name} has {len(column.values)} value(s) but {len(column.codes)} code(s)")
+
+
 def value_codes(column: ColumnDef, name: str) -> tuple[str, ...]:
     """
     The distinct codes a coded column's value list gives one value name.
@@ -199,12 +225,11 @@ def value_codes(column: ColumnDef, name: str) -> tuple[str, ...]:
 
     Raises
     ------
-    ValueError
+    SnapshotError
         If ``values`` and ``codes`` differ in length (a hand-built definition without codes); the message names the
         column only.
     """
-    if len(column.values) != len(column.codes):
-        raise ValueError(f"column {column.name} has {len(column.values)} value(s) but {len(column.codes)} code(s)")
+    _check_parallel(column)
     return tuple(dict.fromkeys(c for v, c in zip(column.values, column.codes, strict=True) if v == name))
 
 
@@ -515,12 +540,18 @@ def _code_index(snapshot: SchemaSnapshot) -> dict[str, tuple[str, str, str]]:
     """``code -> (table, column, label)`` over every coded column; the first listing of a code wins.
 
     A column that is not coded (a placeholder-only list) is skipped: its placeholder codes are not stored anywhere.
+
+    Raises
+    ------
+    SnapshotError
+        If a coded column's ``values`` and ``codes`` differ in length (checked explicitly, not through ``zip``).
     """
     index: dict[str, tuple[str, str, str]] = {}
     for table in snapshot.tables.values():
         for column in table.columns:
             if not column.coded:
                 continue
+            _check_parallel(column)
             for label, code in zip(column.values, column.codes, strict=True):
                 index.setdefault(code, (table.name, column.name, label))
     return index
@@ -542,7 +573,7 @@ def find_relabels(old: SchemaSnapshot, new: SchemaSnapshot) -> tuple[Relabel, ..
 
     Raises
     ------
-    ValueError
+    SnapshotError
         If a snapshot has a coded column whose ``values`` and ``codes`` differ in length.
     """
     before = _code_index(old)
@@ -773,9 +804,9 @@ def classify_diff(old: SchemaSnapshot, new: SchemaSnapshot) -> MigrationDiff:
 
 __all__ = [
     "ColumnDef", "ColumnDiff", "ColumnRef", "DefinitionDiff", "ForeignKey", "MigrationDiff", "NullabilityChange",
-    "Relabel", "RenameCandidate", "SchemaSnapshot", "TableRenameCandidate", "TableSnapshot", "Toggle", "TypeChange",
-    "ValueListChange", "classify_diff", "compare_columns", "diff_table_pair", "find_relabels", "parse_sql_type",
-    "snapshot_model", "snapshot_schema", "value_codes",
+    "Relabel", "RenameCandidate", "SchemaSnapshot", "SnapshotError", "TableRenameCandidate", "TableSnapshot",
+    "Toggle", "TypeChange", "ValueListChange", "classify_diff", "compare_columns", "diff_table_pair", "find_relabels",
+    "parse_sql_type", "snapshot_model", "snapshot_schema", "value_codes",
 ]
 
 if __name__ == "__main__":

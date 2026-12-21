@@ -27,6 +27,7 @@ from migrations.diff import (
     ColumnRef,
     MigrationDiff,
     SchemaSnapshot,
+    SnapshotError,
     classify_diff,
     diff_table_pair,
     find_relabels,
@@ -198,12 +199,22 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     -------
     dict
         The draft, in the key order of the decisions file shape.
+
+    Raises
+    ------
+    DecisionsError
+        If a snapshot holds a coded column whose values and codes differ in length (``SnapshotError``); the message
+        names the column only.
     """
     flags = dict(phi_allowed=phi_allowed, clean=clean, include_lookup=include_lookup,
                  include_patient_hash=include_patient_hash)
     old = snapshot_schema(from_path, **flags)
     new = snapshot_schema(to_path, **flags)
     diff = classify_diff(old, new)
+    try:
+        relabels = [_relabel_entry(r) for r in find_relabels(old, new)]
+    except SnapshotError as exc:  # a snapshot from a schema file always has one code per value; a damaged one stops here
+        raise DecisionsError([f"cannot draft the relabels: {exc}"]) from exc
 
     paired_old = {(r.table, r.old) for r in (*diff.rename_candidates, *diff.toggles)}
     paired_new = {(r.table, r.new) for r in (*diff.rename_candidates, *diff.toggles)}
@@ -242,7 +253,7 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
                          for t in diff.type_changes if t.category in _DECIDED_CATEGORIES],
         "removals": removals,
         "backfills": backfills,
-        "relabels": [_relabel_entry(r) for r in find_relabels(old, new)],
+        "relabels": relabels,
     }
 
 
@@ -635,7 +646,11 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         elif not isinstance(value, str):
             problems.add(f"backfills entry {_name(key)} needs a text value, got {value!r}")
         elif col is not None and col.coded:
-            codes = value_codes(col, value)
+            try:
+                codes = value_codes(col, value)
+            except SnapshotError as exc:  # a definition without one code per value cannot resolve any name
+                problems.add(f"backfills entry {_name(key)}: {exc}")
+                continue
             if not codes:
                 problems.add(f"backfills entry {_name(key)}: value {value!r} is not in the target value list")
             elif len(codes) > 1:  # the column stores a code, and a name with two codes cannot pick one
