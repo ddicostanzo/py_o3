@@ -183,3 +183,37 @@ NOTEs (deferred to the review round):
   docstring says "source order" although `ast.walk` is breadth-first.
 - **N6.** The 50001/50002 text-difference test compares the test's own constants.
 - **N7.** In `o3_writer.schema_refusal`, a `cursor()` that returns None gives an empty class name.
+
+## task-07
+
+- **Files.** `tests/mssql_logins.py` (new), `tests/test_o3_writer_mssql.py`, `tests/test_aria_load_mssql.py`,
+  `tests/test_container_test_names.py`, `scripts/mssql_integration.sh`.
+- **`_drop_login`.** Defined once in `tests/mssql_logins.py` (name kept, imported as
+  `from tests.mssql_logins import _drop_login`); `pyodbc` is imported inside the function, so the module imports on a
+  host without libodbc. `import time` is gone from both container modules (only `_drop_login` used it).
+- **`_insert`.** A second query reads the NOT NULL columns with an FK to the lookup from `sys.foreign_keys`
+  (`OBJECT_ID(?)` for the table and for `o3_probes.LOOKUP_TABLE_NAME`, both bound). A coded column not in `values`
+  calls `pytest.fail(INSERT_NEEDS_CODE, pytrace=False)`; `INSERT_NEEDS_CODE` is fixed text naming no column or value.
+  The docstring states the limit. No container test reaches the branch (task-07 adds no container test).
+- **aria module.** `RowSchema.attribute_of(table, column)`; the NumericCode negative in
+  `test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database`: `_scalar(cur, o3_probes.CODED_FK_SQL,
+  parent, lookup, column, "FAKE_NotACol") == 0`, with the real `LOOKUP_KEY_COLUMN` as a positive control (== 1).
+- **Shell.** New `fk_name <server>` runs `coded_foreign_key_name("Patient", "SexAtBirthId", <server type>)` through
+  `uv run --locked python -` in `$REPO` (the same form as `label_hex`: no PYTHONPATH, the project env imports `api`,
+  `helpers`, `sql`), lowercased. `coded_values_round_trip` matches `foreign key constraint "<fk>"` against the
+  lowercased server message. No `fk_patient_sexatbirthid` remains in the script, code or comment. The snippet was run
+  locally for mssql and psql (both print `fk_patient_sexatbirthid`).
+- **Name checker.** `_patch_problems` reads `patch("a.b.NAME")`, `<x>.patch(...)`, `monkeypatch.setattr("a.b.NAME", ..)`,
+  `patch.object(alias, "NAME")` and `setattr(alias, "NAME", ..)` (alias = module name or dotted module reference; a
+  string target through a class is checked as far as the class). `_tests_import_problems` resolves each
+  `from tests.x import name` (a `tests.*` submodule name passes; a missing helper module and a star import are
+  reported). The module docstring lists the remaining limits. New tests: `TestPatchTargets`,
+  `TestTestsHelperImports`, the script test (`re.search('fk_patient_sexatbirthid', ..., re.I) is None` plus
+  `coded_foreign_key_name` present), `test_drop_login_is_defined_once_...`. A mutation check against the real
+  container sources (renamed patched name, renamed helper import, renamed `o3_probes` name) is reported at the right line.
+- **CI-only.** The `_insert` coded-column query (syntax of the `sys.foreign_keys` join), the `CODED_FK_SQL` negative,
+  `_drop_login` from the new module under real logins, and `fk_name` inside the integration script run end to end
+  (both servers). The `uv run --locked python -` heredoc form is the one `label_hex` already uses there.
+- **Results.** `tests/test_container_test_names.py`, `test_line_endings.py`, `test_repo_hygiene.py`,
+  `test_docs_commands.py`: 64 passed. `pytest --collect-only` on the four container modules: 121 collected.
+  `ruff check .` clean. `bash -n scripts/mssql_integration.sh` ok.

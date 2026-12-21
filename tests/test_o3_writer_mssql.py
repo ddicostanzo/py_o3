@@ -12,7 +12,6 @@ import json
 import logging
 import os
 import re
-import time
 import uuid
 from datetime import datetime
 
@@ -30,6 +29,7 @@ from sql import o3_probes  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
 from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
 from tests.dicom_ingest_fixtures import DoseRef, RoiSpec, box_contours, build_plan_set, plane_centers  # noqa: E402
+from tests.mssql_logins import _drop_login  # noqa: E402
 from tests.test_dicom_ingest_cli import MRN, ROI_PTV, _dose, pydicom_state  # noqa: E402,F401
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
@@ -115,12 +115,32 @@ def db(database):
     conn.close()
 
 
+INSERT_NEEDS_CODE = ("_insert: a NOT NULL column with a foreign key to StandardValuesLookup was not given a value; "
+                     "pass a code for the column")
+
+
 def _insert(cur, table, **values):
-    """Insert one row, filling every other NOT NULL column with a placeholder; returns the new id."""
+    """Insert one row, filling every other NOT NULL column with a placeholder; returns the new id.
+
+    The fillers are 0 (int, bit, decimal), 1900-01-01 (datetime2), a fresh uuid (uniqueidentifier) and ``"FAKE"``
+    (everything else). Limit: a NOT NULL column with a foreign key to ``StandardValuesLookup`` (a coded column, #253)
+    has no valid filler, because ``"FAKE"`` is not a lookup code and the foreign key alone does not say which
+    attribute's code would be valid. When the caller has not passed such a column in ``values``, ``_insert`` fails with
+    ``INSERT_NEEDS_CODE`` instead of letting the server reject a made-up value. No table the tests fill has such a
+    column today, so no container test reaches that branch (it is reviewed, not run).
+    """
     cols = cur.execute(
         "SELECT c.name, t.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id "
         "WHERE c.object_id = OBJECT_ID(?) AND c.is_nullable = 0 AND c.is_identity = 0 "
         "AND c.generated_always_type = 0", table).fetchall()
+    coded = {r[0] for r in cur.execute(
+        "SELECT c.name FROM sys.foreign_keys fk "
+        "JOIN sys.foreign_key_columns k ON k.constraint_object_id = fk.object_id "
+        "JOIN sys.columns c ON c.object_id = k.parent_object_id AND c.column_id = k.parent_column_id "
+        "WHERE fk.parent_object_id = OBJECT_ID(?) AND fk.referenced_object_id = OBJECT_ID(?) "
+        "AND c.is_nullable = 0", table, o3_probes.LOOKUP_TABLE_NAME).fetchall()}
+    if any(column not in values for column in coded):
+        pytest.fail(INSERT_NEEDS_CODE, pytrace=False)
     placeholders = {"int": 0, "bit": 0, "decimal": 0, "datetime2": datetime(1900, 1, 1),
                     "uniqueidentifier": str(uuid.uuid4())}
     row = {c: placeholders.get(t, "FAKE") for c, t in cols} | values
@@ -268,29 +288,6 @@ def test_connection_escapes_special_character_password(password):
             _drop_login(master, login)
         finally:
             master.close()
-
-
-def _drop_login(master, login, attempts=20):
-    """Drop a test login once its sessions are gone (#84).
-
-    A closed connection's session can still be listed for a moment (or be held by a connection pool), and DROP LOGIN
-    then fails with Msg 15434. End any listed session, tolerating one that ends between the SELECT and the KILL
-    (Msg 6106), and retry the drop briefly.
-    """
-    cursor = master.cursor()
-    for attempt in range(attempts):
-        sessions = cursor.execute(
-            "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login).fetchall()
-        for (sid,) in sessions:
-            with contextlib.suppress(pyodbc.Error):  # already ended (Msg 6106)
-                cursor.execute(f"KILL {int(sid)}")
-        try:
-            cursor.execute(f"DROP LOGIN [{login}]")
-            return
-        except pyodbc.Error:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.25)
 
 
 def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog):
