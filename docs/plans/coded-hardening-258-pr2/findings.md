@@ -217,3 +217,46 @@ NOTEs (deferred to the review round):
 - **Results.** `tests/test_container_test_names.py`, `test_line_endings.py`, `test_repo_hygiene.py`,
   `test_docs_commands.py`: 64 passed. `pytest --collect-only` on the four container modules: 121 collected.
   `ruff check .` clean. `bash -n scripts/mssql_integration.sh` ok.
+
+## task-06
+
+- **Files.** `tests/test_migration_mssql.py` (modified), `tests/test_migration_coverage_local.py` (new). No source file.
+- **Pure helpers** (module-level in the container module, tested in the local module): `_Step`/`_step`/`_real_step`/
+  `_syn_step`, `_convert_pair`, `_backfill_kind`, `_unseeded_hco_keys`, `COVERED_ELSEWHERE`,
+  `_covered_elsewhere_problems`; `_fake_fks_to_reach`, `_fake_fks_before_overflowing_step`, `_fake_lookup_refs_ddl`;
+  `_join_total_detail`. DB helpers: `_lookup_fk_count` (sys.foreign_keys), `_add_fake_lookup_fks(database, first, last)`
+  (reads the type of `StandardValuesLookup.NumericCode` from `sys.columns`).
+- **Decisions.**
+  - `COVERED_ELSEWHERE` has three keys: the two unseeded HCO converts and the one HCO backfill (`SiteImgTrtUnitInfoMLCModel`,
+    plain NOT NULL). Spec D4's coded NOT NULL backfill has no HCO key, so it is noted in a comment, not mapped. Covers:
+    `PlanFractions` (synthetic, varchar(max) -> int), `PerformanceScore.Value` (int -> varchar(max)),
+    `DiagStaging.HistologyICDOSystem` (plain NOT NULL backfill; must be in a seeded table with a non-None value).
+    Type pairs come from the decisions `type_changes` and are asserted equal to both snapshots (lower case).
+  - `FAKE_LookupRefs`: plain table, `FAKE_c<i>` typed `<type>(<n>)` NULL from `sys.columns` (only char types of known
+    length are accepted, byte length halved for nchar/nvarchar), no COLLATE, `FAKE_fk_<i>` to `NumericCode`. A start
+    index above 1 emits `ALTER TABLE ... ADD`, which is how the 254th FK is added.
+  - Counts: the 253 test adds `253 - count` (35 on the 2026 build); the pre-COMMIT test adds `253 - count` (92 on the
+    empty 2025 build), with `after` = `len(_coded_attributes(2026))` = 218, so 161+92 = 253 < 310.
+  - Guard texts are full literals (`GUARD_LOOKUP_FKS`, `CHECK_LOOKUP_FKS`): the phrase "more than 253 foreign keys
+    reference StandardValuesLookup" is in both, so a short expect would match the wrong one. The local module pins them to
+    `_lookup_fk_guard()` / `_lookup_fk_recheck()`, and I confirmed both texts appear in a generated real migration script
+    (50001 in the guard batch, 50002 in the last batch) and 50001 in the refresh script.
+  - `JOIN_TOTAL`: `_assert_codes_join_their_attribute(database, schema, per_table=None)` still returns the int (the
+    synthetic test asserts 3); the per-table dict has current and `...History` tables under their own names. The print
+    precedes the pinned `== 218`.
+  - Accepted-code control: the rejected insert runs first, then `autocommit = False`, the `Male` code (via
+    `StandardValueCodes(create_model(2026, clean=False)).code_for("Patient_SexAtBirth", "Male")` = `O3_0010100_00001`),
+    rollback in `finally`, then `SELECT COUNT(*) FROM Patient` is 0 on a fresh connection.
+  - No `STRING_AGG`/`CONCAT` exists in the touched container tests, so nothing needed collating beyond
+    `_curly_label_rows`; the local module asserts the container module has none (and neither spelling of the deprecated
+    flag).
+- **Only CI can verify.** Creating the 254th incoming FK on the temporal lookup (and the 253 -> MERGE passing); the
+  refresh script passing at exactly 253; `? COLLATE Latin1_General_BIN2` on a bound parameter; the sqlcmd output of both
+  guard messages in both MODES; an empty 2025 build migrating to the 50002 check with FAKE_ FKs; the accepted `Male`
+  insert and the empty `Patient` afterwards; the real script reaching 50002 in the no-`-b` mode (rollback by `XACT_ABORT`, not `NOEXEC`; locally only
+  `_without_on_error_exit` was run on the generated real script, and it works); the accepted `Patient` insert relying on
+  fillers for every other NOT NULL column of the 2026 build; the value of N for `JOIN_TOTAL` (the orchestrator pins it).
+- **Notes.** `_assert_codes_join_their_attribute` gained an optional `per_table` argument (still returns the int). The
+  local module builds the deprecated-flag regex from split strings, so task-08's `tests/` scan does not match it.
+- **Results.** `tests/test_migration_coverage_local.py`: 33 passed. `pytest --collect-only tests/test_migration_mssql.py`:
+  38 tests. `ruff check .`: clean. Full suite: 5640 passed, 110 skipped (container modules).
