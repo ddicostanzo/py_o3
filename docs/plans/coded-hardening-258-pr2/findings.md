@@ -166,3 +166,20 @@ test modules fail at collection (`SnapshotError` import), which is the RED state
 - **Results.** The seven plan test files plus `test_coded_predicate.py`, `test_o3_2026_ddl.py`, `tests/etl`: 531
   passed, both normally and with `PYTHONUTF8=0 python -X utf8=0 -m pytest`. `ruff check .` clean. RED seen first
   (4 new tests failed before the source change). No generated DDL change.
+
+## review-group-1 (task-01, task-02, task-03, task-05; 139ee32..577265b)
+
+**Verdict: PASS** (no BLOCKING, no WARNING). The full suite gave 5606 passed, 108 skipped; ruff is clean; no DDL change.
+Every criterion was checked against behaviour, and the T-SQL shape of both guards was checked against `_version_guard`.
+
+NOTEs (deferred to the review round):
+- **N1.** In `test_migration_script.py`, the adopt and refresh non-canonical tests (:1030, :1082) now fail on the missing
+  `include_lookup`, so they no longer exercise the unsorted, unknown and repeated checks.
+- **N2.** `_check_flags` tells an unsorted string that does hold `include_lookup` that "include_lookup is required".
+- **N3.** The ingest CLI `sys.exc_info` test covers only the `create_connection` path, not the `except O3Unreachable`
+  branch.
+- **N4.** The `_fold` reason omits its use as a grouping key (`rules.py:201`).
+- **N5.** `_functions_of` in `test_maps.py`: same-named functions collapse, `AsyncFunctionDef` is skipped, and the
+  docstring says "source order" although `ast.walk` is breadth-first.
+- **N6.** The 50001/50002 text-difference test compares the test's own constants.
+- **N7.** In `o3_writer.schema_refusal`, a `cursor()` that returns None gives an empty class name.
