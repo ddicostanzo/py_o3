@@ -840,6 +840,18 @@ def _lookup_fk_count(database):
         return conn.cursor().execute("SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(?)",
                                      f"dbo.{LOOKUP_TABLE_NAME}").fetchone()[0]
 
+def _set_lookup_row_active(database, code, *, active):
+    """Set one StandardValuesLookup row's ActiveFlag (the refresh MERGE reactivates a deactivated row it lists)."""
+    with closing(_connect(database)) as conn:
+        conn.cursor().execute(f"UPDATE {LOOKUP_TABLE_NAME} SET ActiveFlag = ? WHERE NumericCode = ?", int(active), code)
+
+
+def _lookup_row_active(database, code):
+    """Whether the StandardValuesLookup row of ``code`` is active."""
+    with closing(_connect(database)) as conn:
+        return bool(conn.cursor().execute(f"SELECT ActiveFlag FROM {LOOKUP_TABLE_NAME} WHERE NumericCode = ?",
+                                          code).fetchone()[0])
+
 
 def _add_fake_lookup_fks(database, first, last):
     """FAKE_c<first>..FAKE_c<last> and their FKs (see ``_fake_lookup_refs_ddl``), typed as the lookup's NumericCode."""
@@ -1394,12 +1406,19 @@ def test_refresh_lookup_passes_at_253_foreign_keys_and_stops_at_254(work):
     assert _lookup_fk_count(database) == MSSQL_MAX_LOOKUP_FOREIGN_KEYS
     script = work / "refresh_253.sql"
     _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
+    code = StandardValueCodes(create_model(str(REPO / "src" / "Resources" / REAL_TO), clean=False)).code_for(
+        "Patient_SexAtBirth", "Male")
+    # one deactivated lookup row the MERGE would reactivate: it proves the MERGE ran at 253, and that none ran at 254
+    _set_lookup_row_active(database, code, active=False)
     code, output = _sqlcmd(database, script)
     assert code == 0, output[-1500:]
+    assert _lookup_row_active(database, code), "the MERGE did not run at exactly 253 foreign keys"
+    _set_lookup_row_active(database, code, active=False)
     _add_fake_lookup_fks(database, added + 1, added + 1)
     assert _lookup_fk_count(database) == MSSQL_MAX_LOOKUP_FOREIGN_KEYS + 1
     for mode in MODES:  # without -b and :on error exit, the NOEXEC prefix keeps the MERGE from running
-        _run_unchanged(database, script, work, GUARD_LOOKUP_FKS, mode)
+        _run_unchanged(database, script, work, GUARD_LOOKUP_FKS, mode)  # a MERGE would reactivate the row
+    assert not _lookup_row_active(database, code)
 
 
 def test_migration_step_that_ends_above_253_foreign_keys_rolls_back_before_commit(work, real):

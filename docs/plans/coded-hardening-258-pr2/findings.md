@@ -260,3 +260,19 @@ NOTEs (deferred to the review round):
   local module builds the deprecated-flag regex from split strings, so task-08's `tests/` scan does not match it.
 - **Results.** `tests/test_migration_coverage_local.py`: 33 passed. `pytest --collect-only tests/test_migration_mssql.py`:
   38 tests. `ruff check .`: clean. Full suite: 5640 passed, 110 skipped (container modules).
+
+## review-group-2 (task-04, task-06, task-07; 577265b..cac2c9f)
+
+**Verdict: PASS.** Recomputed from code: 218 and 161 coded columns, F = 35 and F = 92. The guard texts match the
+generated scripts exactly. The FAKE_LookupRefs DDL and the FKs to the temporal lookup are valid. The shell `fk_name`
+heredoc follows `label_hex`. Every fixture resolves (88 container tests collect). task-04 changes no DDL.
+- **W1 (fixed by the orchestrator, `fix(review)`).** The 254 refresh run started from a lookup already in sync, so
+  "database unchanged" proved nothing. Fix: one lookup row (the Male code) is deactivated before the 253 run and must be
+  reactivated by it, which proves the MERGE ran. It is deactivated again before the 254 runs and must stay inactive.
+- **N1.** `_patch_problems`: a string target naming only a module checks `hasattr(parent, sub)`, which an unimported
+  submodule could fail.
+- **N2.** `_add_fake_lookup_fks(db, 1, 0)` asserts when a build is already at 253; skip it when `added == 0`.
+- **N3.** A join mismatch fails before the `JOIN_TOTAL` print (consistent with the criterion).
+- **N4.** The `test_migration_coverage_local.py` docstring says "every CI job"; it should say "every CI test job".
+- **Only CI can verify:** the MERGE at exactly 253, the 254th incoming FK on the temporal lookup, and
+  `? COLLATE Latin1_General_BIN2` on a bound parameter.
