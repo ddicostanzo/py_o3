@@ -108,3 +108,23 @@ test modules fail at collection (`SnapshotError` import), which is the RED state
   `StandardValueCodes` is built first in `RowSchema.__init__`, so its error is the one `run_preflight` sees.
 - **Results.** `tests/test_standard_value_codes.py`, `tests/test_coded_predicate.py`, `tests/aria_load`,
   `tests/test_dicom_*.py`: 3309 passed, 2 skipped. `ruff check .`: clean.
+
+## task-03
+
+- **Files.** `src/dicom_ingest/cli.py`, `src/dicom_ingest/o3_writer.py`, `tests/test_dicom_o3_writer.py`,
+  `tests/test_dicom_ingest_cli.py`.
+- **Writer.** New `O3Unreachable(Exception)` (NumPy docstring; `error_class` attribute, `str()` is the class name).
+  `schema_refusal` computes the expected SHA first (a `FileNotFoundError` opens no connection), then catches the
+  factory/`cursor()` error into a class-name string, rolls back and closes whatever opened, and raises
+  `O3Unreachable` after the except (so `__cause__` and `__context__` are None). Probe-step errors are untouched.
+- **CLI.** The setup `try` holds only the lazy import and `create_connection`. `O3Writer(...)` is built after it;
+  `schema_refusal()` sits in its own `try/except O3Unreachable`. Any other error (SHA file, constructor) reaches
+  `main`: `Error: ingest failed (<Class>)`, never MSG_O3. The message is built in the except and printed after it.
+- **Tests.** `probe_conn` now answers by equality on `o3_probes.VERSION_SQL/VISIBLE_SQL/CODED_FK_SQL` (the substring
+  key constants are gone; `raise_on` takes statement constants). New: `__cause__`/`__context__` None (factory and
+  cursor), SHA-before-connection, CLI SHA `FileNotFoundError` and constructor `RuntimeError`.
+- **Gotchas.** The four files are CRLF in the working tree (git normalizes); a text-mode Python read/write round-trips
+  that, so the diff stays small. The container modules expect no exception from `schema_refusal`, so they need no
+  change.
+- **Results.** `tests/test_dicom_*.py`, `test_docs_commands.py`, `test_container_test_names.py`, `test_line_endings.py`,
+  `test_repo_hygiene.py`: 569 passed. `ruff check .`: clean. Nothing committed.
