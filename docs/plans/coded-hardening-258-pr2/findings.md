@@ -347,3 +347,27 @@ Findings:
 - **DDL:** the default build is byte-identical to 4e474a0 for MSSQL (sha256 `ec217f34...`) and PSQL (`f109d531...`).
 - **Container tests:** 121 collected at 4e474a0 and 123 at HEAD (+2), so integration should report 86 + 2 = 88 passed,
   none skipped.
+
+## review-loop-pass-1 (PR #264)
+
+- **`/code-review` high:** 1 finding, cr-1 (important). The 253/254 refresh test rebound the lookup code with the
+  sqlcmd exit code; the first `integration` run confirmed it (87 passed, 1 failed). Classed BLOCKING and fixed in
+  17ca125. Its class is "a local name rebound by a later unpacking": an AST scan of the three container modules found no
+  other instance in code this PR added.
+- **Integration and spec-axis review (Opus):** 1 BLOCKING (the same cr-1) and 1 WARNING. The WARNING: ingest-dicom
+  aborts the run on a shared string code, which the spec said it would not. The spec text is corrected, and a CLI test
+  is deferred. Every other plan criterion is met.
+- **AC16:** the join total is pinned at 58 from the run's `JOIN_TOTAL:` line.
+- **Trivial fixes (f505304):** g1-N4, g1-N5 (docstring), g1-N7, g2-N2, g2-N4.
+- **Deferred to #265 (`hardening`):** g1-N2, g1-N3, g1-N5 (duplicate names, async), g2-N1, g3-N1, g3-N3, and the
+  ingest abort test.
+
+## review-loop-pass-1-verify
+
+**VERIFIED** (Opus, fixes only):
+- cr-1: the lookup code lives in `male`, both helpers bind parameters, and the MERGE's
+  `WHEN MATCHED AND (t.ActiveFlag = 0 ...)` makes the 253/254 logic sound;
+- no other PR-added rebinding in the three container modules;
+- the join-total breakdown matches the log (58), and it is printed before the assert.
+
+Round **CLEAN**.
