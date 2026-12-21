@@ -23,7 +23,7 @@ import dicom_ingest
 from dicom_ingest import coded_values, dvh, run_log, templates
 from dicom_ingest.discover import discover
 from dicom_ingest.models import PlanOutcome, PlanStatus
-from dicom_ingest.o3_writer import O3Writer, pre_db_refusal, slot_failure_reason
+from dicom_ingest.o3_writer import O3Unreachable, O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
 from helpers.enums import ServerToConnect
@@ -214,15 +214,21 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
 
     writer = None
     if not args.dry_run:
-        message = None  # what stops the run; set by the probe or by a failed connection
-        try:
+        message = None  # what stops the run; built in an except, printed after it
+        conn = None
+        try:  # only the two steps whose failure means "the O3 database cannot be opened"
             from sql.connection.mssql import MSSQLConnection  # lazy: pyodbc needs the ODBC driver, a dry run does not
 
             conn = MSSQLConnection.create_connection(ServerToConnect.O3)
-            writer = O3Writer(conn.connection, template.name, machine_map)
-            message = writer.schema_refusal()  # run-level abort: an unusable database fails every plan
         except Exception as exc:  # noqa: BLE001 - the driver message can quote a connection string; class name only
             message = o3_probes.MSG_O3.format(error_class=type(exc).__name__)
+        if conn is not None:
+            # Constructing the writer is not a connection step: a bug there ends in main's "ingest failed (<Class>)".
+            writer = O3Writer(conn.connection, template.name, machine_map)
+            try:
+                message = writer.schema_refusal()  # run-level abort: an unusable database fails every plan
+            except O3Unreachable as exc:  # the factory or cursor() failed; carries the original class name only
+                message = o3_probes.MSG_O3.format(error_class=exc.error_class)
         if message is not None:
             print(refusal(message), file=sys.stderr)
             return EXIT_ABORT

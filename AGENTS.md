@@ -146,6 +146,7 @@ tests/                         # One line per group; not every file is listed
   test_installed_entry_point.py # Wheel install test (runs only with PY_O3_PACKAGING_TEST=1; CI `package` job)
   test_integration.py, test_o3_writer_mssql.py, test_aria_load_mssql.py  # Container tests
                                #   (scripts/mssql_integration.sh); skipped by default
+  mssql_logins.py              # Shared by the container modules: _drop_login (pyodbc imported inside the function)
   test_container_test_names.py # AST: every name the container test modules use from src resolves locally
   test_gen_dwh_fixture_ddl.py  # tests/fixtures/aria_dwh/dwh_schema.sql matches the schema CSVs and DWH_COLUMNS
   test_line_endings.py, test_repo_hygiene.py    # Raw-byte pins and repository hygiene
@@ -233,10 +234,13 @@ SQLTable (base: table_name, columns, sql_server_type)
   not its name, with an FK to `StandardValuesLookup(NumericCode)` (the lookup stores the raw value names).
   `workflow.coded_foreign_key_constraints` emits the FKs after the relationship FKs, named by
   `foreign_keys.coded_foreign_key_name` (never rebuild that name elsewhere); the lookup is always emitted
-  (`--include-lookup` is a deprecated no-op, `include_lookup` is always in `BuildFlags`); on MSSQL a build fails above
-  253 coded columns. `StandardValueCodes` (`api/standard_value_codes.py`) turns a value name into the code under the
-  column's own attribute: the writers (`load-aria` `RowSchema.coded_value`, `dicom_ingest` `coded_values`) use it (the
-  `ComparisonTypeId` DEFAULT comes from the attribute's own list, pinned equal to it by a test), while maps, rules and
+  (`--include-lookup` is a deprecated no-op, `include_lookup` is always in `BuildFlags` and a required flag of the
+  migration script generators); on MSSQL a build fails above 253 coded columns, and the migration and refresh scripts
+  re-count the foreign keys to the lookup at run time (guard 50001 before the MERGE; 50002 before the last COMMIT,
+  migration only). `StandardValueCodes` (`api/standard_value_codes.py`) turns a value name into the code under the
+  column's own attribute (it raises `ValueError` when a coded attribute shares its `string_code` with another): the
+  writers (`load-aria` `RowSchema.coded_value`, `dicom_ingest` `coded_values`) use it (the `ComparisonTypeId` DEFAULT
+  comes from the attribute's own list, pinned equal to it by a test), while maps, rules and
   `delivery_device_map.json` keep names. Both writers probe (`sql/o3_probes.py`, shared and driver-free) for the schema
   SHA, for `Patient` and `StandardValuesLookup` being visible, and for the coded FK to `NumericCode`, and abort or
   refuse on an older database, which is rebuilt (no data migration). The probe tells "not visible" (the O3 login needs

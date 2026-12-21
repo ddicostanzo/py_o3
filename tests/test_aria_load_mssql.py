@@ -23,7 +23,6 @@ import io
 import json
 import os
 import re
-import time
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -46,6 +45,7 @@ from sql import o3_probes  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
 from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
 from tests.aria_load.sql_script import run_script  # noqa: E402
+from tests.mssql_logins import _drop_login  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 pytestmark = pytest.mark.skipif(not HOST, reason="needs PY_O3_IT_MSSQL_HOST (scripts/mssql_integration.sh)")
@@ -444,7 +444,7 @@ def test_every_stored_coded_value_is_a_lookup_code_of_its_own_attribute(o3):
     for table, column, _ in columns:
         values = [r[0] for r in o3.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL").fetchall()]
         assert all(O3_CODE.match(v) for v in values), (table, column)
-        attribute = _row_schema()._attribute_of[table][column]
+        attribute = _row_schema().attribute_of(table, column)
         joined = _scalar(o3, f"SELECT COUNT(*) FROM {table} t JOIN StandardValuesLookup l ON l.NumericCode = t.{column} "
                              f"WHERE l.Attribute = ?", attribute)
         assert joined == len(values), (table, column)  # no value belongs to another attribute's list
@@ -477,27 +477,14 @@ def test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database(da
         assert column == "SexAtBirthId"
         assert o3_probes.check_coded_fk(cur, column) is None
         assert o3_probes.check_coded_fk(cur, "MRN") == o3_probes.MSG_CODED_FK  # no FK on a plain column
+        # the probe's statement itself: an FK on the column that references another column of the lookup is no match
+        # (argument order of CODED_FK_SQL: parent table, lookup table, column, referenced key column)
+        args = (preflight.CODED_FK_PARENT_TABLE, o3_probes.LOOKUP_TABLE_NAME, column)
+        assert _scalar(cur, o3_probes.CODED_FK_SQL, *args, o3_probes.LOOKUP_KEY_COLUMN) == 1
+        assert _scalar(cur, o3_probes.CODED_FK_SQL, *args, "FAKE_NotACol") == 0
         assert o3_probes.check_visible(cur) is None
     finally:
         conn.close()
-
-
-def _drop_login(master, login, attempts=20):
-    """Drop a test login once its sessions are gone (the pattern of tests/test_o3_writer_mssql.py, #84)."""
-    cursor = master.cursor()
-    for attempt in range(attempts):
-        sessions = cursor.execute(
-            "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = ?", login).fetchall()
-        for (sid,) in sessions:
-            with contextlib.suppress(pyodbc.Error):  # already ended (Msg 6106)
-                cursor.execute(f"KILL {int(sid)}")
-        try:
-            cursor.execute(f"DROP LOGIN [{login}]")
-            return
-        except pyodbc.Error:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.25)
 
 
 def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(databases):

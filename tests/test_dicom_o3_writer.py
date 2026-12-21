@@ -36,6 +36,7 @@ from dicom_ingest.o3_writer import (
     CODED_FK_COLUMN,
     CODED_FK_PARENT_TABLE,
     REASON_CLI_TARGET_SLOT,
+    O3Unreachable,
     O3Writer,
     pre_db_refusal,
     slot_failure_reason,
@@ -450,23 +451,33 @@ class TestCodesResolveBeforeAnyWrite:
 
 
 PROBE_SHA = o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE)
-# Statement keys of FakeCursor.script (first substring match wins; "CASE WHEN EXISTS" is the coded-FK statement, whose
-# text also holds OBJECT_ID, so it must come before the visibility key).
-_VERSION_KEY, _FK_KEY, _VISIBLE_KEY = "FROM O3SchemaVersion", "CASE WHEN EXISTS", "CASE WHEN OBJECT_ID"
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
 def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=()):
-    """A fake connection answering the version, the two visibility and the coded-FK statements."""
-    conn = FakeConnection(raise_on=raise_on)
+    """A fake connection answering the version, the two visibility and the coded-FK statements.
+
+    Answers are keyed on the ``o3_probes`` statement constants by equality, never on SQL substrings, so a
+    reworded statement is still answered and an unknown statement fails the test. ``raise_on`` holds
+    ``(statement constant, exception)`` pairs.
+    """
+    conn = FakeConnection()
     answers = iter(visible)
-    conn.script[:0] = [(_VERSION_KEY, list(version)), (_FK_KEY, [(coded_fk,)])]
 
     class Cursor(FakeCursor):
         def execute(self, sql, *params):
-            super().execute(sql, *params)
-            if _VISIBLE_KEY in sql and _FK_KEY not in sql:  # one answer per visibility query: Patient, lookup
+            self.conn.events.append(("execute", sql, params))
+            for statement, exc in raise_on:
+                if sql == statement:
+                    raise exc
+            if sql == o3_probes.VERSION_SQL:
+                self._rows = list(version)
+            elif sql == o3_probes.VISIBLE_SQL:  # one answer per visibility query: Patient, lookup
                 self._rows = [(next(answers),)]
+            elif sql == o3_probes.CODED_FK_SQL:
+                self._rows = [(coded_fk,)]
+            else:
+                raise AssertionError("a statement the probe does not send")
 
     conn.cursor = lambda: Cursor(conn)
     return conn
@@ -508,7 +519,7 @@ class TestSchemaRefusal:
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_VERSION_READ
 
     def test_an_unreadable_version_table_is_the_read_message(self):
-        conn = probe_conn(raise_on=[(_VERSION_KEY, RuntimeError("Invalid object name"))])
+        conn = probe_conn(raise_on=[(o3_probes.VERSION_SQL, RuntimeError("Invalid object name"))])
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_VERSION_READ
         assert conn.kinds() == ["rollback", "close"]
         assert len(conn.statements) == 1  # the first failure stops the probe
@@ -526,9 +537,9 @@ class TestSchemaRefusal:
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
 
     @pytest.mark.parametrize("key,expected", [
-        (_VERSION_KEY, o3_probes.MSG_VERSION_READ),
-        (_VISIBLE_KEY, o3_probes.MSG_NOT_VISIBLE.format(table="Patient")),
-        (_FK_KEY, o3_probes.MSG_CODED_FK)])
+        (o3_probes.VERSION_SQL, o3_probes.MSG_VERSION_READ),
+        (o3_probes.VISIBLE_SQL, o3_probes.MSG_NOT_VISIBLE.format(table="Patient")),
+        (o3_probes.CODED_FK_SQL, o3_probes.MSG_CODED_FK)])
     def test_a_driver_error_gives_the_step_message_and_never_its_text(self, key, expected, capsys, caplog):
         caplog.set_level(logging.DEBUG)
         conn = probe_conn(raise_on=[(key, RuntimeError(f"driver text {EXC_TEXT} {MRN}"))])
@@ -542,15 +553,41 @@ class TestSchemaRefusal:
         def factory():
             raise RuntimeError(EXC_TEXT)
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(O3Unreachable) as raised:
             O3Writer(factory, "FAKE_TEMPLATE").schema_refusal()
+        assert raised.value.error_class == "RuntimeError"
+        assert EXC_TEXT not in str(raised.value) and "RuntimeError" in str(raised.value)
 
     def test_a_cursor_failure_propagates_after_the_connection_is_closed(self):
         conn = FakeConnection()
-        conn.cursor = lambda: (_ for _ in ()).throw(RuntimeError(EXC_TEXT))
-        with pytest.raises(RuntimeError):
+        conn.cursor = lambda: (_ for _ in ()).throw(OSError(EXC_TEXT))
+        with pytest.raises(O3Unreachable) as raised:
             O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
+        assert raised.value.error_class == "OSError" and EXC_TEXT not in str(raised.value)
         assert conn.kinds() == ["rollback", "close"]
+
+    @pytest.mark.parametrize("fail", ["factory", "cursor"])
+    def test_o3_unreachable_chains_to_no_driver_exception(self, fail):
+        """Raised outside the except that caught the driver error: no __cause__ or __context__ carries its text."""
+        conn = FakeConnection()
+        conn.cursor = lambda: (_ for _ in ()).throw(OSError(EXC_TEXT))
+
+        def factory():
+            raise RuntimeError(EXC_TEXT)
+
+        with pytest.raises(O3Unreachable) as raised:
+            O3Writer(factory if fail == "factory" else lambda: conn, "FAKE_TEMPLATE").schema_refusal()
+        assert raised.value.__cause__ is None and raised.value.__context__ is None
+
+    def test_the_expected_sha_is_computed_before_the_connection_opens(self, monkeypatch):
+        def missing(*_):
+            raise FileNotFoundError(EXC_TEXT)
+
+        monkeypatch.setattr(o3_probes, "expected_schema_sha256", missing)
+        opened = []
+        with pytest.raises(FileNotFoundError):
+            O3Writer(lambda: opened.append(1), "FAKE_TEMPLATE").schema_refusal()
+        assert opened == []
 
     def test_the_module_owns_no_probe_statement_or_lookup_name(self):
         for name in ("_CODED_FK_SQL", "CODED_FK_LOOKUP_TABLE"):

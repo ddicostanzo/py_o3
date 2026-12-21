@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from base import o3_standard_value
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "fix_o3_schema.py"
 RES = ROOT / "src" / "Resources"
@@ -490,3 +492,8 @@ def test_ac4_standard_value_names_survive_and_encoding_is_kept():
     assert fixed_bytes.count(b"\\u002B") == raw_bytes.count(b"\\u002B") == 178
     assert fixed_bytes.count(b"\r\n") == fixed_bytes.count(b"\n") > 0
     assert re.search(rb"[+<>&']", fixed_bytes) is None
+
+
+def test_fix_tool_prefixes_equal_the_shared_placeholder_markers():
+    """tools/fix_o3_schema.py is standalone (it does not import src), so a test ties its wording to the library's."""
+    assert fx.REFERENCE_PREFIXES == o3_standard_value._PLACEHOLDER_MARKERS

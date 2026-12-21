@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import warnings
 from pathlib import Path
 
 import pytest
 
+import migrations.diff as diff_module
 from api.data_model import O3DataModel
 from api.workflow import coded_foreign_key_constraints, foreign_key_constraints
 from base.o3_standard_value import has_standard_values, is_coded
@@ -14,12 +16,14 @@ from helpers.enums import SupportedSQLServers
 from migrations.diff import (
     ColumnDef,
     ColumnRef,
+    SnapshotError,
     classify_diff,
     compare_columns,
     find_relabels,
     parse_sql_type,
     snapshot_model,
     snapshot_schema,
+    value_codes,
 )
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
@@ -454,6 +458,58 @@ class TestCodedForeignKeys:
         [fk] = snap.tables["SYNTHETICT"].foreign_keys
         assert fk.text == ("ALTER TABLE SYNTHETICT ADD CONSTRAINT fk_SYNTHETICT_LevelId FOREIGN KEY (LevelId) "
                            "REFERENCES StandardValuesLookup (NumericCode) ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
+
+
+def _broken_column(snap, table: str = "SYNTHETICT"):
+    """``snap`` with the first coded column of ``table`` one code short of its values (a damaged definition)."""
+    tbl = snap.tables[table]
+    done = []
+    columns = []
+    for col in tbl.columns:
+        if col.coded and not done:
+            done.append(col.name)
+            col = dataclasses.replace(col, codes=col.codes[:-1])
+        columns.append(col)
+    assert done
+    return dataclasses.replace(snap, tables={**snap.tables, table: dataclasses.replace(tbl, columns=tuple(columns))}), done[0]
+
+
+class TestSnapshotError:
+    def test_it_is_a_value_error_in_all_and_has_a_numpy_docstring(self):
+        assert issubclass(SnapshotError, ValueError)
+        assert "SnapshotError" in diff_module.__all__
+        doc = inspect.getdoc(SnapshotError)
+        assert doc and "values" in doc and "codes" in doc
+
+    def test_value_codes_raises_it_on_a_length_mismatch_naming_the_column_only(self):
+        col = _col("varchar(32)", name="LevelId", coded=True, values=("FAKE_One", "FAKE_Two"), codes=("FAKE_c1",))
+        with pytest.raises(SnapshotError) as info:
+            value_codes(col, "FAKE_One")
+        assert str(info.value) == "column LevelId has 2 value(s) but 1 code(s)"
+        with pytest.raises(ValueError):  # callers that catch ValueError are unaffected
+            value_codes(col, "FAKE_One")
+
+    def test_value_codes_still_resolves_an_index_parallel_column(self):
+        col = _col("varchar(32)", coded=True, values=("One", "Two", "One"), codes=("c1", "c2", "c3"))
+        assert value_codes(col, "One") == ("c1", "c3") and value_codes(col, "Nope") == ()
+
+    def test_the_code_index_and_find_relabels_raise_it_on_a_length_mismatch_even_when_zip_would_stop_short(self):
+        whole = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("c1", "c2"))))
+        broken, name = _broken_column(whole)
+        with pytest.raises(SnapshotError) as info:
+            diff_module._code_index(broken)
+        assert name in str(info.value) and "c1" not in str(info.value) and "One" not in str(info.value)
+        with pytest.raises(SnapshotError):
+            find_relabels(whole, broken)
+        with pytest.raises(SnapshotError):
+            find_relabels(broken, whole)
+
+    def test_a_column_that_is_not_coded_is_not_checked(self):
+        whole = _snap(_t(_attr("SYNTHETICT_A", "O3_1_1", values=("One", "Two"), codes=("c1", "c2"))))
+        tbl = whole.tables["SYNTHETICT"]
+        plain = dataclasses.replace(tbl.columns[0], coded=False, codes=("c1",))
+        snap = dataclasses.replace(whole, tables={"SYNTHETICT": dataclasses.replace(tbl, columns=(plain,))})
+        assert diff_module._code_index(snap) == {}
 
 
 class TestRelabels:

@@ -76,7 +76,7 @@ def test_help_runs_for_every_subcommand(installed, tmp_path, sub):
 def test_installed_cli_generates_ddl(installed, tmp_path, server):
     out = tmp_path / "o3.sql"
     r = _run(installed, "-i", str(REPO / "src" / "Resources" / "O3_20261106_Fixed.json"), "-o", str(out),
-             "-s", server, "--phi-allowed", "--include-lookup", "--include-patient-hash", cwd=tmp_path)
+             "-s", server, "--phi-allowed", "--include-patient-hash", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     assert "CREATE TABLE" in out.read_text(encoding="utf-8")
 

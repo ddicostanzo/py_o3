@@ -27,7 +27,7 @@ scripts can leave the earlier ones behind.
    [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-patient-hash] [--clean]`.
    The build flags must be the ones the database was built with. Every build includes `StandardValuesLookup` now
    (every coded column has a foreign key to it), so `--include-lookup` is a deprecated no-op that only prints a
-   warning. One `<dir>/<decisions file stem>.sql` is written
+   warning, and the flags the command passes always include `include_lookup`. One `<dir>/<decisions file stem>.sql` is written
    per step, in order. Every step is validated first; if any step is invalid, no file is written. When the database
    is already at the last schema, the command says it is up to date and writes nothing. PostgreSQL is not supported
    yet.
@@ -36,6 +36,11 @@ scripts can leave the earlier ones behind.
 7. **Run** each script in order: `sqlcmd -b -C -S <server> -d <database> -i <script>.sql`. `-b` makes sqlcmd exit
    non-zero on an error; a guard batch stops the script if the database is not at the step's `from` schema with the
    same build flags.
+
+`include_lookup` is a required build flag. The script generators (`migrate`, `--refresh-lookup` and
+`--adopt-build-flags`) refuse a flag string without it, and refuse an unsorted, repeated or unknown one, with one
+message: `build flags '<flags>' are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)`.
+The command line always supplies it; a caller of `migrations.mssql_script` passes `canonical_build_flags(...)`.
 
 A database built before `O3SchemaVersion.BuildFlags` existed needs one extra script first:
 `py-o3 migrate --adopt-build-flags -o adopt.sql [build flags]`, with the flags the database was built with.
@@ -67,9 +72,47 @@ catalog guard. Consequences for a migration:
   copy is a plain `sp_rename` and `ALTER COLUMN`. For a populated column choose
   `new_empty` (the new column starts empty and the old one follows the `removals` rule); the existing O3 database is
   rebuilt for #253 rather than migrated.
-- The migration refuses a pair in which the `from` or the `to` schema has more than 253 coded columns: the MERGE runs
-  while the `from` schema's coded foreign keys still reference the lookup, and SQL Server cannot MERGE into a table
+- The migration refuses a pair in which the `from` schema has more than 253 coded columns, or the `to` schema's coded
+  columns plus the coded foreign keys of the tables a `keep` decision leaves in place exceed 253: the MERGE runs while
+  the `from` schema's coded foreign keys still reference the lookup, and SQL Server cannot MERGE into a table
   referenced by more than 253 foreign keys.
+
+## The 253-reference guards (run time)
+
+The generator counts the foreign keys it knows about from the schema files. The database can hold more (a hand-made
+foreign key to `StandardValuesLookup (NumericCode)`, or a table the step keeps), so the scripts count again when they
+run. Both guards read `sys.foreign_keys` for `StandardValuesLookup` and use a `THROW`, so they stop the script under
+`sqlcmd -b` and, through `XACT_ABORT`, leave the database unchanged:
+
+- **50001, before `BEGIN TRANSACTION`** (migration steps and `--refresh-lookup` scripts, after the catalog guard).
+  SQL Server cannot MERGE into the lookup above 253 references (Msg 10927), so the step stops before it would try:
+
+  ```
+  guard: more than 253 foreign keys reference StandardValuesLookup; SQL Server cannot MERGE into it
+  ```
+
+- **50002, in the last batch, before the `O3SchemaVersion` row is inserted** (migration steps only; a refresh adds no
+  foreign key). The foreign key adds are done by then; the check stops the step instead of leaving a database that the
+  next refresh or migration would refuse at 50001:
+
+  ```
+  guard: after this step more than 253 foreign keys reference StandardValuesLookup; the step is rolled back
+  ```
+
+When either fires, list the foreign keys that reference the lookup:
+
+```sql
+SELECT OBJECT_NAME(fk.parent_object_id) AS referencing_table, fk.name AS foreign_key
+FROM sys.foreign_keys AS fk
+WHERE fk.referenced_object_id = OBJECT_ID(N'dbo.StandardValuesLookup')
+ORDER BY referencing_table, foreign_key;
+```
+
+The O3 ones are named `fk_<table>_<column>` (`coded_foreign_key_name`). Two kinds are extra: a foreign key with any
+other name, and an O3-named one on a table that the schema the database is at (its newest `O3SchemaVersion` row: the
+failing step's `from` schema) does not have, which is a table an earlier step kept. Never drop a foreign key of a
+table that schema has. Drop the extra ones you no longer need with `ALTER TABLE ... DROP CONSTRAINT`, then run the
+script again; or rebuild the database from the current DDL. Neither message names a table, column or value.
 
 ## Relabels
 

@@ -2,7 +2,7 @@
 
 Golden DDL for `src/Resources/O3_20250128_Fixed.json`, generated from master
 commit `b58a6a8` (`src/` unchanged from that commit when these were captured).
-Default flags plus `--include-lookup`. Used to prove later generator changes
+Default flags (the lookup is always emitted). Used to prove later generator changes
 leave the 2025 output unchanged apart from the widened (and, on MSSQL, nvarchar, #255) lookup `StandardValueItemName`
 and the trailing `O3SchemaVersion` statements (see `tests/test_ddl_golden.py`).
 
@@ -16,10 +16,10 @@ lookup holds one row per NumericCode (#20), so the 2025 schema's one repeated va
 Run from the repo root:
 
 ```bash
-uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_mssql.sql       -s mssql --include-lookup
-uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_mssql_clean.sql -s mssql --include-lookup --clean
-uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_psql.sql        -s psql  --include-lookup
-uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_psql_clean.sql  -s psql  --include-lookup --clean
+uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_mssql.sql       -s mssql
+uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_mssql_clean.sql -s mssql --clean
+uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_psql.sql        -s psql
+uv run python src/cli.py -i src/Resources/O3_20250128_Fixed.json -o tests/fixtures/ddl/o3_20250128_fixed_psql_clean.sql  -s psql  --clean
 ```
 
 Each command was run twice and the outputs were byte-identical (generation is

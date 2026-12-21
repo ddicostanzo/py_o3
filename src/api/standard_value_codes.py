@@ -1,6 +1,7 @@
 """Resolve an O3 standard value name to the NumericCode stored in StandardValuesLookup (#253)."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from base.o3_standard_value import is_coded
@@ -29,8 +30,10 @@ class StandardValueCodes:
     returned as the lookup table stores it, after ``leave_only_letters_numbers_or_underscore`` (the identity for every
     O3 code); no format is enforced on it.
 
-    Attributes are identified by ``O3Attribute.string_code`` (for example ``Patient_SexAtBirth``), which is unique in a
-    model. An attribute is coded when ``base.o3_standard_value.is_coded`` says so: its standard values list holds at least
+    Attributes are identified by ``O3Attribute.string_code`` (for example ``Patient_SexAtBirth``). A coded attribute's
+    string code must be unique in the model, whether the other attribute using it is coded or plain, or the
+    constructor refuses the model (see Raises). Two plain attributes may share a code: only coded ones are keyed here.
+    An attribute is coded when ``base.o3_standard_value.is_coded`` says so: its standard values list holds at least
     one entry that is not a placeholder. The ``Id`` suffix of the column name follows the broader naming predicate
     (``has_standard_values``), so a list of placeholders only keeps the suffix but is absent here (#258).
 
@@ -39,22 +42,34 @@ class StandardValueCodes:
     model: O3DataModel
         the data model whose key elements and attributes are read; build it with ``clean=True`` when the release lists
         a value name under two codes and the name must resolve
+
+    Raises
+    ------
+    ValueError
+        if the string code of a coded attribute is used by any other attribute, coded or plain; the message names only
+        the string code. The packaged schemas have no such code; an older release (``O3_20240918``) does
     """
 
     def __init__(self, model: O3DataModel):
         self._codes: dict[str, tuple[str, ...]] = {}
         self._by_name: dict[str, dict[str, set[str]]] = {}
+        uses: Counter[str] = Counter(
+            attribute.string_code for key_element in model.key_elements.values()
+            for attribute in key_element.list_attributes)
         for key_element in model.key_elements.values():
             for attribute in key_element.list_attributes:
                 if not is_coded(attribute):
                     continue
                 string_code = attribute.string_code
-                by_name = self._by_name.setdefault(string_code, {})
-                codes = dict.fromkeys(self._codes.get(string_code, ()))
+                if uses[string_code] > 1:
+                    raise ValueError(f"Attribute string code {string_code} is not unique in the model")
+                by_name: dict[str, set[str]] = {}
+                codes: dict[str, None] = {}
                 for standard_value in attribute.standard_values_list:
                     code = leave_only_letters_numbers_or_underscore(str(standard_value.numeric_code))
                     codes[code] = None
                     by_name.setdefault(standard_value.value_name, set()).add(code)
+                self._by_name[string_code] = by_name
                 self._codes[string_code] = tuple(codes)
 
     def is_coded(self, attribute_string_code: str) -> bool:

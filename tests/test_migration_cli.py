@@ -19,7 +19,7 @@ SYNTH = FIXTURES / "synthetic"
 RESOURCES = ROOT.parent / "src" / "Resources"
 REAL_STEM = "0001_O3_20250128_Fixed_to_O3_20261106_Fixed"
 SYNTH_STEM = "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B"
-SYNTH_FLAGS = ["--include-lookup", "--include-patient-hash", "--phi-allowed"]
+SYNTH_FLAGS = ["--include-patient-hash", "--phi-allowed"]
 
 
 def _synth(out: Path, *extra: str, migrations: Path = SYNTH, **kw) -> int:
@@ -224,12 +224,11 @@ class TestIncludeLookupIsDeprecated:
 
 
 class TestAdopt:
-    @pytest.mark.parametrize("flags", [[], ["--phi-allowed"], ["--clean", "--include-lookup", "--phi-allowed"]])
+    @pytest.mark.parametrize("flags", [[], ["--phi-allowed"], ["--clean", "--phi-allowed"]])
     def test_writes_adopt_script(self, tmp_path, flags):
         out = tmp_path / "x" / "adopt.sql"
         assert cli.main(["migrate", "--adopt-build-flags", "-o", str(out), *flags]) == 0
-        expected = canonical_build_flags(clean="--clean" in flags, include_lookup="--include-lookup" in flags,
-                                         phi_allowed="--phi-allowed" in flags)
+        expected = canonical_build_flags(clean="--clean" in flags, phi_allowed="--phi-allowed" in flags)
         assert out.read_text(encoding="ascii") == adopt_build_flags_script(expected)
 
     def test_psql_refused(self, tmp_path, capsys):
@@ -293,8 +292,7 @@ class TestUnrecognisedWordingExitsCleanly:
 class TestRefreshLookup:
     def test_writes_one_script(self, tmp_path):
         out = tmp_path / "sub" / "refresh.sql"
-        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out),
-                         "--include-lookup"]) == 0
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20261106_Fixed.json", "-o", str(out)]) == 0
         text = out.read_text(encoding="ascii")
         assert "MERGE [dbo].[StandardValuesLookup]" in text
         assert "INSERT INTO [dbo].[O3SchemaVersion]" not in text
@@ -308,8 +306,7 @@ class TestRefreshLookup:
                                                          "include_lookup").encode("ascii")
         assert "deprecated" not in capsys.readouterr().err
 
-    @pytest.mark.parametrize("extra", [("--include-lookup", "--adopt-build-flags"),
-                                       ("--include-lookup", "-s", "psql")],
+    @pytest.mark.parametrize("extra", [("--adopt-build-flags",), ("-s", "psql")],
                              ids=["with_adopt", "psql"])
     def test_refusals_write_nothing(self, tmp_path, capsys, extra):
         out = tmp_path / "refresh.sql"
@@ -321,7 +318,7 @@ class TestRefreshLookup:
                              ids=["missing", "not_in_schemas_dir", "not_a_basename"])
     def test_from_must_name_a_schema_file_in_the_schemas_dir(self, tmp_path, capsys, start):
         out = tmp_path / "refresh.sql"
-        args = ["migrate", "--refresh-lookup", "-o", str(out), "--include-lookup"]
+        args = ["migrate", "--refresh-lookup", "-o", str(out)]
         if start is not None:
             args += ["--from", start]
         assert cli.main(args) == 1
@@ -329,8 +326,7 @@ class TestRefreshLookup:
 
     def test_a_verbatim_repeated_value_is_merged_once(self, tmp_path):
         out = tmp_path / "refresh.sql"  # O3_20250128_Fixed lists O3_0030070_00015 twice, identically (#20)
-        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20250128_Fixed.json", "-o", str(out),
-                         "--include-lookup"]) == 0
+        assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_20250128_Fixed.json", "-o", str(out)]) == 0
         assert out.read_text(encoding="utf-8").count("'O3_0030070_00015'") == 1
 
     def test_a_code_reused_for_another_value_is_refused(self, tmp_path, capsys):
@@ -340,5 +336,5 @@ class TestRefreshLookup:
             text.replace("{O3_0010100_00002", "{O3_0010100_00001"), encoding="utf-8")  # now shared with Male
         out = tmp_path / "refresh.sql"
         assert cli.main(["migrate", "--refresh-lookup", "--from", "O3_FAKE_reused_code.json", "-o", str(out),
-                         "--schemas-dir", str(tmp_path), "--include-lookup"]) == 1
+                         "--schemas-dir", str(tmp_path)]) == 1
         assert not out.exists() and "O3_0010100_00001" in capsys.readouterr().err

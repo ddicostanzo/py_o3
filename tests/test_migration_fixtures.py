@@ -18,7 +18,7 @@ REAL = FIXTURES / "real" / "0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json"
 SYNTH_DIR = FIXTURES / "synthetic"
 SYNTH = SYNTH_DIR / "0001_SYNTHETIC_O3_A_to_SYNTHETIC_O3_B.json"
 REAL_FLAGS = dict(phi_allowed=True, include_patient_hash=True)  # the real 0001 was decided for a build without the lookup
-SYNTH_FLAGS = dict(phi_allowed=True, include_lookup=True, include_patient_hash=True)
+SYNTH_FLAGS = dict(phi_allowed=True, include_patient_hash=True)
 
 
 def _load(path, schemas_dir, flags):
@@ -76,7 +76,7 @@ class TestSyntheticFixture:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             assert main(["-i", str(SYNTH_DIR / schema), "-o", str(tmp_path / "out.sql"), "--phi-allowed",
-                         "--include-lookup", "--include-patient-hash"]) == 0
+                         "--include-patient-hash"]) == 0
 
     def test_passes_validation(self, synth):
         for entry in _entries(synth.decisions):

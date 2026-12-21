@@ -5,7 +5,12 @@ import warnings
 from typing import TYPE_CHECKING
 
 from base.o3_element import O3Element
-from base.o3_standard_value import O3StandardValue, has_standard_values, is_placeholder_value
+from base.o3_standard_value import (
+    REFERENCE_SYSTEM_MARKER,
+    O3StandardValue,
+    has_standard_values,
+    is_placeholder_value,
+)
 
 if TYPE_CHECKING:
     from base.o3_key_element import O3KeyElement
@@ -67,7 +72,7 @@ class O3Attribute(O3Element):
         """
         if self.reference_system_for_values is None:
             for sv in item_dict['StandardValuesList']:
-                if 'Reference System' in sv:
+                if REFERENCE_SYSTEM_MARKER in sv:
                     self.reference_system_for_values = sv.split(': ')[-1].split('{')[0].strip()
                     break
 

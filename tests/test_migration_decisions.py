@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import warnings
 from pathlib import Path
@@ -623,6 +624,33 @@ class TestCodedBackfill:
     def test_the_same_name_and_code_listed_twice_is_not_ambiguous(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("Low", "Low"), codes=("c1", "c1"))])
         assert check_decisions(_dec(backfills=[_bf("LevelId", "Low")]), old, new)
+
+
+def _one_code_short(snapshot, table: str = T):
+    """``snapshot`` with every coded column of ``table`` one code short of its values (a damaged definition)."""
+    tbl = snapshot.tables[table]
+    columns = tuple(dataclasses.replace(c, codes=c.codes[:-1]) if c.coded else c for c in tbl.columns)
+    return dataclasses.replace(snapshot, tables={**snapshot.tables, table: dataclasses.replace(tbl, columns=columns)})
+
+
+class TestSnapshotErrors:
+    def test_a_backfill_against_a_damaged_coded_column_is_a_problem_naming_the_column_and_no_code(self):
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("FAKE_Low", "FAKE_High"),
+                                                              codes=("FAKE_c1", "FAKE_c2"))])
+        error = _refused(_dec(backfills=[_bf("LevelId", "FAKE_High")]), old, _one_code_short(new),
+                         "backfills entry", "LevelId", "has 2 value(s) but 1 code(s)")
+        assert "FAKE_" not in "\n".join(error.problems) and "not in the target value list" not in str(error)
+
+    def test_draft_decisions_raises_a_decisions_error_when_a_snapshot_is_damaged(self, monkeypatch):
+        old, new = _pair([_a("Level", 1, values=("FAKE_Low", "FAKE_High"), codes=("FAKE_c1", "FAKE_c2"))],
+                         [_a("Level", 1, values=("FAKE_Low", "FAKE_High"), codes=("FAKE_c1", "FAKE_c2"))])
+        snapshots = iter([old, _one_code_short(new)])
+        monkeypatch.setattr(decisions_module, "snapshot_schema", lambda *a, **k: next(snapshots))
+        with pytest.raises(DecisionsError) as info:
+            draft_decisions("FAKE_from.json", "FAKE_to.json")
+        assert len(info.value.problems) == 1
+        assert "LevelId has 2 value(s) but 1 code(s)" in info.value.problems[0]
+        assert "FAKE_" not in str(info.value).replace("FAKE_from", "").replace("FAKE_to", "")
 
 
 class TestRelabelsAreInformation:

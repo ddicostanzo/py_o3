@@ -1,5 +1,6 @@
 """Tests for AttributeToSQLColumn class."""
 
+import inspect
 import re
 import warnings
 from pathlib import Path
@@ -15,6 +16,7 @@ from helpers.enums import SupportedSQLServers
 from sql.column_spec import ColumnSpec, render_column
 from sql.data_model_to_sql.attribute_to_column import (
     AttributeToSQLColumn,
+    column_name_for,
 )
 
 
@@ -625,3 +627,14 @@ class TestUnsupportedSQLServer:
         attr = _make_attribute()
         with pytest.raises(ValueError):
             AttributeToSQLColumn(attr, False, "INVALID")
+
+
+class TestColumnNameForSignature:
+    """The second parameter is ``has_values``: ``has_standard_values`` is the predicate function's name."""
+
+    def test_parameter_names(self):
+        assert list(inspect.signature(column_name_for).parameters) == ["string_code", "has_values"]
+
+    def test_positional_calls_name_the_column(self):
+        assert column_name_for("Patient_Name", False) == "Name"
+        assert column_name_for("Patient_Sex", True) == "SexId"

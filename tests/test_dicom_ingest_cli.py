@@ -393,7 +393,13 @@ class TestSchemaProbe:
 
 
 class TestO3ConnectionFailure:
-    """Any exception from the import, the connection or the probe prints MSG_O3 with its class name and exits 2."""
+    """The setup try covers only the lazy import and ``create_connection``; ``schema_refusal`` reports an unopenable
+    connection or cursor as ``O3Unreachable``.
+
+    Each of those failures prints MSG_O3 with the original exception's class name (never ``O3Unreachable``) and
+    exits 2. Anything else is a bug, not an unreachable database: the packaged schema's SHA failing or the writer
+    constructor raising falls through to ``main``'s ``Error: ingest failed (<Class>)`` and prints no MSG_O3.
+    """
 
     SENTINEL = "FAKE_DRIVER_SECRET_SENTINEL"
 
@@ -428,6 +434,29 @@ class TestO3ConnectionFailure:
         assert _run(tmp_path / "in", "--template", "Default") == 2
         out = capsys.readouterr()
         assert out.err.strip() == "Error: cannot open the O3 connection (ModuleNotFoundError). Nothing was written"
+
+    def test_the_schema_sha_computation_raising_is_an_ingest_failure(self, tmp_path, fake_db, monkeypatch, capsys):
+        def missing(*_):
+            raise FileNotFoundError(self.SENTINEL)
+
+        monkeypatch.setattr(o3_probes, "expected_schema_sha256", missing)
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        out = capsys.readouterr()
+        assert out.err.strip() == "Error: ingest failed (FileNotFoundError)"
+        assert "cannot open the O3 connection" not in out.err and self.SENTINEL not in out.out + out.err
+        assert fake_db.conns == []  # the SHA is computed before the connection opens
+
+    def test_the_writer_constructor_raising_is_an_ingest_failure(self, tmp_path, fake_db, monkeypatch, capsys):
+        def broken(*_):
+            raise RuntimeError(self.SENTINEL)
+
+        monkeypatch.setattr(ingest_cli, "O3Writer", broken)
+        _good_plan(tmp_path / "in")
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        out = capsys.readouterr()
+        assert out.err.strip() == "Error: ingest failed (RuntimeError)"
+        assert "cannot open the O3 connection" not in out.err and self.SENTINEL not in out.out + out.err
 
     def test_the_message_is_printed_outside_the_except_block(self, tmp_path, fake_db, monkeypatch):
         """No exception context chains onto the print, so no driver text can reach a traceback."""

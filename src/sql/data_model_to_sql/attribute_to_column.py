@@ -32,7 +32,7 @@ _PHI_DEPENDENT = {
 }
 
 
-def column_name_for(string_code: str, has_standard_values: bool) -> str:
+def column_name_for(string_code: str, has_values: bool) -> str:
     """
     The DDL column name of an attribute.
 
@@ -47,7 +47,7 @@ def column_name_for(string_code: str, has_standard_values: bool) -> str:
     ----------
     string_code: str
         The attribute's string code, e.g. ``Patient_MRN``.
-    has_standard_values: bool
+    has_values: bool
         Whether the attribute has a non-empty standard values list (``has_standard_values``), placeholders included.
 
     Returns
@@ -55,7 +55,7 @@ def column_name_for(string_code: str, has_standard_values: bool) -> str:
     str
         The unquoted column name, e.g. ``MRN`` or ``SexAtBirthId``.
     """
-    name = ''.join(string_code.split('_')[1:]) + ('Id' if has_standard_values else '')
+    name = ''.join(string_code.split('_')[1:]) + ('Id' if has_values else '')
     return leave_only_letters_numbers_or_underscore(name)
 
 

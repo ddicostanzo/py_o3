@@ -286,7 +286,7 @@ class TestDdlCommands:
     def test_canonical_build_flags_always_include_the_lookup(self):
         assert canonical_build_flags() == "include_lookup"
         assert canonical_build_flags(include_lookup=False, phi_allowed=True) == "include_lookup,phi_allowed"
-        assert canonical_build_flags(include_lookup=True, clean=True) == "clean,include_lookup"
+        assert canonical_build_flags(include_lookup=False, clean=True) == "clean,include_lookup"
 
     def test_psql_history_tables_carry_no_lookup_fk(self, ddl_2026):
         parsed = [raw.stmt for raw in pglast.parse_sql("".join(ddl_2026[_PSQL]))]

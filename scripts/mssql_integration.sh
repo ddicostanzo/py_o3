@@ -180,8 +180,23 @@ PY
   )
 }
 
+fk_name() { # <server>: the lowercased name of the Patient.SexAtBirthId foreign key, from the code that emits it
+  (cd "$REPO" && uv run --locked python - "$1" <<'PY'
+import sys
+import warnings
+
+warnings.simplefilter("ignore")
+from helpers.enums import SupportedSQLServers
+from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name
+
+server = {"mssql": SupportedSQLServers.MSSQL, "psql": SupportedSQLServers.PSQL}[sys.argv[1]]
+print(coded_foreign_key_name("Patient", "SexAtBirthId", server).lower())
+PY
+  )
+}
+
 coded_values_round_trip() { # <schema file> <server> <db>: the FK refuses a value name; the curly-quote label reads back
-  local schema=$1 server=$2 db=$3 hexes hex8 hex16 cols="MRN, PatIDS, SexAtBirthId, HistoryUser" extra="" out
+  local schema=$1 server=$2 db=$3 hexes hex8 hex16 cols="MRN, PatIDS, SexAtBirthId, HistoryUser" extra="" out fk
   if [ "$schema" = O3_20250128_Fixed.json ]; then  # the 2025 Patient has more NOT NULL columns (synthetic values)
     cols="$cols, DateOfBirth, YearOfBirth, AgeAtDeath"
     extra=", '1900-01-01', 1900, 0"
@@ -195,10 +210,13 @@ coded_values_round_trip() { # <schema file> <server> <db>: the FK refuses a valu
     psql_ -d "$db" -c "BEGIN; $(insert "$MALE_CODE"); ROLLBACK" >/dev/null || fail "$schema: Patient insert with a code failed"
     if out=$(psql_ -d "$db" -c "$(insert Male)" 2>&1); then fail "$schema on psql: a value name was accepted in SexAtBirthId"; fi
   fi
-  out=${out,,}  # SQL Server: ... conflicted with the FOREIGN KEY constraint "fk_Patient_SexAtBirthId"; PostgreSQL: ... violates
-                # foreign key constraint "fk_patient_sexatbirthid"
+  # the refusal names the constraint: SQL Server writes "... conflicted with the FOREIGN KEY constraint "<name>"" and
+  # PostgreSQL "... violates foreign key constraint "<name>"" (the name comes from coded_foreign_key_name, lowercased
+  # here because PostgreSQL folds it and the message is lowercased for the match)
+  out=${out,,}
+  fk=$(fk_name "$server") || fail "could not read the SexAtBirthId foreign key name for $server"
   case "$out" in
-    *'foreign key constraint "fk_patient_sexatbirthid"'*) ;;
+    *'foreign key constraint "'"$fk"'"'*) ;;
     *) echo "$out" >&2; fail "$schema on $server: the value name was refused, but not by the SexAtBirthId foreign key" ;;
   esac
   hexes=$(label_hex "$schema") || fail "could not read the model's label of $LABEL_CODE"

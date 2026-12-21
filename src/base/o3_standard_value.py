@@ -9,7 +9,8 @@ if TYPE_CHECKING:
 
 # Wordings of the list entries that name a reference system or an ICD standard instead of a value. The ``--clean``
 # filter removes them, and a list that holds only these is not coded (#258).
-_PLACEHOLDER_MARKERS = ('Reference System', 'Current ICD standard')
+REFERENCE_SYSTEM_MARKER = 'Reference System'
+_PLACEHOLDER_MARKERS = (REFERENCE_SYSTEM_MARKER, 'Current ICD standard')
 
 
 class O3StandardValue:

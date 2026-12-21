@@ -24,13 +24,19 @@ import pytest
 
 pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on the host: skip, not error
 
+from api.standard_value_codes import StandardValueCodes  # noqa: E402
 from api.workflow import canonical_build_flags, create_model, create_standard_value_lookup_table  # noqa: E402
 from helpers.enums import SupportedSQLServers  # noqa: E402
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore  # noqa: E402
 from migrations.diff import snapshot_schema, value_codes  # noqa: E402
 from sql.connection.mssql import odbc_connection_string  # noqa: E402
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn  # noqa: E402
-from sql.data_model_to_sql.foreign_keys import LOOKUP_TABLE_NAME, coded_columns, coded_foreign_key_name  # noqa: E402
+from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
+    LOOKUP_TABLE_NAME,
+    MSSQL_MAX_LOOKUP_FOREIGN_KEYS,
+    coded_columns,
+    coded_foreign_key_name,
+)
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
@@ -43,7 +49,7 @@ REAL_DIR = "tests/fixtures/migrations/real"
 SYN_DIR = "tests/fixtures/migrations/synthetic"
 REAL_FROM, REAL_TO = "O3_20250128_Fixed.json", "O3_20261106_Fixed.json"
 SYN_FROM, SYN_TO = "SYNTHETIC_O3_A.json", "SYNTHETIC_O3_B.json"
-# every build includes StandardValuesLookup (the coded columns reference it, #253): --include-lookup is a deprecated
+# every build includes StandardValuesLookup (the coded columns reference it, #253): the lookup flag is a deprecated
 # no-op, so no command here passes it, and BuildFlags always names include_lookup
 REAL_FLAGS = ["--phi-allowed", "--include-patient-hash"]
 REAL_CANON = canonical_build_flags(include_patient_hash=True, phi_allowed=True)
@@ -56,6 +62,12 @@ GUARD_NO_TABLE = "guard: table O3SchemaVersion not found"
 GUARD_FLAGS = "guard: the database build flags differ from the flags this script was generated with"
 GUARD_COLUMN = "guard: column missing or its type, length or nullability differs from the from schema"
 GUARD_ADOPTED = "guard: O3SchemaVersion already has a BuildFlags column; nothing to adopt"
+# the two 253 checks (mssql_script._lookup_fk_guard 50001, _lookup_fk_recheck 50002). Both texts hold "more than 253
+# foreign keys reference StandardValuesLookup", so each is written in full: a short expect would match the wrong one.
+# tests/test_migration_coverage_local.py pins them against the generator.
+GUARD_LOOKUP_FKS = "guard: more than 253 foreign keys reference StandardValuesLookup; SQL Server cannot MERGE into it"
+CHECK_LOOKUP_FKS = ("guard: after this step more than 253 foreign keys reference StandardValuesLookup; "
+                    "the step is rolled back")
 
 _DATABASES: list[str] = []
 
@@ -383,10 +395,11 @@ def _assert_coded_foreign_keys(database, schema):
     return len(found)
 
 
-def _assert_codes_join_their_attribute(database, schema):
+def _assert_codes_join_their_attribute(database, schema, per_table=None):
     """Every stored coded value, in the current and the history table, is a lookup code of the column's own attribute.
 
     Returns the number of values checked (the caller asserts it is not zero, so the check cannot pass on empty tables).
+    When ``per_table`` is a dict, it gets the number checked per table (a history table counts under its own name).
     """
     checked = 0
     with closing(_connect(database)) as conn:
@@ -400,7 +413,15 @@ def _assert_codes_join_their_attribute(database, schema):
                 assert joined == stored, f"{name}.{column}: {stored - joined} of {stored} stored value(s) are not " \
                                          f"lookup codes of attribute {attribute}"
                 checked += stored
+                if per_table is not None and stored:
+                    per_table[name] = per_table.get(name, 0) + stored
     return checked
+
+
+def _join_total_detail(total, per_table):
+    """The text after ``JOIN_TOTAL: `` in the integration log: the total, then ``table=count`` per table (names and
+    counts only, sorted by table name)."""
+    return f"{total} ({', '.join(f'{name}={count}' for name, count in sorted(per_table.items()))})"
 
 
 def _lookup_rows(database, *, active_only=True):
@@ -424,7 +445,8 @@ def _curly_label_rows(database, schema):
     """Rows of the curly-quote code whose stored label equals ``schema``'s raw value name.
 
     The comparison runs on the server with the name bound as a parameter (nvarchar), so no client encoding can hide a
-    mangled label: a label stored as '?' or with the quotes stripped does not match.
+    mangled label: a label stored as '?' or with the quotes stripped does not match. Both sides are collated
+    explicitly (Latin1_General_BIN2, a binary comparison), so the column's and the parameter's collations never meet.
     """
     model = create_model(str(REPO / schema), clean=False)
     (label,) = {x.value_name for values in model.standard_value_lists.values() for x in values
@@ -432,7 +454,8 @@ def _curly_label_rows(database, schema):
     assert not label.isascii()
     with closing(_connect(database)) as conn:
         return conn.cursor().execute("SELECT COUNT(*) FROM StandardValuesLookup WHERE NumericCode = ? "
-                                     "AND StandardValueItemName = ?", CURLY_QUOTE_CODE, label).fetchone()[0]
+                                     "AND StandardValueItemName COLLATE Latin1_General_BIN2 = ? "
+                                     "COLLATE Latin1_General_BIN2", CURLY_QUOTE_CODE, label).fetchone()[0]
 
 
 # --- seeding --------------------------------------------------------------------------------------------------------
@@ -650,6 +673,199 @@ def _real_seeds():
     return seeds, checks, backfills
 
 
+# --- database-free helpers: the HCO_* coverage map and the FAKE_ lookup references ----------------------------------------
+# Everything here runs without a database; tests/test_migration_coverage_local.py exercises it in every CI run.
+
+@dataclass(frozen=True)
+class _Step:
+    """One migration step as the tests see it: its decisions file and the two schema snapshots."""
+    decisions: dict
+    old: object
+    new: object
+
+
+def _step(directory, book):
+    decisions = json.loads(next(Path(REPO, directory).glob("0001_*.json")).read_text(encoding="utf-8"))
+    return _Step(decisions, book.old, book.new)
+
+
+def _real_step():
+    return _step(REAL_DIR, _real_book())
+
+
+def _syn_step():
+    return _step(SYN_DIR, _syn_book())
+
+
+def _column_of(snapshot, table, column):
+    target = snapshot.tables.get(table)
+    return next((c for c in target.columns if c.name == column), None) if target is not None else None
+
+
+def _convert_pair(step, table, column):
+    """(from type, to type) of a ``convert`` in the step's decisions, read with the snapshots; None when it has none.
+
+    The decisions file and both snapshots must agree on the pair (a disagreement is a stale decisions file, not a gap
+    in coverage, so it fails here).
+    """
+    found = [t for t in step.decisions["type_changes"]
+             if (t["table"], t["column"]) == (table, column) and t["decision"] == "convert"]
+    if len(found) != 1:
+        return None
+    pair = (found[0]["from_type"], found[0]["to_type"])
+    old, new = _column_of(step.old, table, column), _column_of(step.new, table, column)
+    assert old is not None and new is not None, f"{table}.{column}: a convert whose column is not in both snapshots"
+    assert (old.sql_type.lower(), new.sql_type.lower()) == (pair[0].lower(), pair[1].lower()), \
+        f"{table}.{column}: the decisions' type pair differs from the snapshots'"
+    return pair
+
+
+def _backfill_kind(step, table, column):
+    """("coded" | "plain", "NOT NULL" | "nullable") of the step's backfill of a column; None when it has none."""
+    found = [b for b in step.decisions["backfills"] if (b["table"], b["column"]) == (table, column)]
+    if len(found) != 1:
+        return None
+    target = _column_of(step.new, table, column)
+    assert target is not None, f"{table}.{column}: a backfill whose column is not in the target snapshot"
+    return "coded" if target.coded else "plain", "nullable" if found[0].get("nullable") is True else "NOT NULL"
+
+
+def _unseeded_hco_keys(decisions, empty_tables):
+    """The decisions' converts in a table nothing is seeded into, plus every HCO_* backfill: what has no value check of
+    its own in the real pair."""
+    converts = {(t["table"], t["column"]) for t in decisions["type_changes"]
+                if t["decision"] == "convert" and t["table"] in empty_tables}
+    backfills = {(b["table"], b["column"]) for b in decisions["backfills"] if b["table"].startswith("HCO_")}
+    return converts | backfills
+
+
+# A coded <-> plain copy aborts on any stored value, so the HCO_* tables that hold a copy stay empty in the real pair and
+# their converts and backfills cannot be seeded. Each shape is value-checked on current and history rows in a seeded
+# table instead; this maps the unseeded (table, column) to the (table, column) that covers it.
+# * HCO_SiteImgTrtUnitInfo.SiteImgTrtUnitInfoYearOfInstallation: varchar(max) -> int, the synthetic pair's PlanFractions
+# * HCO_SiteStaff.SiteStaffCountID: int -> varchar(max), the real PerformanceScore.Value
+#   (DiagStagingHN.LocationOfBiopsyAtDiagnosis is the same shape)
+# * HCO_SiteImgTrtUnitInfo.SiteImgTrtUnitInfoMLCModel: a plain NOT NULL backfill (the column is plain in 2026), the
+#   real DiagStaging.HistologyICDOSystem (the coded NOT NULL kind, DiagStaging.IsBaselineId, is seeded in the real pair
+#   too, but no HCO_* table has one)
+COVERED_ELSEWHERE = {
+    ("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoYearOfInstallation"): ("SYNTHETIC_Plan", "PlanFractions"),
+    ("HCO_SiteStaff", "SiteStaffCountID"): ("PerformanceScore", "Value"),
+    ("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoMLCModel"): ("DiagStaging", "HistologyICDOSystem"),
+}
+
+
+def _covered_elsewhere_problems(covered, keys, real, syn, checks, backfills, seeds, syn_checks):
+    """What is wrong with ``covered`` (a list of lines; empty when it holds).
+
+    ``keys`` are the unseeded converts and backfills, ``real`` and ``syn`` the two steps, ``checks`` / ``backfills`` /
+    ``seeds`` the real pair's (``_real_seeds()``), ``syn_checks`` the synthetic pair's. A covering column must be
+    value-checked (a check of the real or the synthetic pair, or a backfill of a seeded real table with a value) and
+    have the same shape as the column it covers: the same type pair, or the same backfill kind.
+    """
+    problems = []
+    if set(covered) != set(keys):
+        problems.append(f"keys differ: missing {sorted(set(keys) - set(covered))}, "
+                        f"extra {sorted(set(covered) - set(keys))}")
+    checked = [(real, {(c.table or c.seed.table, c.new) for c in checks}),
+               (syn, {(c.table or c.seed.table, c.new) for c in syn_checks})]
+    seeded = {seed.table for seed in seeds}
+    filled = {(t, c) for t, c, value in backfills if value is not None and t in seeded}
+    for key, cover in sorted(covered.items()):
+        pair = _convert_pair(real, *key)
+        if pair is not None:
+            if not any(cover in names and _convert_pair(step, *cover) == pair for step, names in checked):
+                problems.append(f"{key[0]}.{key[1]} ({pair[0]} -> {pair[1]}): {cover[0]}.{cover[1]} is not a "
+                                f"value-checked convert of the same type pair")
+            continue
+        kind = _backfill_kind(real, *key)
+        if kind is None:
+            problems.append(f"{key[0]}.{key[1]} is neither a convert nor a backfill of the decisions")
+        elif cover not in filled or _backfill_kind(real, *cover) != kind:
+            problems.append(f"{key[0]}.{key[1]} (backfill, {kind[0]} {kind[1]}): {cover[0]}.{cover[1]} is not a "
+                            f"seeded, value-checked backfill of the same kind")
+    return problems
+
+
+# FAKE_LookupRefs: one plain (not temporal) table of FAKE_c<i> columns, each with an FK FAKE_fk_<i> to
+# StandardValuesLookup(NumericCode), to push the number of FKs that reference the lookup to a chosen count.
+FAKE_REFS_TABLE = "FAKE_LookupRefs"
+_CHAR_BYTES = {"char": 1, "varchar": 1, "nchar": 2, "nvarchar": 2}  # sys.columns.max_length counts bytes
+
+
+def _fake_fks_to_reach(current, limit=MSSQL_MAX_LOOKUP_FOREIGN_KEYS):
+    """How many FAKE_ FKs to add so that exactly ``limit`` FKs reference the lookup, from ``current``."""
+    if current > limit:
+        raise AssertionError(f"{current} foreign keys reference the lookup already, above the limit of {limit}")
+    return limit - current
+
+
+def _fake_fks_before_overflowing_step(before, after, limit=MSSQL_MAX_LOOKUP_FOREIGN_KEYS):
+    """F, the number of FAKE_ FKs to add before a step, with ``before + F <= limit < after + F``.
+
+    ``before`` is the count of FKs to the lookup in the database now, ``after`` the count the step leaves (its coded
+    columns). The run-time guard passes (``before + F`` is the limit at most, the largest F that does) and the check
+    before COMMIT stops the step (``after + F`` is above the limit). Raises when the step does not add FKs.
+    """
+    added = limit - before
+    if added < 0 or after + added <= limit:
+        raise AssertionError(f"no number of FAKE_ FKs passes the guard at {before} and overflows after the step at {after}")
+    return added
+
+
+def _fake_lookup_refs_ddl(type_name, max_length, first, last):
+    """The statements that give FAKE_LookupRefs the columns FAKE_c<first>..FAKE_c<last> and an FK for each.
+
+    ``first == 1`` creates the table, a later ``first`` alters it. The column type is the lookup's NumericCode as
+    ``sys.columns`` reports it (``type_name``, ``max_length`` in bytes), so only a character type of a known length is
+    accepted and nothing else read from the catalog reaches the SQL text. The columns are nullable and carry no
+    collation: both sides take the database default.
+    """
+    if type_name not in _CHAR_BYTES or not isinstance(max_length, int) or max_length == 0:
+        raise AssertionError("the lookup's NumericCode is not a character column of a known length")
+    if not 1 <= first <= last:
+        raise AssertionError("first and last must satisfy 1 <= first <= last")
+    length = "max" if max_length == -1 else str(max_length // _CHAR_BYTES[type_name])
+    columns = ", ".join(f"[FAKE_c{i}] {type_name}({length}) NULL" for i in range(first, last + 1))
+    table = f"[dbo].[{FAKE_REFS_TABLE}]"
+    statements = [f"CREATE TABLE {table} ({columns})" if first == 1 else f"ALTER TABLE {table} ADD {columns}"]
+    statements += [f"ALTER TABLE {table} ADD CONSTRAINT [FAKE_fk_{i}] FOREIGN KEY ([FAKE_c{i}]) "
+                   f"REFERENCES [dbo].[{LOOKUP_TABLE_NAME}] ([NumericCode])" for i in range(first, last + 1)]
+    return statements
+
+
+def _lookup_fk_count(database):
+    """The number of FKs that reference StandardValuesLookup, from sys.foreign_keys."""
+    with closing(_connect(database)) as conn:
+        return conn.cursor().execute("SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(?)",
+                                     f"dbo.{LOOKUP_TABLE_NAME}").fetchone()[0]
+
+def _set_lookup_row_active(database, code, *, active):
+    """Set one StandardValuesLookup row's ActiveFlag (the refresh MERGE reactivates a deactivated row it lists)."""
+    with closing(_connect(database)) as conn:
+        conn.cursor().execute(f"UPDATE {LOOKUP_TABLE_NAME} SET ActiveFlag = ? WHERE NumericCode = ?", int(active), code)
+
+
+def _lookup_row_active(database, code):
+    """Whether the StandardValuesLookup row of ``code`` is active."""
+    with closing(_connect(database)) as conn:
+        return bool(conn.cursor().execute(f"SELECT ActiveFlag FROM {LOOKUP_TABLE_NAME} WHERE NumericCode = ?",
+                                          code).fetchone()[0])
+
+
+def _add_fake_lookup_fks(database, first, last):
+    """FAKE_c<first>..FAKE_c<last> and their FKs (see ``_fake_lookup_refs_ddl``), typed as the lookup's NumericCode."""
+    if last < first:  # nothing to add (a build already at the target count)
+        return
+    with closing(_connect(database)) as conn:
+        cur = conn.cursor()
+        type_name, max_length = cur.execute(
+            "SELECT ty.name, c.max_length FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+            "WHERE c.object_id = OBJECT_ID(?) AND c.name = 'NumericCode'", f"dbo.{LOOKUP_TABLE_NAME}").fetchone()
+        for statement in _fake_lookup_refs_ddl(type_name, max_length, first, last):
+            cur.execute(statement)
+
+
 # --- fixtures: the real pair, migrated once -------------------------------------------------------------------------
 
 @dataclass
@@ -720,14 +936,18 @@ def test_ac7_real_values_and_periods(real):
     assert len(copies) == 10
     # A coded <-> plain copy aborts on any stored value, current or history, so the pass case has them all NULL: all
     # ten are NOT NULL and their tables hold no row at all (no copy is seeded).
-    # A convert in such a table cannot be seeded either; these two (YearOfInstallation, SiteStaffCountID) have no value
-    # check here, only the catalog comparison (test_ac6) and the script text (tests/test_migration_script.py).
+    # A convert or a backfill in such a table cannot be seeded either (two converts, YearOfInstallation and
+    # SiteStaffCountID, and the MLCModel backfill). Each of those shapes is value-checked, current and history, in a
+    # seeded table instead: COVERED_ELSEWHERE maps it to that column, and the assertion below proves the shape is the same.
     empty_tables = {table for table, _ in copies} - seeded
     assert empty_tables == {"HCO_SiteCapabilities", "HCO_SiteCount", "HCO_SiteImgTrtUnitInfo", "HCO_SiteStaff",
                             "HCO_SiteUnitCount", "HCO_SiteUnitUtilizationCount"}
     unseeded_converts = {key for key in converts if key[0] in empty_tables}
     assert unseeded_converts == {("HCO_SiteImgTrtUnitInfo", "SiteImgTrtUnitInfoYearOfInstallation"),
                                  ("HCO_SiteStaff", "SiteStaffCountID")}
+    problems = _covered_elsewhere_problems(COVERED_ELSEWHERE, _unseeded_hco_keys(decisions, empty_tables), _real_step(),
+                                           _syn_step(), real.checks, real.backfills, real.seeds, _syn_checks())
+    assert not problems, f"unseeded HCO_* decisions without a covering value check: {problems}"
     due = {(r["table"], r["to"]) for r in decisions["renames"]["columns"]}
     due |= {key for key in copies if key[0] in seeded}  # none: every copy's table is empty
     due |= converts - unseeded_converts
@@ -737,7 +957,7 @@ def test_ac7_real_values_and_periods(real):
         assert _values(real.database, table, "HistoryUser", history=True) == [], table
     assert set(real.backfills) == {(b["table"], b["column"], b.get("value")) for b in decisions["backfills"]}  # nullable: None
     _assert_checks(real.database, real.checks)
-    for table, column, value in real.backfills:  # a table that is empty has no row to fill
+    for table, column, value in real.backfills:  # an empty HCO_* table has no row to fill: COVERED_ELSEWHERE covers it
         _assert_filled(real.database, table, column, _backfill_stored(table, column, value), real.before_periods)
     _assert_periods(real.before_periods, _periods(real.database))
     assert sum(1 for c, h in real.before_periods.values() if c and h) >= len(real.seeds)
@@ -749,14 +969,26 @@ def test_ac7_real_values_and_periods(real):
     assert not re.search(r"O3_\d{7}_\d{5}", real.output)  # warnings never print a stored value
 
 
-def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real):
+def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real, capsys):
     """#253: every coded column of the 2026 schema has exactly one FK to the lookup, named as a fresh build names it
     (the three `keep` removals are coded columns that keep their codes but lose the FK); every stored code, current and
-    history, is a lookup code of the column's own attribute."""
+    history, is a lookup code of the column's own attribute.
+
+    The join total is printed (JOIN_TOTAL: N and a per-table breakdown, at column 0 of the integration log) before the
+    pinned equality, so a run that fails there still reports the value it found.
+    """
     schema = f"src/Resources/{REAL_TO}"
+    per_table = {}
+    total = _assert_codes_join_their_attribute(real.database, schema, per_table)
+    with capsys.disabled():  # pytest runs without -s: this is what puts the line in the log
+        print("\nJOIN_TOTAL: " + _join_total_detail(total, per_table), flush=True)
+    # pinned from the first integration run of PR #264 (spec AC16): the seeded rows whose codes join their attribute,
+    # current + history: DVHCurve 1+2, DVHMetric 1+2, DiagStaging 5+10, O3Relationship 1+2, Patient 1+0,
+    # PatientInformation 2+4, PatientTreatmentOutcome 2+4, PerformanceScore 1+2, ProviderReportedToxicity 3+6,
+    # RTTreatedPlan 3+6 = 58
+    assert total == 58, _join_total_detail(total, per_table)
     assert _assert_coded_foreign_keys(real.database, schema) == _assert_coded_foreign_keys(real.fresh, schema) == 218
     assert _lookup_foreign_keys(real.database) == _lookup_foreign_keys(real.fresh)
-    assert _assert_codes_join_their_attribute(real.database, schema) > 0
 
 
 def test_real_pair_2025_database_built_with_the_lookup_is_refreshed(real):
@@ -1085,13 +1317,22 @@ def test_real_copy_toggle_on_a_not_null_source_aborts_on_any_row(work, real):
 
 
 def test_a_value_name_in_a_coded_column_is_rejected_on_the_2026_build(real):
-    """The fresh 2026 build (nothing seeded) refuses 'Male' in Patient.SexAtBirthId by its foreign key."""
+    """The fresh 2026 build (nothing seeded) refuses 'Male' in Patient.SexAtBirthId by its foreign key, and accepts the
+    code StandardValueCodes gives for it (the control: the refusal is about the value, not the column). The accepted
+    insert is rolled back, so the build keeps no Patient row."""
+    code = StandardValueCodes(create_model(str(REPO / "src" / "Resources" / REAL_TO), clean=False)).code_for(
+        "Patient_SexAtBirth", "Male")
     seeder = Seeder(real.fresh, REAL_OVERRIDES)
     try:
         with pytest.raises(pyodbc.IntegrityError):
             seeder.insert("Patient", SexAtBirthId="Male")
+        seeder.conn.autocommit = False
+        assert seeder.insert("Patient", SexAtBirthId=code)
     finally:
+        seeder.conn.rollback()
         seeder.close()
+    with closing(_connect(real.fresh)) as conn:
+        assert conn.cursor().execute("SELECT COUNT(*) FROM Patient").fetchone()[0] == 0
 
 
 # --- AC13: the adopt-build-flags script -----------------------------------------------------------------------------
@@ -1157,3 +1398,41 @@ def test_refresh_lookup_guard_refuses_another_schema(work):
     _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
     for mode in MODES:  # without -b and :on error exit, the NOEXEC prefix keeps the MERGE from running
         _run_unchanged(db, script, work, GUARD_REFRESH, mode)
+
+
+# --- the 253 limit (spec D2): the guard before BEGIN TRANSACTION and the check before COMMIT ------------------------------
+
+def test_refresh_lookup_passes_at_253_foreign_keys_and_stops_at_254(work):
+    """A dedicated database (the module's real one stays at its own count): FAKE_ FKs bring the references to the lookup
+    to exactly 253, the refresh script passes; one more and it stops at its guard, the database unchanged."""
+    database = _build(work, "fk253", f"src/Resources/{REAL_TO}", REAL_FLAGS)
+    added = _fake_fks_to_reach(_lookup_fk_count(database))
+    _add_fake_lookup_fks(database, 1, added)
+    assert _lookup_fk_count(database) == MSSQL_MAX_LOOKUP_FOREIGN_KEYS
+    script = work / "refresh_253.sql"
+    _cli("migrate", "--refresh-lookup", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
+    male = StandardValueCodes(create_model(str(REPO / "src" / "Resources" / REAL_TO), clean=False)).code_for(
+        "Patient_SexAtBirth", "Male")
+    # one deactivated lookup row the MERGE would reactivate: it proves the MERGE ran at 253, and that none ran at 254
+    _set_lookup_row_active(database, male, active=False)
+    code, output = _sqlcmd(database, script)
+    assert code == 0, output[-1500:]
+    assert _lookup_row_active(database, male), "the MERGE did not run at exactly 253 foreign keys"
+    _set_lookup_row_active(database, male, active=False)
+    _add_fake_lookup_fks(database, added + 1, added + 1)
+    assert _lookup_fk_count(database) == MSSQL_MAX_LOOKUP_FOREIGN_KEYS + 1
+    for mode in MODES:  # without -b and :on error exit, the NOEXEC prefix keeps the MERGE from running
+        _run_unchanged(database, script, work, GUARD_LOOKUP_FKS, mode)  # a MERGE would reactivate the row
+    assert not _lookup_row_active(database, male)
+
+
+def test_migration_step_that_ends_above_253_foreign_keys_rolls_back_before_commit(work, real):
+    """An empty 2025 build with FAKE_ FKs: the guard passes (the references are at 253 at most), but the 2026 step adds
+    its 218 coded FKs on top of the FAKE_ ones, so the check before COMMIT stops it and the step rolls back."""
+    database = _build(work, "fk253s", f"src/Resources/{REAL_FROM}", REAL_FLAGS)  # nothing is seeded
+    after = len(_coded_attributes(f"src/Resources/{REAL_TO}"))
+    added = _fake_fks_before_overflowing_step(_lookup_fk_count(database), after)
+    _add_fake_lookup_fks(database, 1, added)
+    assert _lookup_fk_count(database) <= MSSQL_MAX_LOOKUP_FOREIGN_KEYS < after + added
+    for mode in MODES:
+        _run_unchanged(database, real.script, work, CHECK_LOOKUP_FKS, mode)

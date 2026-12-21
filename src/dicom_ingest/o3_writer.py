@@ -121,6 +121,29 @@ def pre_db_refusal(facts: PlanFacts, slots: list[SlotResult]) -> str | None:
     return None
 
 
+class O3Unreachable(Exception):
+    """``O3Writer.schema_refusal`` could not open its connection or cursor.
+
+    Carries only the class name of the driver or factory error that caused it, never its message (the message can
+    quote a connection string or PHI). It is raised outside the ``except`` that caught that error, so its
+    ``__cause__`` and ``__context__`` are None and no traceback chains the driver text onto it.
+
+    Parameters
+    ----------
+    error_class : str
+        ``type(original_exception).__name__``.
+
+    Attributes
+    ----------
+    error_class : str
+        The original exception's class name; the CLI prints it in ``o3_probes.MSG_O3``.
+    """
+
+    def __init__(self, error_class: str):
+        super().__init__(error_class)
+        self.error_class = error_class
+
+
 class _Refused(Exception):
     """Internal: the plan is refused for a fixed, PHI-free reason."""
 
@@ -170,28 +193,44 @@ class O3Writer:
     def schema_refusal(self) -> str | None:
         """Why this O3 database cannot take the writer's codes, or None (read-only probe, one short connection).
 
-        Runs the shared ``sql.o3_probes`` steps in order and returns the first failure: the newest
-        ``O3SchemaVersion`` row has the packaged schema's SHA (``phi_allowed`` is not required), ``Patient`` and
-        ``StandardValuesLookup`` are visible to the login, and ``Patient.SexAtBirthId`` is a foreign key to
-        ``StandardValuesLookup.NumericCode``. Each step catches its own SQL error, so a driver message (it can quote
-        a value) is never kept.
+        Computes the packaged schema's expected SHA first (before any connection opens; a missing or unreadable
+        schema file raises its own error and no connection is made). Then runs the shared ``sql.o3_probes`` steps
+        in order and returns the first failure: the newest ``O3SchemaVersion`` row has that SHA (``phi_allowed`` is
+        not required), ``Patient`` and ``StandardValuesLookup`` are visible to the login, and
+        ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``. Each step catches its
+        own SQL error, so a driver message (it can quote a value) is never kept.
 
         Returns
         -------
         str or None
-            The fixed message of the first step that failed; None when all three pass. Opening the connection and
-            its cursor is not guarded: their failure propagates (the CLI prints ``o3_probes.MSG_O3``).
+            The fixed message of the first step that failed; None when all three pass.
+
+        Raises
+        ------
+        O3Unreachable
+            The connection factory or ``cursor()`` failed. It carries the original class name only and is raised
+            outside the ``except`` that caught the error; a connection that did open is rolled back and closed
+            first. The CLI prints ``o3_probes.MSG_O3`` with that class name. Any other error (the schema file, a
+            probe bug) propagates unchanged.
         """
-        conn = self._connection_factory()
+        expected_sha = o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE)
+        conn = None
+        cur = None
+        unreachable = ""
         try:
+            conn = self._connection_factory()
             cur = conn.cursor()
-            return (o3_probes.check_version(cur, o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE),
-                                            require_phi=False)
-                    or o3_probes.check_visible(cur)
-                    or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN))
+        except Exception as exc:  # noqa: BLE001 - class name only; the message can quote a connection string
+            unreachable = type(exc).__name__
+        try:
+            if cur is not None:
+                return (o3_probes.check_version(cur, expected_sha, require_phi=False)
+                        or o3_probes.check_visible(cur)
+                        or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN))
         finally:
             self._rollback(conn)  # ends the read transaction
             self._close(conn)
+        raise O3Unreachable(unreachable or "NoneType")  # outside the except above: no __cause__ or __context__
 
     def _resolve_codes(self, facts: PlanFacts) -> _PlanCodes:
         """Every O3 code the plan binds; raises ``UnknownStandardValue`` for a name its attribute does not list."""

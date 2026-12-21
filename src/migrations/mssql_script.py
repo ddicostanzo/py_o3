@@ -8,14 +8,16 @@ already on its schema (#56), with no ``O3SchemaVersion`` row. None of these func
 ``migrations.cli`` wires the CLI.
 
 Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header (with the
-relabel list), guard (ends with ``BEGIN TRANSACTION``), pre-checks, ``StandardValuesLookup`` MERGE, FK drops, table
-renames, table drops, column renames, column DDL, temporary default drops, new tables, FK adds, version INSERT and
-``COMMIT``. The MERGE comes before the FK adds because a coded column's foreign key to ``StandardValuesLookup`` needs the
-lookup rows. A coded column stores a NumericCode (#253): membership checks, drift counts and backfill values are in
-codes, while a decisions file names values by their human-readable name. A coded <-> plain ``copy`` toggle moves no
-value: its pre-check aborts on any non-NULL in the current or history table (no UPDATE, no history row). The script is pure ASCII: non-ASCII
-characters in value lists are spliced in with ``NCHAR``. Messages carry table, column, check and count only, never a
-stored value.
+relabel list), guard (ends with the 253-foreign-key check on ``StandardValuesLookup`` and ``BEGIN TRANSACTION``),
+pre-checks, ``StandardValuesLookup`` MERGE, FK drops, table renames, table drops, column renames, column DDL,
+temporary default drops, new tables, FK adds, then a last batch that counts the foreign keys to
+``StandardValuesLookup`` again (a step that leaves more than 253 is rolled back), the version INSERT and ``COMMIT``.
+The MERGE comes before the FK adds because a coded column's foreign key to ``StandardValuesLookup`` needs the lookup
+rows. A coded column stores a NumericCode (#253): membership checks, drift counts and backfill values are in codes,
+while a decisions file names values by their human-readable name. A coded <-> plain ``copy`` toggle moves no value: its
+pre-check aborts on any non-NULL in the current or history table (no UPDATE, no history row). The script is pure
+ASCII: non-ASCII characters in value lists are spliced in with ``NCHAR``. Messages carry table, column, check and
+count only, never a stored value.
 """
 from __future__ import annotations
 
@@ -33,11 +35,14 @@ from migrations.diff import (
     NARROWING,
     ColumnDef,
     ForeignKey,
+    SchemaSnapshot,
+    SnapshotError,
     compare_columns,
     find_relabels,
     parse_sql_type,
     value_codes,
 )
+from sql.data_model_to_sql import foreign_keys as fk_module
 from sql.data_model_to_sql.foreign_keys import LOOKUP_TABLE_NAME, check_lookup_foreign_key_limit, coded_columns
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator, PatientIdentifierHash
 from sql.dialects import get_dialect
@@ -52,6 +57,8 @@ _BIN2 = "COLLATE Latin1_General_BIN2"
 _FLAG_NAMES = ("clean", "include_lookup", "include_patient_hash", "phi_allowed")
 _GUARD_ERROR = 50001
 _CHECK_ERROR = 50002
+_LOOKUP_FK_COUNT = (f"(SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = "
+                    f"OBJECT_ID(N'{MSSQL_SCHEMA}.{LOOKUP_TABLE_NAME}'))")
 _ROWS_PER_INSERT = 100  # as StandardListTableCreator.insert_commands; a VALUES list is capped at 1000 rows
 _DECIDED = (CROSS_FAMILY, NARROWING)
 
@@ -95,9 +102,17 @@ def _batch_text(batch: list[str]) -> str:
 
 
 def _check_flags(build_flags: str) -> None:
+    """
+    Refuse build flags that ``api.workflow.canonical_build_flags`` could not have produced.
+
+    Every build has ``StandardValuesLookup`` (#253), so ``include_lookup`` is always among the names. One message
+    covers both failure kinds (unsorted, repeated or unknown names; no ``include_lookup``); it quotes the flag string
+    and nothing else.
+    """
     names = [n for n in build_flags.split(",") if n]
-    if names != sorted(set(names)) or any(n not in _FLAG_NAMES for n in names):
-        raise ValueError(f"build flags {build_flags!r} are not canonical (use api.workflow.canonical_build_flags)")
+    if names != sorted(set(names)) or any(n not in _FLAG_NAMES for n in names) or "include_lookup" not in names:
+        raise ValueError(f"build flags {build_flags!r} are not canonical: include_lookup is required "
+                         f"(use api.workflow.canonical_build_flags)")
 
 
 # ---------------------------------------------------------------- conversion pre-check predicates
@@ -152,15 +167,23 @@ def _target_codes(col: ColumnDef) -> tuple[str, ...]:
 
 def _membership(old: ColumnDef, new: ColumnDef) -> str:
     """
-    Rows whose stored value (as text) is not in the target value list; BIN2 so a case-only difference counts.
+    Rows whose stored value (as text) is not in the target code list; BIN2 so a case-only difference counts.
 
-    A coded source column stores codes, so the target is the code list; a plain source column stores value names
-    (a coded <-> plain copy aborts unless the column is all NULL, so this only matters for a hand-built pair), so the
-    target is the name list.
+    Precondition: both columns are coded. A coded column stores codes, so the target is always the code list of
+    ``new``; a coded <-> plain copy never reaches here (its pre-check aborts on any stored value instead).
+
+    Raises
+    ------
+    MigrationScriptError
+        If ``old`` is not coded (a caller bug, refused explicitly because ``assert`` is stripped by ``python -O``), or
+        ``new`` has no value list or one code per value is missing (``_target_codes``).
     """
+    if not old.coded:
+        raise MigrationScriptError(f"column {old.name} is not coded: a membership check compares stored codes with a "
+                                   f"coded target")
     e = _q(old.name)
     source = e if old.family == "text" else f"CONVERT(varchar(max), {e})"
-    allowed = _target_codes(new) if old.coded else tuple(dict.fromkeys(new.values))
+    allowed = _target_codes(new)
     return f"{e} IS NOT NULL AND {source} {_BIN2} NOT IN ({_in_list(allowed)})"
 
 
@@ -170,7 +193,7 @@ def _backfill_literal(col: ColumnDef, value: str) -> str:
         return _lit(value)
     try:
         codes = value_codes(col, value)
-    except ValueError as exc:
+    except SnapshotError as exc:
         raise MigrationScriptError(str(exc)) from exc
     if len(codes) != 1:
         raise MigrationScriptError(f"backfill value of {col.name} {'is ambiguous' if codes else 'is not in the list'}: "
@@ -255,13 +278,65 @@ def _catalog_guard(rows: list[str]) -> list[str]:
     return lines
 
 
+def _lookup_fk_guard() -> list[str]:
+    """
+    Guard lines (before ``BEGIN TRANSACTION``): ``THROW`` unless at most 253 foreign keys reference the lookup.
+
+    SQL Server cannot MERGE into a table that more than 253 foreign keys reference (Msg 10927). The MERGE runs before
+    any foreign key is dropped, so the count here is the count the MERGE sees. The limit is read through the
+    ``foreign_keys`` module at call time. The inline ``IF (SELECT COUNT(*) ...)`` declares no variable, so the
+    pre-check batch (``DECLARE @n int``) stays the only batch that does.
+    """
+    limit = fk_module.MSSQL_MAX_LOOKUP_FOREIGN_KEYS
+    return [f"IF {_LOOKUP_FK_COUNT} > {limit}",
+            f"    THROW {_GUARD_ERROR}, N'guard: more than {limit} foreign keys reference {LOOKUP_TABLE_NAME}; "
+            f"SQL Server cannot MERGE into it', 1;"]
+
+
+def _lookup_fk_recheck() -> list[str]:
+    """
+    Lines for the last batch, after the foreign key adds: ``THROW`` unless at most 253 foreign keys reference the lookup.
+
+    The next refresh or migration MERGEs into the lookup and stops at its guard above the limit; this check stops the
+    step instead, and ``XACT_ABORT`` (set in the guard batch) rolls the transaction back.
+    """
+    limit = fk_module.MSSQL_MAX_LOOKUP_FOREIGN_KEYS
+    return [f"IF {_LOOKUP_FK_COUNT} > {limit}",
+            f"    THROW {_CHECK_ERROR}, N'guard: after this step more than {limit} foreign keys reference "
+            f"{LOOKUP_TABLE_NAME}; the step is rolled back', 1;"]
+
+
+def _kept_lookup_fks(snapshot: SchemaSnapshot, kept_tables: set[str] | frozenset[str]) -> int:
+    """
+    The number of foreign keys to ``StandardValuesLookup`` that ``kept_tables`` carry in ``snapshot``.
+
+    A table the decisions file keeps is left alone by the step and is not in the ``to`` model, so its coded foreign
+    keys still reference the lookup after the step, on top of the ``to`` model's own.
+
+    Parameters
+    ----------
+    snapshot : SchemaSnapshot
+        The ``from`` snapshot.
+    kept_tables : set[str] | frozenset[str]
+        The names of the tables whose removal decision is ``keep``.
+
+    Returns
+    -------
+    int
+        Every foreign key on those tables that references the lookup.
+    """
+    return sum(1 for name in kept_tables for fk in snapshot.tables[name].foreign_keys
+               if fk.referenced_table == LOOKUP_TABLE_NAME)
+
+
 def _lookup_merge_lines(model: O3DataModel, referencing: int = 0) -> list[str]:
     """
     The ``StandardValuesLookup`` MERGE batch (no prefix) that makes the table match ``model``'s value lists.
 
-    ``referencing`` is the number of foreign keys that already reference the lookup when the MERGE runs (a migration
-    MERGEs before it drops the ``from`` schema's coded foreign keys); the limit check uses the larger of it and the
-    ``model``'s own coded-column count.
+    ``referencing`` is the larger of two counts of foreign keys to the lookup: the count at MERGE time (a migration
+    MERGEs before it drops the ``from`` schema's coded foreign keys, so every one of them still references it) and
+    the count after the step (the ``model``'s coded columns plus the coded foreign keys of the tables the step keeps).
+    The limit check uses the larger of it and the ``model``'s own coded-column count.
     """
     try:  # one row per NumericCode (#20): the creator drops repeated rows and refuses a code used by two values
         items = create_standard_value_lookup_table(model, _MSSQL).items
@@ -532,7 +607,13 @@ class _Builder:
                                      f"FOR {_q(col.name)};")
 
     def _drift(self) -> None:
-        """Warning-only counts of stored values (current and history) that the target value list no longer holds."""
+        """
+        Warning-only counts of stored values (current and history) that the target value list no longer holds.
+
+        A coded column present in both schemas gets these warnings for its values, and a coded -> coded rename gets
+        drift warnings only, like a same-name column: no membership check (``_convert`` adds one only for a copy or a
+        decided type change). The warning names the column by its pre-rename name.
+        """
         source = {(t, n): o for t, o, n in self.col_renames}
         for table in self.new.tables.values():
             old_table = self._old_name(table.name)
@@ -613,9 +694,12 @@ class _Builder:
         return [creators[name].sql_table().rstrip("\n") for name in self.diff.added_tables]
 
     def lookup_merge(self) -> list[str]:
-        # the MERGE runs before the FK drops, so the FROM schema's coded FKs still reference the lookup
+        # at MERGE time the FROM schema's coded FKs all still reference the lookup; after the step the TO model's coded
+        # columns do, plus the coded FKs of the kept tables (left alone, and not in the TO model)
         old_fks = sum(1 for t in self.old.tables.values() for fk in t.foreign_keys if fk.referenced_table == LOOKUP_TABLE_NAME)
-        return _lookup_merge_lines(self.model(), old_fks)
+        model = self.model()
+        after = len(coded_columns(model, _MSSQL)) + _kept_lookup_fks(self.old, self.kept_tables)
+        return _lookup_merge_lines(model, max(old_fks, after))
 
     # -- rendering
 
@@ -624,7 +708,7 @@ class _Builder:
         rows = [_guard_row(t, None) for t in sorted(self.guard_tables | {"StandardValuesLookup"})]
         rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
         return [*_version_guard(d["from"]["sha256"], self.flags, "the schema this script migrates from"),
-                *_catalog_guard(rows), "BEGIN TRANSACTION;"]
+                *_catalog_guard(rows), *_lookup_fk_guard(), "BEGIN TRANSACTION;"]
 
     def batches(self) -> list[list[str]]:
         """Every batch after the guard, in order, without the ``@@TRANCOUNT`` prefix."""
@@ -652,6 +736,7 @@ class _Builder:
             out.append([fk.text.rstrip("\n") for fk in adds])
         d = self.v.decisions
         out.append([
+            *_lookup_fk_recheck(),  # the FK adds are done: stop here, not at the next refresh or migration
             f"INSERT INTO {_t('O3SchemaVersion')} (SchemaFile, SchemaSha256, BuildFlags) VALUES "
             f"({_lit(d['to']['file'])}, {_lit(d['to']['sha256'])}, {_lit(self.flags)});",
             "COMMIT TRANSACTION;",
@@ -664,7 +749,10 @@ class _Builder:
 
 def _relabel_lines(validated: ValidatedDecisions) -> list[str]:
     """Header comment lines listing every relabel (information only); labels go through ``string_literal``."""
-    relabels = find_relabels(validated.old, validated.new)
+    try:
+        relabels = find_relabels(validated.old, validated.new)
+    except SnapshotError as exc:
+        raise MigrationScriptError(str(exc)) from exc
     if not relabels:
         return []
     lines = [f"-- {len(relabels)} StandardValuesLookup row(s) are relabeled or moved to another attribute (information "
@@ -706,11 +794,11 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical or differs from the validated flags.
+        If ``build_flags`` is not canonical (``include_lookup`` is required) or differs from the validated flags.
     MigrationScriptError
         If a change cannot be expressed (for example a column with a DEFAULT constraint that must change, the
-        ``to`` schema is needed but ``schemas_dir`` was not given, or more than 253 foreign keys would reference
-        ``StandardValuesLookup``, which SQL Server cannot MERGE into).
+        ``to`` schema is needed but ``schemas_dir`` was not given, a snapshot column has fewer codes than values, or
+        more than 253 foreign keys would reference ``StandardValuesLookup``, which SQL Server cannot MERGE into).
     """
     builder = _Builder(validated, build_flags, schemas_dir)
     d = validated.decisions
@@ -748,7 +836,7 @@ def adopt_build_flags_script(build_flags: str) -> str:
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical.
+        If ``build_flags`` is not canonical (``include_lookup`` is required).
     """
     _check_flags(build_flags)
     header = [
@@ -801,7 +889,7 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical.
+        If ``build_flags`` is not canonical (``include_lookup`` is required).
     MigrationScriptError
         If a NumericCode is used by two different values in the schema's value lists (rows repeated verbatim collapse to
         one; the MERGE needs unique codes, see #20), or more than 253 foreign keys would reference
@@ -819,7 +907,7 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
         "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
     ]
     guard = [*_version_guard(sha256, build_flags, "the schema this script refreshes"),
-             *_catalog_guard([_guard_row("StandardValuesLookup", None)]), "BEGIN TRANSACTION;"]
+             *_catalog_guard([_guard_row("StandardValuesLookup", None)]), *_lookup_fk_guard(), "BEGIN TRANSACTION;"]
     parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, _batch_text(merge), "COMMIT TRANSACTION;",
              "GO"]
     return "\n".join(parts) + "\n"
