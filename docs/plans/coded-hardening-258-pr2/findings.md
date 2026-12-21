@@ -276,3 +276,23 @@ heredoc follows `label_hex`. Every fixture resolves (88 container tests collect)
 - **N4.** The `test_migration_coverage_local.py` docstring says "every CI job"; it should say "every CI test job".
 - **Only CI can verify:** the MERGE at exactly 253, the 254th incoming FK on the temporal lookup, and
   `? COLLATE Latin1_General_BIN2` on a bound parameter.
+
+## task-09
+
+- **Files.** `src/Resources/migrations/README.md`, `AGENTS.md`. `README.md` is unchanged (see below).
+- **Migrations README.** New section "The 253-reference guards (run time)": 50001 (before `BEGIN TRANSACTION`, migration
+  and refresh) and 50002 (last batch, migration only) with the exact texts from `_lookup_fk_guard` /
+  `_lookup_fk_recheck` in fenced blocks, the `sys.foreign_keys` listing query, and the recovery (drop the non-O3 FKs,
+  named otherwise than `fk_<table>_<column>`, or rebuild). `include_lookup` as a required build flag is stated before the
+  adopt paragraph, with the `_check_flags` message; migrate step 4 says the command always supplies it. The generation
+  time refusal bullet now names the `from` schema count and the `to` count plus kept-table FKs (`lookup_merge`).
+- **AGENTS.md.** `tests/mssql_logins.py` listed after the container modules; the coded bullet names the required
+  flag, the run-time guards 50001/50002, and the `StandardValueCodes` shared-`string_code` `ValueError` (task-02). The
+  rt_dvh marker line and tag references are untouched.
+- **README.md.** No sentence became wrong. The ingest message `cannot open the O3 connection (<ClassName>)` is still
+  printed for a failed connection or `cursor()`; README never said other faults print it. README does not claim
+  `--include-lookup` is rejected: `migrate`, `migration-draft` and the build CLI still accept it as a no-op with a
+  warning (the shared parser covers refresh and adopt), so line 155-156 stays true. "253" and `StandardValueCodes`
+  sentences are still correct.
+- **Results.** `tests/test_docs_commands.py`, `test_rt_dvh_pin_docs.py`, `test_repo_hygiene.py`, `test_line_endings.py`,
+  `test_migration_cli.py`: 123 passed. `ruff check .`: clean. Nothing committed.
