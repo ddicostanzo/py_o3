@@ -1009,7 +1009,7 @@ def _returned_literals(function: ast.FunctionDef) -> set[str]:
 # A function of rules.py that returns a string literal but whose result never reaches ``RowSchema.coded_value``, so
 # the literal is not an O3 value name. The reason is confirmed against the call sites in rows.py.
 NOT_CODED_REASONS: dict[str, str] = {
-    "_fold": "a case-folding helper used only inside rules.py comparisons; its result is never a column value",
+    "_fold": "a case-folding helper used only inside rules.py comparisons and grouping keys; its result is never a column value",
     "classify_plan": ("its 'ebrt'/'brachy'/'radpharm' result is only compared in rows.py and counted in the report "
                       "(RowFacts.plan_class); it is never written to a column"),
 }
@@ -1021,7 +1021,7 @@ def _functions_of(tree: ast.AST) -> dict[str, ast.FunctionDef]:
 
 
 def _unlisted_literal_functions(source: str) -> list[str]:
-    """The functions of ``source`` that can return a string literal and are in neither list, in source order."""
+    """The functions of ``source`` that can return a string literal and are in neither list (``ast.walk`` order)."""
     functions = _functions_of(ast.parse(source))
     return [name for name, function in functions.items()
             if _returned_literals(function) and name not in RULES_LITERALS and name not in NOT_CODED_FUNCTIONS]

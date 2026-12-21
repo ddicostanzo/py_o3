@@ -167,8 +167,10 @@ Each item is a place where a defect can get past the code or the tests without n
     and is not used for this.
   - **Where the refusal lands.**
     - load-aria: in preflight, as `MSG_SCHEMA` (run abort).
-    - ingest-dicom: it builds the codes lazily inside each plan's write, so every plan is refused (`ValueError`) and
-      nothing is written. The run itself does not abort. The user accepted this (no ingest change).
+    - ingest-dicom: the user accepted "each plan is refused, the run continues" (no ingest change). Correction found
+      in the PR review: the CLI resolves the delivery device codes (`load_delivery_device_map` -> `code_for`) before
+      discovery, so the `ValueError` reaches `main` and the whole run aborts with `Error: ingest failed (ValueError)`,
+      dry runs included. That fails closed and is stricter than stated; nothing is written either way.
 - **D9. Scope.** The scope is every #258 PR 2 item and every #262 item. #34 (value_remaps) and multi-value coded
   attributes are out. The PR 1 deferred item "`is_coded` Returns section" is already done
   (`src/base/o3_standard_value.py`).
@@ -479,7 +481,7 @@ Each item is a place where a defect can get past the code or the tests without n
   before the transaction.
 - **A duplicate string code** fails at `StandardValueCodes` construction, and is never written:
   - load-aria aborts in preflight (`MSG_SCHEMA`);
-  - ingest-dicom refuses each plan before its write. The run continues, and nothing is written.
+  - ingest-dicom aborts the run before discovery (`Error: ingest failed (ValueError)`); nothing is written.
 - **ingest-dicom faults** that are not about the connection reach the existing generic handler. The run aborts, and
   nothing is written.
 

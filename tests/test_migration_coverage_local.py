@@ -1,4 +1,4 @@
-"""Database-free parts of the container migration tests (tests/test_migration_mssql.py), run in every CI job.
+"""Database-free parts of the container migration tests (tests/test_migration_mssql.py), run in every CI test job.
 
 The container module only runs against SQL Server. Its pure helpers are tested here, so the coverage map, the FAKE_
 foreign key arithmetic and the FAKE_LookupRefs DDL text are proven before a PR opens, not only by the integration run.

@@ -855,6 +855,8 @@ def _lookup_row_active(database, code):
 
 def _add_fake_lookup_fks(database, first, last):
     """FAKE_c<first>..FAKE_c<last> and their FKs (see ``_fake_lookup_refs_ddl``), typed as the lookup's NumericCode."""
+    if last < first:  # nothing to add (a build already at the target count)
+        return
     with closing(_connect(database)) as conn:
         cur = conn.cursor()
         type_name, max_length = cur.execute(
@@ -973,15 +975,18 @@ def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real,
     history, is a lookup code of the column's own attribute.
 
     The join total is printed (JOIN_TOTAL: N and a per-table breakdown, at column 0 of the integration log) before the
-    first pinned equality, so a run that fails there still reports it; the literal is pinned after the first
-    integration run (spec AC16).
+    pinned equality, so a run that fails there still reports the value it found.
     """
     schema = f"src/Resources/{REAL_TO}"
     per_table = {}
     total = _assert_codes_join_their_attribute(real.database, schema, per_table)
     with capsys.disabled():  # pytest runs without -s: this is what puts the line in the log
         print("\nJOIN_TOTAL: " + _join_total_detail(total, per_table), flush=True)
-    assert total > 0
+    # pinned from the first integration run of PR #264 (spec AC16): the seeded rows whose codes join their attribute,
+    # current + history: DVHCurve 1+2, DVHMetric 1+2, DiagStaging 5+10, O3Relationship 1+2, Patient 1+0,
+    # PatientInformation 2+4, PatientTreatmentOutcome 2+4, PerformanceScore 1+2, ProviderReportedToxicity 3+6,
+    # RTTreatedPlan 3+6 = 58
+    assert total == 58, _join_total_detail(total, per_table)
     assert _assert_coded_foreign_keys(real.database, schema) == _assert_coded_foreign_keys(real.fresh, schema) == 218
     assert _lookup_foreign_keys(real.database) == _lookup_foreign_keys(real.fresh)
 

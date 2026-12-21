@@ -230,7 +230,7 @@ class O3Writer:
         finally:
             self._rollback(conn)  # ends the read transaction
             self._close(conn)
-        raise O3Unreachable(unreachable)  # outside the except above: no __cause__ or __context__
+        raise O3Unreachable(unreachable or "NoneType")  # outside the except above: no __cause__ or __context__
 
     def _resolve_codes(self, facts: PlanFacts) -> _PlanCodes:
         """Every O3 code the plan binds; raises ``UnknownStandardValue`` for a name its attribute does not list."""
