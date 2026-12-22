@@ -47,3 +47,18 @@ Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a
 - TDD: the module-only test failed first (`sql has no o3_probes`), passed after the early return.
 - Verify: container-names and hygiene tests ran (59 passed, no skips under `-rs`); ruff clean.
 - Gotcha: the module skips without pyodbc; the venv has it, so check `-rs` shows no skip.
+## task-03
+
+- Files changed: `tests/aria_load/test_maps.py` (only).
+- `_functions_of` now returns a list of every `FunctionDef` / `AsyncFunctionDef` node in `ast.walk` order (it was a
+  name-keyed dict, so a second same-name def silently replaced the first). `_returned_literals` accepts both node types.
+  `_unlisted_literal_functions` iterates the nodes, so two unlisted same-name defs give `["dup", "dup"]`.
+- New `_the_function(functions, name)`: exactly one def or `pytest.fail` (message names the function and the count).
+  The two by-name lookups (`test_rules_functions_return_no_literal_that_is_not_listed`, the NOT_CODED
+  "really return literals" test) go through it; `test_rules_literals_resolve` and the allowlist-shape test do not look
+  functions up by name.
+- Seven self-tests added to `TestCodedValuesResolve`; confirmed red (NameError / wrong shape) before the helper change.
+- Per the spec decision, the unlisted-function guard does not itself catch a duplicate of a listed name; only the
+  lookup helper does.
+- Gotcha: `pytest.fail.Exception` is the exception class to use in `pytest.raises` for `pytest.fail`.
+- Verified: `tests/aria_load/` + `tests/test_repo_hygiene.py`: 2711 passed, 2 skipped; `ruff check .` clean.

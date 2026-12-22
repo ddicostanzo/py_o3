@@ -981,7 +981,7 @@ RULES_LITERALS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
 RESULT_CONSTRUCTORS = ("DoseCategoryResult", "ObjectiveResult")
 
 
-def _returned_literals(function: ast.FunctionDef) -> set[str]:
+def _returned_literals(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """The string literals a function can return: directly, in a conditional or as the value of a result object."""
     found: set[str] = set()
 
@@ -1016,15 +1016,24 @@ NOT_CODED_REASONS: dict[str, str] = {
 NOT_CODED_FUNCTIONS = frozenset(NOT_CODED_REASONS)
 
 
-def _functions_of(tree: ast.AST) -> dict[str, ast.FunctionDef]:
-    return {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+def _functions_of(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every function definition node, ``ast.walk`` order: two same-name defs give two nodes."""
+    return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _the_function(functions: list[ast.FunctionDef | ast.AsyncFunctionDef], name: str):
+    """The one def called ``name``; fails (not asserts) when there are none or several, so a duplicate is caught."""
+    found = [function for function in functions if function.name == name]
+    if len(found) != 1:
+        pytest.fail(f"expected exactly one def of {name} in rules.py, found {len(found)}")
+    return found[0]
 
 
 def _unlisted_literal_functions(source: str) -> list[str]:
     """The functions of ``source`` that can return a string literal and are in neither list (``ast.walk`` order)."""
-    functions = _functions_of(ast.parse(source))
-    return [name for name, function in functions.items()
-            if _returned_literals(function) and name not in RULES_LITERALS and name not in NOT_CODED_FUNCTIONS]
+    return [function.name for function in _functions_of(ast.parse(source))
+            if _returned_literals(function) and function.name not in RULES_LITERALS
+            and function.name not in NOT_CODED_FUNCTIONS]
 
 
 class TestCodedValuesResolve:
@@ -1096,7 +1105,7 @@ class TestCodedValuesResolve:
         tree = ast.parse(RULES_SOURCE.read_text(encoding="utf-8"))
         functions = _functions_of(tree)
         for name, (_, listed) in RULES_LITERALS.items():
-            returned = _returned_literals(functions[name])
+            returned = _returned_literals(_the_function(functions, name))
             assert returned == listed, (name, sorted(returned ^ listed))
 
     def test_every_literal_returning_function_in_rules_is_listed_or_allowed(self):
@@ -1113,7 +1122,7 @@ class TestCodedValuesResolve:
         """An allowlist entry that no longer returns a literal is stale: it must be dropped."""
         functions = _functions_of(ast.parse(RULES_SOURCE.read_text(encoding="utf-8")))
         for name in NOT_CODED_FUNCTIONS:
-            assert _returned_literals(functions[name]), name
+            assert _returned_literals(_the_function(functions, name)), name
 
     def test_the_guard_flags_a_new_literal_returning_function(self):
         """Self-test: the guard flags a synthetic function that is in neither ``RULES_LITERALS`` nor the allowlist."""
@@ -1133,3 +1142,42 @@ class TestCodedValuesResolve:
     def test_the_guard_is_quiet_for_listed_and_allowed_functions_only(self):
         source = "def course_objective(x):\n    return 'Palliative'\ndef classify_plan(x):\n    return 'ebrt'\n"
         assert _unlisted_literal_functions(source) == []
+
+    def test_functions_of_returns_every_def_node_in_walk_order(self):
+        """Two same-name defs give two nodes, and an async def is a node too."""
+        source = (
+            "def dup(x):\n    return 'A'\n"
+            "async def fetch(x):\n    return 'B'\n"
+            "def dup(x):\n    return 'C'\n"
+        )
+        functions = _functions_of(ast.parse(source))
+        assert [(type(f), f.name) for f in functions] == [
+            (ast.FunctionDef, "dup"), (ast.AsyncFunctionDef, "fetch"), (ast.FunctionDef, "dup")]
+
+    def test_returned_literals_accepts_an_async_def(self):
+        function = _functions_of(ast.parse("async def fetch(x):\n    return 'SYNTHETIC_VALUE'\n"))[0]
+        assert _returned_literals(function) == {"SYNTHETIC_VALUE"}
+
+    def test_the_guard_flags_an_unlisted_literal_returning_async_def(self):
+        source = "async def brand_new_async(x):\n    return 'SYNTHETIC_VALUE'\n"
+        assert _unlisted_literal_functions(source) == ["brand_new_async"]
+
+    def test_the_guard_checks_two_unlisted_same_name_defs_separately(self):
+        source = "def dup(x):\n    return 'A'\ndef dup(x):\n    return 'B'\n"
+        assert _unlisted_literal_functions(source) == ["dup", "dup"]
+
+    def test_the_function_returns_the_single_def_with_that_name(self):
+        functions = _functions_of(ast.parse("def vital_status(x):\n    return 'Dead'\ndef other(x):\n    return x\n"))
+        assert _the_function(functions, "vital_status") is functions[0]
+
+    def test_the_function_fails_on_two_defs_with_the_same_name(self):
+        source = "def vital_status(x):\n    return 'Dead'\ndef vital_status(x):\n    return 'Alive'\n"
+        with pytest.raises(pytest.fail.Exception, match="vital_status") as raised:
+            _the_function(_functions_of(ast.parse(source)), "vital_status")
+        assert "2" in str(raised.value)
+
+    def test_the_function_fails_on_a_missing_name(self):
+        functions = _functions_of(ast.parse("def other(x):\n    return x\n"))
+        with pytest.raises(pytest.fail.Exception, match="vital_status") as raised:
+            _the_function(functions, "vital_status")
+        assert "0" in str(raised.value)
