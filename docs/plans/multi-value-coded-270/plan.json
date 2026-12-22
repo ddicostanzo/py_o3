@@ -1,0 +1,514 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Multi-value predicate, flag validation, value-table names, temporary switch",
+      "depends_on": [],
+      "files": [
+        "src/base/o3_standard_value.py",
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "tests/conftest.py",
+        "tests/test_multi_value.py",
+        "src/api/data_model.py"
+      ],
+      "file_ops": {
+        "src/base/o3_standard_value.py": "modify",
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "tests/conftest.py": "modify",
+        "tests/test_multi_value.py": "create",
+        "src/api/data_model.py": "modify"
+      },
+      "test_approach": "TDD with synthetic attribute dicts (_make_* factories, SYNTHETIC_ names) for each flag form, plus real-schema counts on O3_20261106_Fixed.json with and without clean. Spec D2, D6, AC1, AC21. The flag-validation test uses a synthetic schema JSON in tmp_path.",
+      "criteria": [
+        "allows_multiple_values(attribute) in base/o3_standard_value.py is True for 'Yes', 'yes', 'Yes, if IsPlanSum = True' and the RegistrationBasis text 'No for Component Reirradiation Value Type, Yes for Cumulative Reirradiation Value Types', and False for blank, 'No' and 'no' (the flag is read trimmed and lower-cased)",
+        "Any other flag text (or a non-string flag) makes allows_multiple_values raise ValueError naming the key element, the attribute and the text; building an O3DataModel validates every attribute's flag, coded or plain, so a synthetic schema JSON with the flag 'SYNTHETIC_maybe' on a plain attribute makes both O3DataModel(...) and `py-o3 -i <file> -o <out>` fail with that message",
+        "is_multi_coded(attribute) is is_coded(attribute) and allows_multiple_values(attribute) when the module-level switch _MULTI_VALUE_STORAGE is True, and always False while it is False (default False in this task); no other module reads the switch",
+        "tests/conftest.py provides a fixture multi_value_storage that turns the switch on for one test (monkeypatch) and restores it afterwards; tests that use it run the new path in-process only (never through a subprocess such as `py-o3`, which cannot see the monkeypatch)",
+        "With the switch on, the schema at o3_probes.PACKAGED_SCHEMA_FILE (read through that constant, not a literal path) has 79 multi-coded attributes with and without clean, and Patient Race is one of them (the D10 sentinel pin, AC21)",
+        "value_table_name(parent_table, column) returns '<ParentTable>_<column without the trailing Id>' (Patient, RaceId -> Patient_Race); parent_foreign_key_name(value_table, parent_table, server) returns dialect.identifier(f\"fk_{value_table}_{parent_table}\") with quotes stripped (e.g. fk_Patient_Race_Patient), following the relationship-FK convention in foreign_keys.py; both live in sql/data_model_to_sql/foreign_keys.py and are the only places those names are built",
+        "No lru_cache, cached_property or module-level value holds an is_multi_coded result; consumers call it per use",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-01 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-01 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "DDL: value tables, FKs, coded_columns pairs, name and 253 checks",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "src/sql/data_model_to_sql/attribute_to_column.py",
+        "src/api/workflow.py",
+        "src/sql/dialects/mssql_dialect.py",
+        "src/sql/dialects/psql_dialect.py",
+        "tests/test_value_tables.py"
+      ],
+      "file_ops": {
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "src/sql/data_model_to_sql/attribute_to_column.py": "modify",
+        "src/api/workflow.py": "modify",
+        "src/sql/dialects/mssql_dialect.py": "modify",
+        "src/sql/dialects/psql_dialect.py": "modify",
+        "tests/test_value_tables.py": "create"
+      },
+      "test_approach": "TDD in tests/test_value_tables.py with the multi_value_storage fixture: generated MSSQL and PSQL DDL for the 2026 _Fixed schema (string assertions and pglast parse), synthetic models for collisions and the 254-FK refusal. Spec D3, D5, D6, AC2-AC6. Vault: [[on-update-cascade-multiple-cascade-paths-msg-1785]], [[like-including-all-guarantees-column-order-once]].",
+      "criteria": [
+        "With the switch on, the 2026 _Fixed DDL has exactly 79 value tables in each dialect, each with exactly the columns <Table>Id, <Column>, HistoryUser and the dialect's history columns (no identity column)",
+        "With the switch on, KeyElementTableCreator leaves every multi-coded attribute's column out of its parent table and exposes the table's multi-coded attributes; a new CustomTable subclass ValueTableCreator emits one value table per multi-coded attribute through the dialect's table_suffix (MSSQL SYSTEM_VERSIONING = ON; PSQL the table_suffix block), with columns <Table>Id INT NOT NULL, <Column> varchar(32) NOT NULL (text on PSQL), HistoryUser, and a PK named PK_<ValueTable> (PSQL-shortened) on both id columns (AC2)",
+        "ddl_commands emits the value tables after the key-element tables, each value table's parent FK right after the relationship FKs and its lookup FK with the coded FKs; every new FK is literally ON DELETE NO ACTION ON UPDATE NO ACTION on both dialects (the PSQL relationship FKs' RESTRICT/CASCADE convention does not apply) (vault [[on-update-cascade-multiple-cascade-paths-msg-1785]]); the lookup FK is named by coded_foreign_key_name and the parent FK by the task-01 function (AC3)",
+        "coded_columns returns (value table, value column) for a multi-coded attribute instead of (parent, column); the MSSQL DDL for 2026 _Fixed has exactly 218 FKs to StandardValuesLookup with the switch on and off (AC4)",
+        "check_lookup_foreign_key_limit refuses a synthetic MSSQL model with 254 coded columns, some multi (AC4)",
+        "The build fails with a message naming both objects on: a value-table or history-table name equal to another table's name case-insensitively; two equal MSSQL constraint names (PK or FK); PSQL value-table relation or FK names equal after 63-byte shortening (_check_psql_ddl_names / _check_psql_relations include value tables, their history tables, PKs and FKs) (AC5)",
+        "The generated 2026 PSQL DDL with value tables parses with pglast, and each value table's PSQL history block is exactly PSQLDialect.table_suffix for it (AC6; vault [[like-including-all-guarantees-column-order-once]]: history comes only from table_suffix)",
+        "AttributeToSQLColumn exposes required (True exactly when the current rule would make the column NOT NULL) for every attribute; task-03 and task-06 read it and never re-derive it",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-02 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-02 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Migrations snapshot, diff and decisions: multi entries and flips",
+      "depends_on": [
+        "task-02"
+      ],
+      "files": [
+        "src/migrations/diff.py",
+        "src/migrations/decisions.py",
+        "tests/test_migration_value_tables_diff.py"
+      ],
+      "file_ops": {
+        "src/migrations/diff.py": "modify",
+        "src/migrations/decisions.py": "modify",
+        "tests/test_migration_value_tables_diff.py": "create"
+      },
+      "test_approach": "TDD with synthetic schema dicts (pattern of tests/test_migration_diff.py) and the real 2025/2026 _Fixed schemas plus the real 0001 fixture, all with the multi_value_storage fixture. Spec D11 (Snapshot, flips, validation refusals), AC16, AC19.",
+      "criteria": [
+        "ColumnDef gains multi and required fields; with the switch on, a multi-coded attribute is a column entry of its parent table's snapshot with multi=True and nullable=True, and required=True exactly when the current nullability rule would have made its column NOT NULL (AC16)",
+        "Each multi entry adds two ForeignKeys to its parent's TableSnapshot.foreign_keys, both with table = the value table: the lookup FK (the same pair coded_columns returns) and the parent FK",
+        "The diff reports no nullability change, type change or backfill for a multi entry, and migration-draft emits none for one",
+        "A column that is single in one schema and multi in the other is a flip, a new diff category; migration-draft lists it under a new optional key flips: [{table, column, decision, reason}] with decision TODO; decisions version stays 1 and a file without the key has no flips (AC19)",
+        "Validation refuses, with a message naming the entry: TODO on a flip; a copy toggle whose either side is multi; a backfill on a multi column; a rename and a flip of the same column in one step (AC19)",
+        "With the switch on, the real fixture tests/fixtures/migrations/real/0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json validates unchanged against the 2025 and 2026 _Fixed snapshots (AC16)",
+        "required is False on every non-multi entry; a change in required alone (5 columns from 2025 to 2026) gives no diff item, no draft entry and no DDL",
+        "A flip in the diff with no flips entry is refused at validation, naming the table and column",
+        "migration-draft lists a flip's old and new value lists by code",
+        "migration-draft writes the flips key only when the diff has a flip, placed after backfills and before relabels",
+        "Each multi entry keeps its attribute's position in its parent's snapshot column order; with the switch on and off, the 2025 -> 2026 draft is byte-identical to tests/fixtures/migrations/expected_draft_20250128_to_20261106.json (checked by a test in tests/test_migration_value_tables_diff.py; the fixture itself is not edited)",
+        "ColumnDef.multi and ColumnDef.required default to False, so existing ColumnDef constructions in src/migrations/mssql_script.py and the tests are unchanged",
+        "Snapshot required reads AttributeToSQLColumn.required (task-02); it is not re-derived",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-03 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-03 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Migrations MSSQL script: create, keep and drop value tables, pre-checks, guards, counts",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "tests/test_migration_value_tables_script.py"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_migration_value_tables_script.py": "create"
+      },
+      "test_approach": "TDD on script text with synthetic migrations and the real 0001 step, with the multi_value_storage fixture. Spec D11 (What each change emits, Flip, Guards), AC17, AC20 and the create/keep/drop half of AC18. Vault: [[temporal-history-table-test-and-teardown-traps]] (sp_rename with versioning ON; OFF before DROP).",
+      "criteria": [
+        "The real 2025 -> 2026 script (switch on) creates 24 value tables (6 on existing tables including HCO_SiteStaff_SiteStaffSubspecialization, 18 on added tables), leaves the 55 kept value tables alone, keeps DiagStaging_PathologyMolecularTestName with its history and parent FK and drops only its lookup FK, adds both FKs of each created table, emits no ALTER COLUMN for the 5 multi columns that were NOT NULL in 2025, and runs drift and value-list pre-checks of multi columns (and their TABLOCKX locks) against the value table and its history (AC17)",
+        "Script-time 253 counts derive from coded_columns and _kept_lookup_fks: a kept value table of a multi-column removal has no lookup FK; a removal keep of a whole table keeps its value tables with both FKs and counts their lookup FKs; the real step's run-time 253 recheck count is within the limit (AC17, AC18)",
+        "Synthetic steps emit: removal drop of a multi column (versioning OFF, then DROP of table and history); removal keep of a multi column on a touched parent (table, history and parent FK stay via an explicit branch; lookup FK dropped); removal keep of a whole table (its value tables keep both FKs); parent table drop (its value tables dropped too) (AC18)",
+        "The catalog guard has a row for every value table of the from-schema (table and both id columns); a synthetic catalog without one is refused (AC20)",
+        "The script stays DDL only apart from the StandardValuesLookup MERGE: no INSERT, UPDATE or DELETE on an O3 data or value table appears in any generated step",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "Each value table the step creates is rendered by ValueTableCreator (task-02) on MSSQL, never rebuilt in mssql_script.py; a test pins the script's CREATE block equal to the matching ddl_commands block",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-04 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-04 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Shared Patient_Race probe wired into both writers' preflight",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/sql/o3_probes.py",
+        "src/aria_load/preflight.py",
+        "src/dicom_ingest/o3_writer.py",
+        "README.md",
+        "tests/test_o3_probes.py",
+        "tests/aria_load/test_preflight.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_dicom_ingest_cli.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/sql/o3_probes.py": "modify",
+        "src/aria_load/preflight.py": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "README.md": "modify",
+        "tests/test_o3_probes.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "TDD with mocked cursors (scripted fetch results) for each probe outcome, and statement-order assertions in both writers' preflight. Spec D10, AC15; README message list for tests/test_docs_commands.py.",
+      "criteria": [
+        "sql/o3_probes.py gains one probe, run by both writers after the existing probes: (1) a new constant RACE_COLUMN_SQL runs COL_LENGTH with bound table and column names; a non-NULL value, no row, or a SQL error returns a new message MSG_PRE_270 (rebuild); (2) otherwise VISIBLE_SQL bound to value_table_name('Patient','RaceId') returning 0, no row, or a SQL error gives MSG_NOT_VISIBLE.format(table='Patient_Race'); (3) otherwise CODED_FK_SQL bound to (Patient_Race, StandardValuesLookup, RaceId, NumericCode) with no FK, no row or an error gives MSG_PRE_270; names come from value_table_name and the column-name rule, not literals (AC15)",
+        "The fakes in tests/aria_load/aria_fakes.py, tests/test_dicom_ingest_cli.py and tests/test_dicom_o3_writer.py answer the healthy case (COL_LENGTH NULL, Patient_Race visible, its FK present) and have knobs for each refusal case; the exact-order pins in tests/test_dicom_ingest_cli.py (probe statement lists, CODED_FK_SQL counts, README message list), tests/test_dicom_o3_writer.py (statement list and id set) and tests/aria_load/test_preflight.py (load-aria order) are updated to the new order",
+        "load-aria preflight and ingest-dicom schema_refusal each refuse before any write in all three cases, with the probe's message (AC15)",
+        "The new probe messages are listed in README.md where tests/test_docs_commands.py requires every preflight MSG_*, and tests/test_docs_commands.py passes",
+        "sql/o3_probes.py still imports no database driver (tests/test_o3_probes.py driver-free import test passes)",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "Order: load-aria runs RACE_COLUMN_SQL, VISIBLE_SQL(Patient_Race), CODED_FK_SQL(Patient_Race) right after the existing CODED_FK_SQL and before _CLOCK_SQL; ingest-dicom runs them right after its existing CODED_FK_SQL",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-05 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-05 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "load-aria writer: owned value sets, required, lock, counts",
+      "depends_on": [
+        "task-02",
+        "task-05"
+      ],
+      "files": [
+        "src/aria_load/rows.py",
+        "src/aria_load/o3_writer.py",
+        "tests/aria_load/test_value_sets.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/aria_load/rows.py": "modify",
+        "src/aria_load/o3_writer.py": "modify",
+        "tests/aria_load/test_value_sets.py": "create",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "TDD with mocked cursors (aria_fakes.py) and the multi_value_storage fixture; SYNTHETIC_/FAKE_ values only; statement-order assertions for lock, stamp, delete, insert. A synthetic schema for the required multi attribute. Spec D4, D5, D7, D8, D9, AC8, AC9, AC12-AC14.",
+      "criteria": [
+        "With the switch on, RowSchema knows each table's multi columns and value tables; O3Row gains a sets field mapping a multi column to a de-duplicated tuple of codes (coded_value resolves each name); multi columns never appear in owned or shared and never in a parent table's INSERT, UPDATE or SELECT the writer emits (AC14)",
+        "Patient Race: the set is written into Patient_Race; a re-load with the same value emits no write; a re-load with a different value INSERTs the new code, then UPDATEs HistoryUser on the old code's row and DELETEs it; a re-load with no value stamps and empties the set (AC8)",
+        "XRT Technique and Brachytherapy Technique behave as Race; AdaptationOrRevision, XRT IMRTLeafMotion and Brachytherapy DeliveryDevice are empty sets from the loader, and a seeded stored code is stamped and deleted (AC9)",
+        "Every set read is preceded by a SELECT on the parent row WITH (UPDLOCK, HOLDLOCK) in the patient's transaction (AC13)",
+        "A required multi attribute with an empty set refuses the row with 'required value missing', and a duplicate name in a set is written once (synthetic schema) (AC12); missing_required_values and required_column_gaps cover required multi attributes",
+        "TableCounts counts a parent row as updated when only its set changed",
+        "New-path tests use the multi_value_storage fixture and build their RowSchema or model inside the test, never from a module-scoped fixture; existing tests are left unchanged until task-09",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "RowSchema's required multi attributes come from AttributeToSQLColumn.required (task-02); they are not re-derived",
+        "Until task-13, the shared multi column (XRT DeliveryDevice) is carried in a separate O3Row field shared_sets and is not written by this task; owned sets never include it",
+        "MemoryO3 in tests/aria_load/aria_fakes.py stores value-table rows: it answers the set SELECT by parent id, a value-table INSERT without OUTPUT, the HistoryUser stamp UPDATE and the DELETE, and the parent-row UPDLOCK SELECT returns no rows; O3Row.sets and O3Row.shared_sets default to empty",
+        "No lru_cache, cached_property or module-level value holds an is_multi_coded result; consumers call it per use",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-06 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-06 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "ingest-dicom writer: DeliveryDevice value set",
+      "depends_on": [
+        "task-05"
+      ],
+      "files": [
+        "src/dicom_ingest/o3_writer.py",
+        "src/dicom_ingest/coded_values.py",
+        "tests/test_dicom_value_sets.py"
+      ],
+      "file_ops": {
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "src/dicom_ingest/coded_values.py": "modify",
+        "tests/test_dicom_value_sets.py": "create"
+      },
+      "test_approach": "TDD with mocked cursors and the multi_value_storage fixture; statement-order assertions. Spec D5, D8, D9, AC11, AC13, AC14.",
+      "criteria": [
+        "With the switch on, ingest-dicom replaces the RTTreatedPlanDetailsXRT_DeliveryDevice set of each RTTreatedPlanDetailsXRT row of the plan with its one code (insert the code, stamp HistoryUser then DELETE any other code), and leaves an equal set untouched (no statement writes it) (AC11)",
+        "A plan with no EBRT row warns as today; a machine not in the map skips with a warning as today (AC11)",
+        "Each set read is preceded by a SELECT on the XRT row WITH (UPDLOCK, HOLDLOCK) in the plan's transaction; the writer never names DeliveryDeviceId in an UPDATE of RTTreatedPlanDetailsXRT (AC13, AC14)",
+        "New-path tests use the multi_value_storage fixture and build their model and writer inputs inside the test, never from a module-scoped fixture; existing tests are left unchanged until task-09",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "No lru_cache, cached_property or module-level value holds an is_multi_coded result; consumers call it per use",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-07 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-07 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-08",
+      "title": "ETL maps multi attributes to their value tables",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/etl/pipeline/loader.py",
+        "tests/etl/test_loader.py"
+      ],
+      "file_ops": {
+        "src/etl/pipeline/loader.py": "modify",
+        "tests/etl/test_loader.py": "modify"
+      },
+      "test_approach": "TDD in tests/etl/test_loader.py with the multi_value_storage fixture. Spec D12, AC22.",
+      "criteria": [
+        "With the switch on, a crosswalk entry for a multi-coded attribute maps, in the commented target mapping, to its value table and value column (Patient Race -> Patient_Race.RaceId), named by value_table_name; single attributes map as before (AC22)",
+        "The ETL stays offline-only (tests/etl/test_etl_offline_only.py passes)",
+        "No lru_cache, cached_property or module-level value holds an is_multi_coded result; consumers call it per use",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-08 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-08 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-09",
+      "title": "Turn value-table storage on and remove the switch",
+      "depends_on": [
+        "task-12",
+        "task-13",
+        "task-07",
+        "task-08"
+      ],
+      "files": [
+        "src/base/o3_standard_value.py",
+        "tests/conftest.py",
+        "tests/test_ddl_golden.py",
+        "tests/test_coded_predicate.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_diff.py",
+        "tests/test_migration_decisions.py",
+        "tests/test_migration_fixtures.py",
+        "tests/test_migration_cli.py",
+        "tests/test_workflow.py",
+        "tests/test_table_generator.py",
+        "tests/test_coded_foreign_keys.py",
+        "tests/test_psql_history.py",
+        "tests/test_psql_identifier_length.py",
+        "tests/test_cli.py",
+        "tests/test_migration_releases.py",
+        "tests/test_migration_coverage_local.py",
+        "tests/test_foreign_keys.py",
+        "tests/test_attribute_to_column.py",
+        "tests/test_o3_attribute.py",
+        "tests/test_o3_2026_ddl.py",
+        "tests/etl/test_loader.py",
+        "tests/fixtures/ddl/README.md",
+        "src/dicom_ingest/o3_writer.py",
+        "tests/aria_load/test_rows.py",
+        "tests/aria_load/test_o3_writer.py",
+        "tests/aria_load/test_runner.py",
+        "tests/aria_load/test_cli.py",
+        "tests/aria_load/test_required_columns.py",
+        "tests/aria_load/test_value_sets.py",
+        "tests/test_dicom_o3_writer.py",
+        "tests/test_dicom_ingest_cli.py",
+        "tests/test_dicom_value_sets.py",
+        "tests/test_multi_value.py",
+        "tests/test_value_tables.py",
+        "tests/test_migration_value_tables_diff.py",
+        "tests/test_migration_value_tables_script.py",
+        "tests/etl/test_etl_offline_only.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/base/o3_standard_value.py": "modify",
+        "tests/conftest.py": "modify",
+        "tests/test_ddl_golden.py": "modify",
+        "tests/test_coded_predicate.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/test_migration_decisions.py": "modify",
+        "tests/test_migration_fixtures.py": "modify",
+        "tests/test_migration_cli.py": "modify",
+        "tests/test_workflow.py": "modify",
+        "tests/test_table_generator.py": "modify",
+        "tests/test_coded_foreign_keys.py": "modify",
+        "tests/test_psql_history.py": "modify",
+        "tests/test_psql_identifier_length.py": "modify",
+        "tests/test_cli.py": "modify",
+        "tests/test_migration_releases.py": "modify",
+        "tests/test_migration_coverage_local.py": "modify",
+        "tests/test_foreign_keys.py": "modify",
+        "tests/test_attribute_to_column.py": "modify",
+        "tests/test_o3_attribute.py": "modify",
+        "tests/test_o3_2026_ddl.py": "modify",
+        "tests/etl/test_loader.py": "modify",
+        "tests/fixtures/ddl/README.md": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "tests/aria_load/test_rows.py": "modify",
+        "tests/aria_load/test_o3_writer.py": "modify",
+        "tests/aria_load/test_runner.py": "modify",
+        "tests/aria_load/test_cli.py": "modify",
+        "tests/aria_load/test_required_columns.py": "modify",
+        "tests/aria_load/test_value_sets.py": "modify",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "tests/test_dicom_ingest_cli.py": "modify",
+        "tests/test_dicom_value_sets.py": "modify",
+        "tests/test_multi_value.py": "modify",
+        "tests/test_value_tables.py": "modify",
+        "tests/test_migration_value_tables_diff.py": "modify",
+        "tests/test_migration_value_tables_script.py": "modify",
+        "tests/etl/test_etl_offline_only.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "Remove the switch, then fix every test that pinned parent-table columns for multi attributes, without weakening any assertion; add the golden allowance. Run the full suite in both UTF-8 modes. Spec AC7, Tests section (golden allowance, test_coded_predicate pin).",
+      "criteria": [
+        "is_multi_coded is is_coded and allows_multiple_values unconditionally; no _MULTI_VALUE_STORAGE switch or multi_value_storage fixture remains anywhere in src/ or tests/ (grep finds none)",
+        "The 2025 golden test passes with an allowance that strips the value tables (and, on PSQL, their history blocks), checks by name that the parent columns missing against the golden are exactly the multi-coded set, checks that their coded FKs moved to the value tables, and strips the parent-FK block as one contiguous block whose name set equals the 2025 value tables' parent-FK names; the 2025 goldens are not edited (AC7)",
+        "A mutated generator output outside the value tables (e.g. one extra column on a parent table) still fails the golden test (AC7)",
+        "tests/test_coded_predicate.py keeps pinning coded_columns equal to the snapshot's coded FKs, now with value-table pairs",
+        "No test assertion is deleted, skipped, xfailed or loosened; a test whose old expectation named a multi column on its parent table now asserts the value table instead",
+        "tests/test_o3_2026_ddl.py: the 5 multi rule-6 columns (RTTreatedPlan.AdaptationOrRevisionId; XRT and Brachytherapy TechniqueId and DeliveryDeviceId) are asserted through the snapshot's required field (True in raw+edits, False in _Fixed) with identical value tables in both DDLs; the other 16 rule-6 differences are asserted as before; the 4 Energy multi columns (XRT, Brachytherapy, Radiopharmaceutical, HCO_SiteImgTrtUnitQA.SiteImgTrtUnitQAEnergyId) are asserted as exactly 4 raw-only value tables, and table keys are compared after removing those 4",
+        "The dead _UPDATE_EBRT statement in src/dicom_ingest/o3_writer.py is removed; tests/etl/test_loader.py's MagicMock attributes carry a valid flag; tests/fixtures/ddl/README.md documents the value-table allowance (the goldens themselves are unchanged)",
+        "The existing aria_load and dicom tests that pinned multi columns in owned/shared or in parent-row SQL now assert the value-table path",
+        "tests/etl/test_etl_offline_only.py's table map includes the value tables (parsed from the ddl_commands / ValueTableCreator output), so RTTreatedPlanDetailsXRT_Technique.TechniqueId resolves; both of its assertions stay",
+        "The full suite passes: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-09 uv run --extra dev pytest -q --tb=short`, and `PYTHONUTF8=0 UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-09 uv run --extra dev python -X utf8=0 -m pytest -q`, and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-09 uv run --extra dev ruff check .` all exit 0"
+      ]
+    },
+    {
+      "id": "task-10",
+      "title": "Container tests: value tables, set round trips, migration DDL",
+      "depends_on": [
+        "task-09"
+      ],
+      "files": [
+        "tests/test_aria_load_mssql.py",
+        "tests/test_o3_writer_mssql.py",
+        "tests/test_migration_mssql.py"
+      ],
+      "file_ops": {
+        "tests/test_aria_load_mssql.py": "modify",
+        "tests/test_o3_writer_mssql.py": "modify",
+        "tests/test_migration_mssql.py": "modify"
+      },
+      "test_approach": "Container tests run only in CI integration.yml (no local Docker). Locally: they collect and skip, tests/test_container_test_names.py passes, ruff passes. Spec AC8, AC10, AC11, AC17, AC18 (starred). Vault: [[temporal-history-table-test-and-teardown-traps]].",
+      "criteria": [
+        "Container tests read multi values from value tables, not parent columns: test_aria_load_mssql.py (TechniqueId, RaceId, DeliveryDeviceId), test_o3_writer_mssql.py (WRITTEN_CODED, DeliveryDeviceId), test_migration_mssql.py seeds (e.g. PatientTreatmentOutcome.DiseaseStatusId)",
+        "A load-aria set round trip (Race replaced on re-load) and an ingest-dicom DeliveryDevice round trip are asserted against SQL Server; the remover's HistoryUser is checked by reading <ValueTable>History directly or with FOR SYSTEM_TIME ALL (AC8, AC10, AC11)",
+        "The 2025 -> 2026 migration container test creates the value tables, and _assert_same_catalog allows kept and set-aside value tables (table, history, columns, parent FK, PK index) as extras; _kept_columns maps a multi removal to its value table; the one-lookup-FK-per-coded-column check holds ; the step's run-time 253 recheck passes against SQL Server (AC17)",
+        "The starred AC18 cases run against SQL Server: removal drop of a multi column, removal keep of a multi column on a touched parent, parent table rename, multi column rename, multi -> single new_empty set-aside (AC18); the synthetic schemas and decisions files for these cases are generated in tmp_path at test time (migration-draft plus curated decisions), not committed",
+        "Any test that empties a history table runs versioning OFF, the DELETE and versioning ON as separate batches (vault [[temporal-history-table-test-and-teardown-traps]])",
+        "Both restricted-login container tests (tests/test_o3_writer_mssql.py schema_refusal positive control; tests/test_aria_load_mssql.py preflight positive control) grant SELECT on Patient_Race before their positive control, and each adds the AC15 case where Patient and StandardValuesLookup are granted but Patient_Race is not, asserting the MSG_NOT_VISIBLE message for Patient_Race; their preflight calls match task-05's signatures",
+        "Locally the container modules collect and skip, tests/test_container_test_names.py passes, and the full suite and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-10 uv run --extra dev ruff check .` exit 0; `PYTHONUTF8=0 UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-10 uv run --extra dev python -X utf8=0 -m pytest -q` exits 0"
+      ]
+    },
+    {
+      "id": "task-11",
+      "title": "Docs: AGENTS.md, README, migrations README",
+      "depends_on": [
+        "task-09"
+      ],
+      "files": [
+        "AGENTS.md",
+        "README.md",
+        "src/Resources/migrations/README.md"
+      ],
+      "file_ops": {
+        "AGENTS.md": "modify",
+        "README.md": "modify",
+        "src/Resources/migrations/README.md": "modify"
+      },
+      "test_approach": "Docs checked by tests/test_docs_commands.py and tests/test_rt_dvh_pin_docs.py; spec Docs section, AC23.",
+      "criteria": [
+        "AGENTS.md: the Coded columns paragraph describes value tables, the multi rule (allows_multiple_values, is_multi_coded) and the probe; the project structure lists new test modules",
+        "README.md: a value-table section with an example join to the parent and to StandardValuesLookup, the login grants (SELECT, INSERT, UPDATE, DELETE on the writers' value tables; SELECT on Patient_Race), the FOR SYSTEM_TIME ALL note for removed values, and the rebuild note; the shared-column and delivery-device texts name RTTreatedPlanDetailsXRT_DeliveryDevice instead of RTTreatedPlanDetailsXRT.DeliveryDeviceId (AC23)",
+        "src/Resources/migrations/README.md: value tables in decisions (keyed by table and column), the flips key and its decisions, the kept value table's FKs, and the refused combinations",
+        "tests/test_docs_commands.py and tests/test_rt_dvh_pin_docs.py pass; edited files stay LF (git ls-files --eol)",
+        "The full suite and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-11 uv run --extra dev ruff check .` exit 0; `PYTHONUTF8=0 UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-11 uv run --extra dev python -X utf8=0 -m pytest -q` exits 0"
+      ]
+    },
+    {
+      "id": "task-12",
+      "title": "Migrations MSSQL script: renames, flips, set-aside, name refusals",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "tests/test_migration_value_tables_script.py"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_migration_value_tables_script.py": "modify"
+      },
+      "test_approach": "TDD on script text with synthetic migrations and the multi_value_storage fixture. Spec D11 (renames, Flip), the rename/flip half of AC18. Vault: [[temporal-history-table-test-and-teardown-traps]] (renames run with versioning ON).",
+      "criteria": [
+        "Parent table rename and multi column rename: sp_rename of the value table, its history table, the renamed id or value column and PK_<ValueTable>, with versioning ON (vault [[temporal-history-table-test-and-teardown-traps]]); its FKs are dropped and re-added under the new names, never renamed (AC18)",
+        "Flips with new_empty: single -> multi renames the column to <Column>_pre_<to-stem> (nullable) and creates the value table; multi -> single renames the value table to <VT>_pre_<stem>, its history to <VT>_pre_<stem>History and its PK to PK_<VT>_pre_<stem>, drops its lookup FK, re-adds its parent FK under the set-aside table's name, then adds the column (AC18)",
+        "Flips with copy: the pre-check THROWs on any non-NULL value (single -> multi) or any value row (multi -> single) in the current or history table; with no data, copy emits the new_empty DDL except that the old storage is dropped instead of set aside (AC18)",
+        "A same-name plain -> multi toggle with new_empty sets the old column aside as a flip does (AC18)",
+        "The script refuses, naming the objects: a kept or set-aside value table whose name or a constraint name equals a table or constraint the step adds; a set-aside name over 128 characters (AC18)",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-12 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-12 uv run --extra dev ruff check .` exit 0"
+      ]
+    },
+    {
+      "id": "task-13",
+      "title": "load-aria writer: shared DeliveryDevice set and SharedValues",
+      "depends_on": [
+        "task-06"
+      ],
+      "files": [
+        "src/aria_load/o3_writer.py",
+        "src/aria_load/rows.py",
+        "tests/aria_load/test_value_sets.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/aria_load/o3_writer.py": "modify",
+        "src/aria_load/rows.py": "modify",
+        "tests/aria_load/test_value_sets.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "TDD with mocked cursors (aria_fakes.py) and the multi_value_storage fixture; SYNTHETIC_/FAKE_ values. Spec D8, D9, AC10, AC13.",
+      "criteria": [
+        "task-13 writes O3Row.shared_sets (introduced by task-06) under the shared rule below",
+        "Shared XRT DeliveryDevice: load-aria writes its set only when its set is not empty and the stored set is empty or equals SharedValues; it leaves a set ingest-dicom changed; an empty load-aria set never changes it; AriaSourceKey.SharedValues holds {\"DeliveryDeviceId\": [sorted codes]} (AC10)",
+        "The shared-set read is preceded by the same UPDLOCK, HOLDLOCK parent-row SELECT as owned sets (AC13)",
+        "New-path tests use the multi_value_storage fixture and build their RowSchema or model inside the test, never from a module-scoped fixture; existing tests are left unchanged until task-09",
+        "Refusal, warning and THROW texts the task adds name only tables, columns and counts, never a stored value or patient identifier",
+        "A write of the shared set alone counts the RTTreatedPlanDetailsXRT row as updated, an unchanged one as unchanged; shared_sets has the same type as sets (column name -> de-duplicated tuple of codes)",
+        "While the temporary switch `_MULTI_VALUE_STORAGE` (task-01) is off, the full suite stays green: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-13 uv run --extra dev pytest -q --tb=short` and `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-task-13 uv run --extra dev ruff check .` exit 0"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01"
+    ],
+    [
+      "task-02",
+      "task-05",
+      "task-08"
+    ],
+    [
+      "task-03",
+      "task-06",
+      "task-07"
+    ],
+    [
+      "task-04",
+      "task-13"
+    ],
+    [
+      "task-12"
+    ],
+    [
+      "task-09"
+    ],
+    [
+      "task-10",
+      "task-11"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-22",
+    "spec": "docs/specs/2026-12-22-multi-value-coded-270.md",
+    "profile": "project-profile.yml",
+    "issue": 270,
+    "venv": "per task: D:/DevCache/venvs/py_o3-270-<task-id>; integration branch: D:/DevCache/venvs/py_o3-270",
+    "merge": "auto-merge after a clean review only with integration.yml green on the final head SHA (user, 2026-12-22)",
+    "pr_labels": [
+      "integration"
+    ],
+    "merge_gates": [
+      "Push and open the PR (label integration) right after task-10/task-11 merge into feat/270-multi-value-coded, before the review round; integration.yml re-runs on every push (pull_request synchronize) while the label is set",
+      "A red integration.yml run is handled like a failing test (Step 2.4g): read the run log, find the root cause, fix on feat/270-multi-value-coded, re-run the local suite and push; three failed attempts on the same failure -> Step 2.11 safe halt",
+      "Before auto-merge: `gh pr checks <n> --required` all pass on the PR head SHA, and `gh run list --workflow integration.yml --branch feat/270-multi-value-coded --json headSha,status,conclusion` shows a completed success run whose headSha equals that SHA; otherwise Step 2.11 safe halt, no merge",
+      "Merge with `gh pr merge <n> --squash` (protected master, profile merge: squash), without --delete-branch (vault: gh-pr-merge-delete-branch-aborts-on-dirty-worktree); then delete the remote branch, worktrees and local branches by hand (Step 3.7)"
+    ]
+  }
+}
