@@ -38,8 +38,12 @@ scripts can leave the earlier ones behind.
    same build flags.
 
 `include_lookup` is a required build flag. The script generators (`migrate`, `--refresh-lookup` and
-`--adopt-build-flags`) refuse a flag string without it, and refuse an unsorted, repeated or unknown one, with one
-message: `build flags '<flags>' are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)`.
+`--adopt-build-flags`) refuse a flag string that is not canonical, with one of two messages (`<flags>` is the string
+you passed). A string without an `include_lookup` entry (after trimming whitespace around each comma-separated
+entry) gets
+`build flags '<flags>' are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)`. A string
+that names `include_lookup` but is unsorted, repeated, unknown, or has an empty or padded entry (`include_lookup,`,
+`clean, include_lookup`) gets `build flags '<flags>' are not canonical (use api.workflow.canonical_build_flags)`.
 The command line always supplies it; a caller of `migrations.mssql_script` passes `canonical_build_flags(...)`.
 
 A database built before `O3SchemaVersion.BuildFlags` existed needs one extra script first:

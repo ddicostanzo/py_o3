@@ -105,14 +105,18 @@ def _check_flags(build_flags: str) -> None:
     """
     Refuse build flags that ``api.workflow.canonical_build_flags`` could not have produced.
 
-    Every build has ``StandardValuesLookup`` (#253), so ``include_lookup`` is always among the names. One message
-    covers both failure kinds (unsorted, repeated or unknown names; no ``include_lookup``); it quotes the flag string
-    and nothing else.
+    Every build has ``StandardValuesLookup`` (#253), so ``include_lookup`` is always among the names. Two fixed-text
+    messages, each quoting the flag string and nothing else: a string with no ``include_lookup`` token (compared after
+    ``strip()``, so ``"clean, include_lookup"`` counts as naming it) is told ``include_lookup`` is required; one that
+    names it but is not exactly ``",".join(sorted(set(names)))`` of known names (unsorted, repeated or unknown names,
+    empty or padded segments) is told only that it is not canonical.
     """
     names = [n for n in build_flags.split(",") if n]
-    if names != sorted(set(names)) or any(n not in _FLAG_NAMES for n in names) or "include_lookup" not in names:
+    if not any(token.strip() == "include_lookup" for token in build_flags.split(",")):
         raise ValueError(f"build flags {build_flags!r} are not canonical: include_lookup is required "
                          f"(use api.workflow.canonical_build_flags)")
+    if build_flags != ",".join(sorted(set(names))) or any(n not in _FLAG_NAMES for n in names):
+        raise ValueError(f"build flags {build_flags!r} are not canonical (use api.workflow.canonical_build_flags)")
 
 
 # ---------------------------------------------------------------- conversion pre-check predicates
@@ -794,7 +798,8 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical (``include_lookup`` is required) or differs from the validated flags.
+        If ``build_flags`` is not canonical (``include_lookup`` is required, or the string is malformed: see
+        ``_check_flags``) or differs from the validated flags.
     MigrationScriptError
         If a change cannot be expressed (for example a column with a DEFAULT constraint that must change, the
         ``to`` schema is needed but ``schemas_dir`` was not given, a snapshot column has fewer codes than values, or
@@ -836,7 +841,8 @@ def adopt_build_flags_script(build_flags: str) -> str:
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical (``include_lookup`` is required).
+        If ``build_flags`` is not canonical (``include_lookup`` is required, or the string is malformed: see
+        ``_check_flags``).
     """
     _check_flags(build_flags)
     header = [
@@ -889,7 +895,8 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     Raises
     ------
     ValueError
-        If ``build_flags`` is not canonical (``include_lookup`` is required).
+        If ``build_flags`` is not canonical (``include_lookup`` is required, or the string is malformed: see
+        ``_check_flags``).
     MigrationScriptError
         If a NumericCode is used by two different values in the schema's value lists (rows repeated verbatim collapse to
         one; the MERGE needs unique codes, see #20), or more than 253 foreign keys would reference

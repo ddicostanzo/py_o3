@@ -15,7 +15,7 @@ from pydicom import dcmread
 
 import cli as top_cli
 from dicom_ingest import cli as ingest_cli
-from dicom_ingest import private_output, run_log, templates
+from dicom_ingest import coded_values, private_output, run_log, templates
 from helpers.enums import ServerToConnect
 from sql import o3_probes
 from tests.dicom_ingest_fixtures import (
@@ -458,14 +458,71 @@ class TestO3ConnectionFailure:
         assert out.err.strip() == "Error: ingest failed (RuntimeError)"
         assert "cannot open the O3 connection" not in out.err and self.SENTINEL not in out.out + out.err
 
-    def test_the_message_is_printed_outside_the_except_block(self, tmp_path, fake_db, monkeypatch):
-        """No exception context chains onto the print, so no driver text can reach a traceback."""
-        fake_db.create_error = ValueError(self.SENTINEL)
+    @pytest.mark.parametrize("failure", ["create_error", "factory", "cursor_error"])
+    def test_the_message_is_printed_outside_the_except_block(self, tmp_path, fake_db, monkeypatch, failure):
+        """No exception context chains onto the print, so no driver text can reach a traceback.
+
+        ``create_error`` ends in the setup ``except``; the factory and the cursor end in the ``O3Unreachable`` branch.
+        """
+        if failure == "create_error":
+            fake_db.create_error = ValueError(self.SENTINEL)
+        elif failure == "factory":
+            fake_db.fail_from = 1
+        else:
+            fake_db.cursor_error = OSError(self.SENTINEL)
         seen = []
         monkeypatch.setattr(ingest_cli, "refusal", lambda message: seen.append(sys.exc_info()[1]) or message)
         _good_plan(tmp_path / "in")
         assert _run(tmp_path / "in", "--template", "Default") == 2
         assert seen == [None]
+
+
+class TestSharedStringCode:
+    """A coded attribute that shares its string code makes ``StandardValueCodes`` raise a plain ``ValueError``; it
+    reaches ``main``, so a dry run and a write run both end in ``Error: ingest failed (ValueError)`` and exit 2 before
+    discovery or any connection. The message and the string code never reach stdout, stderr or the log."""
+
+    CODE = "RTTreatedPlanDetailsXRT_DeliveryDevice"
+
+    @pytest.fixture
+    def shared_code_schema(self, tmp_path, monkeypatch):
+        """A tmp_path copy of the packaged schema whose plain ``Patient_MRN`` attribute carries the Delivery Device
+        string code (a byte patch: no JSON round trip). The packaged file is never touched."""
+        old = b'"StringCode": "Patient_MRN"'
+        raw = coded_values.O3_SCHEMA_PATH.read_bytes()
+        assert coded_values.DELIVERY_DEVICE_ATTRIBUTE == self.CODE
+        assert raw.count(old) == 1
+        patched = raw.replace(old, f'"StringCode": "{self.CODE}"'.encode())
+        assert patched.count(old) == 0 and patched.count(self.CODE.encode()) == raw.count(self.CODE.encode()) + 1
+        # the attribute that now shares the code is the plain one (read only: the copy is written from `patched`)
+        plain = [a for key in json.loads(raw) for a in key["list_attributes"] if a["StringCode"] == "Patient_MRN"]
+        assert len(plain) == 1 and not plain[0]["StandardValuesList"]
+        path = tmp_path / "shared_code_schema.json"
+        path.write_bytes(patched)
+        coded_values.standard_value_codes.cache_clear()
+        monkeypatch.setattr(coded_values, "O3_SCHEMA_PATH", path)
+        yield path
+        coded_values.standard_value_codes.cache_clear()
+
+    def _check(self, tmp_path, caplog, capsys, monkeypatch, *flags):
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setattr(ingest_cli, "discover", lambda *_: pytest.fail("discover ran"))
+        (tmp_path / "in").mkdir()
+        assert _run(tmp_path / "in", "--template", "Default", *flags) == 2
+        out = capsys.readouterr()
+        assert out.err.strip() == "Error: ingest failed (ValueError)"
+        assert "Traceback" not in out.err
+        for text in (out.out, out.err, caplog.text):
+            assert self.CODE not in text and "not unique" not in text
+
+    def test_a_dry_run_aborts_with_the_class_name_only(
+            self, tmp_path, no_db, shared_code_schema, caplog, capsys, monkeypatch):
+        self._check(tmp_path, caplog, capsys, monkeypatch, "--dry-run")
+
+    def test_a_write_run_aborts_before_any_connection(
+            self, tmp_path, fake_db, shared_code_schema, caplog, capsys, monkeypatch):
+        self._check(tmp_path, caplog, capsys, monkeypatch)
+        assert fake_db.conns == [] and fake_db.created == []
 
 
 class TestAbort:
