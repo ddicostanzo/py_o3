@@ -18,11 +18,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
-# The three spellings of the deprecated flag: the CLI option, the keyword argument and the dict key (a quoted name, then
-# ``:`` or ``=``, then True). The pattern is built from pieces so this file does not match itself, and so no exception
-# for it is needed; the literals in the self-tests below are built from pieces for the same reason.
+# The three spellings of the deprecated flag: the CLI option, the keyword argument (the name, ``=``, True) and the dict
+# key (the quoted name, ``:``, True). The name and True are whole words (#268): no letter, digit or underscore before
+# the name or after True. The pattern is built from pieces so this file does not match itself, and so no exception for
+# it is needed; the literals in the self-tests below are built from pieces for the same reason.
 _FLAG = "--include" + "-lookup"
-_FLAG_PATTERN = re.compile(_FLAG + "|include_" + "lookup" + r"""["']?\s*[:=]\s*True""")
+_FLAG_PATTERN = re.compile(_FLAG + "|(?<![A-Za-z0-9_])include_" + "lookup" + r"""(?:\s*=|["']\s*:)\s*True\b""")
 
 # The only places under tests/ that may name the flag: the tests that check the deprecation itself. A key is
 # "<file under tests/>::<Class>::<test>" (a function) or "<file>::<Class>" (a class: its tests and docstring).
@@ -167,6 +168,17 @@ class TestDeprecatedFlag:
         assert not _FLAG_PATTERN.search("canonical_build_flags(" + key + "=False)")
         assert not _FLAG_PATTERN.search("{\"" + key + "\": False}")
         assert not _FLAG_PATTERN.search("a build flag named " + key + ", and no_" + key)
+
+    def test_the_flag_pattern_does_not_match_a_longer_name_or_value(self):
+        """Whole words only (#268): a longer name or value and an unquoted name before ``:`` are not the flag."""
+        key = "include_" + "lookup"
+        assert _FLAG_PATTERN.search("args." + key + " = True")  # an attribute assignment is still the flag
+        assert _FLAG_PATTERN.search("dict(" + key + "=True, clean=True)")
+        assert not _FLAG_PATTERN.search("canonical_build_flags(" + key + "=True" + "ly)")
+        assert not _FLAG_PATTERN.search("canonical_build_flags(no_" + key + "=True)")
+        assert not _FLAG_PATTERN.search("{\"no_" + key + "\": True}")
+        assert not _FLAG_PATTERN.search(key + ": True")
+        assert not _FLAG_PATTERN.search(key + " == True")
 
     def test_a_listed_function_may_name_the_flag(self):
         src = "class TestMainIntegration:\n    def test_include_lookup_is_a_deprecated_no_op(self):\n" \
