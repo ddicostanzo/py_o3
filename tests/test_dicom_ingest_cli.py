@@ -487,7 +487,8 @@ class TestSharedStringCode:
     @pytest.fixture
     def shared_code_schema(self, tmp_path, monkeypatch):
         """A tmp_path copy of the packaged schema whose plain ``Patient_MRN`` attribute carries the Delivery Device
-        string code (a byte patch: no JSON round trip). The packaged file is never touched."""
+        string code (a byte patch: no JSON round trip). The packaged file is never touched. The resolver is checked to
+        refuse the copy for that code, so the abort the tests see has this cause (#268)."""
         old = b'"StringCode": "Patient_MRN"'
         raw = coded_values.O3_SCHEMA_PATH.read_bytes()
         assert coded_values.DELIVERY_DEVICE_ATTRIBUTE == self.CODE
@@ -501,8 +502,12 @@ class TestSharedStringCode:
         path.write_bytes(patched)
         coded_values.standard_value_codes.cache_clear()
         monkeypatch.setattr(coded_values, "O3_SCHEMA_PATH", path)
-        yield path
-        coded_values.standard_value_codes.cache_clear()
+        try:  # a resolver built from the copy (the check failing) must not stay cached for later tests
+            with pytest.raises(ValueError, match=f"^Attribute string code {self.CODE} is not unique in the model$"):
+                coded_values.standard_value_codes()
+            yield path
+        finally:
+            coded_values.standard_value_codes.cache_clear()
 
     def _check(self, tmp_path, caplog, capsys, monkeypatch, *flags):
         caplog.set_level(logging.DEBUG)

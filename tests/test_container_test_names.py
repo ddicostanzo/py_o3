@@ -9,7 +9,8 @@ module with ``hasattr``:
 - each patch target that names a src module: ``mock.patch("pkg.mod.NAME")`` and
   ``monkeypatch.setattr("pkg.mod.NAME", ...)`` with a src top-level first segment (a target that goes through a class,
   ``pkg.mod.Class.attr``, is resolved as far as ``Class``; a target that is itself a src module, such as
-  ``mock.patch("pkg.mod")``, resolves without being imported), and ``mock.patch.object(alias, "NAME")`` and
+  ``mock.patch("pkg.mod")``, resolves without being imported; module names are compared case-sensitively, and a
+  target with an empty segment, ``pkg..mod``, is reported), and ``mock.patch.object(alias, "NAME")`` and
   ``monkeypatch.setattr(alias, "NAME", ...)`` with a module alias (or a dotted module reference) and a literal name;
 - each ``from tests.x import name`` of a ``tests.*`` helper module (a missing helper module is reported too).
 
@@ -27,7 +28,9 @@ Limits that remain (a name the walk cannot see is not checked, it is not reporte
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
+import os
 import re
 import sys
 import types
@@ -54,10 +57,31 @@ CONTAINER_MODULES = (
 REMOVED_NAMES = ("CODED_FK_LOOKUP_TABLE", "_CODED_FK_SQL", "CODED_SCHEMA_REFUSAL", "check_coded_schema")
 
 
+@functools.cache
+def _names_in(directory: Path) -> frozenset[str]:
+    """The entry names of ``directory`` as stored (empty when it is not a directory)."""
+    return frozenset(os.listdir(directory)) if directory.is_dir() else frozenset()
+
+
 def _is_module_under(base: Path, dotted: str) -> bool:
-    """True when ``dotted`` is a module or package under ``base`` (a file or directory exists for it)."""
-    path = base.joinpath(*dotted.split("."))
-    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+    """True when ``dotted`` is a module or package under ``base`` (a file or directory exists for it).
+
+    Every segment must be an identifier, so an empty segment (``sql..x``, ``sql.``) is not a module, and every name is
+    compared with the directory listing by exact name: the file system is case-insensitive on Windows, imports are not
+    (#268).
+    """
+    parts = dotted.split(".")
+    if not all(part.isidentifier() for part in parts):
+        return False
+    directory = base
+    for part in parts[:-1]:
+        if part not in _names_in(directory):
+            return False
+        directory = directory / part
+    last = parts[-1]
+    names = _names_in(directory)
+    return (f"{last}.py" in names and (directory / f"{last}.py").is_file()) or (
+        last in names and "__init__.py" in _names_in(directory / last))
 
 
 def _is_src_module(dotted: str) -> bool:
@@ -119,6 +143,8 @@ def _patch_problems(call: ast.Call, bindings: dict[str, types.ModuleType], filen
         parts = target.split(".")
         if len(parts) < 2 or not _is_src_module(parts[0]):
             return []
+        if not all(parts):
+            return [f"{where}: {target} has an empty segment"]
         depth = max(i for i in range(1, len(parts)) if _is_src_module(".".join(parts[:i])))
         module = importlib.import_module(".".join(parts[:depth]))
         if not hasattr(module, parts[depth]):  # a class is checked, its own attributes are not
@@ -295,6 +321,21 @@ class TestPatchTargets:
     def test_a_missing_module_under_a_src_package_is_still_reported(self):
         source = 'from unittest import mock\n\nmock.patch("sql.no_such_module")\n'
         assert unresolved_names(source, "synthetic.py") == ["synthetic.py:3: sql has no no_such_module"]
+
+    def test_a_module_target_in_the_wrong_case_is_reported_on_every_platform(self):
+        """A file-system check is case-insensitive on Windows; the module names are compared case-sensitively (#268)."""
+        source = 'from unittest import mock\n\nmock.patch("sql.O3_probes")\n'
+        assert unresolved_names(source, "synthetic.py") == ["synthetic.py:3: sql has no O3_probes"]
+
+    @pytest.mark.parametrize("target", ["sql..o3_probes", "sql.o3_probes.", "sql.o3_probes..MSG_CODED_FK"])
+    def test_a_target_with_an_empty_segment_is_reported(self, target):
+        source = f'from unittest import mock\n\nmock.patch("{target}")\n'
+        assert unresolved_names(source, "synthetic.py") == [f"synthetic.py:3: {target} has an empty segment"]
+
+    def test_a_package_in_the_wrong_case_is_not_a_src_module(self):
+        assert _is_src_module("sql.o3_probes") and _is_src_module("sql")
+        assert not _is_src_module("SQL.o3_probes") and not _is_src_module("sql.O3_probes") and not _is_src_module("SQL")
+        assert not _is_src_module("sql..o3_probes") and not _is_src_module("sql.") and not _is_src_module("")
 
     def test_a_string_target_outside_src_is_ignored(self):
         source = 'from unittest import mock\n\nmock.patch("os.path.gone")\nmock.patch("builtins.open")\n'
