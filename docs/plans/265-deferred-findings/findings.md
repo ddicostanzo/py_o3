@@ -72,3 +72,15 @@ Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests
 - README quotes both messages; a test checks them (whitespace-collapsed, utf-8).
 - Gotcha: the repo is LF (`* text=auto eol=lf`, `src/Resources/**` is `-text`); a Python text-mode rewrite on Windows
   writes CRLF and makes the whole-file diff. Rewrote edited files with LF (sed `s/\r$//`) before staging.
+## task-02
+
+- Files: `tests/test_dicom_ingest_cli.py` only (no src change). New class `TestSharedStringCode` (dry run with
+  `no_db`, write run with `fake_db`); `test_the_message_is_printed_outside_the_except_block` parametrized over
+  `create_error`, the connection factory (`fail_from = 1`) and `cursor_error`.
+- Decisions: the byte-patched schema copy lives in tmp_path (fixture `shared_code_schema`); the fixture clears
+  `coded_values.standard_value_codes`'s cache before and after, and `monkeypatch` restores `O3_SCHEMA_PATH`. The
+  packaged file is read only. Only `coded_values` was added to the module's `dicom_ingest` import.
+- RED: without the `O3_SCHEMA_PATH` patch both tests fail with "discover ran" (no abort); a wrong expected class name
+  (`KeyError`) fails both.
+- Gotchas: `tests/test_dicom_coded_values.py` does not exist; the whole `tests/test_dicom_*.py` set passes (528), so
+  the cache clearing does not leak.
