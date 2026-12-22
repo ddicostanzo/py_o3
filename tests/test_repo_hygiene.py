@@ -252,7 +252,9 @@ class TestTrackedTestPaths:
 
     @_GIT_CHECKOUT
     def test_inherited_git_variables_do_not_redirect_the_call(self, tmp_path, monkeypatch):
-        # a hook exports GIT_DIR and GIT_INDEX_FILE; the call must not follow them to another (here: no) repository
+        # a hook exports GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE; the call must not follow them to another (here:
+        # no) repository
         monkeypatch.setenv("GIT_DIR", str(tmp_path / "no_such_git_dir"))
         monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "no_such_index"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "no_such_work_tree"))
         assert "test_repo_hygiene.py" in _tracked_test_paths()

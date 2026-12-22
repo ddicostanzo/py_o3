@@ -1021,11 +1021,12 @@ def _functions_of(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]
     return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
 
-def _the_function(functions: list[ast.FunctionDef | ast.AsyncFunctionDef], name: str):
+def _the_function(functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+                  name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     """The one def called ``name``; fails (not asserts) when there are none or several, so a duplicate is caught."""
     found = [function for function in functions if function.name == name]
     if len(found) != 1:
-        pytest.fail(f"expected exactly one def of {name} in rules.py, found {len(found)}")
+        pytest.fail(f"expected exactly one def of {name}, found {len(found)}")
     return found[0]
 
 

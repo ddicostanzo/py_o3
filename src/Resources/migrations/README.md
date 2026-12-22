@@ -39,7 +39,8 @@ scripts can leave the earlier ones behind.
 
 `include_lookup` is a required build flag. The script generators (`migrate`, `--refresh-lookup` and
 `--adopt-build-flags`) refuse a flag string that is not canonical, with one of two messages (`<flags>` is the string
-you passed). A string without an `include_lookup` entry (after trimming spaces around each comma-separated entry) gets
+you passed). A string without an `include_lookup` entry (after trimming whitespace around each comma-separated
+entry) gets
 `build flags '<flags>' are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)`. A string
 that names `include_lookup` but is unsorted, repeated, unknown, or has an empty or padded entry (`include_lookup,`,
 `clean, include_lookup`) gets `build flags '<flags>' are not canonical (use api.workflow.canonical_build_flags)`.
