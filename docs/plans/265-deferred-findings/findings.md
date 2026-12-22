@@ -62,3 +62,13 @@ Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a
   lookup helper does.
 - Gotcha: `pytest.fail.Exception` is the exception class to use in `pytest.raises` for `pytest.fail`.
 - Verified: `tests/aria_load/` + `tests/test_repo_hygiene.py`: 2711 passed, 2 skipped; `ruff check .` clean.
+## task-01
+
+Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests/test_migration_script.py.
+
+- `_check_flags`: presence test on stripped tokens of the raw split (missing include_lookup keeps the old text);
+  otherwise `build_flags != ",".join(sorted(set(names)))` or an unknown name gives the new text without the
+  "include_lookup is required" clause. `names` stays the raw non-empty segments.
+- README quotes both messages; a test checks them (whitespace-collapsed, utf-8).
+- Gotcha: the repo is LF (`* text=auto eol=lf`, `src/Resources/**` is `-text`); a Python text-mode rewrite on Windows
+  writes CRLF and makes the whole-file diff. Rewrote edited files with LF (sed `s/\r$//`) before staging.

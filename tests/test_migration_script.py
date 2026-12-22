@@ -1085,24 +1085,57 @@ class TestRefreshLookup:
 
 
 class TestCheckFlags:
-    """``_check_flags`` needs ``include_lookup``: every build has the lookup (#253)."""
+    """
+    ``_check_flags`` needs ``include_lookup`` (every build has the lookup, #253) and a canonical string.
+
+    Two messages: a string whose stripped comma-separated tokens lack ``include_lookup`` is told it is required; one
+    that names it but is unsorted, repeated, unknown or has empty or padded segments is told only that it is not
+    canonical.
+    """
 
     @staticmethod
     def _message(flags: str) -> str:
         return (f"build flags {flags!r} are not canonical: include_lookup is required "
                 f"(use api.workflow.canonical_build_flags)")
 
-    def test_flags_without_include_lookup_are_refused_with_the_one_pinned_message(self):
-        for bad in ("phi_allowed", "", "include_patient_hash,phi_allowed", "clean"):
+    @staticmethod
+    def _malformed(flags: str) -> str:
+        return f"build flags {flags!r} are not canonical (use api.workflow.canonical_build_flags)"
+
+    def test_flags_without_include_lookup_are_refused_with_the_required_message(self):
+        for bad in ("", "phi_allowed", "include_patient_hash,phi_allowed", "clean", "phi_allowed,bogus", "phi_allowed,"):
             with pytest.raises(ValueError) as info:
                 mssql_script._check_flags(bad)
             assert str(info.value) == self._message(bad)
 
-    def test_the_other_failure_kinds_have_the_same_message(self):
-        for bad in ("phi_allowed,include_lookup", "include_lookup,bogus", "include_lookup,include_lookup"):
+    def test_malformed_flags_that_name_include_lookup_get_the_other_message(self):
+        for bad in ("include_lookup,bogus", "phi_allowed,include_lookup", "include_lookup,include_lookup",
+                    "include_lookup,", ",include_lookup", "include_lookup,,phi_allowed", "clean, include_lookup",
+                    " include_lookup"):
             with pytest.raises(ValueError) as info:
                 mssql_script._check_flags(bad)
-            assert str(info.value) == self._message(bad)
+            assert str(info.value) == self._malformed(bad)
+            assert "include_lookup is required" not in str(info.value)
+
+    def test_adopt_refuses_a_trailing_comma_with_the_malformed_message(self):
+        with pytest.raises(ValueError) as info:
+            adopt_build_flags_script("include_lookup,")
+        assert str(info.value) == self._malformed("include_lookup,")
+
+    def test_every_canonical_flag_string_passes(self):
+        for clean in (False, True):
+            for include_patient_hash in (False, True):
+                for phi_allowed in (False, True):
+                    mssql_script._check_flags(canonical_build_flags(clean=clean,
+                                                                    include_patient_hash=include_patient_hash,
+                                                                    phi_allowed=phi_allowed))
+
+    def test_the_readme_quotes_both_messages(self):
+        text = " ".join((ROOT / "src" / "Resources" / "migrations" / "README.md").read_text(encoding="utf-8").split())
+        for sample in ("phi_allowed", "include_lookup,bogus"):
+            with pytest.raises(ValueError) as info:
+                mssql_script._check_flags(sample)
+            assert str(info.value).replace(repr(sample), "'<flags>'") in text
 
     def test_the_canonical_flags_pass(self):
         mssql_script._check_flags(canonical_build_flags())
