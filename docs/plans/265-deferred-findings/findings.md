@@ -47,6 +47,7 @@ Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a
 - TDD: the module-only test failed first (`sql has no o3_probes`), passed after the early return.
 - Verify: container-names and hygiene tests ran (59 passed, no skips under `-rs`); ruff clean.
 - Gotcha: the module skips without pyodbc; the venv has it, so check `-rs` shows no skip.
+
 ## task-03
 
 - Files changed: `tests/aria_load/test_maps.py` (only).
@@ -62,6 +63,7 @@ Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a
   lookup helper does.
 - Gotcha: `pytest.fail.Exception` is the exception class to use in `pytest.raises` for `pytest.fail`.
 - Verified: `tests/aria_load/` + `tests/test_repo_hygiene.py`: 2711 passed, 2 skipped; `ruff check .` clean.
+
 ## task-01
 
 Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests/test_migration_script.py.
@@ -72,6 +74,7 @@ Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests
 - README quotes both messages; a test checks them (whitespace-collapsed, utf-8).
 - Gotcha: the repo is LF (`* text=auto eol=lf`, `src/Resources/**` is `-text`); a Python text-mode rewrite on Windows
   writes CRLF and makes the whole-file diff. Rewrote edited files with LF (sed `s/\r$//`) before staging.
+
 ## task-02
 
 - Files: `tests/test_dicom_ingest_cli.py` only (no src change). New class `TestSharedStringCode` (dry run with
@@ -84,6 +87,7 @@ Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests
   (`KeyError`) fails both.
 - Gotchas: `tests/test_dicom_coded_values.py` does not exist; the whole `tests/test_dicom_*.py` set passes (528), so
   the cache clearing does not leak.
+
 ## task-05
 
 Files: `tests/test_repo_hygiene.py`, `tests/test_workflow.py`.
@@ -98,3 +102,24 @@ Files: `tests/test_repo_hygiene.py`, `tests/test_workflow.py`.
 - Gotcha: the real scan reads the working-tree content of tracked files only; a new test file is checked after `git add`.
 - Verified: `pytest -rs` on test_repo_hygiene.py and test_workflow.py: 67 passed, none skipped; `-X utf8=0` run passes;
   ruff clean.
+
+## task-06
+
+- On `3eb37d2`: no `??` under tests/ or src/; no change to tests/fixtures or src/Resources JSON; `ruff check .` clean;
+  `compileall -q src` ok; `pytest -rs`: 5697 passed, 110 skipped (container, POSIX-only, packaging, symlink/FIFO; no
+  skip from test_container_test_names or the hygiene git tests); `PYTHONUTF8=0 ... -X utf8=0 -m pytest`: 5697 passed,
+  110 skipped.
+
+## review-group-1 (task-01..05; ffdc39b..3eb37d2)
+
+Fresh-context Opus. Every criterion met (read and run); no new test is vacuous. No BLOCKING, no WARNING. NOTEs:
+- N1 `tests/test_repo_hygiene.py`: `_FLAG_PATTERN` has no word boundaries (over-matches only; the spec allows it).
+- N2 `src/Resources/migrations/README.md`: says "trimming spaces"; `strip()` trims all whitespace.
+- N3 `tests/test_container_test_names.py`: `is_file()` is case-insensitive on Windows, so `sql.O3_probes` passes
+  locally (Linux CI reports it); an empty-segment target (`sql..o3_probes`) returns `[]`.
+- N4 `tests/test_repo_hygiene.py`: the env test sets GIT_DIR and GIT_INDEX_FILE, not GIT_WORK_TREE.
+- N5 `tests/aria_load/test_maps.py`: `_the_function` has no return annotation; its message says "in rules.py" for
+  synthetic sources too.
+- N6 findings.md: no blank line before some task headings (fixed with this section).
+- N7 `tests/test_dicom_ingest_cli.py`: the cause is pinned only indirectly (the fixture could assert the resolver
+  raises "not unique").
