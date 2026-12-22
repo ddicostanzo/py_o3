@@ -408,7 +408,7 @@ class TestCanonicalBuildFlags:
 
     @pytest.mark.parametrize("kwargs, expected", [
         ({"phi_allowed": True}, "include_lookup,phi_allowed"),
-        ({"include_lookup": True, "phi_allowed": True}, "include_lookup,phi_allowed"),
+        ({"include_lookup": False, "phi_allowed": True}, "include_lookup,phi_allowed"),
         ({"clean": True, "include_patient_hash": True}, "clean,include_lookup,include_patient_hash"),
     ])
     def test_subsets(self, kwargs, expected):

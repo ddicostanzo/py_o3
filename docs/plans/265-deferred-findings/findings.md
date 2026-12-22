@@ -84,3 +84,17 @@ Files: src/migrations/mssql_script.py, src/Resources/migrations/README.md, tests
   (`KeyError`) fails both.
 - Gotchas: `tests/test_dicom_coded_values.py` does not exist; the whole `tests/test_dicom_*.py` set passes (528), so
   the cache clearing does not leak.
+## task-05
+
+Files: `tests/test_repo_hygiene.py`, `tests/test_workflow.py`.
+
+- `_FLAG_PATTERN` = the CLI option, or `include_lookup`, an optional quote, optional spaces, `:` or `=`, optional spaces,
+  `True` (literals built from pieces). No word boundary, so `no_include_lookup=True` still matches as before.
+  `test_workflow.py::TestCanonicalBuildFlags::test_subsets` passes `False` in the case that passed `True`.
+- `_tracked_test_paths()` (`git ls-files -z -- tests`, `check=True`, env without GIT_DIR / GIT_INDEX_FILE /
+  GIT_WORK_TREE, UTF-8 decode, empty entries dropped, `tests/` stripped). `_scan_tests(root, rels)` is pure.
+- The git `skipif` is now one module constant, `_GIT_CHECKOUT`, defined above the first class and used by the three
+  sibling git tests and the new ones (same condition as before).
+- Gotcha: the real scan reads the working-tree content of tracked files only; a new test file is checked after `git add`.
+- Verified: `pytest -rs` on test_repo_hygiene.py and test_workflow.py: 67 passed, none skipped; `-X utf8=0` run passes;
+  ruff clean.

@@ -7,6 +7,7 @@ parent folder, so the ``scripts/`` case (the venv block's ``[Ss]cripts`` used to
 check the deprecation itself (``DEPRECATION_TESTS``).
 """
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -17,10 +18,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
-# Both spellings of the deprecated flag (the CLI option and the keyword argument). The pattern is built from pieces so
-# this file does not match itself, and so no exception for it is needed.
+# The three spellings of the deprecated flag: the CLI option, the keyword argument and the dict key (a quoted name, then
+# ``:`` or ``=``, then True). The pattern is built from pieces so this file does not match itself, and so no exception
+# for it is needed; the literals in the self-tests below are built from pieces for the same reason.
 _FLAG = "--include" + "-lookup"
-_FLAG_PATTERN = re.compile(_FLAG + "|include_" + "lookup=True")
+_FLAG_PATTERN = re.compile(_FLAG + "|include_" + "lookup" + r"""["']?\s*[:=]\s*True""")
 
 # The only places under tests/ that may name the flag: the tests that check the deprecation itself. A key is
 # "<file under tests/>::<Class>::<test>" (a function) or "<file>::<Class>" (a class: its tests and docstring).
@@ -30,17 +32,21 @@ DEPRECATION_TESTS = frozenset({
     "test_migration_cli.py::TestIncludeLookupIsDeprecated",
 })
 
+# The tests that run git skip outside a checkout (no git on PATH, or no .git)
+_GIT_CHECKOUT = pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(),
+                                   reason="needs a git checkout")
+
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 class TestGitignore:
-    @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+    @_GIT_CHECKOUT
     def test_no_tracked_file_is_gitignored(self):
         out = subprocess.run(["git", "ls-files", "-ci", "--exclude-standard"], cwd=ROOT,
                              capture_output=True, text=True, check=True).stdout.split()
         assert out == []
 
-    @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+    @_GIT_CHECKOUT
     def test_new_file_under_scripts_is_not_ignored(self):
         # check-ignore exits 1 when the path is not ignored; the file need not exist
         r = subprocess.run(["git", "check-ignore", "-q", "scripts/new_tool.sh"], cwd=ROOT)
@@ -48,7 +54,7 @@ class TestGitignore:
 
 
 class TestPersonalPaths:
-    @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
+    @_GIT_CHECKOUT
     def test_no_tracked_file_names_a_windows_user_profile(self):
         # a placeholder such as C:/Users/<you>/ is fine; a real profile name is a personal detail in history
         r = subprocess.run(["git", "grep", "-n", "-I", "-i", "-E", r"[a-z]:[/\\]+users[/\\]+[a-z0-9._-]+[/\\]"],
@@ -103,22 +109,41 @@ def _flag_violations(rel: str, text: str) -> list[str]:
     return problems
 
 
-def _scan_tests(root: Path) -> list[str]:
-    """Violations over every text file under ``root`` (skips ``__pycache__`` and binary files, those with a NUL)."""
+def _tracked_test_paths() -> list[str]:
+    """The files git tracks under ``tests/``, as POSIX paths relative to ``tests/`` (read-only: ``git ls-files``).
+
+    A file that is not yet staged is not listed, so a new test file is checked once it is ``git add``-ed (CI sees it
+    once committed). Inherited ``GIT_DIR``, ``GIT_INDEX_FILE`` and ``GIT_WORK_TREE`` (a hook exports them) are dropped,
+    so the call reads this checkout and not another repository. The output is decoded as UTF-8, not the locale.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    out = subprocess.run(["git", "ls-files", "-z", "--", "tests"], cwd=ROOT, env=env,
+                         capture_output=True, check=True).stdout
+    entries = [e for e in out.decode("utf-8").split("\0") if e]
+    return [e.removeprefix("tests/") for e in entries]
+
+
+def _scan_tests(root: Path, rels: list[str]) -> list[str]:
+    """Violations over the listed files under ``root`` (paths relative to ``root``).
+
+    Skips a path that is not a regular file, one under ``__pycache__`` and one with a NUL (binary).
+    """
     problems = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or "__pycache__" in path.relative_to(root).parts:
+    for rel in sorted(rels):
+        path = root / rel
+        if "__pycache__" in Path(rel).parts or not path.is_file():
             continue
         data = path.read_bytes()
         if b"\0" in data:
             continue
-        problems += _flag_violations(path.relative_to(root).as_posix(), data.decode("utf-8", errors="replace"))
+        problems += _flag_violations(Path(rel).as_posix(), data.decode("utf-8", errors="replace"))
     return problems
 
 
 class TestDeprecatedFlag:
-    def test_no_file_under_tests_names_the_deprecated_flag_outside_the_deprecation_tests(self):
-        assert _scan_tests(TESTS) == []
+    @_GIT_CHECKOUT
+    def test_no_tracked_file_under_tests_names_the_deprecated_flag_outside_the_deprecation_tests(self):
+        assert _scan_tests(TESTS, _tracked_test_paths()) == []
 
     def test_every_deprecation_test_still_names_the_flag(self):
         """A stale allowlist entry (renamed or cleaned test) is an exemption for nothing."""
@@ -131,11 +156,17 @@ class TestDeprecatedFlag:
             body = text.splitlines()[first - 1:last]
             assert any(_FLAG_PATTERN.search(line) for line in body), key
 
-    def test_the_flag_pattern_matches_both_spellings_and_nothing_else(self):
+    def test_the_flag_pattern_matches_the_three_spellings_and_nothing_else(self):
+        # the three spellings: CLI option, keyword argument, dict key (literals built from pieces: the scan reads this file)
+        key = "include_" + "lookup"
         assert _FLAG_PATTERN.search("main(['" + _FLAG + "'])")
-        assert _FLAG_PATTERN.search("canonical_build_flags(include_" + "lookup=True)")
-        assert not _FLAG_PATTERN.search("canonical_build_flags(include_" + "lookup=False)")
-        assert not _FLAG_PATTERN.search("a build flag named include_lookup, and no_include_lookup")
+        assert _FLAG_PATTERN.search("canonical_build_flags(" + key + "=True)")
+        assert _FLAG_PATTERN.search("canonical_build_flags(" + key + " = True)")
+        assert _FLAG_PATTERN.search("{\"" + key + "\": True}")
+        assert _FLAG_PATTERN.search("{'" + key + "': True}")
+        assert not _FLAG_PATTERN.search("canonical_build_flags(" + key + "=False)")
+        assert not _FLAG_PATTERN.search("{\"" + key + "\": False}")
+        assert not _FLAG_PATTERN.search("a build flag named " + key + ", and no_" + key)
 
     def test_a_listed_function_may_name_the_flag(self):
         src = "class TestMainIntegration:\n    def test_include_lookup_is_a_deprecated_no_op(self):\n" \
@@ -190,12 +221,38 @@ class TestDeprecatedFlag:
     def test_a_python_file_without_a_match_is_not_parsed(self):
         assert _flag_violations("test_x.py", "def broken(:\n") == []
 
-    def test_the_scan_reads_text_files_and_skips_pycache_and_binary_files(self, tmp_path):
+    def test_the_scan_reads_listed_text_files_and_skips_pycache_and_binary_files(self, tmp_path):
         (tmp_path / "sub").mkdir()
         (tmp_path / "__pycache__").mkdir()
         (tmp_path / "__pycache__" / "a.py").write_text(_FLAG, encoding="utf-8")
         (tmp_path / "sub" / "blob.bin").write_bytes(b"\0" + _FLAG.encode())
         (tmp_path / "sub" / "notes.md").write_text(f"use {_FLAG}\n", encoding="utf-8")
         (tmp_path / "sub" / "latin.txt").write_bytes(b"\xe9 " + _FLAG.encode())
-        problems = _scan_tests(tmp_path)
+        rels = ["__pycache__/a.py", "sub/blob.bin", "sub/notes.md", "sub/latin.txt"]
+        problems = _scan_tests(tmp_path, rels)
         assert sorted(p.split(":")[0] for p in problems) == ["sub/latin.txt", "sub/notes.md"]
+
+    def test_the_scan_reads_only_the_listed_paths(self, tmp_path):
+        (tmp_path / "listed.md").write_text(f"use {_FLAG}\n", encoding="utf-8")
+        (tmp_path / "scratch.md").write_text(f"use {_FLAG}\n", encoding="utf-8")
+        assert [p.split(":")[0] for p in _scan_tests(tmp_path, ["listed.md"])] == ["listed.md"]
+        assert _scan_tests(tmp_path, []) == []
+
+    def test_a_listed_path_that_is_missing_or_not_a_regular_file_is_skipped(self, tmp_path):
+        (tmp_path / "a_dir").mkdir()
+        assert _scan_tests(tmp_path, ["gone.md", "a_dir"]) == []
+
+
+class TestTrackedTestPaths:
+    @_GIT_CHECKOUT
+    def test_the_paths_are_tests_relative_posix_paths(self):
+        paths = _tracked_test_paths()
+        assert "test_repo_hygiene.py" in paths and "aria_load/test_maps.py" in paths
+        assert all(p and not p.startswith("tests/") for p in paths)
+
+    @_GIT_CHECKOUT
+    def test_inherited_git_variables_do_not_redirect_the_call(self, tmp_path, monkeypatch):
+        # a hook exports GIT_DIR and GIT_INDEX_FILE; the call must not follow them to another (here: no) repository
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "no_such_git_dir"))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "no_such_index"))
+        assert "test_repo_hygiene.py" in _tracked_test_paths()
