@@ -123,3 +123,12 @@ Fresh-context Opus. Every criterion met (read and run); no new test is vacuous. 
 - N6 findings.md: no blank line before some task headings (fixed with this section).
 - N7 `tests/test_dicom_ingest_cli.py`: the cause is pinned only indirectly (the fixture could assert the resolver
   raises "not unique").
+
+## review-loop-pass-1 (PR #267)
+
+- `/code-review high 267`: no important findings. Spec axis (fresh Opus): every criterion met, no BLOCKING or WARNING.
+- Trivial, fixed in `fix(review)`: N2 (README "trimming whitespace"), N4 (env test also sets GIT_WORK_TREE), N5
+  (`_the_function` return annotation; message no longer says "in rules.py"). N6 fixed earlier.
+- Deferred to #268: N1 (regex word boundaries), N3 (case-insensitive / empty-segment module targets), N7 (assert the
+  shared-code refusal in the fixture).
+- No BLOCKING fix, so no verification pass. The pre-push gate ran the full suite on the merged head `bf6a0ed`.
