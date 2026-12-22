@@ -1,0 +1,66 @@
+# #270 findings (shared by every task)
+
+Read this before exploring. When done, append short findings, decisions and gotchas under `## <task-id>` (append
+only).
+
+## Contract
+
+- Spec: `docs/specs/2026-12-22-multi-value-coded-270.md` (decisions D1-D15, acceptance criteria AC1-AC23).
+- Plan: `docs/plans/multi-value-coded-270/plan.json`. Your task's `criteria` are the contract. Never weaken one; if
+  one cannot be met, stop and report what you tried, the observed value and why.
+- Review record: `docs/plans/multi-value-coded-270/plan-review.md`.
+
+## The temporary switch
+
+- `base/o3_standard_value.py` holds `_MULTI_VALUE_STORAGE` (False). `is_multi_coded` is always False while it is
+  off, so every existing test keeps passing.
+- New-path tests turn it on per test with the `multi_value_storage` fixture (tests/conftest.py). They build their
+  model, `RowSchema` and snapshot inside the test, never from a module-scoped fixture. They run in-process only: a
+  subprocess such as `py-o3` never sees the switch.
+- No other module reads the switch, and nothing caches an `is_multi_coded` result.
+- task-09 removes the switch and the fixture, and migrates the existing tests.
+
+## Guardrails (every task)
+
+- **Venv.** Use your own venv: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-270-<task-id>` on every `uv run`.
+  Never use the repo `.venv` on U: (a network share), and never use another task's venv.
+- **Verify.** Run the full suite and `ruff check .` before you finish.
+  - If you touch code that reads DDL or files, also run
+    `PYTHONUTF8=0 UV_PROJECT_ENVIRONMENT=... uv run --extra dev python -X utf8=0 -m pytest -q`.
+  - Stage new test files (`git add <file>`) before the verification run: the hygiene scan reads tracked files only.
+- **Files.**
+  - The repo is LF (`* text=auto eol=lf`; `src/Resources/**` is `-text`). Check `git ls-files --eol` on edited files.
+  - Stage files by name, never `git add -A`. `.dev-worktrees.json` and `SCOPE.md` are ignored via `.git/info/exclude`.
+  - Leave alone: the untracked `scripts/clinical_lattice_rerun.py`, `dry*.json`, `load_20_run*.json`,
+    `docs/handoffs/*`.
+- **Commits.** Commit with `git commit -F <file>` (a message file in the scratchpad).
+- **Data.** SYNTHETIC_/FAKE_ test data only.
+  - Messages carry table, column and count names only, never a stored value or a patient identifier.
+- **Fixtures.**
+  - Never edit the 2025 DDL goldens (`tests/fixtures/ddl/*.sql`).
+  - Decisions fixtures change only via `migration-draft`.
+- **No local Docker.** The container tests (`tests/test_*_mssql.py`, `tests/test_integration.py`) skip locally and
+  run only in CI `integration.yml`.
+- **Vault notes.**
+  - New FKs are `ON DELETE NO ACTION ON UPDATE NO ACTION`: a cascade fails on SQL Server with Msg 1785
+    ([[on-update-cascade-multiple-cascade-paths-msg-1785]]).
+  - When emptying a temporal history table, run versioning OFF, the DELETE and versioning ON as separate batches;
+    renames work with versioning ON ([[temporal-history-table-test-and-teardown-traps]]).
+  - A PostgreSQL `<T>History` is a `LIKE` copy that matches only at creation, so value tables get their history only
+    through `table_suffix` ([[like-including-all-guarantees-column-order-once]]).
+
+## Merge gates (orchestrator, Steps 2.7-2.10; user decision 2026-12-22)
+
+- **Open the PR early.** Push and open the PR, labelled `integration`, right after task-10 and task-11 merge into
+  `feat/270-multi-value-coded`, before the review round.
+- **A red `integration.yml` run** is handled like a failing test (Step 2.4g): read the log, find the root cause, fix,
+  re-run the local suite and push. Three failed attempts on the same failure means a 2.11 safe halt.
+- **Before the auto-merge**, both must hold on the PR head SHA, or the run halts at 2.11 with no merge:
+  - `gh pr checks <n> --required` all pass;
+  - `gh run list --workflow integration.yml --branch feat/270-multi-value-coded --json headSha,status,conclusion`
+    shows a completed success run for that SHA.
+- **Merge** with `gh pr merge <n> --squash`, without `--delete-branch`; then clean up by hand.
+
+## Decisions Log
+
+- 2026-12-22: plan committed as `893cd16` after three plan-review rounds and an advisor pass.
