@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "_check_flags: two messages, empty segments refused, presence on stripped tokens; README pinned",
+      "depends_on": [],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "src/Resources/migrations/README.md",
+        "tests/test_migration_script.py"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "modify",
+        "src/Resources/migrations/README.md": "modify",
+        "tests/test_migration_script.py": "modify"
+      },
+      "test_approach": "Unit tests in tests/test_migration_script.py (TestCheckFlags and the public-generator tests), no database. Spec docs/specs/2026-12-21-265-deferred-findings.md: Problem 1, Decisions > Item 1, AC1-AC4.",
+      "criteria": [
+        "_check_flags on \"include_lookup,bogus\", \"phi_allowed,include_lookup\", \"include_lookup,include_lookup\", \"include_lookup,\", \",include_lookup\", \"include_lookup,,phi_allowed\", \"clean, include_lookup\" and \" include_lookup\" raises ValueError whose text equals f\"build flags {flags!r} are not canonical (use api.workflow.canonical_build_flags)\" and does not contain 'include_lookup is required'; adopt_build_flags_script(\"include_lookup,\") raises the same text",
+        "_check_flags on \"\", \"phi_allowed\", \"include_patient_hash,phi_allowed\", \"clean\", \"phi_allowed,bogus\" and \"phi_allowed,\" raises ValueError whose text equals f\"build flags {flags!r} are not canonical: include_lookup is required (use api.workflow.canonical_build_flags)\" (today's text, unchanged)",
+        "include_lookup counts as present when a comma-separated token equals it after strip() (only the presence test strips); names = [n for n in build_flags.split(\",\") if n] stays raw for the _FLAG_NAMES membership test and for the join, and the raw build_flags must equal \",\".join(sorted(set(names)))",
+        "All 8 outputs of canonical_build_flags (every combination of clean, include_patient_hash, phi_allowed) pass _check_flags; migration_script, lookup_refresh_script and adopt_build_flags_script still refuse a string without include_lookup with the 'include_lookup is required' text; the flag check still runs before migration_script's 'differ' check; the existing match=\"not canonical\" tests pass unchanged",
+        "TestCheckFlags::test_the_other_failure_kinds_have_the_same_message is replaced by a test pinning the new text; the TestCheckFlags class docstring, the _check_flags docstring and the Raises lines of migration_script, lookup_refresh_script and adopt_build_flags_script describe both messages",
+        "src/Resources/migrations/README.md quotes both messages with '<flags>' for the flag string and says which applies when; a test asserts, for the samples \"phi_allowed\" and \"include_lookup,bogus\", that str(err).replace(repr(sample), \"'<flags>'\") is contained in the README text read with encoding=\"utf-8\" and whitespace-collapsed (\" \".join(text.split()))"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "ingest-dicom CLI tests: shared-string-code abort pinned; exc_info test parametrized over the O3Unreachable branch",
+      "depends_on": [],
+      "files": [
+        "tests/test_dicom_ingest_cli.py"
+      ],
+      "file_ops": {
+        "tests/test_dicom_ingest_cli.py": "modify"
+      },
+      "test_approach": "CLI tests through the module's existing _run helper and fake_db / no_db fixtures; the shared-code schema is a byte-patched copy of src/Resources/O3_20261106_Fixed.json in tmp_path. Test-only: no src change. Spec Problem 2-3, Decisions > Item 2-3, AC5-AC6.",
+      "criteria": [
+        "A fixture clears dicom_ingest.coded_values.standard_value_codes's cache before and after, and points coded_values.O3_SCHEMA_PATH at a tmp_path copy of the packaged schema made with read_bytes().replace(...) on the plain attribute Patient_MRN's b'\"StringCode\": \"Patient_MRN\"' bytes, changed to RTTreatedPlanDetailsXRT_DeliveryDevice (coded_values.DELIVERY_DEVICE_ATTRIBUTE); it asserts exactly one occurrence was replaced and that the chosen attribute has no StandardValuesList; no JSON round trip; the no-StandardValuesList check may use a read-only json.loads(path.read_bytes()), and the copy itself is written only from the replaced bytes",
+        "With caplog.set_level(logging.DEBUG) first, run as a dry run (with no_db) and as a write run (with fake_db), ingest-dicom exits 2 with stderr.strip() == 'Error: ingest failed (ValueError)', no 'Traceback' in stderr, and neither the string code RTTreatedPlanDetailsXRT_DeliveryDevice nor 'not unique' appears in stdout, stderr or caplog.text",
+        "discover is monkeypatched on the CLI module to fail the test if called, and the write run opens no connection (fake_db.conns == [] and fake_db.created == [])",
+        "test_the_message_is_printed_outside_the_except_block is parametrized over three failures: fake_db.create_error, fake_db.fail_from = 1 (the connection factory) and fake_db.cursor_error; each exits 2 and records sys.exc_info()[1] is None inside refusal"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "test_maps _functions_of: every FunctionDef and AsyncFunctionDef node; _the_function fails on ambiguity",
+      "depends_on": [],
+      "files": [
+        "tests/aria_load/test_maps.py"
+      ],
+      "file_ops": {
+        "tests/aria_load/test_maps.py": "modify"
+      },
+      "test_approach": "AST self-tests on synthetic source strings in tests/aria_load/test_maps.py, plus the existing RULES_LITERALS / NOT_CODED tests over src/aria_load/rules.py. Spec Problem 4, Decisions > Item 4, AC7.",
+      "criteria": [
+        "_functions_of returns a list of ast.FunctionDef and ast.AsyncFunctionDef nodes in ast.walk order (two same-name defs give two nodes); _returned_literals accepts both node types",
+        "_unlisted_literal_functions checks every node: a self-test shows it reports an unlisted literal-returning async def, and that the result for two unlisted literal-returning same-name defs named dup is exactly [\"dup\", \"dup\"]",
+        "A new helper _the_function(functions, name) returns the single def with that name and otherwise calls pytest.fail with a message naming the function and the number of defs found; self-tests use pytest.raises(pytest.fail.Exception, match=<name>) for two vital_status defs and for a missing name, and cover the one-def case",
+        "Every lookup by name in the RULES_LITERALS and NOT_CODED_FUNCTIONS tests goes through _the_function, and those tests pass against the current src/aria_load/rules.py"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "test_container_test_names _patch_problems: a module-only patch target resolves without import",
+      "depends_on": [],
+      "files": [
+        "tests/test_container_test_names.py"
+      ],
+      "file_ops": {
+        "tests/test_container_test_names.py": "modify"
+      },
+      "test_approach": "Self-tests of unresolved_names on synthetic source in tests/test_container_test_names.py (the module skips without pyodbc, as today). Spec Problem 5, Decisions > Item 5, AC8.",
+      "criteria": [
+        "_patch_problems returns [] for a string patch target whose whole dotted name is a src module (_is_src_module(target)), before any import or hasattr; the module docstring names this form",
+        "A self-test that makes sql.o3_probes absent with monkeypatch.delitem(sys.modules, \"sql.o3_probes\", raising=False) and monkeypatch.delattr(sql, \"o3_probes\", raising=False) (never a bare del) shows unresolved_names('from unittest import mock\\nmock.patch(\"sql.o3_probes\")\\n') == [], and that \"sql.o3_probes\" is still not in sys.modules afterwards",
+        "Separate self-tests show mock.patch(\"sql.o3_probes.GONE\") and mock.patch(\"sql.no_such_module\") are still reported, with the existing message shape '<file>:<line>: <module> has no <name>'",
+        "The real scan of the four container modules still reports nothing",
+        "The new self-tests run, not skip, in the local verify run (pytest -rs shows no skip for tests/test_container_test_names.py)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "test_repo_hygiene: dict-key flag spelling matched; scan of tracked test files only",
+      "depends_on": [],
+      "files": [
+        "tests/test_repo_hygiene.py",
+        "tests/test_workflow.py"
+      ],
+      "file_ops": {
+        "tests/test_repo_hygiene.py": "modify",
+        "tests/test_workflow.py": "modify"
+      },
+      "test_approach": "Regex and scanner self-tests in tests/test_repo_hygiene.py on strings built from pieces and on tmp_path files with an explicit path list; the real-repo scan over git ls-files. Spec Problem 6-7, Decisions > Item 6-7, AC9-AC10. Vault: [[git-ls-files-tests-miss-new-files-before-git-add]] (stage new files before the verify run), [[tests-driving-git-inherit-hook-git-dir]] (the git call stays read-only).",
+      "criteria": [
+        "_FLAG_PATTERN matches the CLI option, include_lookup=True, include_lookup = True, {\"include_lookup\": True} and {'include_lookup': True}; it does not match include_lookup=False, {\"include_lookup\": False}, a bare include_lookup or no_include_lookup; every such literal in test_repo_hygiene.py is built from pieces so the file does not match itself; the comment above _FLAG_PATTERN and the pattern self-test's name describe the three spellings (CLI option, keyword, dict key)",
+        "tests/test_workflow.py TestCanonicalBuildFlags::test_subsets passes include_lookup False in the case that passed True, with the same expected output, and still passes",
+        "_tracked_test_paths() runs git ls-files -z -- tests from the repo root with check=True, an env without GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE, and stdout read as bytes decoded as UTF-8 (not the locale); it drops empty entries (the trailing NUL) and returns tests/-relative POSIX paths: the result includes 'test_repo_hygiene.py' and 'aria_load/test_maps.py' and no entry is empty or starts with 'tests/'",
+        "_scan_tests(root, rels) reads only the listed paths under root and skips any whose (root / rel).is_file() is false: a self-test shows a file on disk that names the flag but is not listed is not reported, and a listed path missing on disk is skipped; the existing tmp_path self-test passes an explicit list that includes its __pycache__/a.py and sub/blob.bin, and both are still skipped",
+        "The real-repo test calls _scan_tests(TESTS, _tracked_test_paths()) and finds no violation; it and the _tracked_test_paths test carry the same skipif as the sibling git tests (shutil.which(\"git\") is None or no ROOT/.git); the git call is read-only",
+        "A test sets GIT_DIR and GIT_INDEX_FILE to non-existent tmp_path paths with monkeypatch.setenv, and _tracked_test_paths() still returns a list that includes 'test_repo_hygiene.py' (same skipif as the sibling git tests). Vault: [[tests-driving-git-inherit-hook-git-dir]]"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Integration verification: full suite, utf8=0 run, lint",
+      "depends_on": [
+        "task-01",
+        "task-02",
+        "task-03",
+        "task-04",
+        "task-05"
+      ],
+      "files": [
+        "docs/plans/265-deferred-findings/findings.md"
+      ],
+      "file_ops": {
+        "docs/plans/265-deferred-findings/findings.md": "create"
+      },
+      "test_approach": "Run on feat/265-deferred-findings after all squash merges, with every new file staged first. Spec AC11.",
+      "criteria": [
+        "Before the runs, git status --porcelain -- tests src shows no '??' entry (new files are staged). Vault: [[git-ls-files-tests-miss-new-files-before-git-add]]",
+        "uv run --extra dev pytest passes (container tests skip)",
+        "PYTHONUTF8=0 uv run --extra dev python -X utf8=0 -m pytest passes",
+        "uv run --extra dev ruff check . passes",
+        "No DDL golden, decisions fixture or src/Resources schema file changed (git diff --stat master shows none)",
+        "pytest -rs output shows tests/test_container_test_names.py and the test_repo_hygiene git-based tests ran (not skipped)"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-02",
+      "task-03",
+      "task-04",
+      "task-05"
+    ],
+    [
+      "task-06"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-22",
+    "spec": "docs/specs/2026-12-21-265-deferred-findings.md",
+    "profile": "project-profile.yml",
+    "issue": 265,
+    "guardrails": [
+      "Venv on a local disk: UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-265-<task-id> per task worktree; never name user-profile paths in tracked files",
+      "Stage files by name (never git add -A); stage new files before the verification run (the hygiene scan reads git ls-files)",
+      "SYNTHETIC_/FAKE_ test data only; messages are fixed text",
+      "Never edit the 2025 DDL goldens, the decisions fixtures or src/Resources/*.json",
+      "Merge through the PR only: wait for the seven required checks to go green, then gh pr merge --squash; a red required check is a 2.11 halt, never a local merge or direct push to master",
+      "Run the full suite once on feat/265-deferred-findings (baseline) after the spec/plan commit and before spawning tasks"
+    ]
+  }
+}
