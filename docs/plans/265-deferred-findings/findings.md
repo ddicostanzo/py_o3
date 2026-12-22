@@ -1,0 +1,36 @@
+# Findings: 265-deferred-findings
+
+Spec: `docs/specs/2026-12-21-265-deferred-findings.md` (REVIEWED). Plan: `docs/plans/265-deferred-findings/plan.json`.
+
+## Summary
+
+Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a verification task:
+
+- task-01: `_check_flags` (src/migrations/mssql_script.py): two messages (missing `include_lookup` keeps today's text;
+  present but malformed gets `build flags '<flags>' are not canonical (use api.workflow.canonical_build_flags)`),
+  empty segments refused, presence on stripped tokens; README pinned.
+- task-02: tests/test_dicom_ingest_cli.py: shared-string-code abort pinned (byte-patched schema copy, `Patient_MRN`
+  -> `RTTreatedPlanDetailsXRT_DeliveryDevice`); the exc_info test parametrized over the O3Unreachable branch.
+- task-03: tests/aria_load/test_maps.py: `_functions_of` returns all FunctionDef/AsyncFunctionDef nodes;
+  `_the_function` fails on ambiguity.
+- task-04: tests/test_container_test_names.py: module-only patch target resolves without import.
+- task-05: tests/test_repo_hygiene.py + tests/test_workflow.py: dict-key flag spelling; scan of tracked files only.
+- task-06: full suite, utf8=0 run, lint.
+
+## Pre-execution facts
+
+- Baseline on `d729a13`: 5676 passed, 110 skipped (container and POSIX-only tests), 8m25s.
+- Spike (2026-12-22): patching `"StringCode": "Patient_MRN"` (exactly one occurrence) to
+  `RTTreatedPlanDetailsXRT_DeliveryDevice` in a copy of `O3_20261106_Fixed.json`, then
+  `ingest_cli.main([<empty dir>, "--template", "Default", "--dry-run"])` with `coded_values.O3_SCHEMA_PATH` pointed at
+  it and the cache cleared: exit 2, stderr `Error: ingest failed (ValueError)\n`, stdout empty, `discover` not called,
+  nothing logged.
+
+## Guardrails
+
+- Venv per task worktree: `UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-265-<task-id>`. Never name user-profile
+  paths in tracked files.
+- Stage files by name (never `git add -A`); stage new files before a verification run.
+- SYNTHETIC_/FAKE_ test data only. Never edit DDL goldens, decisions fixtures or `src/Resources/*.json`.
+- Do not pass `include_lookup=True` (or the CLI flag) in new tests: the hygiene scan refuses it outside
+  `DEPRECATION_TESTS`.
