@@ -34,3 +34,16 @@ Seven deferred findings from PR #264 (issue #265), in five parallel tasks plus a
 - SYNTHETIC_/FAKE_ test data only. Never edit DDL goldens, decisions fixtures or `src/Resources/*.json`.
 - Do not pass `include_lookup=True` (or the CLI flag) in new tests: the hygiene scan refuses it outside
   `DEPRECATION_TESTS`.
+
+## task-04
+
+- Files changed: `tests/test_container_test_names.py` only (plus this section).
+- `_patch_problems` returns `[]` first for a string target that is itself a src module (`_is_src_module(target)`),
+  before the split, import or `hasattr`. The module docstring names the form. Added `import sys` for the self-test.
+- Self-tests (in `TestPatchTargets`): the module-only target with `sql.o3_probes` made absent through
+  `monkeypatch.delitem(sys.modules, ..., raising=False)` and `monkeypatch.delattr(sql, ..., raising=False)`, asserting
+  `[]` and that it is still not in `sys.modules`; `sql.o3_probes.GONE` and `sql.no_such_module` are separate tests
+  (message `sql has no no_such_module`).
+- TDD: the module-only test failed first (`sql has no o3_probes`), passed after the early return.
+- Verify: container-names and hygiene tests ran (59 passed, no skips under `-rs`); ruff clean.
+- Gotcha: the module skips without pyodbc; the venv has it, so check `-rs` shows no skip.

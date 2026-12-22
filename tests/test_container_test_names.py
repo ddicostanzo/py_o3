@@ -8,7 +8,8 @@ module with ``hasattr``:
   bodies, for an ``import x``, ``import a.b as c`` or ``from pkg import module`` binding;
 - each patch target that names a src module: ``mock.patch("pkg.mod.NAME")`` and
   ``monkeypatch.setattr("pkg.mod.NAME", ...)`` with a src top-level first segment (a target that goes through a class,
-  ``pkg.mod.Class.attr``, is resolved as far as ``Class``), and ``mock.patch.object(alias, "NAME")`` and
+  ``pkg.mod.Class.attr``, is resolved as far as ``Class``; a target that is itself a src module, such as
+  ``mock.patch("pkg.mod")``, resolves without being imported), and ``mock.patch.object(alias, "NAME")`` and
   ``monkeypatch.setattr(alias, "NAME", ...)`` with a module alias (or a dotted module reference) and a literal name;
 - each ``from tests.x import name`` of a ``tests.*`` helper module (a missing helper module is reported too).
 
@@ -28,6 +29,7 @@ from __future__ import annotations
 import ast
 import importlib
 import re
+import sys
 import types
 from pathlib import Path
 
@@ -112,6 +114,8 @@ def _patch_problems(call: ast.Call, bindings: dict[str, types.ModuleType], filen
     where = f"{filename}:{call.lineno}"
     target = _literal(first)
     if kind in ("target", "setattr") and target is not None:
+        if _is_src_module(target):  # the whole target is a module: nothing to resolve, and nothing to import
+            return []
         parts = target.split(".")
         if len(parts) < 2 or not _is_src_module(parts[0]):
             return []
@@ -274,6 +278,23 @@ class TestPatchTargets:
         missing = 'from unittest import mock\n\nmock.patch("dicom_ingest.o3_writer.GoneWriter.anything")\n'
         assert unresolved_names(present) == []
         assert unresolved_names(missing, "synthetic.py") == ["synthetic.py:3: dicom_ingest.o3_writer has no GoneWriter"]
+
+    def test_a_module_only_string_target_resolves_without_importing_it(self, monkeypatch):
+        """``mock.patch("sql.o3_probes")`` names a module, not an attribute: nothing to resolve, nothing to import."""
+        import sql
+
+        monkeypatch.delitem(sys.modules, "sql.o3_probes", raising=False)
+        monkeypatch.delattr(sql, "o3_probes", raising=False)
+        assert unresolved_names('from unittest import mock\nmock.patch("sql.o3_probes")\n') == []
+        assert "sql.o3_probes" not in sys.modules
+
+    def test_a_missing_name_under_a_module_target_is_still_reported(self):
+        source = 'from unittest import mock\n\nmock.patch("sql.o3_probes.GONE")\n'
+        assert unresolved_names(source, "synthetic.py") == ["synthetic.py:3: sql.o3_probes has no GONE"]
+
+    def test_a_missing_module_under_a_src_package_is_still_reported(self):
+        source = 'from unittest import mock\n\nmock.patch("sql.no_such_module")\n'
+        assert unresolved_names(source, "synthetic.py") == ["synthetic.py:3: sql has no no_such_module"]
 
     def test_a_string_target_outside_src_is_ignored(self):
         source = 'from unittest import mock\n\nmock.patch("os.path.gone")\nmock.patch("builtins.open")\n'
