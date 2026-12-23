@@ -160,10 +160,10 @@ schema has 79 such attributes, with and without `--clean`; the 2025 fixed schema
   flag and `No` are single. Any other text fails the build, naming the key element, the attribute and the text, for
   every attribute. An attribute that is multi but not coded (text, numbers) keeps its single column.
 - **Name and columns.** The table is `<ParentTable>_<column without the Id suffix>`, so `Patient.RaceId` becomes
-  `Patient_Race`. Its columns are `<ParentTable>Id INT NOT NULL`, the attribute's old column name (`RaceId`,
-  `varchar(32)`, `text` in PostgreSQL, `NOT NULL`; it holds the O3 `NumericCode`, as a coded column does), `HistoryUser`
-  and the history columns. The primary key `PK_<ValueTable>` covers both id columns, so a code appears once per parent
-  row. There is no identity column.
+  `Patient_Race`. Its columns are `<ParentTable>Id INT NOT NULL` (`INTEGER` in PostgreSQL), the attribute's old column
+  name (`RaceId`, `varchar(32)`, `text` in PostgreSQL, `NOT NULL`; it holds the O3 `NumericCode`, as a coded column
+  does), `HistoryUser` and the history columns. The primary key `PK_<ValueTable>` covers both id columns, so a code
+  appears once per parent row. There is no identity column.
 - **Two foreign keys**, both `NO ACTION`: `fk_<ValueTable>_<ParentTable>` to the parent's identity column, and
   `fk_<ValueTable>_<Column>` to `StandardValuesLookup (NumericCode)`. The lookup still has 218 foreign keys pointing at
   it (139 from parent columns, 79 from value tables), so the 253 limit counts them as before.
