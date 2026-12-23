@@ -273,7 +273,7 @@ class ValueTableCreator(CustomTable):
     and the dialect's history columns, with a primary key ``PK_<table>`` on the two id columns. It has no identity
     column. History comes from ``table_suffix`` (MSSQL system versioning, the PostgreSQL ``<T>History`` block), as for
     every generated table. Its two foreign keys (to the parent and to ``StandardValuesLookup``) are separate
-    statements: ``foreign_keys.ParentForeignKey`` and ``CodedForeignKey``.
+    statements: ``foreign_keys.parent_foreign_key_text`` and ``CodedForeignKey``.
     """
 
     def __init__(self, sql_server_type: SupportedSQLServers, parent_table_name: str, column: AttributeToSQLColumn):

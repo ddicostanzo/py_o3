@@ -150,3 +150,21 @@ only).
   existing `table_suffix`. `mssql_dialect.py` and `psql_dialect.py` are untouched.
 - A PSQL `<T>History` for a value table is `LIKE` without constraints, so it has no PK (duplicates allowed in history,
   as D5's stamp-then-delete needs).
+
+## review-group-2 (tasks 02, 05, 08; 9659d5a..cc43d13): PASS
+
+- Switch off: the DDL is byte-identical to the base in all 32 combinations checked. With the switch on, every
+  buildable schema builds.
+- The integrated branch's full suite: 5851 passed, 110 skipped.
+- **W1, a correction to the task-05 note above.** The race probe is unconditional, so before task-09/10 both writers
+  refuse a database built from this branch's DDL (`Patient.RaceId` still exists). The container tests reach the probe
+  through the full flow: `tests/test_o3_writer_mssql.py:157,215,249` and `tests/test_aria_load_mssql.py:260,524`.
+  - They are not "unaffected": task-10 must fix them, as its criteria say.
+  - Do not run `integration.yml` before task-09/10.
+- N1 fixed: the `ValueTableCreator` docstring now cites `parent_foreign_key_text`.
+- Deferred NOTEs:
+  - N2: no test for the refusal of a value column named `<Parent>Id` (`table_generator.py:720`).
+  - N3: the PSQL parent id is typed `INT`, while relationship columns use `INTEGER`.
+  - N4: the sentinel pin uses a literal, not the `o3_probes` constants.
+  - N5: `_check_value_table_names` reserves `<T>History` names for non-versioned owned tables.
+  - N6: README and `o3_writer` line widths.
