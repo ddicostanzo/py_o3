@@ -130,7 +130,8 @@ src/
                                #   rows.py (O3Row builders incl. `sets`/`shared_sets`, required-column check),
                                #   o3_writer.py (compare-then-write per patient, value-set replacement, AriaSourceKey
                                #   sidecar, shared columns and sets, refusals), runner.py, report.py,
-                               #   patient_class.py (classify: real/qa/archived/unsure by rules R0-R15; only real
+                               #   run_record.py (--run-record: the shared PHI-free run record, built and written
+                               #   atomically; rt-warehouse contract), patient_class.py (classify: real/qa/archived/unsure by rules R0-R15; only real
                                #   loads, #162), exclusions.py (owner-only --exclusions override file)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over rt_dvh: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
@@ -143,6 +144,8 @@ tests/                         # One line per group; not every file is listed
   test_dicom_*.py              # DICOM ingest: discovery, slots, DVH adapter, writer (mocked), CLI, run log
   aria_load/                   # load-aria tests: maps, rules, rows, required columns, reader, writer, preflight,
                                #   runner, CLI (mocked cursors; aria_fakes.py is shared); SYNTHETIC_/FAKE_ values only
+  contracts/                   # rt-warehouse run-record validator and samples, vendored byte for byte (README names
+                               #   the commit and sha256 list); test-only, the --run-record conformance check
   owner_only_commands.py       # icacls/chmod command constants: run by the tests, compared with the README
   test_migration_*.py          # Schema diff, decisions, MSSQL script generation, CLI, release pins
   test_ddl_golden.py           # Generated DDL against tests/fixtures/ddl/ goldens

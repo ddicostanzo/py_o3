@@ -183,6 +183,12 @@ class TestPackageVersion:
         assert code == 0 and record.tool.version == importlib.metadata.version("py-o3")
         assert (record.tool.name, record.command, record.tool.commit) == ("py-o3", "load-aria", None)
 
+    def test_the_release_version_is_0_2_0(self):
+        """B13: the release that carries --run-id/--run-record; the conductor pins tag v0.2.0."""
+        import tomllib
+        pyproject = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+        assert pyproject["project"]["version"] == "0.2.0"
+
     def test_a_missing_package_exits_2_before_the_private_report_and_the_preflight(
             self, monkeypatch, capsys, tmp_path):
         world = World(monkeypatch, [bundle(1)])
