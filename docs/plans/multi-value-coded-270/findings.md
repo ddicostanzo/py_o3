@@ -74,6 +74,13 @@ only).
   `UPDLOCK, HOLDLOCK` on `RTTreatedPlanDetailsXRTId = ?` before each set read), not a HOLDLOCK on the unindexed
   `RTTreatedPlanId`, which took range locks on the whole XRT table until the plan committed.
 
+- 2026-12-23 (integration run 1 of PR #271, review-group-7 B1/B4): SQL Server skips zero-length history rows in every
+  `FOR SYSTEM_TIME` form, `ALL` included, so the remover's `HistoryUser` stamp (D5) is readable only from
+  `<ValueTable>History`. The writers are unchanged (the stamp is in History, as D5 intends). Spec D5 is corrected; the
+  task-11 criterion "the FOR SYSTEM_TIME ALL note" is met by a README note that says `ALL` shows a removed value's
+  earlier versions but not the remover, and to read `<ValueTable>History` for who removed it. The plan criterion text is
+  left as written.
+
 ## task-01
 
 - The flag lives on `O3Element.more_than_one_value_allowed` (JSON `MoreThanOneValueAllowed`). `allows_multiple_values`
@@ -701,3 +708,16 @@ The 58 -> 64 recount (W6-W2), derived and not yet read from a run:
 
 Deviations: the commit trailer is `Co-Authored-By: Claude Sonnet 5.5`, the model that ran this task (the brief named Opus 5.5).
 No `src/` change. No suspected product bug beyond the unconfirmed item 1.
+
+## review-group-7 (tasks 10, 11; 5b679d6..3a83679): BLOCKING -> fixed in 3ce7bf8
+
+- W7-B1: the `FOR SYSTEM_TIME ALL` assertions (writer test, two aria tests) and the README/spec D5 guidance assumed ALL
+  returns the remover's zero-length row; it does not. Fixed: the tests pin that ALL returns exactly the non-empty
+  history periods of the removed code (`_assert_all_skips_the_remover`), the remover is read from `<VT>History`
+  (`_assert_removed_by`); README and spec D5 corrected.
+- W7-B2: `test_ac11_synthetic_catalog_equals_fresh_build` called `_kept_columns` with the old signature. Fixed.
+- W7-B3: the synthetic AC18/drift schemas had no `DVHCurve` for the owned `DVHIngestSource` FK. Fixed (an unchanged
+  DVHCurve in both schemas).
+- W7-B4: recorded in the Decisions Log (criterion met by the corrected note).
+- W7-W1: `sp_rename ... N'OBJECT'` on `PK_<VT>` of a versioned table now proven in CI (vt_ptab, vt_col, vt_flip pass).
+- Integration run 2 (51293482910, head 3ce7bf8): 99 passed; every required check green.
