@@ -89,3 +89,25 @@ only).
 - Gotchas: `MemoryO3` compares codes byte-exactly (no collation), so the mocked tests pin the statement order, not the
   PK failure; the collation behaviour is task-02's container test. `tests/test_o3_writer_mssql.py` (~8, ~419 comments)
   is task-02's file, so its stale "INSERT, then stamp" comments are left to task-02.
+
+## task-05
+
+- Files changed: `src/api/workflow.py`, `src/cli.py`, `tests/test_ddl_name_collisions.py` (new),
+  `tests/test_psql_identifier_length.py`, and this file. Same set as the task's `files`.
+- `_NameRegistry.add` now raises on every case-insensitive collision in its namespace; the `value_table` keyword and
+  the `(description, flag)` tuple are gone (nothing needed them). The early `if not value_tables: return` is gone, so
+  `_check_value_table_names` runs on every build. The set of names registered is unchanged (the per-table PSQL
+  constraint registries included; with no value table they register nothing). Docstrings (`_NameRegistry`,
+  `_check_value_table_names`, `ddl_commands` Raises) state the widened rule. AGENTS.md is task-03's.
+- `cli.py`: the `except ValueError` comment also names `UnicodeDecodeError` from reading the schema.
+- Tests: `test_ddl_commands_on_mssql_is_not_checked` is inverted and renamed
+  `test_ddl_commands_on_mssql_refuses_tables_differing_only_in_case` (names both tables). New file pins the MSSQL
+  FK-name-equals-table-name collision, the MSSQL case-only collision, a PSQL `<T>History` collision, the registry,
+  the packaged-schema matrix (6 schemas x clean x phi_allowed x include_patient_hash, one model per schema/clean pair,
+  both dialects, about 4 s in all) and the reserved-history pin (names recorded by wrapping `_NameRegistry.add`, then
+  compared with the `HISTORY_TABLE = dbo.<T>History` / `CREATE TABLE <T>History (LIKE ...)` statements of the
+  generated DDL; `O3SchemaVersion` and `AriaSourceKey` reserve none).
+- Gotchas: on PostgreSQL the existing `_check_psql_ddl_names` backstop (run from `create_tables`) catches a table named
+  like another's `<T>History` before `_check_value_table_names` runs, with its own message, so the test asserts the
+  build fails and calls `_check_value_table_names` directly for the widened check's message. Python's text-mode write
+  on Windows turned an edited LF file into CRLF: write with `newline=''` or re-check `git ls-files --eol`.
