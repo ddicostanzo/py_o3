@@ -69,6 +69,13 @@ only).
   - `real_0001.sql 402524 43d42153caed7db9c615a4209fc96f510cb3de044fe29aa55806ad94b69ba17a`
 - 2026-12-23 (Phase 2): tasks run one at a time (max 1 worktree): the machine killed a background full-suite run for
   low memory during planning, and two concurrent 8-minute suites would risk that again.
+- 2026-12-23 (Phase 2): the session branch was pushed and PR #274 opened (label `integration`) after task-02, before
+  Step 2.6, so the container tests of task-02 run in CI early. The push used `CLAUDE_SKIP_TESTS=1`: the pre-push suite
+  run was killed for low memory, and the pushed head `49d1e62` has the same tree as task-02's commit, on which task-02
+  ran the full suite (6068 passed). integration.yml on `49d1e62`: 103 passed, incl. the four AC3 collation tests.
+- 2026-12-23 (task-03): README's value-table column line named only `INT`; README was not in task-03's files, so the
+  orchestrator added `INTEGER` for PostgreSQL in `fix(review)` c95181b. task-03's UTF-8-off run covered its nine DDL
+  files (559 passed); the full suite in both modes is left to Step 2.6.
 
 ## task-01
 
