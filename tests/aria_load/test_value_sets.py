@@ -9,6 +9,7 @@ module-scoped fixture: the switch is read when they are built. SYNTHETIC_ / FAKE
 from __future__ import annotations
 
 import copy
+import json
 import re
 from dataclasses import replace
 from datetime import date, datetime
@@ -484,14 +485,194 @@ class TestOtherOwnedSets:
         assert value_statements(mem, "RTTreatedPlan_ImageGuidance", mark) == []
         assert mem.codes("RTTreatedPlan_ImageGuidance", plan) == {"SYNTHETIC_CODE"}
 
-    def test_the_shared_set_is_carried_and_not_written(self, env):
-        mem = MemoryO3(env.schema)
-        write(mem, env, build(env, ebrt_bundle()))
+
+class TestSharedDeliveryDeviceSet:
+    """AC10 (D8): the XRT DeliveryDevice set is shared with ingest-dicom and keeps today's single-column rule."""
+
+    @staticmethod
+    def load(env, machine="TB_SD_2022", start=RUN_START, mem=None):
+        mem = mem or MemoryO3(env.schema)
+        writer, result = write(mem, env, build(env, ebrt_bundle(machine=machine)), start)
+        assert result.committed
+        return mem, writer
+
+    @staticmethod
+    def code(env, name):
+        return env.codes.code_for(XRT_DEV, name)
+
+    @staticmethod
+    def parent_updates(mem, mark=0):
+        return [s for s, _ in mem.statements[mark:] if s.startswith(f"UPDATE {XRT_DETAILS} SET")]
+
+    def test_the_first_load_writes_the_set_and_records_it_sorted_in_shared_values(self, env):
+        mem, writer = self.load(env)
         details = only_id(mem, XRT_DETAILS)
-        assert value_statements(mem, "RTTreatedPlanDetailsXRT_DeliveryDevice") == []
-        assert mem.codes("RTTreatedPlanDetailsXRT_DeliveryDevice", details) == set()
-        shared = [(s, p) for s, p in mem.statements if s.startswith("INSERT INTO AriaSourceKey") and "SharedValues" in s]
-        assert shared  # the sidecar is written as before
+        linac = self.code(env, "Linac")
+        assert mem.codes(XRT_DEV, details) == {linac}
+        assert mem.values[XRT_DEV][(details, linac)]["HistoryUser"] == HISTORY_USER
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [linac]}
+        assert writer.counts[XRT_DETAILS].inserted == 1
+        _, params = next((s, p) for s, p in mem.statements if s.startswith(f"INSERT INTO {XRT_DEV}"))
+        assert params == (details, linac, HISTORY_USER)
+
+    def test_the_shared_set_never_reaches_the_parent_rows_shared_dict(self, env):
+        built = by_table(build(env, ebrt_bundle()))[XRT_DETAILS]
+        assert built.shared == {} and set(built.shared_sets) == {"DeliveryDeviceId"}
+        mem, _ = self.load(env)
+        assert not any("DeliveryDeviceId" in s for s, _ in mem.statements
+                       if re.match(rf"(INSERT INTO|UPDATE) {XRT_DETAILS}\b(?!_)", s))
+
+    def test_a_reload_with_the_same_machine_reads_the_set_and_writes_nothing(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        mark = len(mem.statements)
+        _, writer = self.load(env, start=LATER, mem=mem)
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT"]
+        assert mem.removed == []
+        assert writer.counts[XRT_DETAILS].unchanged == 1 and writer.counts[XRT_DETAILS].updated == 0
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [self.code(env, "Linac")]}
+
+    def test_a_changed_machine_replaces_the_set_when_it_still_equals_shared_values(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        mark = len(mem.statements)
+        _, writer = self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        ring, linac = self.code(env, "Ring Linac"), self.code(env, "Linac")
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert mem.codes(XRT_DEV, details) == {ring}
+        assert mem.removed == [(XRT_DEV, details, linac, HISTORY_USER)]
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [ring]}
+        assert writer.counts[XRT_DETAILS].updated == 1 and writer.counts[XRT_DETAILS].unchanged == 0
+
+    def test_a_shared_set_write_alone_counts_the_row_updated_without_a_parent_update(self, env):
+        mem, _ = self.load(env, machine="SYNTHETIC_MACHINE")
+        details = only_id(mem, XRT_DETAILS)
+        assert mem.codes(XRT_DEV, details) == set()
+        mark = len(mem.statements)
+        _, writer = self.load(env, start=LATER, mem=mem)
+        assert mem.codes(XRT_DEV, details) == {self.code(env, "Linac")}
+        assert writer.counts[XRT_DETAILS].updated == 1 and writer.counts[XRT_DETAILS].unchanged == 0
+        assert self.parent_updates(mem, mark) == []
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT", "INSERT"]
+
+    def test_a_set_ingest_dicom_changed_is_left_alone_and_shared_values_is_kept(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        ingest = self.code(env, "Ring Linac")
+        mem.replace_set(XRT_DEV, details, [ingest])
+        mark = len(mem.statements)
+        _, writer = self.load(env, start=LATER, mem=mem)
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT"]
+        assert mem.codes(XRT_DEV, details) == {ingest} and mem.removed == []
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [self.code(env, "Linac")]}
+        assert writer.counts[XRT_DETAILS].unchanged == 1
+
+    def test_ingest_dicoms_set_stays_even_when_it_equals_the_loaders_new_set(self, env):
+        """Today's single-column corner: held != SharedValues, so nothing is written and SharedValues is not moved."""
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        ring = self.code(env, "Ring Linac")
+        mem.replace_set(XRT_DEV, details, [ring])
+        mark = len(mem.statements)
+        self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT"]
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [self.code(env, "Linac")]}
+
+    def test_an_emptied_stored_set_is_written_again(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        mem.replace_set(XRT_DEV, details, [])
+        _, writer = self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        ring = self.code(env, "Ring Linac")
+        assert mem.codes(XRT_DEV, details) == {ring}
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [ring]}
+        assert writer.counts[XRT_DETAILS].updated == 1
+
+    def test_an_empty_loader_set_never_changes_the_stored_set_or_shared_values(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        mark = len(mem.statements)
+        _, writer = self.load(env, machine="SYNTHETIC_MACHINE", start=LATER, mem=mem)
+        assert [k for k in kinds(value_statements(mem, XRT_DEV, mark)) if k != "SELECT"] == []
+        assert mem.codes(XRT_DEV, details) == {self.code(env, "Linac")} and mem.removed == []
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [self.code(env, "Linac")]}
+        assert writer.counts[XRT_DETAILS].unchanged == 1
+        # the kept entry still lets the next mapped run replace the set
+        self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        assert mem.codes(XRT_DEV, details) == {self.code(env, "Ring Linac")}
+
+    def test_a_kept_shared_values_entry_survives_a_run_that_leaves_the_set_alone(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        mem.replace_set(XRT_DEV, details, [self.code(env, "Ring Linac")])
+        self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [self.code(env, "Linac")]}
+        mem.replace_set(XRT_DEV, details, [self.code(env, "Linac")])  # ingest-dicom restores what the loader wrote
+        self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        assert mem.codes(XRT_DEV, details) == {self.code(env, "Ring Linac")}
+
+    def test_a_row_with_no_recorded_set_leaves_a_stored_set_alone(self, env):
+        """An adopted row (no SharedValues yet) that ingest-dicom already filled is not overwritten."""
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        (sidecar,) = [r for r in mem.sidecar.values() if r["O3Table"] == XRT_DETAILS]
+        sidecar["SharedValues"] = None
+        mem.replace_set(XRT_DEV, details, [self.code(env, "Ring Linac")])
+        self.load(env, start=LATER, mem=mem)
+        assert mem.codes(XRT_DEV, details) == {self.code(env, "Ring Linac")}
+        assert mem.shared_values(XRT_DETAILS, details) is None
+
+    def test_a_scalar_shared_values_entry_counts_as_nothing_recorded(self, env):
+        mem, _ = self.load(env)
+        details = only_id(mem, XRT_DETAILS)
+        (sidecar,) = [r for r in mem.sidecar.values() if r["O3Table"] == XRT_DETAILS]
+        linac = self.code(env, "Linac")
+        sidecar["SharedValues"] = json.dumps({"DeliveryDeviceId": linac})  # the pre-#270 single-column form
+        mark = len(mem.statements)
+        self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT"]  # not equal to a string's characters
+        assert mem.codes(XRT_DEV, details) == {linac}
+
+    def test_two_codes_are_recorded_sorted_and_compared_without_order(self, env):
+        mem = MemoryO3(env.schema)
+        built = build(env, ebrt_bundle())
+        a, b = sorted(env.codes.codes_for(XRT_DEV))[:2]
+
+        def with_set(*codes):
+            return tuple(replace(r, shared_sets={"DeliveryDeviceId": codes}) if r.table == XRT_DETAILS else r
+                         for r in built)
+
+        write(mem, env, with_set(b, a, b))  # first-occurrence order, one duplicate
+        details = only_id(mem, XRT_DETAILS)
+        assert mem.codes(XRT_DEV, details) == {a, b}
+        assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [a, b]}
+        mark = len(mem.statements)
+        _, result = write(mem, env, with_set(a, b), LATER)
+        assert result.committed and kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT"]
+        write(mem, env, with_set(a), LATER)  # stored {a, b} equals the record: replaced
+        assert mem.codes(XRT_DEV, details) == {a} and mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [a]}
+
+    def test_the_shared_set_read_is_preceded_by_the_parent_row_lock_even_without_owned_sets(self, env):
+        mem = MemoryO3(env.schema)
+        built = tuple(replace(r, sets={}) if r.table == XRT_DETAILS else r for r in build(env, ebrt_bundle()))
+        write(mem, env, built)
+        details = only_id(mem, XRT_DETAILS)
+        lock = f"SELECT 1 FROM {XRT_DETAILS} WITH (UPDLOCK, HOLDLOCK) WHERE {XRT_DETAILS}Id = ?"
+        read = f"SELECT DeliveryDeviceId FROM {XRT_DEV} WHERE {XRT_DETAILS}Id = ?"
+        sql = [(s, p) for s, p in mem.statements]
+        assert (lock, (details,)) in sql and (read, (details,)) in sql
+        assert sql.index((lock, (details,))) < sql.index((read, (details,)))
+        assert sum(1 for s, _ in sql if s == lock) == 1
+
+    def test_the_lock_is_taken_once_per_row_for_owned_and_shared_sets(self, env):
+        mem, _ = self.load(env)
+        locks = [s for s, _ in mem.statements if "UPDLOCK" in s and f"FROM {XRT_DETAILS} " in s]
+        assert len(locks) == 1
+
+    def test_an_empty_shared_set_on_a_new_row_records_nothing(self, env):
+        mem, _ = self.load(env, machine="SYNTHETIC_MACHINE")
+        assert mem.shared_values(XRT_DETAILS, only_id(mem, XRT_DETAILS)) is None
+        assert "INSERT" not in kinds(value_statements(mem, XRT_DEV))
 
 
 class TestLockAndStatementShapes:

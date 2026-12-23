@@ -284,3 +284,26 @@ only).
   handle or refuse. A multi->single flip onto a NOT NULL single column has no backfill: refuse or handle.
 - NOTE (test-only, deferred): the `coded_values._delivery_device_attribute` cache is not cleared on an
   `O3_SCHEMA_PATH` change; coded_values loads the model once more than needed.
+
+## task-13
+
+- Files: `src/aria_load/o3_writer.py`, `src/aria_load/rows.py` (docstrings only: `shared_sets` is written now),
+  `tests/aria_load/test_value_sets.py`, `tests/aria_load/aria_fakes.py`.
+- `O3Writer._write_sets(cursor, row, o3_id, previous) -> (changed, recorded)` now handles owned and shared sets under one
+  `UPDLOCK, HOLDLOCK` parent-row SELECT (once per row; none when the row has no owned set and no non-empty shared set).
+  Helpers `_read_set` and `_replace_set` (INSERT missing, then stamp + DELETE each other stored code, sorted) serve both.
+- Shared rule per `row.shared_sets` column: an empty loader set touches nothing (and keeps the `SharedValues` entry); else
+  read the stored codes; write only when the stored set is empty or `set(stored) == set(previous[column])` (a list);
+  then record `sorted(wanted)`. A set ingest-dicom changed is left alone and its `SharedValues` entry is kept, even when
+  it equals the loader's new set (today's single-column corner). `_write_row` merges `recorded` into the dict it hands to
+  `_upsert_sidecar`; the compare path starts from `dict(previous)`, so a kept entry carries forward.
+- A non-list `previous[column]` (the pre-#270 scalar form) counts as nothing recorded: a non-empty stored set is left
+  alone; an empty one is written. Neither spec nor plan names a conversion (a database is rebuilt, not migrated).
+- Counting: `_write_row` runs `_write_sets` before looking at `row_changed`; a shared-set-only write counts the XRT row
+  `updated` with no `UPDATE RTTreatedPlanDetailsXRT`. No new refusal or warning text.
+- Gotcha: `test_the_shared_set_is_carried_and_not_written` (task-06) pinned the opposite of this task and was replaced
+  by `TestSharedDeliveryDeviceSet`; it is the only existing test changed.
+- `MemoryO3` gained `replace_set` (what ingest-dicom does between runs) and `shared_values` (parsed sidecar
+  `SharedValues`).
+- Ingest-dicom (task-07) replaces the set without reading `SharedValues`, so ingest always wins; the load-aria side
+  only reads the set it last wrote.

@@ -16,7 +16,8 @@ on a DB-API connection in one transaction. For each row, in order:
    (``SELECT ... WITH (UPDLOCK, HOLDLOCK)``, so a second writer of the same sets waits), reads the stored codes of each
    set, INSERTs the codes the loader has and the table lacks, then stamps ``HistoryUser`` on each stored code the
    loader no longer has and DELETEs it (the stamp is what history keeps as the remover). An unchanged set emits no
-   statement. A set-only change counts the parent row as ``updated``. ``O3Row.shared_sets`` is not written yet.
+   statement. A set-only change counts the parent row as ``updated``. ``O3Row.shared_sets`` (the XRT Delivery Device,
+   shared with ingest-dicom, D8) is read under the same lock and replaced only by the shared rule below.
 5. **Upsert the sidecar row** (``LastSeenAt`` = the run start, ``SharedValues``, ``PatientSourceKey``,
    ``HistoryUser``).
 
@@ -59,6 +60,10 @@ Decisions the spec leaves open
   Coded columns hold O3 codes (``NumericCode``, #253): ``row.shared`` already carries codes (``RowSchema`` converts
   when the row is built), ``SharedValues`` stores them, and the comparison with what ingest-dicom wrote is a
   comparison of codes. The writer itself is generic over values and never sees a value name.
+* A shared set (``O3Row.shared_sets``) follows the same rule per column: the loader writes it only when its own set is
+  not empty and the stored set is empty or equals the sorted list ``SharedValues`` last recorded for the column; a set
+  ingest-dicom changed is left alone and its ``SharedValues`` entry is kept. ``SharedValues`` holds
+  ``{"DeliveryDeviceId": [sorted codes]}``. A write of the shared set alone counts the row ``updated``.
 
 Safety
 ------
@@ -434,11 +439,13 @@ class O3Writer:
         if o3_id is None or current is None:
             o3_id, stored = self._insert(cursor, row, parent_ids)
             counts.inserted += 1
-            self._write_sets(cursor, row, o3_id)
+            stored.update(self._write_sets(cursor, row, o3_id, {})[1])
         else:
             stored, row_changed = self._compare_and_update(cursor, row, o3_id, current, previous)
             counts.adopted += adopted
-            if self._write_sets(cursor, row, o3_id) or row_changed:  # a set-only change is an update too
+            sets_changed, shared_sets = self._write_sets(cursor, row, o3_id, previous)
+            stored.update(shared_sets)
+            if sets_changed or row_changed:  # a set-only change is an update too
                 counts.updated += 1
             else:
                 counts.unchanged += 1
@@ -631,38 +638,74 @@ class O3Writer:
                 *changes.values(), row.history_user, o3_id)
         return stored, bool(changes)
 
-    def _write_sets(self, cursor: Any, row: O3Row, o3_id: int) -> bool:
-        """Make the stored value set of each ``row.sets`` column equal to the loader's; True when a statement changed one.
+    def _write_sets(self, cursor: Any, row: O3Row, o3_id: int,
+                    previous: dict[str, Any]) -> tuple[bool, dict[str, list[str]]]:
+        """Write the row's value sets; return whether a statement changed one and the shared sets to record.
 
         The parent row is locked first (``UPDLOCK, HOLDLOCK``, once per row, before the first set is read), so two
-        writers of the same sets run one after the other instead of merging. Per set: read the stored codes, INSERT
-        the missing ones (the loader's order), then, for each stored code the loader no longer has, stamp
-        ``HistoryUser`` and DELETE it (the stamp is what temporal history records as the remover). An unchanged set
-        emits no INSERT, UPDATE or DELETE. Only the columns in ``row.sets`` are touched; ``row.shared_sets`` is not
-        written here.
+        writers of the same sets run one after the other instead of merging. Nothing is locked or read for a row with
+        no owned set and no non-empty shared set.
+
+        Owned sets (``row.sets``): read the stored codes, INSERT the missing ones (the loader's order), then, for each
+        stored code the loader no longer has, stamp ``HistoryUser`` and DELETE it (the stamp is what temporal history
+        records as the remover). An unchanged set emits no INSERT, UPDATE or DELETE.
+
+        Shared sets (``row.shared_sets``, D8): the single-column rule applied to the set. An empty loader set never
+        changes the stored set. Otherwise the loader replaces the stored set only when that is empty or equals the
+        sorted list ``previous`` (the row's ``SharedValues``) holds for the column, that is, the set the loader last
+        wrote; a set ingest-dicom changed is left alone. The second item returned is ``{column: sorted codes}`` for
+        each column the loader was allowed to write (including an equal one), to merge into ``SharedValues``; a
+        column left alone keeps the entry in ``previous``. Only the columns in ``row.sets`` and ``row.shared_sets``
+        are touched.
         """
-        if not row.sets:
-            return False
+        shared_wanted = {column: tuple(dict.fromkeys(codes)) for column, codes in row.shared_sets.items() if codes}
+        if not row.sets and not shared_wanted:
+            return False, {}
         q = self._q
         identity = self._schema.identity_column(row.table)
         cursor.execute(f"SELECT 1 FROM {q(row.table)} WITH (UPDLOCK, HOLDLOCK) WHERE {q(identity)} = ?", o3_id)
         changed = False
         for column, codes in row.sets.items():
-            value_table = self._schema.value_table(row.table, column)
-            table, parent, value = q(value_table.name), q(value_table.parent_column), q(value_table.column)
-            cursor.execute(f"SELECT {value} FROM {table} WHERE {parent} = ?", o3_id)
-            stored = [found[0] for found in cursor.fetchall()]
-            wanted = tuple(dict.fromkeys(codes))
-            for code in wanted:
-                if code not in stored:
-                    cursor.execute(f"INSERT INTO {table} ({parent}, {value}, {q(self.history_user_column)}) "
-                                   f"VALUES (?, ?, ?)", o3_id, code, row.history_user)
-                    changed = True
-            for code in sorted(set(stored) - set(wanted)):
-                cursor.execute(f"UPDATE {table} SET {q(self.history_user_column)} = ? "
-                               f"WHERE {parent} = ? AND {value} = ?", row.history_user, o3_id, code)
-                cursor.execute(f"DELETE FROM {table} WHERE {parent} = ? AND {value} = ?", o3_id, code)
+            stored = self._read_set(cursor, row, column, o3_id)
+            changed |= self._replace_set(cursor, row, column, o3_id, stored, tuple(dict.fromkeys(codes)))
+        recorded: dict[str, list[str]] = {}
+        for column, wanted in shared_wanted.items():
+            stored = self._read_set(cursor, row, column, o3_id)
+            last_written = previous.get(column)  # a list of codes; anything else is no record (never iterate a str)
+            if stored and not (isinstance(last_written, list) and set(stored) == set(last_written)):
+                continue  # ingest-dicom (or a person) set it: left alone, and SharedValues keeps its last entry
+            recorded[column] = sorted(wanted)
+            changed |= self._replace_set(cursor, row, column, o3_id, stored, wanted)
+        return changed, recorded
+
+    def _read_set(self, cursor: Any, row: O3Row, column: str, o3_id: int) -> list[str]:
+        """The stored codes of the value table of ``row.table``.``column`` for the parent row ``o3_id``."""
+        value_table = self._schema.value_table(row.table, column)
+        q = self._q
+        cursor.execute(f"SELECT {q(value_table.column)} FROM {q(value_table.name)} "
+                       f"WHERE {q(value_table.parent_column)} = ?", o3_id)
+        return [found[0] for found in cursor.fetchall()]
+
+    def _replace_set(self, cursor: Any, row: O3Row, column: str, o3_id: int, stored: list[str],
+                     wanted: tuple[str, ...]) -> bool:
+        """INSERT the codes of ``wanted`` the table lacks, then stamp and DELETE each other stored code (sorted).
+
+        Returns True when a statement ran.
+        """
+        value_table = self._schema.value_table(row.table, column)
+        q = self._q
+        table, parent, value = q(value_table.name), q(value_table.parent_column), q(value_table.column)
+        changed = False
+        for code in wanted:
+            if code not in stored:
+                cursor.execute(f"INSERT INTO {table} ({parent}, {value}, {q(self.history_user_column)}) "
+                               f"VALUES (?, ?, ?)", o3_id, code, row.history_user)
                 changed = True
+        for code in sorted(set(stored) - set(wanted)):
+            cursor.execute(f"UPDATE {table} SET {q(self.history_user_column)} = ? "
+                           f"WHERE {parent} = ? AND {value} = ?", row.history_user, o3_id, code)
+            cursor.execute(f"DELETE FROM {table} WHERE {parent} = ? AND {value} = ?", o3_id, code)
+            changed = True
         return changed
 
     def _stored_text(self, cursor: Any, value: Any) -> Any:

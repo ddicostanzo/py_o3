@@ -5,6 +5,7 @@ Only SYNTHETIC_ / FAKE_ values. A fake never opens a database: statements are an
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Iterable
 from datetime import datetime
@@ -344,6 +345,19 @@ class MemoryO3(WriterFakeDb):
     def codes(self, value_table: str, parent_id: Any) -> set[str]:
         """The stored set of the parent row ``parent_id`` of ``value_table``."""
         return {code for (parent, code) in self.values.get(value_table, {}) if parent == parent_id}
+
+    def replace_set(self, value_table: str, parent_id: Any, codes: Iterable[str],
+                    history_user: str = "SYNTHETIC ingest") -> None:
+        """Make the stored set of ``parent_id`` equal ``codes``, as another writer (ingest-dicom) would between runs."""
+        for code in self.codes(value_table, parent_id):
+            self.values[value_table].pop((parent_id, code))
+        for code in codes:
+            self.seed_value(value_table, parent_id, code, history_user)
+
+    def shared_values(self, o3_table: str, o3_id: Any) -> Any:
+        """The parsed ``SharedValues`` of the sidecar row of ``o3_table`` row ``o3_id`` (None when it holds NULL)."""
+        (found,) = [r for r in self.sidecar.values() if r["O3Table"] == o3_table and r["O3RowId"] == o3_id]
+        return None if found["SharedValues"] is None else json.loads(found["SharedValues"])
 
     def _value_statement(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]] | None:
         """The answer to a statement on a value table, or None when ``sql`` is not one."""
