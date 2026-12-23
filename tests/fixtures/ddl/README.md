@@ -39,11 +39,12 @@ and nothing else, and the goldens stay unedited (do not regenerate them to absor
   `<T>History` block, before the 56 golden history blocks are counted);
 - the parent columns the generated tables lack against the golden are compared by name with the model's multi-coded
   set (they must be equal, and the generated tables must have no column the golden lacks), then dropped from the golden;
+  each dropped line's NOT NULL must equal the attribute's `required` (D4);
 - the coded foreign keys are checked as moved: one per coded column, on the value table for a multi-coded attribute
   and on no parent column;
 - the value tables' parent foreign keys are stripped as one contiguous block whose set of names equals the parent-FK
   names of the 56 value tables.
 
 `test_a_change_outside_the_value_tables_still_fails` mutates the generated text (an extra parent column, a dropped
-parent column, a line inside the parent foreign key block, a coded FK moved back to its parent, an extra table) and
-requires the comparison to fail.
+parent column, a line inside the parent foreign key block, a coded FK moved back to its parent, an extra table, an
+extra column in a value table) and requires the comparison to fail.

@@ -566,3 +566,21 @@ only).
   tables; `FakeConnection` in `test_dicom_o3_writer.py` used to answer no XRT row, so the old EBRT path looked fine
   while the new one silently warned "no EBRT row" (the conformance test passed vacuously until the fake listed a row).
 - Not changed: decisions fixtures under `src/Resources/migrations/` (the real 0001 validates unchanged).
+
+## review-group-6 (task-09; 44ff97d..dcf4894): PASS
+
+- Integrated suite after task-09: 6053 passed, 110 skipped in both UTF-8 modes; ruff clean. No `_MULTI_VALUE_STORAGE`,
+  `multi_value_storage`, `delivery_device_is_multi` or `_UPDATE_EBRT` left; goldens unedited. Removed tests were all
+  switch-only; the three flagged judgment calls accepted.
+- W6-W1 (WARNING, fixed): the "required equals the old NOT NULL" pin had become tautological. `_drop_multi_columns`
+  now asserts each dropped golden line's NOT NULL equals `AttributeToSQLColumn(...).required` (fails when negated).
+- W6-W2 (task-10): `test_real_migrated_database_has_one_coded_foreign_key_per_coded_column` pins `total == 58` with a
+  per-table comment; seeds went into parent columns that are now value tables, so the total and comments need review.
+  Container modules still read parent columns (`test_aria_load_mssql.py` ~389/399/414/672, `test_o3_writer_mssql.py`
+  ~45/307/317); already in task-10's criteria.
+- W6-N1 (fixed): the golden README lists all 6 mutations and the required pin.
+- W6-N2 (deferred): the `old.multi == col.multi` filter in `test_drift_warning_for_every_surviving_or_renamed_coded_
+  column` excludes nothing (no-op; the equality stays two-sided).
+- W6-N3 (task-11): stale comments naming `RTTreatedPlanDetailsXRT.DeliveryDeviceId` in `src/dicom_ingest/o3_writer.py`
+  ~180, `src/dicom_ingest/coded_values.py` ~25/54, `src/aria_load/rows.py` ~17/24.
+- W6-N4 (deferred): redundant list comprehension around `sql_starting(...)` in `tests/test_dicom_o3_writer.py` ~181.

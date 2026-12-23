@@ -43,7 +43,7 @@ from helpers.string_helpers import (
     leave_letters_numbers_spaces_underscores_dashes,
     leave_only_letters_numbers_or_underscore,
 )
-from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn, column_name_for
 from sql.data_model_to_sql.foreign_keys import (
     parent_foreign_key_name,
     parent_foreign_key_text,
@@ -183,10 +183,14 @@ def _strip_value_tables(actual: str, model: O3DataModel, server: SupportedSQLSer
     return actual
 
 
-def _drop_multi_columns(golden: str, actual: str, model: O3DataModel) -> str:
+def _drop_multi_columns(golden: str, actual: str, model: O3DataModel, phi_allowed: bool,
+                        server: SupportedSQLServers) -> str:
     """#270: the golden without its multi-coded parent columns, after checking by name that they are exactly the
     columns the generated parent tables lack. The generated tables have no column the golden lacks. A dropped line is
-    the unnarrowed column (``varchar(max)`` on MSSQL, ``text`` on PostgreSQL)."""
+    the unnarrowed column (``varchar(max)`` on MSSQL, ``text`` on PostgreSQL), and its old NOT NULL equals the
+    attribute's ``required`` (D4)."""
+    attributes = {(_table_of(ke), column_name_for(attr.string_code, True)): attr
+                  for ke in model.key_elements.values() for attr in ke.list_attributes if is_multi_coded(attr)}
     golden_columns, actual_columns = _create_table_columns(golden), _create_table_columns(actual)
     assert set(golden_columns) == set(actual_columns)  # the same tables once the value tables are stripped
     missing = {(t, c) for t, columns in golden_columns.items() for c in set(columns) - set(actual_columns[t])}
@@ -202,6 +206,8 @@ def _drop_multi_columns(golden: str, actual: str, model: O3DataModel) -> str:
         elif table is not None and (table, line.partition(" ")[0]) in missing:
             name, _, rest = line.partition(" ")
             assert rest.startswith(("varchar(max) ", "text ")), line
+            required = AttributeToSQLColumn(attributes[(table, name)], phi_allowed, server).required
+            assert ("NOT NULL" in rest) is required, line
             dropped.add((table, name))
             continue
         lines.append(line)
@@ -333,7 +339,7 @@ def _check_against_golden(actual: str, golden: str, flags: list[str], server: Su
         assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES
         actual, history_tables = _strip_psql_history(actual)
         assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
-    expected = _drop_multi_columns(expected, actual, model)
+    expected = _drop_multi_columns(expected, actual, model, "--phi-allowed" in flags, server)
     if server == SupportedSQLServers.MSSQL:
         expected = _narrow_coded_columns(expected, model)
     actual = _strip_coded_foreign_keys(actual, model)
