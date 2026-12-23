@@ -189,8 +189,8 @@ def _device_codes(cur, xrt_id):
 def _device_history(cur, xrt_id):
     """``(code, HistoryUser, ValidFrom, ValidTo)`` of every history row of the XRT row's Delivery Device table, oldest
     period end first (then oldest start). Read from ``<value table>History`` directly: a stamp and DELETE in one
-    transaction share the transaction's begin time, so the stamped row has ValidFrom = ValidTo, which the
-    ``FOR SYSTEM_TIME AS OF / FROM / BETWEEN / CONTAINED IN`` forms skip (spec D5)."""
+    transaction share the transaction's begin time, so the stamped row has ValidFrom = ValidTo, which every
+    ``FOR SYSTEM_TIME`` form, ``ALL`` included, skips (spec D5)."""
     return [tuple(r) for r in cur.execute(
         f"SELECT {DEVICE_COLUMN}, HistoryUser, ValidFrom, ValidTo FROM {DEVICE_TABLE}History WHERE {XRT_ID} = ? "
         "ORDER BY ValidTo, ValidFrom", xrt_id).fetchall()]
@@ -443,10 +443,13 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
         assert not [row for row in history if row[0] == linac]  # the code that stayed has no history
         if history_after_first is None:
             history_after_first = history
-            # the same history through FOR SYSTEM_TIME ALL: the seed's user and the remover's both appear
-            assert {r[0] for r in _rows(db, f"SELECT HistoryUser FROM {DEVICE_TABLE} FOR SYSTEM_TIME ALL "
-                                            f"WHERE {XRT_ID} = ? AND {DEVICE_COLUMN} = ?", xrt_id, other_device)
-                    } == {SEED_USER, coded_values.HISTORY_USER}
+            # FOR SYSTEM_TIME ALL returns the removed code's earlier versions but skips the remover's zero-length
+            # stamp row (every FOR SYSTEM_TIME form does); only DeliveryDeviceHistory shows the remover
+            seen = {tuple(r) for r in _rows(db, f"SELECT HistoryUser, ValidFrom, ValidTo FROM {DEVICE_TABLE} "
+                                                f"FOR SYSTEM_TIME ALL WHERE {XRT_ID} = ? AND {DEVICE_COLUMN} = ?",
+                                            xrt_id, other_device)}
+            assert seen == {(u, f, t) for c, u, f, t in history if c == other_device and f < t}
+            assert SEED_USER in {u for u, _, _ in seen}
         else:  # an equal set is left untouched: no INSERT, stamp or DELETE, so no new history row
             assert history == history_after_first
         # both synthetic plans share geometry and dose, so their computed slots are identical

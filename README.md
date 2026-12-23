@@ -179,13 +179,13 @@ LEFT JOIN StandardValuesLookup AS l ON l.NumericCode = r.RaceId;
 **Removed values and history (SQL Server).** To remove a code a writer first updates the row's `HistoryUser` to its own
 user (`py-o3 load-aria` or `py-o3 ingest-dicom`), then deletes the row, so the history row records who removed it. SQL
 Server gives every statement of a transaction the transaction's begin time, so that history row has `ValidFrom` equal to
-`ValidTo`, and `FOR SYSTEM_TIME AS OF`, `FROM`, `BETWEEN` and `CONTAINED IN` skip it. Read removed values with
-`FOR SYSTEM_TIME ALL`, or read `<ValueTable>History` directly:
+`ValidTo`, and every `FOR SYSTEM_TIME` form skips it, `ALL` included. `FOR SYSTEM_TIME ALL` still shows a removed
+value's earlier versions; to see who removed it, read `<ValueTable>History` directly:
 
 ```sql
 SELECT PatientId, RaceId, HistoryUser, ValidFrom, ValidTo
-FROM Patient_Race FOR SYSTEM_TIME ALL
-ORDER BY PatientId, ValidFrom;
+FROM Patient_RaceHistory
+ORDER BY PatientId, ValidTo, ValidFrom;
 ```
 
 **Login grants.** The O3 login needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the value tables the writers use

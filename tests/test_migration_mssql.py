@@ -1242,9 +1242,10 @@ def _lookup_history(database):
 def test_ac11_synthetic_catalog_equals_fresh_build(syn):
     migrated, _ = syn
     decisions = next(Path(REPO, SYN_DIR).glob("0001_*.json"))
-    kept = _kept_columns(decisions, Path(SYN_TO).stem)
+    kept, value_tables = _kept_columns(decisions, Path(SYN_TO).stem, f"{SYN_DIR}/{SYN_FROM}")
     assert kept == {("SYNTHETIC_Plan", "PlanOldNote"), ("SYNTHETIC_Plan", "PlanFlagged_pre_SYNTHETIC_O3_B")}
-    _assert_same_catalog(_catalog(migrated.database), _catalog(migrated.fresh), kept)
+    assert value_tables == {}  # the synthetic step keeps no value table
+    _assert_same_catalog(_catalog(migrated.database), _catalog(migrated.fresh), kept, value_tables=value_tables)
 
 
 def test_ac11_synthetic_coded_foreign_keys_and_codes(syn):
@@ -1748,8 +1749,10 @@ def _vt_run(work, name, old, new, choices, seeds):
     """
     case = work / f"vt_{name}"
     case.mkdir()
-    old_schema = _write(case / f"SYNTHETIC_VT_{name}_A.json", *old)
-    new_schema = _write(case / f"SYNTHETIC_VT_{name}_B.json", *new)
+    # every build adds the py_o3-owned DVHIngestSource with its FK to DVHCurve, so both schemas carry an unchanged one
+    dvh_curve = _table("DVHCurve", 90, _attribute("DVHCurve", "Note", 91))
+    old_schema = _write(case / f"SYNTHETIC_VT_{name}_A.json", *old, dvh_curve)
+    new_schema = _write(case / f"SYNTHETIC_VT_{name}_B.json", *new, dvh_curve)
     decisions = case / f"0001_{old_schema.stem}_to_{new_schema.stem}.json"
     _cli("migration-draft", "--from", str(old_schema), "--to", str(new_schema), "-o", str(decisions), *VT_FLAGS)
     _curate(decisions, choices)

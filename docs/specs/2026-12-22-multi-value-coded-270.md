@@ -113,8 +113,9 @@ writers fill these columns (#159, #160, later loaders). The writers keep writing
   - To remove a value, a writer first UPDATEs the row's `HistoryUser` to its own user, then DELETEs the row. History
     then records who removed the code, at the cost of one extra history row per removed value.
   - On MSSQL every statement in a transaction gets the transaction's begin time. So the stamped history row has
-    `ValidFrom = ValidTo`, and `FOR SYSTEM_TIME AS OF / FROM / BETWEEN / CONTAINED IN` skip it. Only
-    `FOR SYSTEM_TIME ALL` or a direct read of `<ValueTable>History` shows who removed a code. The README says so.
+    `ValidFrom = ValidTo`, and every `FOR SYSTEM_TIME` form skips it, `ALL` included (confirmed by the first
+    integration run of PR #271). Only a direct read of `<ValueTable>History` shows who removed a code. The README says
+    so.
 - **D6. Names.**
   - One function names a value table, `value_table_name(parent table, column)`. The DDL, `coded_columns`, the
     migrations, the writers, the ETL and the tests all use it.

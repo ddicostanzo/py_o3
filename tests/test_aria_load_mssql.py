@@ -250,8 +250,8 @@ def _codes(cur, vt, parent_id):
 def _history_of_set(cur, vt, parent_id):
     """``(code, HistoryUser, ValidFrom, ValidTo)`` of every history row of one parent row's value table, oldest period
     end first. A stamp and DELETE in one transaction share the transaction's begin time, so the stamped row has
-    ValidFrom = ValidTo: the ``FOR SYSTEM_TIME AS OF / FROM / BETWEEN / CONTAINED IN`` forms skip it, ``FOR SYSTEM_TIME
-    ALL`` and a direct read of ``<value table>History`` show it (spec D5)."""
+    ValidFrom = ValidTo: every ``FOR SYSTEM_TIME`` form, ``ALL`` included, skips it, and only a direct read of
+    ``<value table>History`` shows it (spec D5)."""
     return [tuple(r) for r in cur.execute(
         f"SELECT {vt.column}, HistoryUser, ValidFrom, ValidTo FROM {vt.name}History WHERE {vt.parent_column} = ? "
         "ORDER BY ValidTo, ValidFrom", parent_id).fetchall()]
@@ -272,6 +272,19 @@ def _assert_removed_by(history, code, user):
     _, stamped_user, valid_from, valid_to = rows[-1]
     assert stamped_user == user and valid_from == valid_to, "the remover's HistoryUser is not in the history"
     assert SEED_USER in {row[1] for row in rows[:-1]}, "the stamped test user is not in the history"
+
+
+def _assert_all_skips_the_remover(cur, vt, parent_id, code):
+    """``FOR SYSTEM_TIME ALL`` returns exactly the history rows of ``code`` with a non-empty period: SQL Server skips
+    the remover's zero-length stamp row in every ``FOR SYSTEM_TIME`` form, so only ``<value table>History`` shows it.
+    The removed code itself stays readable through ``ALL`` (its earlier versions)."""
+    seen = {tuple(r) for r in cur.execute(
+        f"SELECT HistoryUser, ValidFrom, ValidTo FROM {vt.name} FOR SYSTEM_TIME ALL "
+        f"WHERE {vt.parent_column} = ? AND {vt.column} = ?", parent_id, code).fetchall()}
+    history = [row for row in _history_of_set(cur, vt, parent_id) if row[0] == code]
+    assert seen == {(user, start, end) for _, user, start, end in history if start < end}
+    assert SEED_USER in {user for user, _, _ in seen}
+    assert any(start == end for _, _, start, end in history)  # the remover's row exists, in History only
 
 
 @contextlib.contextmanager
@@ -816,9 +829,7 @@ def test_a_changed_race_replaces_the_set_and_the_history_names_the_remover(runs,
             assert load("race_asian") == updated
             assert _codes(cur, vt, patient_id) == [asian]
             _assert_removed_by(_history_of_set(cur, vt, patient_id), white, ARIA_HISTORY_USER)
-            assert {r[0] for r in cur.execute(  # the same two users through FOR SYSTEM_TIME ALL
-                f"SELECT HistoryUser FROM {vt.name} FOR SYSTEM_TIME ALL WHERE {vt.parent_column} = ? "
-                f"AND {vt.column} = ?", patient_id, white).fetchall()} == {SEED_USER, ARIA_HISTORY_USER}
+            _assert_all_skips_the_remover(cur, vt, patient_id, white)
 
             _restamp(cur, vt, patient_id, asian, SEED_USER)  # 3
             _set_race(dwh, RACE_NONE)
@@ -880,10 +891,7 @@ def test_ingest_dicom_replaces_the_delivery_device_set_and_leaves_an_equal_set_a
         assert _codes(cur, vt, xrt_id) == [ring]
         history = _history_of_set(cur, vt, xrt_id)
         _assert_removed_by(history, linac, coded_values.HISTORY_USER)
-        # the same two users through FOR SYSTEM_TIME ALL
-        assert {r[0] for r in cur.execute(
-            f"SELECT HistoryUser FROM {vt.name} FOR SYSTEM_TIME ALL WHERE {vt.parent_column} = ? AND {vt.column} = ?",
-            xrt_id, linac).fetchall()} == {SEED_USER, coded_values.HISTORY_USER}
+        _assert_all_skips_the_remover(cur, vt, xrt_id, linac)
 
         back = _ingest_plan(databases, 7, "SYNTHETIC_MRN_A", "SYNTHETIC_UID_A")
         assert back.status is PlanStatus.PARTIAL and _codes(cur, vt, xrt_id) == [linac]
