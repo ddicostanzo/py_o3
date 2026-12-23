@@ -120,3 +120,33 @@ only).
   `preflight.MSG_PRE_270` is a re-exported `MSG_*`).
 - Container tests (`test_o3_writer_mssql.py`, `test_aria_load_mssql.py`) call `check_visible` / `check_coded_fk`
   directly and are unaffected; the race probe has no container test yet (the rebuilt DDL from task-0x is needed). 
+## task-02
+
+- Exposed names (tasks 03, 04, 06 read these):
+  - `AttributeToSQLColumn.required` (`not nullable`, every attribute, follows `phi_allowed`) and
+    `AttributeToSQLColumn.is_multi_coded`.
+  - `KeyElementTableCreator.multi_coded_attributes` (uncached; a list of `AttributeToSQLColumn`, attribute order) and
+    `KeyElementTableCreator.value_table_creators()`.
+  - `ValueTableCreator(sql_server_type, parent_table_name, column: AttributeToSQLColumn)` in `table_generator.py`
+    with `table_name`, `parent_table_name`, `column_name`, `parent_id_column`, `primary_key_name`, `sql_table()`. It
+    imports `value_table_name` inside `__init__` (foreign_keys imports table_generator).
+  - `foreign_keys.parent_foreign_key_text(value_table, parent_table, sql_type)` (the parent FK statement, NO ACTION
+    both dialects); the lookup FK stays `CodedForeignKey(value_table, column, sql_type)`.
+  - `workflow.value_table_creators(model, sql_type, phi_allowed)`, `create_value_tables(...)` (dict by value table
+    name), `value_table_parent_foreign_keys(creators, sql_type)`, `_check_value_table_names(...)`.
+- DDL order: key-element tables, value tables, lookup (+ INSERTs), optional patient hash, relationship FKs, parent FKs,
+  coded FKs (value-table pairs in place), owned tables. `create_tables` is unchanged (key-element tables only).
+- The value table's parent id column is literally `INT` on both dialects (the criterion text), not PSQL `INTEGER`.
+- `coded_columns` swaps the pair in place, so order and count are unchanged: 218 on 2026 _Fixed with the switch on and
+  off; 236 on the raw 2026 file; no name collision on any buildable schema (clean or not, both dialects, with and
+  without PHI), switch on.
+- Collision check (`_check_value_table_names`) raises only when a value-table object is involved, so a switch-off
+  build or an existing synthetic model cannot start failing. MSSQL: one object namespace (tables, history tables, PK
+  and FK names), compared ignoring case. PSQL: relation namespace after shortening plus per-value-table constraint
+  names; the older `_check_psql_ddl_names` also includes value tables, PK index names and parent FKs.
+- Synthetic-model gotcha: a column name drops only the first `_` segment of the attribute string code, so attribute
+  `X_Plan_Tag` gives column `PlanTagId`. For value table `P_Tag` use key element `P` and attribute `SYNTHETIC_Tag`.
+- No dialect file or `sql/dialect.py` change was needed: the PK name comes from `dialect.identifier`, history from the
+  existing `table_suffix`. `mssql_dialect.py` and `psql_dialect.py` are untouched.
+- A PSQL `<T>History` for a value table is `LIKE` without constraints, so it has no PK (duplicates allowed in history,
+  as D5's stamp-then-delete needs).
