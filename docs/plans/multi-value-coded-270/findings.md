@@ -64,3 +64,20 @@ only).
 ## Decisions Log
 
 - 2026-12-22: plan committed as `893cd16` after three plan-review rounds and an advisor pass.
+
+## task-01
+
+- The flag lives on `O3Element.more_than_one_value_allowed` (JSON `MoreThanOneValueAllowed`). `allows_multiple_values`
+  reads it; the error text is `Unrecognized MoreThanOneValueAllowed flag <repr> on attribute <name> of key element
+  <name>`. `is_multi_coded` short-circuits on the switch first, so a bad flag is not read while the switch is off (the
+  model build still validates every flag).
+- Validation runs in `O3DataModel._create_key_elements` (shared by `__init__` and `from_dict`), so every construction
+  path is covered.
+- `py-o3 -i` printed a traceback for the new `ValueError` (the CLI caught only FileNotFound, JSONDecode and KeyError).
+  `src/cli.py` (not in the plan's file list) now catches `ValueError` after those and prints `Error: Invalid input
+  schema: ...`, exit 1. Test: in-process `cli.main`.
+- Real schema, switch on: 79 multi-coded with and without clean; Patient Race is `StringCode` `Patient_Race`
+  (ValueName `Patient Reported Race`, column `RaceId`), so the sentinel test finds it by string code, not value name.
+- `value_table_name` / `parent_foreign_key_name` are in `foreign_keys.py`; no import cycle (it imports only
+  helpers/sql modules, `base/` does not import it).
+- The full suite takes about 11 minutes locally; run it in the background.

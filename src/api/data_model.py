@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from base.o3_attribute import O3Attribute
 from base.o3_key_element import O3KeyElement
-from base.o3_standard_value import has_standard_values
+from base.o3_standard_value import allows_multiple_values, has_standard_values
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -130,6 +130,8 @@ class O3DataModel:
         """
         for obj in self.json_obj:
             _element = O3KeyElement(obj, **kwargs)
+            for _attribute in _element.list_attributes:
+                allows_multiple_values(_attribute)  # fail loud on an unknown flag, coded or plain (#270 D2)
             self.key_elements[_element.key_element_name] = _element
             self.key_elements_by_string_code[_element.string_code] = _element
 
