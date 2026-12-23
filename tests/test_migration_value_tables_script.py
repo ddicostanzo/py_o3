@@ -30,7 +30,7 @@ from sql.data_model_to_sql.foreign_keys import (
     value_table_primary_key_name,
 )
 from sql.data_model_to_sql.table_generator import ValueTableCreator
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_FILE = ROOT / "tests" / "fixtures" / "migrations" / "real" / "0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json"

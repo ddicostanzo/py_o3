@@ -273,9 +273,9 @@ uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limi
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
 writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
 connection is the `AURA_*` keys of `.env`, the O3 connection the `O3_*` keys (see
-[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and deletes no entity row (patient, course, plan, ...); the only rows
-it deletes are value table rows, to make a stored set equal to Aria's value (see
-[Value tables](#value-tables-for-multi-valued-attributes) and [Run order](#run-order)).
+[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and deletes no entity
+row (patient, course, plan, ...); the only rows it deletes are value table rows, to make a stored set equal to Aria's
+value (see [Value tables](#value-tables-for-multi-valued-attributes) and [Run order](#run-order)).
 
 Data flow:
 
@@ -747,9 +747,9 @@ deleted.
   `PrimaryRefPointPlanned` as the dose, in `Gy` (`CGE` for proton plans). It is the planned dose to the primary
   reference point, not a volume prescription.
 - **Delivery device.** `src/Resources/delivery_device_map.json` sets the set of the value table
-  `RTTreatedPlanDetailsXRT_DeliveryDevice`, keyed by the treating machine's id. It is the same file `ingest-dicom` uses, and it ships seeded with the site's machines
-  (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)). A machine that is not in it gets an empty
-  set.
+  `RTTreatedPlanDetailsXRT_DeliveryDevice`, keyed by the treating machine's id. It is the same file `ingest-dicom`
+  uses, and it ships seeded with the site's machines (see
+  [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)). A machine that is not in it gets an empty set.
 - **Cause of death.** O3 string columns are `varchar(max)`. Non-ASCII text in `Patient.CauseOfDeath` is sent as
   Unicode but stored lossily, and a re-run does not rewrite it because the comparison uses the stored form.
 - **Nullable columns.** Some O3 columns the DWH cannot honestly fill are nullable in `O3_20261106_Fixed.json`
@@ -822,8 +822,8 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   database collation treats as equal, is replaced and does not trip the primary key). An equal set is not written. It
   never updates the `RTTreatedPlanDetailsXRT` row itself. A machine that is not in the map warns
   `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
-  `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that `ingest-dicom`
-  changed alone (see [Run order](#run-order)).
+  `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that
+  `ingest-dicom` changed alone (see [Run order](#run-order)).
 - Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
   checks `load-aria` runs (see its preflight table): the newest `O3SchemaVersion` row has the SHA-256 of
   `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and
@@ -833,19 +833,20 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   (#270): `Patient.RaceId` does not exist, `Patient_Race` is visible, and `Patient_Race.RaceId` is a foreign key to
   `StandardValuesLookup.NumericCode`. The first check that fails aborts the run, before any plan is computed or
   written: exit 2 and `Error: <message>. Nothing was written` on stderr, where `<message>` is one of these (`<Table>` is
-  `Patient`, `StandardValuesLookup` or `Patient_Race`; `<ClassName>` is the exception class of the connection failure, never its
-  text):
+  `Patient`, `StandardValuesLookup` or `Patient_Race`; `<ClassName>` is the exception class of the connection
+  failure, never its text):
   - `the O3 database was not built from the packaged O3_20261106_Fixed.json`
   - `O3SchemaVersion cannot be read or has no row`
   - `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL`
   - `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
-  - `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
+  - `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of
+    Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
   - `cannot open the O3 connection (<ClassName>)`
 
   This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
   and the O3 login needs read access to `O3SchemaVersion` (read for the schema SHA; without it the run aborts with
-  `O3SchemaVersion cannot be read or has no row`), `Patient`, `StandardValuesLookup` and `Patient_Race` (see the `load-aria`
-  preflight section).
+  `O3SchemaVersion cannot be read or has no row`), `Patient`, `StandardValuesLookup` and `Patient_Race` (see the
+  `load-aria` preflight section).
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

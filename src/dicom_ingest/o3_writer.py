@@ -228,7 +228,8 @@ class O3Writer:
         in order and returns the first failure: the newest ``O3SchemaVersion`` row has that SHA (``phi_allowed`` is
         not required), ``Patient`` and ``StandardValuesLookup`` are visible to the login, and
         ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``, and ``Patient`` Race has its
-        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a value) is never kept.
+        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a
+        value) is never kept.
 
         Returns
         -------

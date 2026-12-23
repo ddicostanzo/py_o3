@@ -39,8 +39,8 @@ from migrations.mssql_script import (
 )
 from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator
+from tests.schema_builders import _attr, _ke
 from tests.test_migration_decisions import T, _a, _bf, _dec, _nb, _pair, _rem, _ren, _snap, _tc, _tog
-from tests.test_migration_diff import _attr, _ke
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures" / "migrations"

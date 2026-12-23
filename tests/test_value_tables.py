@@ -37,7 +37,7 @@ from sql.data_model_to_sql.foreign_keys import (
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, ValueTableCreator
 from sql.dialects.psql_dialect import PSQLDialect
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _FIXED_2026 = _RESOURCES / "O3_20261106_Fixed.json"

@@ -179,7 +179,7 @@ XRT_ID = 21  # the XRT row the fake connection lists for plan 11
 
 def device_inserts(conn):
     """The Delivery Device value table INSERT statements, as (statement, params)."""
-    return [e for e in sql_starting(conn, f"INSERT INTO {DEVICE_TABLE}")]
+    return sql_starting(conn, f"INSERT INTO {DEVICE_TABLE}")
 
 
 # --- DDL -------------------------------------------------------------------------------------------------------

@@ -288,3 +288,30 @@ integration.yml passed on `d03e5cd` (the task-03 head; both container DDL loads)
   before this task). Deferred.
 - W3-N5 (`_owned_object_names`): owned FKs are compared even when the drops batch removes them; over-conservative,
   matches the spec. No change.
+
+## task-06
+
+- Files changed: `tests/schema_builders.py` (new), `tests/test_multi_value.py`, `tests/test_migration_diff.py`,
+  `tests/test_dicom_o3_writer.py`, `tests/test_migration_value_tables_diff.py`,
+  `tests/test_migration_value_tables_script.py`, `tests/test_value_tables.py`, `tests/test_migration_script.py`,
+  `tests/test_migration_decisions.py`, `tests/test_coded_foreign_keys.py`, `tests/test_psql_identifier_length.py`,
+  `README.md`, `src/dicom_ingest/o3_writer.py`, and this file. Same set as the task's `files`.
+- T4: the packaged schema has 128 multi attributes (`allows_multiple_values`) and 79 multi-coded ones, with and
+  without `--clean`, so 128 = 79 + 49 holds and is pinned. The flag-error test compares the whole message
+  (`Unrecognized MoreThanOneValueAllowed flag ... on attribute 'Elem_Attr' of key element 'SYNTHETIC_Elem'`); the
+  long-name test pins the shortened PostgreSQL FK name (`..._LongAtt_33ad9d66`) besides the 63-byte limit.
+  `test_is_multi_coded_has_no_cache` is deleted.
+- T5: only `_attr` and `_ke` were imported from `tests/test_migration_diff.py` (eight modules); `test_migration_diff`
+  imports them back from `tests/schema_builders.py`. Siblings are imported as `from tests.x import`, as elsewhere.
+  `tests/test_migration_script.py` also imports helpers from `tests/test_migration_decisions.py`; not in scope.
+- T6: `RACE_STRING_CODE`, `RACE_COLUMN`, `RACE_VALUE_TABLE`, `CODED_FK_PARENT_TABLE` from `sql.o3_probes`.
+- T7: `device_inserts` returns `sql_starting(...)` directly.
+- T8: found by `git blame` (lines still attributed to f576c16 and over 120 characters, table rows excluded): README
+  six paragraph/list lines (load-aria intro, Delivery device bullet, ingest-dicom run-order sentence, preflight
+  intro, the `MSG_PRE_270` bullet, the access sentence) and one `o3_writer.py` docstring line. The `MSG_PRE_270`
+  bullet's code span now wraps over two lines (renders as one space). Three README table rows stay long.
+- Gotcha: `tests/test_rt_dvh_boundary.py` is parametrized per test file, so the new module adds one test id
+  (`test_file_imports_rt_dvh_only_through_its_public_api[tests/schema_builders.py]`).
+- Collect-only before/after: 6288 tests each; the only differences are
+  `test_multi_value.py::TestIsMultiCoded::test_is_multi_coded_has_no_cache` (gone) and the new boundary id above.
+- Verification: full suite 6163 passed, 125 skipped (675 s); `ruff check .` clean (ruff fixed one import order).

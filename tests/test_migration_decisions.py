@@ -21,7 +21,7 @@ from migrations.decisions import (
     write_decisions,
 )
 from migrations.diff import MigrationDiff, Toggle, TypeChange, classify_diff, compare_columns, snapshot_model
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 OLD_REAL = RESOURCES / "O3_20250128_Fixed.json"
