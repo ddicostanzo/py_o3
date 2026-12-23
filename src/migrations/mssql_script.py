@@ -691,6 +691,10 @@ class _Builder:
                 target = f"{target}_pre_{self.stem}"
             fk_name = parent_foreign_key_name(target, new_parent, _MSSQL)
             if aside:
+                if not re.fullmatch(r"[A-Za-z0-9_]+", self.stem):
+                    # the set-aside parent FK is written unquoted, like every FK the DDL renders
+                    raise MigrationScriptError(f"cannot set aside the value table of {parent}.{col.name}: the to-schema "
+                                               f"file name stem must hold only letters, digits and underscores")
                 objects = zip(("table", "history table", "primary key", "foreign key"),
                               (*self._object_names(target), fk_name), strict=True)
                 too_long = [what for what, obj in objects if len(obj) > 128]

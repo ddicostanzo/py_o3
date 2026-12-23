@@ -425,3 +425,24 @@ only).
   named, so only value-table PKs take part.
 - Gotchas: `_lit` emits plain `'...'` (no `N`), `N'COLUMN'` / `N'OBJECT'` for the type argument; the test helper `_renames`
   parses that. A to-file stem of 110+ characters needs a long file name in `tmp_path`.
+
+## review-group-5 (task-12; a450094..81d50b5): PASS
+
+- Integrated suite after group 5: 6054 passed, 110 skipped; ruff clean. The real 0001 script is byte-identical to
+  a450094 with the switch off and with it on.
+- W5-W1 (WARNING, fixed): the set-aside parent FK is rendered unquoted by `parent_foreign_key_text`, so a to-stem with
+  a space or hyphen broke the FK-add batch. The script now refuses to set a value table aside unless the to-stem is
+  `[A-Za-z0-9_]+` (every stem in src/Resources is). Test
+  `test_a_set_aside_value_table_needs_a_to_stem_of_letters_digits_and_underscores`.
+- W5-W2 (task-11 README): a multi -> single flip (or same-name multi -> plain toggle) onto a NOT NULL single column is
+  refused and cannot be migrated (validation treats a backfill on a flip column as stale); under `phi_allowed` every
+  required attribute is NOT NULL. Also: set-aside value tables keep a parent FK, so W4-N3 (a later drop of that parent
+  fails at DROP TABLE) applies to them too.
+- Deferred to task-10 (container): SQL Server's acceptance, with versioning ON, of `sp_rename ... N'OBJECT'` on
+  `PK_<VT>`, the history-table rename, and the column-rename propagation to the history table.
+- W5-N1 (deferred): a kept value table renamed with its parent gets no 128-character check (fails at run time,
+  atomically).
+- W5-N2 (deferred): the collision check does not compare renamed targets with unchanged from-schema objects (sp_rename
+  fails at run time, atomically).
+- W5-N3 (deferred): `test_copy_with_a_multi_side_is_refused_at_validation` matches `Exception` with an alternation;
+  pin `DecisionsError` and the copy-toggle message per direction.

@@ -966,6 +966,14 @@ class TestNameRefusals:
         # the same step with a short stem is fine
         assert "sp_rename" in _flip_step(tmp_path, "multi_to_single", "new_empty")[1]
 
+    def test_a_set_aside_value_table_needs_a_to_stem_of_letters_digits_and_underscores(
+            self, multi_value_storage, tmp_path):
+        # the set-aside parent FK is written unquoted, so a space or a hyphen in the stem would break the FK batch
+        for stem in ("O3 2027", "O3-2027"):
+            with pytest.raises(MigrationScriptError,
+                               match=rf"cannot set aside the value table of {P}\.PlanId: the to-schema file name stem"):
+                _flip_step(tmp_path, "multi_to_single", "new_empty", new_file=f"{stem}.json")
+
     def test_a_set_aside_column_name_over_128_characters_is_refused_for_a_single_to_multi_flip(
             self, multi_value_storage, tmp_path):
         stem = "S" * (129 - len("PlanId_pre_"))
