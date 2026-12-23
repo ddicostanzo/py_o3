@@ -111,3 +111,14 @@ only).
   like another's `<T>History` before `_check_value_table_names` runs, with its own message, so the test asserts the
   build fails and calls `_check_value_table_names` directly for the widened check's message. Python's text-mode write
   on Windows turned an edited LF file into CRLF: write with `newline=''` or re-check `git ls-files --eol`.
+
+## review-group-1 (task-01, task-05; 34e308b..d0bae8b): PASS
+
+- AC15 mutations (reviewer): INSERT-first restored in both writers -> 10 failed; `_NameRegistry.add` value-table-only
+  -> 7 failed; early return restored -> 5 failed; last history reservation dropped -> 2 failed. All reverted.
+- W1-W1 (WARNING, fixed by the orchestrator): README :672/:822 and a 121-char test docstring rewrapped.
+- W1-N3 (NOTE, deferred): no load-aria test with two removals plus an INSERT (an interleaving mutant survives there;
+  the ingest-dicom two-removal test catches it).
+- W1-N4 (task-03): AGENTS.md "Build-time name checks" sentence still narrow; task-03 owns it.
+- W1-N5 (NOTE, deferred): spec #270 D6 and the #270 findings entry "Widening it is deferred" have no pointer to #272.
+- W1-N6/N7/N8: notes only (duplicate case-only pin; matrix reports the first failure; PSQL backstop answers first).

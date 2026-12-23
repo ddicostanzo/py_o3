@@ -388,7 +388,7 @@ class TestPatientRaceSet:
         assert mem.removed == [("Patient_Race", pid, white, HISTORY_USER)]
 
     def test_a_mis_cased_stored_code_is_removed_before_the_wanted_code_is_inserted(self, env):
-        """CR-2: the database collation ignores case, so INSERT 'ABC' while 'abc' is stored would hit the primary key."""
+        """CR-2: the collation ignores case, so INSERT 'ABC' while 'abc' is stored would hit the primary key."""
         mem = MemoryO3(env.schema)
         patient = by_table(build(env, ebrt_bundle()))[PATIENT]
         write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_abc",)}),))

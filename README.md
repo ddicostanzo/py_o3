@@ -669,8 +669,8 @@ stored there is removed. Per patient, in the patient's transaction, for a row wi
 (`SELECT ... WITH (UPDLOCK, HOLDLOCK)`), read the stored codes, for each stored code the loader no longer has update
 `HistoryUser`, then delete it, then insert the codes the table lacks (the removals come first, so a stored code that
 differs only in case or trailing spaces, which the database collation treats as equal, is replaced and does not trip
-the primary key). An equal set emits no statement and no history row; a
-change of a set alone counts the parent row as `updated`. `ingest-dicom` replaces the Delivery Device set whatever
+the primary key). An equal set emits no statement and no history row; a change of a set alone counts the parent row
+as `updated`. `ingest-dicom` replaces the Delivery Device set whatever
 `load-aria` wrote (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)).
 
 A coded `...Id` column (a column whose O3 attribute lists a standard value that is not a placeholder) holds the
@@ -819,8 +819,9 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   (normally one), in the plan's transaction, the writer locks the row by its identity (`UPDLOCK, HOLDLOCK`), reads the
   set, updates `HistoryUser` to `py-o3 ingest-dicom` and deletes every other code, then inserts the machine's code when
   it is missing (the removals come first, so a stored code that differs only in case or trailing spaces, which the
-  database collation treats as equal, is replaced and does not trip the primary key). An equal set is not written. It never updates the `RTTreatedPlanDetailsXRT` row itself. A machine
-  that is not in the map warns `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
+  database collation treats as equal, is replaced and does not trip the primary key). An equal set is not written. It
+  never updates the `RTTreatedPlanDetailsXRT` row itself. A machine that is not in the map warns
+  `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
   `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that `ingest-dicom`
   changed alone (see [Run order](#run-order)).
 - Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
