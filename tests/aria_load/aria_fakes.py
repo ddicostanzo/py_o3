@@ -103,18 +103,27 @@ class FakeConfig:
 
 def o3_answers(*, sha: str | None = None, flags: str = "clean,include_lookup,phi_allowed",
                sidecar: bool = True, coded_fk: bool = True, invisible: str | None = None,
+               race_column: bool = False, race_fk: bool = True,
                now: datetime = RUN_START, version_rows: list | None = None, orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
     """The answers of a healthy O3 database to the preflight and orphan statements.
 
     ``coded_fk=False`` answers the coded-column foreign key probe as a database built by the older generator would
     (no foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup``). ``invisible="Patient"`` answers 0 to
     the visibility statement (``OBJECT_ID(?, N'U')``) bound to that table name only, as a login with no permission on
-    the table gets it; the ``AriaSourceKey`` statement (its name is a literal, no parameter) is not affected.
+    the table gets it (``invisible="Patient_Race"`` is the #270 grant case); the ``AriaSourceKey`` statement (its name
+    is a literal, no parameter) is not affected.
+
+    The #270 race probe is answered healthy by default: ``COL_LENGTH`` of ``Patient.RaceId`` is NULL and
+    ``Patient_Race.RaceId`` is a foreign key to the lookup. ``race_column=True`` answers a length (a database built
+    before #270, whose ``Patient`` still has the column); ``race_fk=False`` answers 0 to the foreign key statement
+    bound to ``Patient_Race`` only. ``coded_fk`` answers only the statement bound to the other tables.
     """
     rows = version_rows if version_rows is not None else [(sha or schema_sha(), flags)]
     return [
         ("O3SchemaVersion", rows),
-        ("sys.foreign_keys", [(1 if coded_fk else 0,)]),  # before OBJECT_ID: that probe names OBJECT_ID too
+        ("COL_LENGTH", [(8 if race_column else None,)]),  # the #270 race probe: NULL when Patient has no RaceId
+        # before OBJECT_ID: that probe names OBJECT_ID too; the statement is bound to the parent table first
+        ("sys.foreign_keys", lambda parent, *_: [(1 if (race_fk if parent == "Patient_Race" else coded_fk) else 0,)]),
         ("OBJECT_ID(?", lambda table: [(0 if table == invisible else 1,)]),  # the visibility step, name bound
         ("OBJECT_ID", [(1 if sidecar else 0,)]),
         ("SYSUTCDATETIME", [(now,)]),

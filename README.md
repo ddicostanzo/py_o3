@@ -358,8 +358,9 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
 | `AriaSourceKey` exists | `the AriaSourceKey table does not exist in the O3 database` |
-| `Patient` and `StandardValuesLookup` exist and the O3 login can see them (checked in that order; the first one it cannot see is named) | `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL` |
+| `Patient` and `StandardValuesLookup` exist and the O3 login can see them (checked in that order; the first one it cannot see is named). The race value table `Patient_Race` is checked the same way, after the coded foreign key (below) | `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL` |
 | `sys.foreign_keys` has a foreign key from `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (coded columns hold the O3 `NumericCode`; a database built before that has the same schema SHA and build flags but no such key) | `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
+| #270: `Patient` Race is multi-valued and lives in the value table `Patient_Race`. Three steps, in this order, run after the coded foreign key: `COL_LENGTH` of `Patient.RaceId` is NULL (a database built before #270 still has the column); `Patient_Race` is visible to the login (a missing grant gets the `<Table>` message above, naming `Patient_Race`); `Patient_Race.RaceId` is a foreign key to `StandardValuesLookup.NumericCode`. A SQL error or no row in a step fails it | `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL` |
 
 The DWH column check reads `INFORMATION_SCHEMA.COLUMNS` for schema `DWH` once the DWH connection opens, also in a dry
 run. It does not resolve synonyms, it compares names without case (a case mismatch on a case-sensitive DWH is not
@@ -373,7 +374,10 @@ The O3 login needs `SELECT` on `O3SchemaVersion`, read access to `Patient` and `
 table as missing): the foreign key probe reads the catalog, and for a login with no permission on a table `OBJECT_ID` is
 NULL, as it is for a table that does not exist. The visibility check runs first and reports the missing permission as
 such, naming the table, so a current database is no longer reported as built before coded columns stored O3 codes.
-`ingest-dicom` needs the same on `O3SchemaVersion`, `Patient` and `StandardValuesLookup`.
+`ingest-dicom` needs the same on `O3SchemaVersion`, `Patient` and `StandardValuesLookup`. Both also need `SELECT` on
+the value table `Patient_Race` (#270): the probe reads it, and a login with no permission on it gets the `<Table>`
+message naming `Patient_Race`. A database built before #270, where `Patient` still has the `RaceId` column, is rebuilt
+from the current DDL (there is no move of data from columns to value tables).
 There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not create `AriaSourceKey`).
 
 ### Options
@@ -713,20 +717,23 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and
   `StandardValuesLookup` exist and the O3 login can see them, and `sys.foreign_keys` has a foreign key from
   `Patient.SexAtBirthId` to `StandardValuesLookup.NumericCode` (a database built before coded columns stored O3 codes
-  has the same schema SHA but no such key). The first check that fails aborts the run, before any plan is computed or
+  has the same schema SHA but no such key). Then the same three race value table steps as the `load-aria` preflight
+  (#270): `Patient.RaceId` does not exist, `Patient_Race` is visible, and `Patient_Race.RaceId` is a foreign key to
+  `StandardValuesLookup.NumericCode`. The first check that fails aborts the run, before any plan is computed or
   written: exit 2 and `Error: <message>. Nothing was written` on stderr, where `<message>` is one of these (`<Table>` is
-  `Patient` or `StandardValuesLookup`; `<ClassName>` is the exception class of the connection failure, never its
+  `Patient`, `StandardValuesLookup` or `Patient_Race`; `<ClassName>` is the exception class of the connection failure, never its
   text):
   - `the O3 database was not built from the packaged O3_20261106_Fixed.json`
   - `O3SchemaVersion cannot be read or has no row`
   - `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL`
   - `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
+  - `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
   - `cannot open the O3 connection (<ClassName>)`
 
   This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
   and the O3 login needs read access to `O3SchemaVersion` (read for the schema SHA; without it the run aborts with
-  `O3SchemaVersion cannot be read or has no row`), `Patient` and `StandardValuesLookup` (see the `load-aria` preflight
-  section).
+  `O3SchemaVersion cannot be read or has no row`), `Patient`, `StandardValuesLookup` and `Patient_Race` (see the `load-aria`
+  preflight section).
 - Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
   RTPLAN was found; 2 when the run aborted.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is

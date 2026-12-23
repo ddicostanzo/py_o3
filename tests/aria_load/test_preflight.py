@@ -371,8 +371,9 @@ class TestOneCheckFails:
     def test_coded_fk_probe_is_a_parameterized_select_on_sys_foreign_keys(self):
         env = Env()
         run_preflight(dry_run=False, create_connection=env.create)
-        probes = [(sql, params) for sql, params in env.o3_conn.statements if "sys.foreign_keys" in sql]
-        assert len(probes) == 1
+        probes = [(sql, params) for sql, params in env.o3_conn.statements
+                  if "sys.foreign_keys" in sql and params[0] == "Patient"]
+        assert len(probes) == 1  # the Patient_Race statement is the race probe's (TestRaceValueTable)
         sql, params = probes[0]
         assert sql.lstrip().upper().startswith("SELECT") and "?" in sql
         assert sql is o3_probes.CODED_FK_SQL
@@ -383,7 +384,7 @@ class TestOneCheckFails:
     def test_coded_fk_probe_column_comes_from_the_schema(self):
         env = Env()
         result = run_preflight(dry_run=False, create_connection=env.create)
-        (_, params), = [s for s in env.o3_conn.statements if "sys.foreign_keys" in s[0]]
+        (_, params), = [s for s in env.o3_conn.statements if "sys.foreign_keys" in s[0] and s[1][0] == "Patient"]
         assert params[2] == result.schema.column("Patient", "Patient_SexAtBirth")
 
     def test_coded_fk_probe_error_gives_the_fixed_message(self):
@@ -429,12 +430,42 @@ class TestOneCheckFails:
         assert str(err) == preflight.MSG_NOT_VISIBLE.format(table="Patient") and LEAK not in str(err)
         assert err.__cause__ is None and err.__context__ is None
 
-    def test_the_checks_run_in_the_order_version_sidecar_visible_coded_fk_clock(self):
+    def test_the_checks_run_in_the_order_version_sidecar_visible_coded_fk_race_clock(self):
         env = Env()
         run_preflight(dry_run=False, create_connection=env.create)
         statements = [sql for sql, _ in env.o3_conn.statements]
         assert statements == [o3_probes.VERSION_SQL, preflight._SIDECAR_SQL, o3_probes.VISIBLE_SQL,
+                              o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL, o3_probes.RACE_COLUMN_SQL,
                               o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL, preflight._CLOCK_SQL]
+        assert [params for _, params in env.o3_conn.statements][5:8] == [
+            ("Patient", "RaceId"), ("Patient_Race",),
+            ("Patient_Race", foreign_keys.LOOKUP_TABLE_NAME, "RaceId", foreign_keys.LOOKUP_KEY_COLUMN)]
+
+    @pytest.mark.parametrize("answers", [
+        dict(race_column=True), dict(race_fk=False), dict(invisible="Patient_Race")], ids=lambda a: next(iter(a)))
+    def test_the_race_probe_refuses_before_the_clock_and_any_write(self, answers):
+        """#270 AC15: a database whose Patient has RaceId, whose Patient_Race is not visible, or whose Patient_Race
+        has no foreign key to the lookup is refused by the preflight, which is before the first write."""
+        env = Env(o3_answers(**answers))
+        err = _fail(env)
+        expected = (preflight.MSG_NOT_VISIBLE.format(table="Patient_Race") if "invisible" in answers
+                    else preflight.MSG_PRE_270)
+        assert str(err) == expected and err.__cause__ is None and err.__context__ is None
+        assert env.o3_conn.closed and env.aura_conn.closed
+        statements = [sql for sql, _ in env.o3_conn.statements]
+        assert preflight._CLOCK_SQL not in statements
+        assert not [s for s in statements if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "MERGE"))]
+
+    def test_a_race_probe_sql_error_or_missing_row_is_the_rebuild_message_without_the_driver_text(self):
+        err = _fail(Env([("COL_LENGTH", RuntimeError(LEAK)), *o3_answers()]))
+        assert str(err) == preflight.MSG_PRE_270 and LEAK not in str(err)
+        assert err.__cause__ is None and err.__context__ is None
+        assert str(_fail(Env([("COL_LENGTH", []), *o3_answers()]))) == preflight.MSG_PRE_270
+
+    def test_earlier_probes_win_over_the_race_probe(self):
+        assert str(_fail(Env(o3_answers(coded_fk=False, race_column=True)))) == preflight.MSG_CODED_FK
+        assert str(_fail(Env(o3_answers(invisible="Patient", race_column=True)))) == preflight.MSG_NOT_VISIBLE.format(
+            table="Patient")
 
     def test_each_earlier_failure_wins_over_the_later_checks(self):
         everything_wrong = dict(coded_fk=False, invisible="Patient")
@@ -491,7 +522,7 @@ class TestOneCheckFails:
 
     def test_server_clock_unreadable(self):
         env = Env([("O3SchemaVersion", [(schema_sha(), "phi_allowed")]), ("sys.foreign_keys", [(1,)]),
-                   ("OBJECT_ID", [(1,)]), ("SYSUTCDATETIME", [])])
+                   ("COL_LENGTH", [(None,)]), ("OBJECT_ID", [(1,)]), ("SYSUTCDATETIME", [])])
         err = _fail(env)
         assert "time" in str(err).lower()
 
@@ -536,7 +567,7 @@ class TestSharedProbes:
         assert preflight.CODED_FK_ATTRIBUTE == "Patient_SexAtBirth"
 
     @pytest.mark.parametrize("name", ["MSG_O3", "MSG_VERSION_READ", "MSG_VERSION", "MSG_PHI", "MSG_NOT_VISIBLE",
-                                      "MSG_CODED_FK"])
+                                      "MSG_CODED_FK", "MSG_PRE_270"])
     def test_every_shared_message_is_re_exported_by_name(self, name):
         assert getattr(preflight, name) is getattr(o3_probes, name)
 

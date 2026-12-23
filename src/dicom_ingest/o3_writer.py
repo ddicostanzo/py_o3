@@ -197,13 +197,13 @@ class O3Writer:
         schema file raises its own error and no connection is made). Then runs the shared ``sql.o3_probes`` steps
         in order and returns the first failure: the newest ``O3SchemaVersion`` row has that SHA (``phi_allowed`` is
         not required), ``Patient`` and ``StandardValuesLookup`` are visible to the login, and
-        ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``. Each step catches its
-        own SQL error, so a driver message (it can quote a value) is never kept.
+        ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``, and ``Patient`` Race has its
+        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a value) is never kept.
 
         Returns
         -------
         str or None
-            The fixed message of the first step that failed; None when all three pass.
+            The fixed message of the first step that failed; None when all pass.
 
         Raises
         ------
@@ -226,7 +226,8 @@ class O3Writer:
             if cur is not None:
                 return (o3_probes.check_version(cur, expected_sha, require_phi=False)
                         or o3_probes.check_visible(cur)
-                        or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN))
+                        or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN)
+                        or o3_probes.check_race_value_table(cur))
         finally:
             self._rollback(conn)  # ends the read transaction
             self._close(conn)

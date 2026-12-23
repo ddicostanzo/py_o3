@@ -454,8 +454,13 @@ PROBE_SHA = o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE)
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
-def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=()):
-    """A fake connection answering the version, the two visibility and the coded-FK statements.
+def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=(),
+               race_column=None, race_visible=1, race_fk=1):
+    """A fake connection answering the version, the three visibility, the two coded-FK and the race column statements.
+
+    ``visible`` answers Patient then the lookup; ``race_visible`` answers ``Patient_Race``. ``coded_fk`` answers the
+    statement bound to ``Patient`` and ``race_fk`` the one bound to ``Patient_Race``. ``race_column`` is the
+    ``COL_LENGTH`` of ``Patient.RaceId`` (None: the column does not exist, the healthy case, #270).
 
     Answers are keyed on the ``o3_probes`` statement constants by equality, never on SQL substrings, so a
     reworded statement is still answered and an unknown statement fails the test. ``raise_on`` holds
@@ -473,9 +478,11 @@ def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1
             if sql == o3_probes.VERSION_SQL:
                 self._rows = list(version)
             elif sql == o3_probes.VISIBLE_SQL:  # one answer per visibility query: Patient, lookup
-                self._rows = [(next(answers),)]
+                self._rows = [(race_visible if params == (o3_probes.RACE_VALUE_TABLE,) else next(answers),)]
+            elif sql == o3_probes.RACE_COLUMN_SQL:
+                self._rows = [(race_column,)]
             elif sql == o3_probes.CODED_FK_SQL:
-                self._rows = [(coded_fk,)]
+                self._rows = [(race_fk if params[0] == o3_probes.RACE_VALUE_TABLE else coded_fk,)]
             else:
                 raise AssertionError("a statement the probe does not send")
 
@@ -495,6 +502,10 @@ class TestSchemaRefusal:
             (o3_probes.VISIBLE_SQL, ("Patient",)),
             (o3_probes.VISIBLE_SQL, (foreign_keys.LOOKUP_TABLE_NAME,)),
             (o3_probes.CODED_FK_SQL, (CODED_FK_PARENT_TABLE, foreign_keys.LOOKUP_TABLE_NAME, CODED_FK_COLUMN,
+                                      foreign_keys.LOOKUP_KEY_COLUMN)),
+            (o3_probes.RACE_COLUMN_SQL, (CODED_FK_PARENT_TABLE, "RaceId")),  # #270
+            (o3_probes.VISIBLE_SQL, ("Patient_Race",)),
+            (o3_probes.CODED_FK_SQL, ("Patient_Race", foreign_keys.LOOKUP_TABLE_NAME, "RaceId",
                                       foreign_keys.LOOKUP_KEY_COLUMN))]
         assert conn.kinds() == ["rollback", "close"]  # the read transaction ends and the connection closes
 
@@ -502,7 +513,8 @@ class TestSchemaRefusal:
         conn = probe_conn()
         O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
         sent = {id(sql) for _, sql, _ in conn.statements}
-        assert {id(o3_probes.VERSION_SQL), id(o3_probes.VISIBLE_SQL), id(o3_probes.CODED_FK_SQL)} <= sent
+        assert {id(o3_probes.VERSION_SQL), id(o3_probes.VISIBLE_SQL), id(o3_probes.CODED_FK_SQL),
+                id(o3_probes.RACE_COLUMN_SQL)} <= sent
 
     def test_the_expected_sha_is_the_packaged_schema_files(self):
         assert o3_probes.expected_schema_sha256() == PROBE_SHA
@@ -536,9 +548,26 @@ class TestSchemaRefusal:
         conn = probe_conn(coded_fk=answer)
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
 
+    @pytest.mark.parametrize("knobs,expected", [
+        (dict(race_column=8), o3_probes.MSG_PRE_270),
+        (dict(race_visible=0), o3_probes.MSG_NOT_VISIBLE.format(table="Patient_Race")),
+        (dict(race_fk=0), o3_probes.MSG_PRE_270),
+        (dict(race_fk=None), o3_probes.MSG_PRE_270)])
+    def test_a_database_without_the_race_value_table_is_refused(self, knobs, expected):
+        """#270 AC15: the three refusal cases of the race probe, after the existing probes pass."""
+        conn = probe_conn(**knobs)
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == expected
+        assert conn.kinds() == ["rollback", "close"]
+
+    def test_the_race_probe_comes_after_the_coded_fk_probe(self):
+        conn = probe_conn(coded_fk=0, race_column=8)
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
+        assert not [1 for _, sql, _ in conn.statements if sql is o3_probes.RACE_COLUMN_SQL]
+
     @pytest.mark.parametrize("key,expected", [
         (o3_probes.VERSION_SQL, o3_probes.MSG_VERSION_READ),
         (o3_probes.VISIBLE_SQL, o3_probes.MSG_NOT_VISIBLE.format(table="Patient")),
+        (o3_probes.RACE_COLUMN_SQL, o3_probes.MSG_PRE_270),
         (o3_probes.CODED_FK_SQL, o3_probes.MSG_CODED_FK)])
     def test_a_driver_error_gives_the_step_message_and_never_its_text(self, key, expected, capsys, caplog):
         caplog.set_level(logging.DEBUG)

@@ -104,3 +104,19 @@ only).
   is MSSQL-named like before (no PostgreSQL shortening).
 - Tests: `TestMultiCodedValueTables` in `tests/etl/test_loader.py` (sweeps all 79 multi-coded attributes of the 2026
   fixed schema, plus a runner render check). The MagicMock-model tests never hit the switch-on path.
+## task-05
+
+- `sql/o3_probes.py`: `check_race_value_table(cursor)`, constants `RACE_STRING_CODE`, `RACE_COLUMN` (`column_name_for`),
+  `RACE_VALUE_TABLE` (`value_table_name`), `RACE_COLUMN_SQL` (`SELECT COL_LENGTH(?, ?)`), `MSG_PRE_270`. One message
+  covers both rebuild cases (a Patient `RaceId` column, and no FK on `Patient_Race`); the grant case reuses
+  `MSG_NOT_VISIBLE` with `Patient_Race`. The probe is unconditional (not behind the switch).
+- Order: load-aria runs it after the coded FK and before `_CLOCK_SQL`; ingest-dicom after its coded FK. A missing row, or
+  a SQL error, fails the step closed.
+- Fakes: any fake that lists its own answer rows must now answer `COL_LENGTH` (NULL) too, or the unanswered statement
+  returns no row and the probe refuses with `MSG_PRE_270` (fail closed). `aria_fakes.o3_answers` got `race_column` and
+  `race_fk`; the `sys.foreign_keys` answer is now a callable keyed on the first bound parameter (the parent table),
+  so `coded_fk=False` and `race_fk=False` are independent. `invisible="Patient_Race"` is the grant case.
+- Outside the plan's file list: `tests/test_docs_commands.py` (the preflight message count pin 13 -> 14, because
+  `preflight.MSG_PRE_270` is a re-exported `MSG_*`).
+- Container tests (`test_o3_writer_mssql.py`, `test_aria_load_mssql.py`) call `check_visible` / `check_coded_fk`
+  directly and are unaffected; the race probe has no container test yet (the rebuilt DDL from task-0x is needed). 

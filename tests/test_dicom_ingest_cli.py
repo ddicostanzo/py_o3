@@ -83,8 +83,11 @@ class _Cursor:
             self._rows = list(self.db.version_rows)
         elif sql == o3_probes.VISIBLE_SQL:
             self._rows = [(0 if params[0] in self.db.invisible else 1,)]
-        elif sql == o3_probes.CODED_FK_SQL:
-            self._rows = [(1 if self.db.coded_fk else 0,)]
+        elif sql == o3_probes.RACE_COLUMN_SQL:  # #270: NULL when Patient has no RaceId column
+            self._rows = [(8 if self.db.race_column else None,)]
+        elif sql == o3_probes.CODED_FK_SQL:  # bound to the parent table first: Patient, or Patient_Race (#270)
+            healthy = self.db.race_fk if params[0] == o3_probes.RACE_VALUE_TABLE else self.db.coded_fk
+            self._rows = [(1 if healthy else 0,)]
         elif "OUTPUT INSERTED" in sql or "FROM Patient" in sql:
             self._rows = [(7,)]
         elif "FROM RTTreatedPlan p" in sql:
@@ -132,7 +135,9 @@ class FakeMSSQL:
     coded_fk = True  # the O3 database has the Patient.SexAtBirthId -> StandardValuesLookup NumericCode foreign key
     # the newest O3SchemaVersion row: the packaged schema's SHA and BuildFlags without phi_allowed (ingest needs none)
     version_rows: list = [(o3_probes.expected_schema_sha256(), "include_lookup")]
-    invisible: set = set()  # tables OBJECT_ID cannot see for the login
+    invisible: set = set()  # tables OBJECT_ID cannot see for the login (Patient_Race is the #270 grant case)
+    race_column = False  # Patient still has a RaceId column: the database was built before #270
+    race_fk = True  # Patient_Race.RaceId is a foreign key to StandardValuesLookup NumericCode
     fail_on: list = []  # (statement substring, exception raised by execute)
     cursor_error: Exception | None = None  # raised by conn.cursor()
     create_error: Exception | None = None  # raised by MSSQLConnection.create_connection
@@ -156,8 +161,9 @@ class FakeMSSQL:
 def fake_db(monkeypatch):
     (FakeMSSQL.created, FakeMSSQL.log, FakeMSSQL.conns, FakeMSSQL.fail_from, FakeMSSQL.coded_fk,
      FakeMSSQL.version_rows, FakeMSSQL.invisible, FakeMSSQL.fail_on, FakeMSSQL.cursor_error,
-     FakeMSSQL.create_error) = ([], [], [], None, True, [(o3_probes.expected_schema_sha256(), "include_lookup")],
-                                set(), [], None, None)
+     FakeMSSQL.create_error, FakeMSSQL.race_column, FakeMSSQL.race_fk) = (
+        [], [], [], None, True, [(o3_probes.expected_schema_sha256(), "include_lookup")], set(), [], None, None,
+        False, True)
     monkeypatch.setitem(sys.modules, "sql.connection.mssql", types.SimpleNamespace(MSSQLConnection=FakeMSSQL))
     return FakeMSSQL
 
@@ -315,7 +321,8 @@ class TestReal:
         assert sorted((p[1], p[2]) for p in rows) == sorted([("Rectum", "Rectum1"), (ROI_PTV, ROI_PTV)])
 
 
-PROBE_STATEMENTS = [o3_probes.VERSION_SQL, o3_probes.VISIBLE_SQL, o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL]
+PROBE_STATEMENTS = [o3_probes.VERSION_SQL, o3_probes.VISIBLE_SQL, o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL,
+                    o3_probes.RACE_COLUMN_SQL, o3_probes.VISIBLE_SQL, o3_probes.CODED_FK_SQL]  # the last three: #270
 README = Path(__file__).resolve().parent.parent / "README.md"
 
 
@@ -337,7 +344,18 @@ class TestSchemaProbe:
 
     def test_a_database_without_the_coded_foreign_key_aborts_before_any_write(self, tmp_path, fake_db, caplog, capsys):
         fake_db.coded_fk = False
-        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_CODED_FK, PROBE_STATEMENTS)
+        self._abort(tmp_path, fake_db, caplog, capsys, o3_probes.MSG_CODED_FK, PROBE_STATEMENTS[:4])
+
+    @pytest.mark.parametrize("knob,message,statements", [
+        ({"race_column": True}, o3_probes.MSG_PRE_270, 5),
+        ({"invisible": {"Patient_Race"}}, o3_probes.MSG_NOT_VISIBLE.format(table="Patient_Race"), 6),
+        ({"race_fk": False}, o3_probes.MSG_PRE_270, 7)])
+    def test_a_database_without_the_race_value_table_aborts_before_any_write(
+            self, tmp_path, fake_db, caplog, capsys, knob, message, statements):
+        """#270 AC15: Patient has RaceId, Patient_Race is not visible, or Patient_Race has no foreign key."""
+        for name, value in knob.items():
+            setattr(fake_db, name, value)
+        self._abort(tmp_path, fake_db, caplog, capsys, message, PROBE_STATEMENTS[:statements])
 
     def test_a_row_with_another_sha_aborts(self, tmp_path, fake_db, caplog, capsys):
         fake_db.version_rows = [("0" * 64, "phi_allowed")]
@@ -364,14 +382,14 @@ class TestSchemaProbe:
 
     def test_the_refusal_messages_carry_no_dicom_data(self):
         for message in (o3_probes.MSG_VERSION, o3_probes.MSG_VERSION_READ, o3_probes.MSG_CODED_FK,
-                        o3_probes.MSG_NOT_VISIBLE.format(table="Patient"),
+                        o3_probes.MSG_PRE_270, o3_probes.MSG_NOT_VISIBLE.format(table="Patient"),
                         o3_probes.MSG_O3.format(error_class="RuntimeError")):
             for secret in (MRN, NAME, ROI_PTV, "SYNTHETIC", "UID"):
                 assert secret not in ingest_cli.refusal(message)
 
     def test_the_readme_lists_every_message_ingest_can_print(self):
         readme = README.read_text(encoding="utf-8")
-        printed = [o3_probes.MSG_VERSION, o3_probes.MSG_VERSION_READ, o3_probes.MSG_CODED_FK,
+        printed = [o3_probes.MSG_VERSION, o3_probes.MSG_VERSION_READ, o3_probes.MSG_CODED_FK, o3_probes.MSG_PRE_270,
                    o3_probes.MSG_NOT_VISIBLE.format(table="<Table>"),
                    o3_probes.MSG_O3.format(error_class="<ClassName>")]
         for message in printed:
@@ -384,8 +402,10 @@ class TestSchemaProbe:
         _good_plan(tmp_path / "in", number=2)
         assert _run(tmp_path / "in", "--template", "Default") == 0
         statements = [sql for sql, _ in fake_db.log]
-        assert statements[:4] == PROBE_STATEMENTS
-        assert sum(sql in (o3_probes.VERSION_SQL, o3_probes.CODED_FK_SQL) for sql in statements) == 2  # once each
+        assert statements[:7] == PROBE_STATEMENTS
+        # once each: the version, the race column, and the two foreign key probes (Patient and Patient_Race)
+        assert sum(sql in (o3_probes.VERSION_SQL, o3_probes.RACE_COLUMN_SQL, o3_probes.CODED_FK_SQL)
+                   for sql in statements) == 4
 
     def test_a_dry_run_never_probes(self, tmp_path, no_db):
         _good_plan(tmp_path / "in")
