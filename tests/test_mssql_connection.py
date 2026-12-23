@@ -54,17 +54,35 @@ class TestMissingKeyRaisesValueError:
 
 
 class TestNoneValueRaisesValueError:
-    """#83: a bare key line (python-dotenv gives None) names the key, under either auth mode."""
+    """#83: a bare key line (python-dotenv gives None) names the key. Owner Q8: under Integrated auth USERID and
+    PASSWORD are not required, so None there is accepted; every other key still raises under either auth mode."""
 
-    @pytest.mark.parametrize("auth", ["SQL", "Integrated"])
     @pytest.mark.parametrize("key", ['DRIVER', 'SERVER', 'DATABASE', 'SCHEMA', 'AUTH', 'USERID', 'PASSWORD'])
-    def test_none_value_names_the_key(self, key, auth):
-        config = _make_config(AUTH=auth, PASSWORD='FAKE_PASSWORD', USERID='FAKE_USER')
+    def test_none_value_names_the_key(self, key):
+        config = _make_config(AUTH="SQL", PASSWORD='FAKE_PASSWORD', USERID='FAKE_USER')
         config[key] = None
         with pytest.raises(ValueError, match=key) as ei:
             MSSQLConnection(config)
         assert "FAKE_PASSWORD" not in str(ei.value)
         assert "FAKE_USER" not in str(ei.value)
+
+    @pytest.mark.parametrize("key", ['DRIVER', 'SERVER', 'DATABASE', 'SCHEMA', 'AUTH'])
+    def test_none_value_names_the_key_under_integrated(self, key):
+        config = _make_config(AUTH="Integrated", PASSWORD='FAKE_PASSWORD', USERID='FAKE_USER')
+        config[key] = None
+        with pytest.raises(ValueError, match=key) as ei:
+            MSSQLConnection(config)
+        assert "FAKE_PASSWORD" not in str(ei.value)
+        assert "FAKE_USER" not in str(ei.value)
+
+    @pytest.mark.parametrize("key", ['USERID', 'PASSWORD'])
+    def test_none_userid_or_password_is_accepted_under_integrated(self, key):
+        config = _make_config(AUTH="Integrated", PASSWORD='FAKE_PASSWORD', USERID='FAKE_USER')
+        config[key] = None
+        conn = MSSQLConnection(config)
+        parts = conn._MSSQLConnection__connection_string()
+        assert parts['Trusted_Connection'] == 'yes'
+        assert 'UID' not in parts and 'PWD' not in parts
 
     def test_all_none_keys_are_named(self):
         with pytest.raises(ValueError, match="USERID, PASSWORD"):
