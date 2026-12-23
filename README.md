@@ -56,23 +56,30 @@ from api.workflow import (
     create_standard_value_lookup_table,
     create_tables,
     foreign_key_constraints,
+    value_table_creators,
+    value_table_parent_foreign_keys,
 )
 from helpers.enums import SupportedSQLServers
 
 model = create_model("src/Resources/O3_20261106_Fixed.json", clean=True)
 sql_type = SupportedSQLServers.MSSQL  # or SupportedSQLServers.PSQL
 
-# Generate CREATE TABLE statements for all key elements
+# Generate CREATE TABLE statements for all key elements, then one value table per multi-coded attribute (#270),
+# after the parent tables they reference
 tables = create_tables(model, sql_type, phi_allowed=True)
+value_tables = value_table_creators(model, sql_type, phi_allowed=True)
+tables.update({creator.table_name: creator.sql_table() for creator in value_tables})
 
 # Generate a standard value lookup table with INSERT commands
 lookup = create_standard_value_lookup_table(model, sql_type)
 tables["StandardValuesLookup"] = lookup.sql_table()
 insert_commands = lookup.insert_commands()
 
-# Generate ALTER TABLE foreign key constraints: the O3 relationships, then one per coded column to
-# StandardValuesLookup (NumericCode); the lookup table must exist before the second list runs
-fk_commands = foreign_key_constraints(model, sql_type) + coded_foreign_key_constraints(model, sql_type)
+# Generate ALTER TABLE foreign key constraints: the O3 relationships, each value table's FK to its parent, then one
+# per coded column (a multi-coded attribute's is on its value table) to StandardValuesLookup (NumericCode); the lookup
+# table must exist before the last list runs
+fk_commands = (foreign_key_constraints(model, sql_type) + value_table_parent_foreign_keys(value_tables, sql_type)
+               + coded_foreign_key_constraints(model, sql_type, phi_allowed=True))
 ```
 
 These pieces leave out the py_o3-owned tables (`DVHIngestSource`, `AriaSourceKey`, `O3SchemaVersion`). For the full DDL the CLI

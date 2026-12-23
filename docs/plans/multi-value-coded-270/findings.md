@@ -731,3 +731,15 @@ No `src/` change. No suspected product bug beyond the unconfirmed item 1.
 - W7-B4: recorded in the Decisions Log (criterion met by the corrected note).
 - W7-W1: `sp_rename ... N'OBJECT'` on `PK_<VT>` of a versioned table now proven in CI (vt_ptab, vt_col, vt_flip pass).
 - Integration run 2 (51293482910, head 3ce7bf8): 99 passed; every required check green.
+
+## review-loop-pass-1 (PR #271, head 62ea984): CLEAN (no BLOCKING)
+
+- Bug review (code-review, high) and spec axis (plan.json + spec) over `master...HEAD`. Integration seams checked by the
+  spec reviewer: names, counts and semantics agree across DDL, snapshot/script, both writers, probe, ETL and docs.
+- Fixed (trivial): CR-1 README "Generate SQL tables" example now builds the value tables and their parent FKs (the old
+  example emitted lookup FKs on value tables it never created); SP-1 spec D11 value-table FKs; SP-4 tautological
+  `_kept_lookup_fks(..., set()) == 0` pin removed (the `after == target == 218` pin is the real one); SP-5 aria-load
+  spec 7.4 shared-set note. SP-2 and SP-3 recorded in the Decisions Log.
+- Deferred (hardening issue): CR-2 exact-case code comparison in both writers vs the database collation; SP-2 backfill
+  path for a NOT NULL multi -> single change; SP-3 widen the name-collision check; plus the earlier wave NOTEs.
+- No BLOCKING fix was made, so no verification pass is needed.
