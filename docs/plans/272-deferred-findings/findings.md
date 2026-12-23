@@ -122,3 +122,35 @@ only).
 - W1-N4 (task-03): AGENTS.md "Build-time name checks" sentence still narrow; task-03 owns it.
 - W1-N5 (NOTE, deferred): spec #270 D6 and the #270 findings entry "Widening it is deferred" have no pointer to #272.
 - W1-N6/N7/N8: notes only (duplicate case-only pin; matrix reports the first failure; PSQL backstop answers first).
+
+## task-02
+
+- Files changed: `tests/test_o3_writer_mssql.py`, `tests/test_aria_load_mssql.py`, and this file. Same set as the task's
+  `files`.
+- Container tests (written without Docker; the first real run is CI `integration.yml`), each parametrized over
+  `lower` (canonical code lower-cased) and `space` (canonical code plus one trailing space):
+  - `test_a_collation_equal_stored_device_code_is_replaced` (ingest-dicom, last test of its module): a fresh Patient,
+    RTCourse, RTTreatedPlan and XRT row per case (MRN / plan UID `SYNTHETIC_*_CI_<TAG>`); the bad Linac code is seeded by
+    `_insert_device` under `SEED_USER`; `O3Writer.write_plan` runs with a `PlanFacts` (as the aria module's
+    `_ingest_plan` does: no DICOM files), twice. Asserts per write: outcome PARTIAL with the two fixed reasons, stored
+    set `== [linac]` in Python, `DATALENGTH == len(linac)`, `_assert_removed_by(history, seeded, HISTORY_USER)`, no
+    history row for the canonical code, current row's HistoryUser is the writer's; the second write leaves history and
+    the current row's `ValidFrom` identical.
+  - `test_a_collation_equal_stored_race_code_is_replaced` (load-aria, after the changed-Race test): patient A, whose
+    set is canonical White; the test DELETEs the set and INSERTs the bad White spelling (autocommit), then
+    `--mrn-file` loads: Patient counts `updated` (not refused), set `== [white]`, DATALENGTH, HistoryUser is the loader's,
+    `_assert_removed_by(Patient_RaceHistory, seeded, ARIA_HISTORY_USER)`; a second load counts `unchanged` and the
+    history list is identical. The load leaves the canonical set, as the later sections expect.
+- Both start with `_assert_case_insensitive`: `CONVERT(varchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))`
+  contains `_CI_` (the convert avoids relying on pyodbc's sql_variant handling).
+- Stale order comments fixed: `tests/test_o3_writer_mssql.py` module docstring (~8) and ~419; also two docstrings in
+  `tests/test_aria_load_mssql.py` (the changed-Race test's step 2, the ingest-dicom set replacement) that said INSERT
+  first.
+- Decisions: the ingest test appends at the end of its module because `test_writer_end_to_end_and_rerun` asserts the
+  Delivery Device table holds exactly one row (shared module database); a new test before it would break that. No
+  cleanup, no history teardown: nothing empties a history table. The aria seed replaces the whole set (DELETE then
+  INSERT) rather than assuming it is canonical, so a failed earlier case cannot cascade.
+- CI must confirm (no Docker here): the lookup FK accepts the lower-cased and the trailing-space seed (the spec says it
+  does under the CI collation); pyodbc returns the trailing space of a `varchar` unchanged (so `seeded` compares equal
+  to the history value); the stamp UPDATE and DELETE with an `nvarchar` parameter match the collation-equal stored
+  row; the container's default collation is `_CI_`.
