@@ -22,7 +22,8 @@ Row data contract for the writer (``o3_writer``)
   reaches the parent's INSERT, UPDATE or SELECT. ``sets`` holds every loader-owned multi column of the table, an empty
   tuple when the loader has no value (the writer then stamps and removes a stored code); ``shared_sets`` holds the
   shared one (``RTTreatedPlanDetailsXRT.DeliveryDeviceId``): the writer replaces it only under the shared rule
-  (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required check. Both are ``{}`` while the multi-value switch is off, and for a skip row.
+  (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required check. Both
+  are ``{}`` while the multi-value switch is off, and for a skip row.
 * Values are Python types: ``str`` (a coded ``...Id`` column holds the O3 ``NumericCode`` of the standard value,
   e.g. ``O3_0010100_00001``, never its name; the builders work with readable value names and ``RowSchema`` converts
   them when the row is built, #253), ``int`` (``bit`` columns hold 0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
@@ -608,7 +609,8 @@ class O3Row:
         Loader-owned multi-coded columns (value-table storage, #270): column name to a de-duplicated tuple of codes.
         Never part of ``owned``. Empty while the multi-value switch is off.
     shared_sets : dict[str, tuple[str, ...]]
-        The shared multi-coded column, same shape as ``sets``; written under the shared rule (spec D8), see ``O3Writer``.
+        The shared multi-coded column, same shape as ``sets``; written under the shared rule (spec D8), see
+        ``O3Writer``.
 
     Raises
     ------

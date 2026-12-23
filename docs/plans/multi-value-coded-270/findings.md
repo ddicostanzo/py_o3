@@ -352,3 +352,25 @@ only).
 - Gotchas: (1) `ALTER COLUMN [TechniqueId]` appears in the real script for `RTPhase` (a single column), so a "no ALTER for
   the 5 columns" test must key on the table too. (2) `ddl_commands` reads the schema file it is given, so a synthetic
   test passes the real path. (3) Real-step generation takes about 3 s, so the tests rebuild it per test.
+
+## review-group-4 (tasks 04, 13; 182d8c9..f39ef99): PASS
+
+- Integrated suite after group 4: 6019 passed, 110 skipped; ruff clean.
+- W4-W1 (WARNING, owner task-12): nothing refuses a flip, a multi-column rename or a renamed parent with value tables
+  at generation time. Today each emits FK statements on missing objects (fails in the FK-add batch before the version
+  INSERT, so not silent; unreachable while the switch is off). Hazard: `dropped_vts` / `kept_vts` use the OLD parent
+  name and the DROP batch runs after `rename_tables`; task-12 must keep that working (skip dropped/kept value tables
+  when renaming, or drop before renaming) and decide whether a kept value table under a renamed parent is renamed.
+  A multi-column rename currently adds a guard row for a parent column that no longer exists. task-12 fixes or refuses
+  every one of these cases.
+- W4-N1: a multi column's `_count`/TABLOCKX routing is pinned only by calling `_convert` directly; task-12's flip
+  `copy` pre-check is its first real caller and should test it end to end.
+- W4-N2 (deferred): the AC20 tests mirror the guard predicate in Python; `temporal_type = 2` and the `<VT>History`
+  name are checked only in the container test.
+- W4-N3 (task-11 README): a kept value table keeps its parent FK, so a later step that drops that parent fails at
+  DROP TABLE (Msg 3726), as kept whole tables already do.
+- W4-N4: fixed (rows.py docstring lines rewrapped to 120).
+- W4-N5: replacing task-06's `test_the_shared_set_is_carried_and_not_written` accepted (it pinned the opposite of D8).
+- W4-N6 (deferred): a pre-#270 scalar SharedValues entry is treated as nothing recorded and stays while the stored set
+  is not empty; the SharedValues read precedes the parent-row lock (same as the single-column path). Moot under the
+  D14 rebuild.
