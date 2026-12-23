@@ -315,3 +315,21 @@ integration.yml passed on `d03e5cd` (the task-03 head; both container DDL loads)
 - Collect-only before/after: 6288 tests each; the only differences are
   `test_multi_value.py::TestIsMultiCoded::test_is_multi_coded_has_no_cache` (gone) and the new boundary id above.
 - Verification: full suite 6163 passed, 125 skipped (675 s); `ruff check .` clean (ruff fixed one import order).
+
+## review-group-4
+
+Wave review of task-06 (`45a2b55..a6064d4`, opus, static only while the final suite ran). Verdict PASS; T4-T8 met.
+
+- W4-W1 (README ~842): T8 rewrapped the verbatim `MSG_PRE_270` message bullet, splitting its code span;
+  `tests/test_dicom_ingest_cli.py` matches each ingest message as a raw `` `{message}` `` substring of README, so the
+  ingest list's own copy stopped counting (the test passed only through the load-aria preflight table row). Fixed
+  (trivial): the bullet is one line again. Verbatim message bullets are exempt from T8, as their siblings already are.
+- W4-N1 (`tests/test_multi_value.py` ~147): `RACE_COLUMN` is itself `column_name_for(RACE_STRING_CODE, True)`, so that
+  check is self-referential; the literal pins live in `tests/test_o3_probes.py`. No change.
+- W4-N2 (`tests/test_multi_value.py` ~174): the shortened FK name is a literal pin of current behaviour; intended.
+
+## final-verification
+
+- Full suite, default mode, on `a6064d4`: 6163 passed, 125 skipped (603 s).
+- The background UTF-8-off full run was killed by the harness for low memory (not a failure); rerun in the foreground
+  in two halves (see below).

@@ -839,8 +839,7 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   - `O3SchemaVersion cannot be read or has no row`
   - `<Table> does not exist or the O3 login cannot see it; grant the login SELECT on <Table>, or rebuild the database from the current DDL`
   - `the O3 database was built before coded columns stored O3 codes (Patient.SexAtBirthId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
-  - `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of
-    Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
+  - `the O3 database was built before multi-valued attributes had value tables (Patient.RaceId is still a column of Patient, or Patient_Race.RaceId is not a foreign key to StandardValuesLookup); rebuild it from the current DDL`
   - `cannot open the O3 connection (<ClassName>)`
 
   This is a run-level abort, not a per-plan reason. A probe statement that fails gives the message of its own check,
