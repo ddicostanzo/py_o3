@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Writers: remove, then insert (CR-2), W2 comment, docs of the order",
+      "depends_on": [],
+      "files": [
+        "src/aria_load/o3_writer.py",
+        "src/dicom_ingest/o3_writer.py",
+        "tests/aria_load/test_value_sets.py",
+        "tests/test_dicom_value_sets.py",
+        "README.md",
+        "AGENTS.md",
+        "docs/specs/2026-12-22-multi-value-coded-270.md",
+        "docs/plans/multi-value-coded-270/findings.md"
+      ],
+      "file_ops": {
+        "src/aria_load/o3_writer.py": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "tests/aria_load/test_value_sets.py": "modify",
+        "tests/test_dicom_value_sets.py": "modify",
+        "README.md": "modify",
+        "AGENTS.md": "modify",
+        "docs/specs/2026-12-22-multi-value-coded-270.md": "modify",
+        "docs/plans/multi-value-coded-270/findings.md": "modify"
+      },
+      "test_approach": "TDD with mocked cursors (the existing MemoryO3 / recorded-statement helpers of tests/aria_load/test_value_sets.py and tests/test_dicom_value_sets.py), SYNTHETIC_ codes only. Spec W1, W2, Docs; AC1, AC2, AC5, AC17. Write the order tests first (RED against INSERT-first), then reorder.",
+      "criteria": [
+        "load-aria O3Writer._replace_set: for each stored code not in wanted (sorted) the HistoryUser UPDATE and the DELETE run, and only after every such removal is each wanted code not stored INSERTed in the loader's order; a mocked-cursor test with stored ['SYNTHETIC_abc'] and wanted ('SYNTHETIC_ABC',) pins UPDATE, DELETE of SYNTHETIC_abc before the INSERT of SYNTHETIC_ABC, and a test with two codes added and one removed pins that every removal statement precedes every INSERT",
+        "ingest-dicom _replace_device_sets: per XRT row, after the lock and the set read, the stamp and DELETE of every stored code other than the device run before the INSERT of the device when it is not stored; a mocked-cursor test with stored {'SYNTHETIC_dev'} and device 'SYNTHETIC_DEV' pins that order",
+        "An equal set still emits no INSERT, UPDATE or DELETE in either writer (existing tests stay green or are re-pinned, never deleted); the lock statements and their position are unchanged, and the D8 shared-set check in _write_sets stays byte-exact",
+        "The order pins in tests/test_dicom_value_sets.py (~164, ~182, ~193) and any load-aria test that pinned INSERT before UPDATE/DELETE are re-pinned to the new order",
+        "A code comment at the SharedValues read in src/aria_load/o3_writer.py (the sidecar read before the parent-row lock) states both W2 reasons: a scalar pre-#270 SharedValues entry cannot occur because a pre-#270 database is refused and rebuilt (D14); the unlocked read can only leave a stale entry under two concurrent runs on one patient, which makes the loader leave that set alone (fail-safe, as on the single-column shared path)",
+        "Docstrings and comments that state the old order now state remove-then-insert: src/aria_load/o3_writer.py (~16-18, _write_sets ~649-651, _replace_set ~691) and src/dicom_ingest/o3_writer.py (_replace_device_sets ~399-401); README, AGENTS.md (the Writers sentence under 'Multi-valued coded attributes live in value tables') and spec docs/specs/2026-12-22-multi-value-coded-270.md D5/D7 describe stamp and DELETE of the codes not wanted, then INSERT of the missing ones",
+        "docs/plans/multi-value-coded-270/findings.md Decisions Log gains two dated entries: W4-N6 is a documented won't-fix (with the two reasons), and N5 needs no change (every reserved <T>History name belongs to a table that gets a history table; O3SchemaVersion and AriaSourceKey get none)",
+        "Full suite and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-01); tests/test_docs_commands.py passes"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "Container tests: a collation-equal stored code is replaced (AC3)",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "tests/test_o3_writer_mssql.py",
+        "tests/test_aria_load_mssql.py"
+      ],
+      "file_ops": {
+        "tests/test_o3_writer_mssql.py": "modify",
+        "tests/test_aria_load_mssql.py": "modify"
+      },
+      "test_approach": "Container tests (skip locally, run in CI integration.yml via the `integration` label); follow the existing fixtures and helpers of each module (_assert_removed_by, the synthetic DWH subset for load-aria). No local Docker: verify locally that the modules import, collect and skip cleanly, that tests/test_container_test_names.py passes, and reason carefully about the SQL because the first real run is in CI. Spec AC3 and its 'How to write it' notes; vault [[for-system-time-all-skips-zero-length-history-rows]] and [[temporal-history-table-test-and-teardown-traps]].",
+      "criteria": [
+        "Each new container test first asserts the database collation is case-insensitive (DATABASEPROPERTYEX(DB_NAME(), 'Collation') contains '_CI_'), so it proves what it claims",
+        "ingest-dicom (tests/test_o3_writer_mssql.py): with the XRT row's Delivery Device value table seeded by a direct INSERT of the canonical device code lower-cased, a write succeeds, the stored set then equals the canonical code byte for byte (compared on the value fetched into Python, or via DATALENGTH / a _BIN2 collate, never a plain SQL =), a second write emits no change to the value table, and <ValueTable>History holds the remover stamp; the same for the canonical code plus one trailing space",
+        "load-aria (tests/test_aria_load_mssql.py): the same two cases (lower-cased, trailing space) through the owned set Patient_Race: the patient loads (not refused), Patient_Race holds the canonical code byte for byte, a second run leaves the set unchanged, and Patient_RaceHistory holds the loader's remover stamp",
+        "History is asserted per [[for-system-time-all-skips-zero-length-history-rows]]: each bad row is seeded with a FAKE_ HistoryUser, and <ValueTable>History is read directly (existing helpers such as _device_history, or the direct history read in tests/test_aria_load_mssql.py ~254), never through FOR SYSTEM_TIME; the test asserts the remover row has ValidFrom == ValidTo, the writer's HistoryUser and the seeded spelling (compared in Python); per [[temporal-history-table-test-and-teardown-traps]] any history cleanup runs SYSTEM_VERSIONING OFF, the DELETE and ON as separate batches, and fresh parent rows per case are preferred over cleanup",
+        "The comments at tests/test_o3_writer_mssql.py ~8 and ~419 that describe INSERT before stamp/DELETE describe the new order",
+        "Messages and assertions name tables, columns and SYNTHETIC_/FAKE_ values only; tests/test_container_test_names.py passes; the full local suite and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-02)"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "One name function per value-table name: parent column, PK, Id-suffix check; PSQL INTEGER; identity split",
+      "depends_on": [
+        "task-01",
+        "task-05"
+      ],
+      "files": [
+        "src/sql/data_model_to_sql/foreign_keys.py",
+        "src/sql/data_model_to_sql/table_generator.py",
+        "src/dicom_ingest/o3_writer.py",
+        "src/migrations/mssql_script.py",
+        "tests/test_value_table_names.py",
+        "AGENTS.md",
+        "tests/test_value_tables.py",
+        "docs/plans/272-deferred-findings/findings.md"
+      ],
+      "file_ops": {
+        "src/sql/data_model_to_sql/foreign_keys.py": "modify",
+        "src/sql/data_model_to_sql/table_generator.py": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_value_table_names.py": "create",
+        "AGENTS.md": "modify",
+        "tests/test_value_tables.py": "modify",
+        "docs/plans/272-deferred-findings/findings.md": "modify"
+      },
+      "test_approach": "TDD in a new tests/test_value_table_names.py (synthetic names; the packaged schema for the dialect pins). Source checks per call site by AST or text inspection of the named functions. Spec W3, M3, D2, D3, D5; AC4, AC7, AC10, AC11 (pytest half), AC13, AC20. Before and after, compare the generated MSSQL DDL of O3_20261106_Fixed (with and without --clean, --phi-allowed --include-patient-hash) and the real 0001 migration script: they must stay byte-identical.",
+      "criteria": [
+        "foreign_keys.py gains value_table_parent_column(parent_table) -> '<parent_table>Id' and value_table_primary_key_name(table, sql_server_type) (PK_<table> through the dialect's identifier, quotes stripped), each with a NumPy-style docstring",
+        "value_table_parent_column is called by ValueTableCreator (its parent id column / parent_id_column), parent_foreign_key_text (the FK column), ingest-dicom's value-table parent constant, the migration script's value-table rename of the parent-id column and its catalog-guard columns for value tables; a test pins each site's output equal to value_table_parent_column(parent), and a per-site source check (AST or text of the named function or constant) confirms the call",
+        "Identity and value-table parent column are split: ingest-dicom has one constant for the RTTreatedPlanDetailsXRT identity (used by _SELECT_XRT_ROWS and _LOCK_XRT_ROW) and one for the value table's parent column (used by the set statements), and parent_foreign_key_text takes the referenced column from the parent's identity rule as get_dialect(t).identity_column(parent).split()[0].strip('\"[]'), re-quoted as today; a private helper in foreign_keys.py is allowed; the SQLDialect protocol is unchanged (no new member); a test pins that the two names are equal for a synthetic parent and for RTTreatedPlanDetailsXRT, and every ingest-dicom SQL constant's text is unchanged",
+        "ValueTableCreator.primary_key_name and mssql_script._object_names both come from value_table_primary_key_name; no non-docstring string in src/migrations/mssql_script.py builds 'PK_'; a test pins the script's PK name equal to ValueTableCreator(...).primary_key_name on MSSQL and that ValueTableCreator uses the shared function on both dialects (a long PSQL name is shortened as before)",
+        "value_table_name('T', 'Note') raises ValueError whose message names 'Note'; every existing value_table_name result is unchanged (existing TestNames tests stay green)",
+        "A test pins that ValueTableCreator refuses a value column named '<Parent>Id' (the ValueError at table_generator.py ~303)",
+        "On PostgreSQL the value table's parent id column renders 'INTEGER' (dialect.integer_type.upper(), as relationship columns do); on MSSQL it still renders 'INT'",
+        "tests/test_value_tables.py test_79_value_tables_with_exactly_the_documented_columns (~116-117) pins '<Parent>Id INTEGER NOT NULL' on PSQL and '<Parent>Id INT NOT NULL' on MSSQL",
+        "Running docs/plans/272-deferred-findings/gen_byte_identity.py from the checkout root (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-03 uv run --extra dev python -W ignore docs/plans/272-deferred-findings/gen_byte_identity.py <scratch-dir>) prints exactly the three baseline lines recorded in docs/plans/272-deferred-findings/findings.md (ddl_mssql.sql, ddl_mssql_clean.sql, real_0001.sql: size and sha256), so the MSSQL DDL of O3_20261106_Fixed (with and without --clean) and the real 0001 migration script are byte-identical to master 8feb01d; the output is noted under ## task-03 in docs/plans/272-deferred-findings/findings.md",
+        "AGENTS.md's foreign_keys.py line in Project Structure names value_table_parent_column and value_table_primary_key_name next to value_table_name; the AGENTS.md 'Build-time name checks' sentence (~287-288, under 'Multi-valued coded attributes live in value tables') states the widened SP-3 rule: any table, history-table or constraint name collision (case-insensitive) fails the build, value table or not",
+        "The ValueTableCreator docstring (table_generator.py ~271) and the AGENTS.md text describing the value table's '<Parent>Id INT NOT NULL' say INT on MSSQL and INTEGER on PostgreSQL; new test modules of this task do not import from tests.test_migration_diff",
+        "Full suite in both UTF-8 modes (PYTHONUTF8=0 ... python -X utf8=0 -m pytest -q) and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-03)"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Migration script: 128-character check for kept value tables under a renamed parent (M1), rename-target collisions (M2), test pins T1-T3",
+      "depends_on": [
+        "task-03"
+      ],
+      "files": [
+        "src/migrations/mssql_script.py",
+        "tests/test_migration_value_tables_script.py",
+        "tests/test_migration_script.py",
+        "docs/plans/272-deferred-findings/findings.md",
+        "src/Resources/migrations/README.md"
+      ],
+      "file_ops": {
+        "src/migrations/mssql_script.py": "modify",
+        "tests/test_migration_value_tables_script.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "docs/plans/272-deferred-findings/findings.md": "modify",
+        "src/Resources/migrations/README.md": "modify"
+      },
+      "test_approach": "TDD with the synthetic schema builders already in tests/test_migration_value_tables_script.py (_table, _attribute, _run, _step, _removal; SYNTHETIC names). Spec M1, M2, T1, T2, T3; AC6, AC15, AC19. The real 0001 script must stay byte-identical (generate before and after, diff).",
+      "criteria": [
+        "M1: a kept value table renamed with its parent (name in kept_vts and new parent != old parent) whose new table, history, PK or parent FK name exceeds 128 characters makes migration_script raise MigrationScriptError at generation; the message names the new parent, the column and the first over-long object in the order table, history table, primary key, foreign key; tests cover an over-long table name, history name and FK name",
+        "M2: every rename target (a renamed table and its history table; a renamed value table's table, history table and PK, kept and set-aside value tables included) is compared ignoring case with the set at the start of the rename batch: every from-snapshot table and history table (later-dropped ones included), every from-snapshot value table with its history table and PK (renamed ones under their old names), every from-snapshot FK not in the drops batch, the py_o3-owned objects outside the snapshot (StandardValuesLookup, DVHIngestSource, PatientIdentifierHash and their history tables, O3SchemaVersion, AriaSourceKey, the owned FKs, AK_NumericCode, UQ_AriaSourceKey_*), and every other rename target; only the target's own old name is excluded; a match raises MigrationScriptError naming both objects",
+        "M2 refusal tests cover: a target equal to a table the step later drops; to an unchanged value table's history table; to another renamed object's old name (e.g. table X renamed to P_Col while parent P is renamed); to an owned object (e.g. StandardValuesLookup); and two targets equal to each other; diff.py pairs removed and added names exactly (case-sensitively), so same-kind collisions are reachable only by a case variant or across kinds (a table target equal to a value table's, history table's or PK's name, or the reverse): each fixture uses one of those forms",
+        "M2 implementation: the check runs once all renames are planned (at the end of _plan_value_tables, after the existing kept/added check, which stays unchanged with its messages); the FK set is the from-snapshot FKs minus self.foreign_keys()[0] (the drops batch); owned names come from existing symbols where one exists (LOOKUP_TABLE_NAME / LookupTableCreator for the lookup, DVHIngestSource(_MSSQL).table_name and .foreign_key_name, PatientIdentifierHash(_MSSQL, \"PatientIdentifierHash\").table_name and .foreign_key_name, ARIA_SOURCE_KEY_CONSTRAINTS); the literals 'AK_NumericCode', 'O3SchemaVersion' and 'AriaSourceKey' are allowed (as _check_value_table_names uses them), each pinned by a test equal to the name in the generated DDL; the migration script does not import aria_load; PatientIdentifierHash, its history table and its FK are included whatever the build flags say (conservative), and a test pins that; M2 tests collide with unchanged (not kept) objects so the existing kept/added check does not answer first; collisions are reported in a fixed, deterministic order",
+        "Legitimate synthetic steps are not refused: a case-only table rename (Foo -> FOO) that carries a value table; a parent rename whose value table follows it; a kept value table under a renamed parent",
+        "T1: test_copy_with_a_multi_side_is_refused_at_validation asserts DecisionsError and the copy-toggle message separately for plain_to_multi and multi_to_plain (no `Exception`, no alternation)",
+        "T2: the #270 AC20 catalog-guard tests (tests/test_migration_value_tables_script.py ~443) pin the generated guard text checking temporal_type <> 2 and the <Table>History name, and that every value table of the from-schema has a table-level guard row (column NULL); no script change is needed for this",
+        "T3: the no-op `old.multi == col.multi` filter in test_drift_warning_for_every_surviving_or_renamed_coded_column is removed, or replaced by a condition that excludes at least one column, which a test pins",
+        "Running docs/plans/272-deferred-findings/gen_byte_identity.py from the checkout root (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-04 uv run --extra dev python -W ignore docs/plans/272-deferred-findings/gen_byte_identity.py <scratch-dir>) prints exactly the three baseline lines recorded in docs/plans/272-deferred-findings/findings.md (ddl_mssql.sql, ddl_mssql_clean.sql, real_0001.sql: size and sha256), so the MSSQL DDL of O3_20261106_Fixed (with and without --clean) and the real 0001 migration script are byte-identical to master 8feb01d; the output is noted under ## task-04 in docs/plans/272-deferred-findings/findings.md; every existing migration test passes",
+        "src/Resources/migrations/README.md's list of generation-time refusals gains one bullet each for the M1 and M2 refusals, with their messages",
+        "Full suite and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-04)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "DDL name check: any collision fails, always (SP-3); reserved history names pinned (N5); packaged schemas build; cli comment",
+      "depends_on": [],
+      "files": [
+        "src/api/workflow.py",
+        "src/cli.py",
+        "tests/test_ddl_name_collisions.py",
+        "tests/test_psql_identifier_length.py"
+      ],
+      "file_ops": {
+        "src/api/workflow.py": "modify",
+        "src/cli.py": "modify",
+        "tests/test_ddl_name_collisions.py": "create",
+        "tests/test_psql_identifier_length.py": "modify"
+      },
+      "test_approach": "TDD in a new tests/test_ddl_name_collisions.py with synthetic schemas (O3DataModel.from_dict, SYNTHETIC_ names) for the collisions, plus parametrized builds of the packaged schemas. Spec D1, D4, D6; AC8, AC9, AC12, AC14. Keep the packaged-schema matrix affordable (mark or group it so the suite time grows by well under a minute, e.g. build each model once per schema/clean pair and vary flags).",
+      "criteria": [
+        "_NameRegistry.add raises ValueError on every case-insensitive collision in its namespace, value-table object or not, naming both objects (table and column names only); the value_table keyword is removed if nothing still needs it",
+        "_check_value_table_names runs when a build has no value tables; its docstring and the _NameRegistry docstring describe the widened rule (spec #270 D6: any collision fails the build)",
+        "The set of names registered is unchanged on both dialects: only the value-table condition in _NameRegistry.add and the early `if not value_tables: return` go (the per-table PSQL constraint registries included); the ddl_commands Raises docstring (workflow.py ~370-372) states the widened rule",
+        "Synthetic tests: on MSSQL two non-value-table objects with the same name (e.g. a relationship FK name equal to a key-element table name) fail the build with both named; on PostgreSQL a key-element table named like another table's <T>History fails; a schema with no multi-coded attribute that has such a collision also fails",
+        "A test builds every packaged schema that builds on master (O3_20250119, O3_20250128, O3_20250128_Fixed, O3_20250709, O3_20261106, O3_20261106_Fixed) on both dialects, with and without clean, phi_allowed and include_patient_hash, and none raises",
+        "The reserved <T>History names for that test are recorded from the check itself (for example by wrapping _NameRegistry.add and collecting the 'the history table of ...' entries), not re-derived in the test",
+        "A test pins that every <T>History name _check_value_table_names reserves is created in the generated DDL, on both dialects, for the packaged schema with include_patient_hash (PatientIdentifierHash covered)",
+        "The comment on `except ValueError` in src/cli.py (~98) says it also catches UnicodeDecodeError (a ValueError subclass) from reading the schema, besides an unrecognized MoreThanOneValueAllowed flag",
+        "tests/test_ddl_name_collisions.py does not import from tests.test_migration_diff (use O3DataModel.from_dict with its own synthetic dicts, or a local helper)",
+        "tests/test_psql_identifier_length.py test_ddl_commands_on_mssql_is_not_checked (which pinned that MSSQL accepts SYNTHETIC_Plan and synthetic_plan) is inverted and renamed to pin that the MSSQL build now refuses them with a ValueError naming both tables (user decision 2026-12-23); this is the only existing test the widening changes (a pre-plan run of the DDL-building tests with the widened rule: 517 passed, this 1 failed)",
+        "Full suite in both UTF-8 modes and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-05)"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "Test polish (T4-T7) and line widths (T8)",
+      "depends_on": [
+        "task-03",
+        "task-04"
+      ],
+      "files": [
+        "tests/test_multi_value.py",
+        "tests/test_migration_diff.py",
+        "tests/schema_builders.py",
+        "tests/test_dicom_o3_writer.py",
+        "README.md",
+        "src/dicom_ingest/o3_writer.py",
+        "tests/test_migration_value_tables_diff.py",
+        "tests/test_migration_value_tables_script.py",
+        "tests/test_value_tables.py",
+        "tests/test_migration_script.py",
+        "tests/test_migration_decisions.py",
+        "tests/test_coded_foreign_keys.py",
+        "tests/test_psql_identifier_length.py"
+      ],
+      "file_ops": {
+        "tests/test_multi_value.py": "modify",
+        "tests/test_migration_diff.py": "modify",
+        "tests/schema_builders.py": "create",
+        "tests/test_dicom_o3_writer.py": "modify",
+        "README.md": "modify",
+        "src/dicom_ingest/o3_writer.py": "modify",
+        "tests/test_migration_value_tables_diff.py": "modify",
+        "tests/test_migration_value_tables_script.py": "modify",
+        "tests/test_value_tables.py": "modify",
+        "tests/test_migration_script.py": "modify",
+        "tests/test_migration_decisions.py": "modify",
+        "tests/test_coded_foreign_keys.py": "modify",
+        "tests/test_psql_identifier_length.py": "modify"
+      },
+      "test_approach": "Refactor tests only, keeping every test's intent; collect-only diff before and after (pytest --collect-only -q) must show no lost test other than the deleted hasattr test. Spec T4-T8; AC15, AC16. Stage the new helper module before the verification run (hygiene scan reads tracked files).",
+      "criteria": [
+        "T4 in tests/test_multi_value.py: the substring match (~85) is an exact check; `count > 79` (~171) becomes `count == 128` (79 coded + 49 plain multi attributes in the packaged schema), asserted with and without clean; the length-only check (~188) also checks the name; test_is_multi_coded_has_no_cache (the hasattr test) is deleted and the behavioural test test_no_cached_result_survives_a_flag_change (~122) stays",
+        "T5: _attr and _ke move to tests/schema_builders.py; every module that imported them from tests/test_migration_diff.py (test_multi_value, test_migration_diff itself, test_migration_value_tables_diff, test_migration_value_tables_script, test_value_tables, test_migration_script, test_migration_decisions, test_coded_foreign_keys, test_psql_identifier_length) imports them from tests/schema_builders.py, and `grep -rn \"from tests.test_migration_diff import\" tests` finds nothing",
+        "T6: the D10 sentinel pin uses RACE_STRING_CODE, RACE_COLUMN, RACE_VALUE_TABLE and CODED_FK_PARENT_TABLE from src/sql/o3_probes.py instead of the literals 'Patient_Race', 'RaceId' and 'Patient'",
+        "T7: the redundant list comprehension around sql_starting(...) in tests/test_dicom_o3_writer.py (~181) is removed",
+        "T8: no prose line PR #271 added to README.md or src/dicom_ingest/o3_writer.py exceeds 120 characters (markdown table rows and pre-#271 lines are left alone); tests/test_docs_commands.py passes",
+        "pytest --collect-only shows no test lost except test_is_multi_coded_has_no_cache; full suite and `ruff check .` pass (UV_PROJECT_ENVIRONMENT=D:/DevCache/venvs/py_o3-272-task-06)"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-05"
+    ],
+    [
+      "task-02",
+      "task-03"
+    ],
+    [
+      "task-04"
+    ],
+    [
+      "task-06"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-23",
+    "spec": "docs/specs/2026-12-23-272-deferred-findings.md",
+    "profile": "project-profile.yml",
+    "issue": 272,
+    "out_of_scope": [
+      "SP-2 (new issue)",
+      "#34",
+      "plain multi attributes"
+    ],
+    "findings": "docs/plans/272-deferred-findings/findings.md",
+    "orchestrator_steps": [
+      "Step 2.3: docs/plans/272-deferred-findings/findings.md already exists (committed with the plan); keep docs/plans/272-deferred-findings/findings.md with the spec/plan summary, the guardrails (venv per task D:/DevCache/venvs/py_o3-272-<task-id>; stage new test files before verifying; LF; stage files by name; leave the untracked main-tree files alone; git commit -F; SYNTHETIC_/FAKE_ only; never edit the 2025 DDL goldens; decisions fixtures only via migration-draft; no local Docker) and the merge-gate text below",
+      "Merge gates (as #271): push and open the PR labelled `integration` right after task-01 and task-02 are merged into feat/272-deferred-findings; a red integration.yml is handled like a failing test (three failed attempts on the same failure = Step 2.11 halt); before auto-merge both must hold on the PR head SHA: `gh pr checks <n> --required` all pass, and `gh run list --workflow integration.yml --branch feat/272-deferred-findings --json headSha,status,conclusion` shows a completed success for that SHA; merge with `gh pr merge <n> --squash`",
+      "PR body contains `Closes #272`; before merging, open a new issue for SP-2 (backfill path for a NOT NULL multi -> single flip or same-name multi -> plain toggle; label hardening), link it from #272 with a comment, and name it in the PR body",
+      "Step 2.9: file the plan-review NOTE 'M2 does not compare rename targets with objects the step adds (added tables, created value tables)' in this PR's deferred-findings issue, with the other deferred findings",
+      "Final verification (Step 2.6), AC11 and AC19: on the branch head run docs/plans/272-deferred-findings/gen_byte_identity.py from the session worktree root into a scratch dir; it must print exactly the three baseline lines (size + sha256) recorded in findings.md (captured on master 8feb01d, deterministic across two runs); any difference is a bug. If master moved and the PR is rebased onto changes that touch DDL or migrations, regenerate the baseline on the new master first",
+      "Final verification, AC18: full suite in both UTF-8 modes (default and PYTHONUTF8=0 ... python -X utf8=0 -m pytest -q) and ruff check .",
+      "Wave review, AC15: the wave reviewer mutates the subject of each strengthened assertion by hand (T1-T7 and the new pins) and confirms the test fails, then reverts",
+      "After merge: delete the session worktree, task worktrees, branches and the venvs D:/DevCache/venvs/py_o3-272*; remove the scratch master worktree"
+    ]
+  }
+}
