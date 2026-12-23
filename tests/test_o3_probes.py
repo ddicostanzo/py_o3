@@ -14,6 +14,7 @@ import pytest
 
 from sql import o3_probes
 from sql.data_model_to_sql import foreign_keys
+from sql.data_model_to_sql.attribute_to_column import column_name_for
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 LEAK = "SYNTHETIC_DRIVER_SECRET_VALUE"
@@ -181,6 +182,88 @@ class TestCheckCodedFk:
         assert sql.count("?") == 4 and "rc.name = ?" in sql and sql.index("c.name = ?") < sql.index("rc.name = ?")
         assert "NumericCode" not in sql and "Patient" not in sql, "names are bound, not written into the statement"
         assert sql.lstrip().upper().startswith("SELECT")
+
+
+class TestCheckRaceValueTable:
+    """#270 D10: COL_LENGTH of Patient.RaceId, then Patient_Race visible, then its foreign key to the lookup."""
+
+    def _cursor(self, *, column=None, visible=1, fk=1):
+        """``column``, ``visible`` and ``fk`` are rows, an exception or a plain scalar; the latter becomes one row."""
+        def rows(value):
+            if isinstance(value, (BaseException, list)):
+                return value
+            return [(value,)]
+
+        def visible_answer(table):
+            assert table == "Patient_Race"
+            if isinstance(visible, BaseException):
+                raise visible
+            return rows(visible)
+
+        def fk_answer(*params):
+            if isinstance(fk, BaseException):
+                raise fk
+            return rows(fk)
+
+        return ScriptedCursor({o3_probes.RACE_COLUMN_SQL: rows(column), o3_probes.VISIBLE_SQL: visible_answer,
+                               o3_probes.CODED_FK_SQL: fk_answer})
+
+    def test_names_come_from_the_ddl_rules(self):
+        assert o3_probes.RACE_COLUMN == "RaceId"
+        assert o3_probes.RACE_VALUE_TABLE == "Patient_Race"
+        assert column_name_for("Patient_Race", True) == o3_probes.RACE_COLUMN
+        assert foreign_keys.value_table_name("Patient", "RaceId") == o3_probes.RACE_VALUE_TABLE
+
+    def test_a_healthy_database_passes_and_binds_the_names_in_order(self):
+        cursor = self._cursor()
+        assert o3_probes.check_race_value_table(cursor) is None
+        assert cursor.calls == [
+            (o3_probes.RACE_COLUMN_SQL, ("Patient", "RaceId")),
+            (o3_probes.VISIBLE_SQL, ("Patient_Race",)),
+            (o3_probes.CODED_FK_SQL, ("Patient_Race", foreign_keys.LOOKUP_TABLE_NAME, "RaceId",
+                                      foreign_keys.LOOKUP_KEY_COLUMN))]
+        assert cursor.calls[1][1][0] is o3_probes.RACE_VALUE_TABLE
+
+    @pytest.mark.parametrize("column", [8, 0, [], RuntimeError(LEAK)])
+    def test_a_patient_race_column_no_row_or_an_error_is_the_rebuild_message(self, column):
+        cursor = self._cursor(column=column)
+        message = o3_probes.check_race_value_table(cursor)
+        assert message == o3_probes.MSG_PRE_270 and LEAK not in message
+        assert [sql for sql, _ in cursor.calls] == [o3_probes.RACE_COLUMN_SQL]  # the first failure stops the probe
+
+    @pytest.mark.parametrize("visible", [0, None, [], RuntimeError(LEAK)])
+    def test_an_invisible_value_table_is_named(self, visible):
+        cursor = self._cursor(visible=visible)
+        message = o3_probes.check_race_value_table(cursor)
+        assert message == o3_probes.MSG_NOT_VISIBLE.format(table="Patient_Race") and LEAK not in message
+        assert [sql for sql, _ in cursor.calls] == [o3_probes.RACE_COLUMN_SQL, o3_probes.VISIBLE_SQL]
+
+    @pytest.mark.parametrize("fk", [0, None, [], RuntimeError(LEAK)])
+    def test_a_missing_foreign_key_no_row_or_an_error_is_the_rebuild_message(self, fk):
+        cursor = self._cursor(fk=fk)
+        message = o3_probes.check_race_value_table(cursor)
+        assert message == o3_probes.MSG_PRE_270 and LEAK not in message
+        assert [sql for sql, _ in cursor.calls][-1] == o3_probes.CODED_FK_SQL
+
+    def test_the_column_check_comes_before_the_others(self):
+        cursor = self._cursor(column=4, visible=0, fk=0)
+        assert o3_probes.check_race_value_table(cursor) == o3_probes.MSG_PRE_270
+
+    def test_the_visibility_check_comes_before_the_foreign_key(self):
+        cursor = self._cursor(visible=0, fk=0)
+        assert o3_probes.check_race_value_table(cursor) == o3_probes.MSG_NOT_VISIBLE.format(table="Patient_Race")
+
+    def test_the_statement_binds_both_names(self):
+        sql = o3_probes.RACE_COLUMN_SQL
+        assert "COL_LENGTH" in sql and sql.count("?") == 2
+        assert "Patient" not in sql and "RaceId" not in sql, "names are bound, not written into the statement"
+
+    def test_the_message_names_tables_and_columns_only(self):
+        assert o3_probes.MSG_PRE_270 == (
+            "the O3 database was built before multi-valued attributes had value tables "
+            "(Patient.RaceId is still a column of Patient, or Patient_Race.RaceId is not a foreign key to "
+            "StandardValuesLookup); rebuild it from the current DDL")
+        assert "{" not in o3_probes.MSG_PRE_270
 
 
 if __name__ == "__main__":

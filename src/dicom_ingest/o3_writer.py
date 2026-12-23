@@ -21,11 +21,14 @@ from dicom_ingest.coded_values import (
     COMPARISON_EQUAL,
     COMPARISON_TYPE_ATTRIBUTE,
     DELIVERY_DEVICE_ATTRIBUTE,
+    DELIVERY_DEVICE_COLUMN,
+    DELIVERY_DEVICE_VALUE_TABLE,
     DOSE_UNITS,
     DOSE_UNITS_ATTRIBUTE,
     HISTORY_USER,
     PATIENT_POSITION_ATTRIBUTE,
     STRUCTURE_TYPE_ATTRIBUTE,
+    XRT_TABLE,
     code_for,
     delivery_device_for,
     normalize_delivery_device_map,
@@ -46,7 +49,27 @@ _SELECT_PLAN = (
     "SELECT p.RTTreatedPlanId, c.PatientId FROM RTTreatedPlan p "
     "JOIN RTCourse c ON c.RTCourseId = p.RTCourseId WHERE p.DicomPlanUID = ?"
 )
-_UPDATE_EBRT = "UPDATE RTTreatedPlanDetailsXRT SET DeliveryDeviceId = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?"
+# The Delivery Device value set (#270 D5, D8, D9). Table and column names come from the DDL rules; every value is
+# a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
+# (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
+# ``RTTreatedPlanId``, which has no index, would take range locks on the whole XRT table until the plan commits.
+_XRT_ID_COLUMN = f"{XRT_TABLE}Id"
+_SELECT_XRT_ROWS = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
+_LOCK_XRT_ROW = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_ID_COLUMN} = ?"
+_SELECT_DEVICE_SET = (
+    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ?"
+)
+_INSERT_DEVICE = (
+    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_ID_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
+    "VALUES (?, ?, ?)"
+)
+_STAMP_DEVICE = (
+    f"UPDATE {DELIVERY_DEVICE_VALUE_TABLE} SET HistoryUser = ? "
+    f"WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+)
+_DELETE_DEVICE = (
+    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+)
 _DELETE_STRUCTURES = (
     "DELETE FROM RTPlanningStructure WHERE RTPlanningStructureSetId IN "
     "(SELECT RTPlanningStructureSetId FROM RTPlanningStructureSet WHERE RTTreatedPlanId = ?)"
@@ -154,7 +177,8 @@ class _PlanCodes:
 
     Attributes:
         position: ``RTTreatedPlan.PatientPositionId``, or None when the DICOM position is unmapped.
-        device: ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``, or None when the machine is not in the map.
+        device: the code written to the value table ``RTTreatedPlanDetailsXRT_DeliveryDevice`` (column
+            ``DeliveryDeviceId``), or None when the machine is not in the map.
         structure_types: ``RTPlanningStructure.TypeId`` of each ROI of the structure set, in its order (None for an
             unmapped interpreted type).
         dose_units: ``DVHCurve.DoseUnitsId``.
@@ -197,13 +221,13 @@ class O3Writer:
         schema file raises its own error and no connection is made). Then runs the shared ``sql.o3_probes`` steps
         in order and returns the first failure: the newest ``O3SchemaVersion`` row has that SHA (``phi_allowed`` is
         not required), ``Patient`` and ``StandardValuesLookup`` are visible to the login, and
-        ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``. Each step catches its
-        own SQL error, so a driver message (it can quote a value) is never kept.
+        ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``, and ``Patient`` Race has its
+        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a value) is never kept.
 
         Returns
         -------
         str or None
-            The fixed message of the first step that failed; None when all three pass.
+            The fixed message of the first step that failed; None when all pass.
 
         Raises
         ------
@@ -226,7 +250,8 @@ class O3Writer:
             if cur is not None:
                 return (o3_probes.check_version(cur, expected_sha, require_phi=False)
                         or o3_probes.check_visible(cur)
-                        or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN))
+                        or o3_probes.check_coded_fk(cur, CODED_FK_COLUMN)
+                        or o3_probes.check_race_value_table(cur))
         finally:
             self._rollback(conn)  # ends the read transaction
             self._close(conn)
@@ -365,9 +390,34 @@ class O3Writer:
         if device is None:
             self._warn(facts, "machine not in delivery device map, EBRT row skipped")
             return
-        cur.execute(_UPDATE_EBRT, device, HISTORY_USER, plan_id)
-        if cur.rowcount == 0:
+        self._replace_device_sets(cur, facts, plan_id, device)
+
+    def _replace_device_sets(self, cur: Any, facts: PlanFacts, plan_id: Any, device: str) -> None:
+        """Make the Delivery Device set of every XRT row of the plan equal to ``{device}`` (D8), in the plan's
+        transaction.
+
+        The plan's XRT rows are listed, then each row is locked by its identity with UPDLOCK, HOLDLOCK before its
+        set is read (D9). Per row the set is read, the code is INSERTed when missing, then every other code gets its
+        ``HistoryUser`` stamped and is DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
+        is never updated.
+        """
+        cur.execute(_SELECT_XRT_ROWS, plan_id)
+        xrt_ids = [row[0] for row in cur.fetchall()]
+        if not xrt_ids:
             self._warn(facts, "no EBRT row for plan, skipped")
+            return
+        for xrt_id in xrt_ids:
+            cur.execute(_LOCK_XRT_ROW, xrt_id)
+            cur.fetchall()
+            cur.execute(_SELECT_DEVICE_SET, xrt_id)
+            stored = {row[0] for row in cur.fetchall()}
+            if stored == {device}:
+                continue
+            if device not in stored:
+                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
+            for other in sorted(stored - {device}):
+                cur.execute(_STAMP_DEVICE, HISTORY_USER, xrt_id, other)
+                cur.execute(_DELETE_DEVICE, xrt_id, other)
 
     def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult],
                           codes: _PlanCodes) -> None:

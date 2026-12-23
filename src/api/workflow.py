@@ -9,17 +9,21 @@ from api.data_model import O3DataModel
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.foreign_keys import (
+    LOOKUP_TABLE_NAME,
     CodedForeignKey,
     ForeignKeysConstraints,
     check_lookup_foreign_key_limit,
     coded_columns,
     coded_foreign_key_name,
+    parent_foreign_key_name,
+    parent_foreign_key_text,
 )
 from sql.data_model_to_sql.table_generator import (
     KeyElementTableCreator,
     LookupTableCreator,
     PatientIdentifierHash,
     StandardListTableCreator,
+    ValueTableCreator,
 )
 from sql.dialects import get_dialect
 from sql.dialects.psql_dialect import PSQLDialect
@@ -189,6 +193,52 @@ def create_tables(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed
     return _tables
 
 
+def value_table_creators(model: O3DataModel, sql_type: SupportedSQLServers,
+                         phi_allowed: bool = False) -> list[ValueTableCreator]:
+    """
+    One ``ValueTableCreator`` per multi-coded attribute of the model (#270), in key element then attribute order
+
+    Parameters
+    ----------
+    model: O3DataModel
+        The O3 model to read the multi-coded attributes from
+    sql_type: SupportedSQLServers
+        The sql server type to create the tables for
+    phi_allowed: bool
+        The PHI flag; it changes nullability only, never which attributes are multi-coded
+
+    Returns
+    -------
+        list[ValueTableCreator]
+            The value tables, empty while no attribute is multi-coded
+    """
+    creators: list[ValueTableCreator] = []
+    for key_element in model.key_elements.values():
+        creators.extend(KeyElementTableCreator(sql_type, key_element, phi_allowed).value_table_creators())
+    return creators
+
+
+def create_value_tables(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed: bool = False) -> dict[str, str]:
+    """
+    Creates the sql commands of the value tables, one per multi-coded attribute
+
+    Parameters
+    ----------
+    model: O3DataModel
+        The O3 model to read the multi-coded attributes from
+    sql_type: SupportedSQLServers
+        The sql server type to create the commands for
+    phi_allowed: bool
+        The PHI flag
+
+    Returns
+    -------
+        dict[str, str]
+            A dictionary with the value table name as a key and the CREATE TABLE command (with its history) as value
+    """
+    return {creator.table_name: creator.sql_table() for creator in value_table_creators(model, sql_type, phi_allowed)}
+
+
 def history_preamble(sql_type: SupportedSQLServers) -> list[str]:
     """
     The statements that must come before the first CREATE TABLE in the DDL: for PSQL, the history trigger functions
@@ -286,10 +336,12 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
                  phi_allowed: bool = False, include_lookup: bool | None = None,
                  include_patient_hash: bool = False) -> list[str]:
     """
-    The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the StandardValuesLookup
-    table and its INSERTs, the optional PatientIdentifierHash table, the O3 relationship foreign keys, the coded column
-    foreign keys to the lookup (key element then attribute order), the DVHIngestSource table and its foreign key, the
-    AriaSourceKey table, then the O3SchemaVersion table and the INSERT that records the build
+    The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the value tables of the
+    multi-coded attributes (#270; none while no attribute is multi-coded), the StandardValuesLookup table and its
+    INSERTs, the optional PatientIdentifierHash table, the O3 relationship foreign keys, the value tables' foreign keys
+    to their parent tables, the coded column foreign keys to the lookup (key element then attribute order; a
+    multi-coded attribute's is on its value table), the DVHIngestSource table and its foreign key, the AriaSourceKey
+    table, then the O3SchemaVersion table and the INSERT that records the build
 
     Parameters
     ----------
@@ -317,12 +369,16 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     ------
     ValueError
         on SQL Server, when more than 253 foreign keys would reference StandardValuesLookup (SQL Server cannot MERGE
-        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes
+        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes; on either, when a value
+        table, its history table or one of its constraints would share a name with another object (#270 D6)
     """
     if include_lookup is not None:
         warnings.warn("ddl_commands(include_lookup=...) is deprecated and ignored: StandardValuesLookup is always "
                       "included", DeprecationWarning, stacklevel=2)
     commands = history_preamble(sql_type) + list(create_tables(model, sql_type, phi_allowed).values())
+    value_tables = value_table_creators(model, sql_type, phi_allowed)
+    commands.extend(creator.sql_table() for creator in value_tables)  # after the key element tables they reference
+    _check_value_table_names(model, sql_type, phi_allowed, value_tables, include_patient_hash=include_patient_hash)
 
     lookup = create_standard_value_lookup_table(model, sql_type)
     commands.append(lookup.sql_table())
@@ -334,6 +390,7 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
         commands.append(patient_hash.foreign_key)
 
     commands.extend(foreign_key_constraints(model, sql_type))
+    commands.extend(value_table_parent_foreign_keys(value_tables, sql_type))
     commands.extend(coded_foreign_key_constraints(model, sql_type, phi_allowed))
     commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 (DVHCurve) FKs
     # the DVHIngestSource FK has no trailing newline, so separate the version table from it
@@ -344,11 +401,12 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     commands.extend(o3_schema_version_table(schema_file, sql_type, build_flags))  # last statements of the DDL
 
     if sql_type is SupportedSQLServers.PSQL:
-        _check_psql_ddl_names(model, include_patient_hash=include_patient_hash)
+        _check_psql_ddl_names(model, include_patient_hash=include_patient_hash, value_tables=value_tables)
     return commands
 
 
-def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool) -> None:
+def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool,
+                          value_tables: list[ValueTableCreator] | None = None) -> None:
     """
     Refuse the PostgreSQL DDL that ``ddl_commands`` built when any of its relation or foreign key names would collide
     or be truncated (#80)
@@ -359,12 +417,17 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool) -> 
         The O3 data model the DDL was built from
     include_patient_hash: bool
         The DDL includes the PatientIdentifierHash table and its foreign key
+    value_tables: list[ValueTableCreator] | None
+        The value tables (#270): each adds its table, its history table, its primary key (an index relation) and its
+        parent foreign key; their lookup foreign keys come with the coded columns. Built from the model when None.
 
     Raises
     ------
     ValueError
         if two names collide or one is over 63 bytes
     """
+    if value_tables is None:
+        value_tables = value_table_creators(model, SupportedSQLServers.PSQL)
     tables = [leave_only_letters_numbers_or_underscore(ke.string_code) for ke in model.key_elements.values()]
     owned = [DVHIngestSource(SupportedSQLServers.PSQL)]
     if include_patient_hash:
@@ -379,12 +442,177 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool) -> 
     # the stored ones, from the one naming function
     foreign_keys += [(table, coded_foreign_key_name(table, column, SupportedSQLServers.PSQL))
                      for table, column in coded_columns(model, SupportedSQLServers.PSQL)]
+    tables += [creator.table_name for creator in value_tables]
+    indexes += [creator.primary_key_name for creator in value_tables]  # a primary key builds an index relation
+    foreign_keys += [(creator.table_name, parent_foreign_key_name(creator.table_name, creator.parent_table_name,
+                                                                  SupportedSQLServers.PSQL))
+                     for creator in value_tables]
     lookup = LookupTableCreator(SupportedSQLServers.PSQL, [])
     tables.append(lookup.table_name)
     indexes.append(lookup.index_name)
     _check_psql_relations(tables, indexes, plain_tables=("O3SchemaVersion", "AriaSourceKey"),
                           plain_indexes=ARIA_SOURCE_KEY_CONSTRAINTS)
     _check_psql_foreign_keys(foreign_keys)
+
+
+def value_table_parent_foreign_keys(value_tables: list[ValueTableCreator], sql_type: SupportedSQLServers) -> list[str]:
+    """
+    One foreign key from every value table to its parent table's identity column (NO ACTION on both dialects), named
+    by ``parent_foreign_key_name``
+
+    Parameters
+    ----------
+    value_tables: list[ValueTableCreator]
+        the value tables, as ``value_table_creators`` returns them
+    sql_type: SupportedSQLServers
+        the sql server type to create the commands for
+
+    Returns
+    -------
+    list[str]
+        A list of the foreign key constraints as SQL commands
+    """
+    return [parent_foreign_key_text(creator.table_name, creator.parent_table_name, sql_type)
+            for creator in value_tables]
+
+
+class _NameRegistry:
+    """
+    The names that share one namespace; it refuses a collision that involves a value table (#270 D6).
+
+    A collision between two objects that are not value tables is not this check's business (it is as it was before
+    value tables), so it is skipped and the build behaves as it did.
+    """
+
+    def __init__(self, namespace: str, note: str):
+        self._namespace = namespace
+        self._note = note
+        self._seen: dict[str, tuple[str, bool]] = {}
+
+    def add(self, description: str, name: str, *, value_table: bool = False) -> None:
+        """
+        Parameters
+        ----------
+        description: str
+            what the name belongs to, for the message (table and column names only)
+        name: str
+            the name as emitted, unquoted
+        value_table: bool
+            the object is a value table or belongs to one
+
+        Raises
+        ------
+        ValueError
+            if an object already holds the name (compared ignoring case) and one of the two is a value table's
+        """
+        first = self._seen.get(name.lower())
+        if first is None:
+            self._seen[name.lower()] = (description, value_table)
+            return
+        if value_table or first[1]:
+            raise ValueError(f"{first[0]} and {description} would have the same {self._namespace} name {name!r} "
+                             f"({self._note})")
+
+
+def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed: bool,
+                             value_tables: list[ValueTableCreator], *, include_patient_hash: bool) -> None:
+    """
+    Refuse a build in which a value table, its history table or one of its constraints would share a name with
+    another object (#270 D6, AC5). Nothing runs while no attribute is multi-coded.
+
+    - A value table or history table named like another table or history table, ignoring case, fails on both
+      dialects. SQL Server also shares the one object namespace between tables and constraints.
+    - Two equal constraint names fail on SQL Server, where constraint names are schema-wide (PK and FK alike).
+    - On PostgreSQL, relation names (tables, history tables, primary key indexes) are compared after the 63-byte
+      shortening, and a value table's own constraint names per table.
+
+    Parameters
+    ----------
+    model: O3DataModel
+        The O3 data model the DDL is built from
+    sql_type: SupportedSQLServers
+        The sql server type
+    phi_allowed: bool
+        The PHI flag (it does not change names)
+    value_tables: list[ValueTableCreator]
+        The value tables of the model
+    include_patient_hash: bool
+        The DDL includes the PatientIdentifierHash table and its foreign key
+
+    Raises
+    ------
+    ValueError
+        naming both objects (table and column names only) and the shared name
+    """
+    if not value_tables:
+        return
+    psql = sql_type is SupportedSQLServers.PSQL
+    dialect = get_dialect(sql_type)
+    note = ("PostgreSQL folds names to lower case and shortens one over 63 bytes" if psql
+            else "SQL Server compares names ignoring case")
+    objects = _NameRegistry("relation" if psql else "object", note)
+
+    def emitted(name: str) -> str:
+        return dialect.identifier(name).strip('"[]')
+
+    def history(name: str) -> str:
+        return PSQLDialect.history_table_name(name) if psql else f"{name}History"
+
+    value_names = {creator.table_name for creator in value_tables}
+    key_tables = [KeyElementTableCreator(sql_type, ke, phi_allowed).table_name for ke in model.key_elements.values()]
+    lookup = LookupTableCreator(sql_type, [])
+    owned = [DVHIngestSource(sql_type)]
+    if include_patient_hash:
+        owned.append(PatientIdentifierHash(sql_type, "PatientIdentifierHash"))
+    tracked = [*key_tables, lookup.table_name, *(t.table_name for t in owned)]
+    plain = ["O3SchemaVersion", "AriaSourceKey"]
+    for name in (*tracked, *plain):
+        objects.add(f"table '{name}'", emitted(name))
+    for name in tracked:
+        objects.add(f"the history table of table '{name}'", history(name))
+    for creator in value_tables:
+        objects.add(f"value table '{creator.table_name}' (attribute column {creator.column_name} of "
+                    f"'{creator.parent_table_name}')", emitted(creator.table_name), value_table=True)
+    for creator in value_tables:
+        objects.add(f"the history table of value table '{creator.table_name}'", history(creator.table_name),
+                    value_table=True)
+        objects.add(f"the primary key of value table '{creator.table_name}'", emitted(creator.primary_key_name),
+                    value_table=True)
+
+    if psql:
+        # the lookup's and AriaSourceKey's index relations share the pg_class namespace
+        objects.add(f"index '{lookup.index_name}'", emitted(lookup.index_name))
+        for name in ARIA_SOURCE_KEY_CONSTRAINTS:
+            objects.add(f"constraint index '{name}'", emitted(name))
+        # constraint names are per table: a value table has a primary key and two foreign keys
+        for creator in value_tables:
+            constraints = _NameRegistry(f"constraint on '{creator.table_name}'", note)
+            constraints.add("the primary key", emitted(creator.primary_key_name), value_table=True)
+            constraints.add("the foreign key to the parent table",
+                            parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type),
+                            value_table=True)
+            constraints.add(f"the foreign key of column {creator.column_name} to {LOOKUP_TABLE_NAME}",
+                            coded_foreign_key_name(creator.table_name, creator.column_name, sql_type),
+                            value_table=True)
+        return
+
+    # SQL Server: constraint names are schema-wide, and share the object namespace with the tables
+    for ke in model.key_elements.values():
+        for rel in ke.child_of_relationships:
+            fk = ForeignKeysConstraints(rel, sql_type)
+            objects.add(f"foreign key '{fk.fk_name}' on table '{fk.subject_table_name}'", emitted(fk.fk_name))
+    for table, column in coded_columns(model, sql_type, phi_allowed):
+        objects.add(f"the foreign key of column {column} on '{table}' to {LOOKUP_TABLE_NAME}",
+                    coded_foreign_key_name(table, column, sql_type), value_table=table in value_names)
+    for creator in value_tables:
+        objects.add(f"the foreign key of value table '{creator.table_name}' to its parent table",
+                    parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type),
+                    value_table=True)
+    for table in owned:
+        objects.add(f"foreign key '{table.foreign_key_name}' on table '{table.table_name}'",
+                    emitted(table.foreign_key_name))
+    for name in ("AK_NumericCode", *ARIA_SOURCE_KEY_CONSTRAINTS):
+        objects.add(f"constraint '{name}'", emitted(name))
 
 
 def create_model(file_location: str, clean: bool) -> O3DataModel:

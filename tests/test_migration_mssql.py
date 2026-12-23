@@ -6,6 +6,15 @@ sqlcmd are all there). Every database here is built from the CLI DDL, every migr
 ``python src/cli.py migrate``, and every script is run with the image's sqlcmd. Seed values are synthetic and carry the
 ``SYNTHETIC_`` prefix where the column is text. Seeding never writes to a history table: history comes from UPDATE and
 DELETE on the current table.
+
+A coded attribute that allows several values lives in a value table ``<Parent>_<Column without Id>`` (#270), with its
+own
+history table, ``PK_<table>`` and two foreign keys. The real pair seeds rows into four value tables (one of them kept by
+a ``keep`` removal); the starred synthetic cases of spec AC18 (a multi column dropped, kept on a touched parent, a
+parent
+table renamed, a multi column renamed, a multi -> single flip set aside) and a drift case build their own schemas and
+decisions files in ``tmp_path`` at test time (``migration-draft`` plus curated decisions), run the generated script and
+compare the catalog with a fresh build of the target schema.
 """
 import datetime as dt
 import functools
@@ -36,8 +45,12 @@ from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
     MSSQL_MAX_LOOKUP_FOREIGN_KEYS,
     coded_columns,
     coded_foreign_key_name,
+    parent_foreign_key_name,
+    value_table_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator  # noqa: E402
+from tests.test_migration_value_tables_script import LIST as VT_LIST  # noqa: E402
+from tests.test_migration_value_tables_script import P, Q, R, _attribute, _table, _write  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 PASSWORD = os.environ.get("PY_O3_IT_MSSQL_PASSWORD", "")
@@ -257,11 +270,34 @@ def _diff(left, right, limit=25):
             f"only in fresh: {sorted(map(str, right - left))[:limit]}")
 
 
-def _assert_same_catalog(migrated, fresh, kept, nullable_backfills=frozenset()):
+def _assert_value_table_whole(catalog, name, parent, column):
+    """A kept or set-aside value table is whole in the migrated catalog and has lost its lookup foreign key: the table
+    is
+    system-versioned with its history table; it and its history have the parent id (int NOT NULL), the code
+    (varchar(32) NOT NULL), HistoryUser and the two period columns; its one foreign key goes to the parent's identity
+    column (NO ACTION); and its primary key index covers the parent id and the code."""
+    history, parent_id = f"{name}History", f"{parent}Id"
+    assert (name, 2, history) in catalog["tables"] and (history, 1, None) in catalog["tables"], name
+    for table in (name, history):
+        columns = {row[1]: row for row in catalog["columns"] if row[0] == table}
+        assert set(columns) == {parent_id, column, "HistoryUser", "ValidFrom", "ValidTo"}, (table, sorted(columns))
+        assert (columns[parent_id][2], columns[parent_id][6]) == ("int", 0), table
+        assert (columns[column][2], columns[column][3], columns[column][6]) == ("varchar", 32, 0), table
+    fks = {row for row in catalog["fks"] if row[0] == name}
+    assert fks == {(name, parent, 0, 0, (parent_id,), (parent_id,))}, f"{name}: {sorted(map(str, fks))}"
+    indexes = {row for row in catalog["indexes"] if row[0] == name}
+    assert indexes == {(name, True, True, False, 1, ((parent_id, False), (column, False)))}, f"{name}: {indexes}"
+
+
+def _assert_same_catalog(migrated, fresh, kept, nullable_backfills=frozenset(), value_tables=None):
     """Catalogs equal as sets, except the kept columns (and their history copies), which must all be nullable.
 
     A nullable-backfill column (and its history copy) is also allowed to differ, but only in nullability: nullable in
     the migrated catalog, NOT NULL in the fresh build.
+
+    ``value_tables`` maps each value table the migration kept or set aside (#270) to ``(parent table, value column)``.
+    Each is an extra of the migrated catalog (its table, its history table, their columns, its parent foreign key and
+    its primary key index), and ``_assert_value_table_whole`` says what must be there.
     """
     history_of = {name: hist for name, _, hist in migrated["tables"] if hist}
     soft = {(t, c) for t, c in nullable_backfills} | {(history_of[t], c) for t, c in nullable_backfills}
@@ -275,19 +311,50 @@ def _assert_same_catalog(migrated, fresh, kept, nullable_backfills=frozenset()):
     extra = {row for row in migrated["columns"] if (row[0], row[1]) in kept_names}
     assert len(extra) == len(kept_names), f"kept columns not all present: {sorted(kept_names)}"
     assert all(row[6] == 1 for row in extra), "a kept column is NOT NULL"
+    value_tables = value_tables or {}
+    for name, (parent, column) in value_tables.items():
+        _assert_value_table_whole(migrated, name, parent, column)
+    vt_names = set(value_tables) | {f"{name}History" for name in value_tables}
     for part in ("tables", "columns", "fks", "indexes"):
         mine = migrated[part] - (extra | soft_mig if part == "columns" else set())
+        # the value tables' own rows: every part has the table first
+        mine = {row for row in mine if row[0] not in vt_names}
         theirs = fresh[part] - (soft_fresh if part == "columns" else set())
         assert mine == theirs, f"{part} differ: {_diff(mine, theirs)}"
 
 
-def _kept_columns(decisions_path, target_stem):
-    """(table, column) the decisions keep: `keep` removals plus the `_pre_` side column of each new_empty type change."""
+def _kept_columns(decisions_path, target_stem, from_schema):
+    """What the decisions leave behind, as ``(columns, value_tables)``.
+
+    ``columns`` holds the ``(table, column)`` of each `keep` removal of a single column, the ``_pre_`` side column of
+    each ``new_empty`` type change and of each single -> multi flip. ``value_tables`` maps the name of each value table
+    left behind to its ``(parent table, value column)``: a `keep` removal of a multi column (#270) keeps its value table
+    under ``from_schema`` (the removal names the new table, so a renamed parent gives the renamed value table), and a
+    multi -> single flip with ``new_empty`` sets the table aside as ``<table>_pre_<target stem>``.
+    """
     decisions = json.loads(Path(decisions_path).read_text(encoding="utf-8"))
-    kept = {(r["table"], r["column"]) for r in decisions["removals"] if r["decision"] == "keep" and r["column"]}
-    kept |= {(c["table"], f"{c['column']}_pre_{target_stem}") for c in decisions["type_changes"]
-             if c["decision"] == "new_empty"}
-    return kept
+    old = snapshot_schema(REPO / from_schema, phi_allowed=True)
+    old_name = {r["to"]: r["from"] for r in (decisions["renames"].get("tables") or [])}
+    columns, value_tables = set(), {}
+    for r in decisions["removals"]:
+        if r["decision"] != "keep" or not r["column"]:
+            continue
+        was = next(c for c in old.tables[old_name.get(r["table"], r["table"])].columns if c.name == r["column"])
+        if was.multi:
+            value_tables[value_table_name(r["table"], r["column"])] = (r["table"], r["column"])
+        else:
+            columns.add((r["table"], r["column"]))
+    columns |= {(c["table"], f"{c['column']}_pre_{target_stem}") for c in decisions["type_changes"]
+                if c["decision"] == "new_empty"}
+    for flip in decisions.get("flips") or []:
+        if flip["decision"] != "new_empty":
+            continue
+        if flip["direction"] == "single_to_multi":
+            columns.add((flip["table"], f"{flip['column']}_pre_{target_stem}"))
+        else:
+            aside = f"{value_table_name(flip['table'], flip['column'])}_pre_{target_stem}"
+            value_tables[aside] = (flip["table"], flip["column"])
+    return columns, value_tables
 
 
 def _nullable_backfills(decisions_path):
@@ -358,7 +425,8 @@ def _syn_book():
 @functools.cache
 def _coded_attributes(schema):
     """(table, column) -> the attribute string code ``StandardValuesLookup.Attribute`` holds, for every coded column
-    of a schema built the way the tests here build it (``--phi-allowed``, no ``--clean``)."""
+    of a schema built the way the tests here build it (``--phi-allowed``, no ``--clean``). A multi-coded attribute's
+    column is on its value table (#270), so its key is (value table, column)."""
     model = create_model(str(REPO / schema), clean=False)
     attributes = {}
     for element in model.key_elements.values():
@@ -366,7 +434,8 @@ def _coded_attributes(schema):
         for attribute in element.list_attributes:
             column = AttributeToSQLColumn(attribute, True, MSSQL)
             if column.is_coded:
-                attributes[(table, column.column_name)] = leave_only_letters_numbers_or_underscore(
+                stored_in = value_table_name(table, column.column_name) if column.is_multi_coded else table
+                attributes[(stored_in, column.column_name)] = leave_only_letters_numbers_or_underscore(
                     attribute.string_code)
     assert set(attributes) == set(coded_columns(model, MSSQL, True)), "the coded columns of the schema differ"
     return attributes
@@ -570,6 +639,58 @@ def _apply(seeder, seeds):
         seeder.update(seed.table, pk, **seed.v2)
 
 
+VT_SEED_USER, VT_TOUCHED_USER, VT_REMOVER_USER = "SYNTHETIC_vt_seed", "SYNTHETIC_vt_touched", "SYNTHETIC_vt_remover"
+
+
+def _seed_value_set(database, table, column, parent_id, kept, removed):
+    """Give one parent row a value set with history (#270): ``kept`` stays (touched once, so history holds its first
+    version), ``removed`` is inserted, stamped with the remover and deleted (history holds both of its versions).
+
+    Every statement commits on its own (autocommit), so each version has its own period. A value table has no identity
+    column, so ``Seeder`` cannot fill it: the rows are written here, parent id first.
+    """
+    name, parent_id_column = value_table_name(table, column), f"{table}Id"
+    with closing(_connect(database)) as conn:
+        cur = conn.cursor()
+        for code in (kept, removed):
+            cur.execute(f"INSERT INTO [{name}] ([{parent_id_column}], [{column}], HistoryUser) VALUES (?, ?, ?)",
+                        parent_id, code, VT_SEED_USER)
+        for code, user in ((kept, VT_TOUCHED_USER), (removed, VT_REMOVER_USER)):
+            cur.execute(f"UPDATE [{name}] SET HistoryUser = ? WHERE [{parent_id_column}] = ? AND [{column}] = ?",
+                        user, parent_id, code)
+        cur.execute(f"DELETE FROM [{name}] WHERE [{parent_id_column}] = ? AND [{column}] = ?", parent_id, removed)
+
+
+def _value_rows(database, name, parent_id_column, column, parent_id):
+    """``(current codes, history rows)`` of one parent row's value table: the codes sorted, and the history as
+    ``(code, HistoryUser)`` oldest period end first (then oldest start)."""
+    with closing(_connect(database)) as conn:
+        cur = conn.cursor()
+        current = sorted(r[0] for r in cur.execute(
+            f"SELECT [{column}] FROM [{name}] WHERE [{parent_id_column}] = ?", parent_id).fetchall())
+        history = [tuple(r) for r in cur.execute(
+            f"SELECT [{column}], HistoryUser FROM [{name}History] WHERE [{parent_id_column}] = ? "
+            "ORDER BY ValidTo, ValidFrom", parent_id).fetchall()]
+    return current, history
+
+
+def _assert_value_set(database, name, parent_id_column, column, parent_id, kept, removed):
+    """What ``_seed_value_set`` left, read after a migration (the names may be the new ones): the kept code is the whole
+    set; the history holds its first version and the removed code's two, the last of them stamped by the remover."""
+    current, history = _value_rows(database, name, parent_id_column, column, parent_id)
+    assert current == [kept], f"{name} current"
+    assert sorted(code for code, _ in history) == sorted([kept, removed, removed]), f"{name} history"
+    assert [user for code, user in history if code == removed][-1] == VT_REMOVER_USER, f"{name} remover"
+    assert [user for code, user in history if code == kept] == [VT_SEED_USER], f"{name} kept version"
+    assert _scalar_in(database, f"SELECT HistoryUser FROM [{name}] WHERE [{parent_id_column}] = ? AND [{column}] = ?",
+                      parent_id, kept) == VT_TOUCHED_USER
+
+
+def _scalar_in(database, sql, *params):
+    with closing(_connect(database)) as conn:
+        return conn.cursor().execute(sql, *params).fetchone()[0]
+
+
 def _same(value):
     return value
 
@@ -615,6 +736,35 @@ def _guid(n):
 # tables (the HCO_* ones) stay empty in the migrated database. DiagStaging.PrimaryICDCodesWhenTreatingSecondary is no
 # copy since #258 (a placeholder-only list is plain text on both sides): it is an ordinary rename and is seeded.
 REAL_OVERRIDES = {("O3Relationship", "KeyElementGUID1"): _guid(1), ("O3Relationship", "KeyElementGUID2"): _guid(2)}
+# The real pair's multi-coded columns that get value table rows (#270; the parent rows are the seeds' surviving rows,
+# and Patient's row the one the seeds' foreign keys created). PatientTreatmentOutcome.DiseaseStatusId and
+# RTTreatedPlan.AdaptationOrRevisionId were NOT NULL columns of the 2025 parents that the seeds had to fill; they are
+# value tables now, so these rows are what keeps the kept value tables' data and periods under test. The fourth is the
+# one `keep` removal of a multi column: its value table is left behind, with its history and its parent foreign key.
+REAL_VALUE_SEEDS = (("PatientTreatmentOutcome", "DiseaseStatusId"), ("RTTreatedPlan", "AdaptationOrRevisionId"),
+                    ("Patient", "RaceId"), ("DiagStaging", "PathologyMolecularTestNameId"))
+KEPT_REAL_VALUE_TABLE = value_table_name("DiagStaging", "PathologyMolecularTestNameId")
+
+
+def _real_value_codes(table, column):
+    """The two codes ``_seed_value_set`` stores for a real-pair value table: the one that stays, the one removed."""
+    kept, removed = _real_book().codes(table, column, 2)
+    assert kept != removed, f"{table}.{column} has fewer than two codes"
+    return kept, removed
+
+
+def _seed_real_value_sets(seeder, database):
+    for table, column in REAL_VALUE_SEEDS:
+        kept, removed = _real_value_codes(table, column)
+        _seed_value_set(database, table, column, seeder.parent(table), kept, removed)
+
+
+def _assert_real_value_sets(database):
+    """Every seeded value table of the real pair still holds what was seeded, current and history."""
+    for table, column in REAL_VALUE_SEEDS:
+        kept, removed = _real_value_codes(table, column)
+        parent_id = _scalar_in(database, f"SELECT MAX([{table}Id]) FROM [{table}]")
+        _assert_value_set(database, value_table_name(table, column), f"{table}Id", column, parent_id, kept, removed)
 
 
 def _real_seeds():
@@ -896,6 +1046,7 @@ def real(work):
     source = _build(work, "r25", f"src/Resources/{REAL_FROM}", REAL_FLAGS)
     seeder = Seeder(source, REAL_OVERRIDES, _real_book())
     _apply(seeder, seeds)
+    _seed_real_value_sets(seeder, source)
     seeder.close()
     before_catalog, before_periods = _catalog(source), _periods(source)
     lookup_before, flags_before = frozenset(_lookup_rows(source, active_only=False)), _schema_versions(source)
@@ -910,11 +1061,12 @@ def real(work):
 
 def test_ac6_real_catalog_equals_fresh_build(real):
     decisions = next(Path(REPO, REAL_DIR).glob("0001_*.json"))
-    kept = _kept_columns(decisions, Path(REAL_TO).stem)
-    assert len(kept) == 15
+    kept, value_tables = _kept_columns(decisions, Path(REAL_TO).stem, f"src/Resources/{REAL_FROM}")
+    assert len(kept) == 14  # 15 `keep` removals; the 15th is a multi column, so what it keeps is a value table
+    assert value_tables == {KEPT_REAL_VALUE_TABLE: ("DiagStaging", "PathologyMolecularTestNameId")}
     nullable = _nullable_backfills(decisions)
     assert nullable == {("DiagStaging", "MarginStatusId")}
-    _assert_same_catalog(_catalog(real.database), _catalog(real.fresh), kept, nullable)
+    _assert_same_catalog(_catalog(real.database), _catalog(real.fresh), kept, nullable, value_tables)
     assert _schema_versions(real.database) == ((REAL_FROM, REAL_CANON), (REAL_TO, REAL_CANON))
 
 
@@ -957,6 +1109,7 @@ def test_ac7_real_values_and_periods(real):
         assert _values(real.database, table, "HistoryUser", history=True) == [], table
     assert set(real.backfills) == {(b["table"], b["column"], b.get("value")) for b in decisions["backfills"]}  # nullable: None
     _assert_checks(real.database, real.checks)
+    _assert_real_value_sets(real.database)  # the value tables' rows and history survive: kept ones are not touched
     for table, column, value in real.backfills:  # an empty HCO_* table has no row to fill: COVERED_ELSEWHERE covers it
         _assert_filled(real.database, table, column, _backfill_stored(table, column, value), real.before_periods)
     _assert_periods(real.before_periods, _periods(real.database))
@@ -971,7 +1124,8 @@ def test_ac7_real_values_and_periods(real):
 
 def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real, capsys):
     """#253: every coded column of the 2026 schema has exactly one FK to the lookup, named as a fresh build names it
-    (the three `keep` removals are coded columns that keep their codes but lose the FK); every stored code, current and
+    (a coded column that a `keep` removal leaves behind keeps its codes but loses the FK); every stored code, current
+    and
     history, is a lookup code of the column's own attribute.
 
     The join total is printed (JOIN_TOTAL: N and a per-table breakdown, at column 0 of the integration log) before the
@@ -982,11 +1136,22 @@ def test_real_migrated_database_has_one_coded_foreign_key_per_coded_column(real,
     total = _assert_codes_join_their_attribute(real.database, schema, per_table)
     with capsys.disabled():  # pytest runs without -s: this is what puts the line in the log
         print("\nJOIN_TOTAL: " + _join_total_detail(total, per_table), flush=True)
-    # pinned from the first integration run of PR #264 (spec AC16): the seeded rows whose codes join their attribute,
-    # current + history: DVHCurve 1+2, DVHMetric 1+2, DiagStaging 5+10, O3Relationship 1+2, Patient 1+0,
-    # PatientInformation 2+4, PatientTreatmentOutcome 2+4, PerformanceScore 1+2, ProviderReportedToxicity 3+6,
-    # RTTreatedPlan 3+6 = 58
-    assert total == 58, _join_total_detail(total, per_table)
+    # Recomputed for #270 from the 58 pinned from the first integration run of PR #264 (spec AC16). It is derived from
+    # the seeds, not yet read from an integration run: the first run of this PR prints the JOIN_TOTAL line above, so
+    # compare.
+    # What joins, current + history. The seeds still fill the NOT NULL single coded columns of the 2025 build, and the
+    # backfills still give nullable and NOT NULL coded columns a value:
+    #   DVHCurve 1+2, DVHMetric 1+2, DiagStaging 5+10, O3Relationship 1+2, Patient 1+0, PatientInformation 2+4,
+    #   PatientTreatmentOutcome 1+2 (was 2+4), PerformanceScore 1+2, ProviderReportedToxicity 3+6,
+    #   RTTreatedPlan 2+4 (was 3+6) = 52.
+    # PatientTreatmentOutcome.DiseaseStatusId and RTTreatedPlan.AdaptationOrRevisionId were NOT NULL multi columns of
+    # the 2025 parents that the seeds had to fill (1+2 each). They are value tables now, so the parents lost those values
+    # (-6). The seeds write the value tables' rows themselves (_seed_value_set): three value tables of the 2026 schema,
+    # Patient_Race, PatientTreatmentOutcome_DiseaseStatus and RTTreatedPlan_AdaptationOrRevision, hold 1 current and
+    # 3 history rows each (the kept code, touched once, and the two versions of the removed code), +12 = 64.
+    # The fourth seeded value table, DiagStaging_PathologyMolecularTestName, is the `keep` removal's: it is no table of
+    # the 2026 schema, so this check does not count it (test_ac7 reads its rows).
+    assert total == 64, _join_total_detail(total, per_table)
     assert _assert_coded_foreign_keys(real.database, schema) == _assert_coded_foreign_keys(real.fresh, schema) == 218
     assert _lookup_foreign_keys(real.database) == _lookup_foreign_keys(real.fresh)
 
@@ -1077,9 +1242,10 @@ def _lookup_history(database):
 def test_ac11_synthetic_catalog_equals_fresh_build(syn):
     migrated, _ = syn
     decisions = next(Path(REPO, SYN_DIR).glob("0001_*.json"))
-    kept = _kept_columns(decisions, Path(SYN_TO).stem)
+    kept, value_tables = _kept_columns(decisions, Path(SYN_TO).stem, f"{SYN_DIR}/{SYN_FROM}")
     assert kept == {("SYNTHETIC_Plan", "PlanOldNote"), ("SYNTHETIC_Plan", "PlanFlagged_pre_SYNTHETIC_O3_B")}
-    _assert_same_catalog(_catalog(migrated.database), _catalog(migrated.fresh), kept)
+    assert value_tables == {}  # the synthetic step keeps no value table
+    _assert_same_catalog(_catalog(migrated.database), _catalog(migrated.fresh), kept, value_tables=value_tables)
 
 
 def test_ac11_synthetic_coded_foreign_keys_and_codes(syn):
@@ -1436,3 +1602,351 @@ def test_migration_step_that_ends_above_253_foreign_keys_rolls_back_before_commi
     assert _lookup_fk_count(database) <= MSSQL_MAX_LOOKUP_FOREIGN_KEYS < after + added
     for mode in MODES:
         _run_unchanged(database, real.script, work, CHECK_LOOKUP_FKS, mode)
+
+
+# --- #270: the real pair's value tables (AC17) ------------------------------------------------------------------------
+
+def _multi_columns(snapshot):
+    """``(table, column)`` of every multi-coded column of a snapshot (each is stored in a value table)."""
+    return {(t.name, c.name) for t in snapshot.tables.values() for c in t.columns if c.multi}
+
+
+def _foreign_key_names(database, table):
+    """Sorted names of the foreign keys whose parent table is ``table`` (a name that is not a table gives none)."""
+    with closing(_connect(database)) as conn:
+        rows = conn.cursor().execute(
+            "SELECT fk.name FROM sys.foreign_keys fk WHERE fk.parent_object_id = OBJECT_ID(?)",
+            f"dbo.{table}").fetchall()
+    return sorted(r[0] for r in rows)
+
+
+def _primary_key_names(database, table):
+    with closing(_connect(database)) as conn:
+        rows = conn.cursor().execute(
+            "SELECT name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID(?) AND type = 'PK'",
+            f"dbo.{table}").fetchall()
+    return [r[0] for r in rows]
+
+
+def _objects_named(database, *names):
+    """Which of the names is the name of an object (table, constraint, ...) of the database."""
+    with closing(_connect(database)) as conn:
+        marks = ", ".join("?" for _ in names)
+        rows = conn.cursor().execute(f"SELECT name FROM sys.objects WHERE name IN ({marks})", *names).fetchall()
+    return sorted(r[0] for r in rows)
+
+
+def _row_count(database, table):
+    with closing(_connect(database)) as conn:
+        return conn.cursor().execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0]
+
+
+def test_ac17_real_migration_creates_24_value_tables_and_keeps_the_55_that_stay(real):
+    """Spec AC17 on SQL Server: the real 2025 -> 2026 script creates the 24 value tables (6 on existing tables, among
+    them
+    HCO_SiteStaff_SiteStaffSubspecialization, and 18 on added tables), leaves the 55 kept ones alone, keeps the one
+    multi column the `keep` removal names with its history and parent foreign key and drops only its lookup foreign key,
+    and adds both foreign keys of each created table. The run-time 253 recheck passed (the script exited 0 and the 2026
+    build's 218 references to the lookup are all there). The catalog equality with a fresh build is test_ac6's; the data
+    and periods of the kept tables are test_ac7's."""
+    book = _real_book()
+    old, new = _multi_columns(book.old), _multi_columns(book.new)
+    created, kept, gone = new - old, new & old, old - new
+    assert (len(created), len(kept), len(gone)) == (24, 55, 1)
+    assert gone == {("DiagStaging", "PathologyMolecularTestNameId")}
+    assert ("HCO_SiteStaff", "SiteStaffSubspecializationId") in created
+    migrated, fresh = _catalog(real.database), _catalog(real.fresh)
+    for catalog, wanted in ((migrated, created | kept | gone), (fresh, created | kept)):
+        tables = {row[0] for row in catalog["tables"]}
+        for table, column in wanted:
+            name = value_table_name(table, column)
+            assert name in tables and f"{name}History" in tables, name
+    assert KEPT_REAL_VALUE_TABLE not in {row[0] for row in fresh["tables"]}
+    for table, column in created:  # a created value table starts empty, current and history
+        name = value_table_name(table, column)
+        assert _row_count(real.database, name) == _row_count(real.database, f"{name}History") == 0, name
+    # every value table of the 2026 schema, created or kept, has its two foreign keys by the shared name functions; the
+    # one the `keep` removal left behind has its parent foreign key and no lookup foreign key
+    for table, column in created | kept:
+        name = value_table_name(table, column)
+        assert _foreign_key_names(real.database, name) == sorted([
+            parent_foreign_key_name(name, table, MSSQL), coded_foreign_key_name(name, column, MSSQL)]), name
+    assert _foreign_key_names(real.database, KEPT_REAL_VALUE_TABLE) == [
+        parent_foreign_key_name(KEPT_REAL_VALUE_TABLE, "DiagStaging", MSSQL)]
+    assert _lookup_fk_count(real.database) == 218 <= MSSQL_MAX_LOOKUP_FOREIGN_KEYS
+
+
+# --- #270: the starred synthetic cases of spec AC18 -------------------------------------------------------------------
+# Each case writes two small schemas (SYNTHETICP, a table with a multi column and a single one) into its own directory
+# under the module's work directory, drafts the decisions with ``py-o3 migration-draft``, fills in the decisions the
+# draft leaves as TODO, generates the script with ``py-o3 migrate``, seeds the from-database (every value table gets a
+# set with history), runs the script with sqlcmd and compares the migrated catalog with a fresh build of the to schema.
+# Nothing is committed.
+
+VT_FLAGS = ["--phi-allowed"]
+PLAN, MODE, OTHER = "PlanId", "ModeId", "OtherId"
+PLAN_CODES = ("O3_1_1_0", "O3_1_1_1")  # the codes of the Plan attribute (numeric code O3_1_1): kept, removed
+MODE_CODES = ("O3_4_4_0", "O3_4_4_1")
+OTHER_CODES = ("O3_9_9_0", "O3_9_9_1")
+
+
+def _col(table, name, n, **kwargs):
+    return _attribute(table, name, n, VT_LIST, **kwargs)
+
+
+def _curate(path, choices):
+    """Replace the TODO decisions of a drafted decisions file with the curated ones and write it back.
+
+    ``choices`` maps ``(section, key)`` to the decision: ``removals`` by ``(table, column)``, ``tables`` by
+    ``(from, to)``, ``columns`` by ``(table, from, to)`` and ``flips`` by ``(table, column)``. Every key must name an
+    entry of the draft, and no TODO may remain.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    entries = [("removals", e, (e["table"], e["column"])) for e in data["removals"]]
+    entries += [("flips", e, (e["table"], e["column"])) for e in data.get("flips") or []]
+    entries += [("tables", e, (e["from"], e["to"])) for e in data["renames"]["tables"]]
+    entries += [("columns", e, (e["table"], e["from"], e["to"])) for e in data["renames"]["columns"]]
+    used = set()
+    for section, entry, key in entries:
+        decision = choices.get((section, key))
+        if decision is not None:
+            entry["decision"], entry["reason"] = decision, "SYNTHETIC decision curated for the container test"
+            used.add((section, key))
+    assert used == set(choices), f"decisions the draft does not list: {sorted(set(choices) - used)}"
+    assert not [e for _, e, _ in entries if "TODO" in (e["decision"], e["reason"])], "a TODO decision is left"
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+@dataclass
+class VTRun:
+    """One synthetic case after the migration: both databases, the script's output and what the checks need."""
+    database: str
+    fresh: str
+    output: str
+    decisions: Path
+    old_schema: Path
+    stem: str  # the to schema's stem: set-aside names end with ``_pre_<stem>``
+    parents: dict  # the parent id of the seeded row, by table
+    before_periods: dict
+
+
+def _seed_parent(database, table):
+    """One parent row, touched once so the parent has history too; returns its id."""
+    with closing(_connect(database)) as conn:
+        cur = conn.cursor()
+        parent_id = cur.execute(f"INSERT INTO [{table}] (HistoryUser) OUTPUT INSERTED.[{table}Id] VALUES (?)",
+                                "SYNTHETIC_parent").fetchone()[0]
+        cur.execute(f"UPDATE [{table}] SET HistoryUser = ? WHERE [{table}Id] = ?",
+                    "SYNTHETIC_parent_touched", parent_id)
+    return parent_id
+
+
+def _vt_run(work, name, old, new, choices, seeds):
+    """Draft, curate and generate the case ``name``, build and seed the from-database, migrate it, build the fresh one.
+
+    ``seeds`` is a list of ``(table, [(column, kept, removed), ...])``: one parent row per table, with a value set with
+    history in the value table of each column. The generated script must exit 0 under sqlcmd -b.
+    """
+    case = work / f"vt_{name}"
+    case.mkdir()
+    # every build adds the py_o3-owned DVHIngestSource with its FK to DVHCurve, so both schemas carry an unchanged one
+    dvh_curve = _table("DVHCurve", 90, _attribute("DVHCurve", "Note", 91))
+    old_schema = _write(case / f"SYNTHETIC_VT_{name}_A.json", *old, dvh_curve)
+    new_schema = _write(case / f"SYNTHETIC_VT_{name}_B.json", *new, dvh_curve)
+    decisions = case / f"0001_{old_schema.stem}_to_{new_schema.stem}.json"
+    _cli("migration-draft", "--from", str(old_schema), "--to", str(new_schema), "-o", str(decisions), *VT_FLAGS)
+    _curate(decisions, choices)
+    scripts = case / "script"
+    _cli("migrate", "--from", old_schema.name, "-o", str(scripts), "--migrations-dir", str(case),
+         "--schemas-dir", str(case), *VT_FLAGS)
+    (script,) = scripts.glob("*.sql")
+    source = _build(work, f"vs{name}", str(old_schema), VT_FLAGS)
+    parents = {}
+    for table, columns in seeds:
+        parents[table] = _seed_parent(source, table)
+        for column, kept, removed in columns:
+            _seed_value_set(source, table, column, parents[table], kept, removed)
+    before = _periods(source)
+    code, output = _sqlcmd(source, script)
+    assert code == 0, f"the {name} migration failed: {output[-2500:]}"
+    fresh = _build(work, f"vf{name}", str(new_schema), VT_FLAGS)
+    return VTRun(source, fresh, output, decisions, old_schema, new_schema.stem, parents, before)
+
+
+@pytest.fixture(scope="module")
+def vt_drop(work):
+    """A multi column removed with `drop`; a second multi column of the same table stays."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2), _col(P, "Mode", 4, multi=True))]
+    new = [_table(P, 1, _col(P, "Kind", 2), _col(P, "Mode", 4, multi=True))]
+    return _vt_run(work, "drop", old, new, {("removals", (P, PLAN)): "drop"},
+                   [(P, [(PLAN, *PLAN_CODES), (MODE, *MODE_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_keep(work):
+    """A multi column removed with `keep` on a parent the step touches (its plain column Note is dropped, Fresh
+    added)."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2), _attribute(P, "Note", 3))]
+    new = [_table(P, 1, _col(P, "Kind", 2), _attribute(P, "Fresh", 5))]
+    return _vt_run(work, "keep", old, new, {("removals", (P, PLAN)): "keep", ("removals", (P, "Note")): "drop"},
+                   [(P, [(PLAN, *PLAN_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_rename_parent(work):
+    """The parent table P is renamed to R; a second table Q (with its own value table) is not."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2)),
+           _table(Q, 2, _col(Q, "Other", 9, multi=True))]
+    new = [_table(R, 1, _col(R, "Plan", 1, multi=True), _col(R, "Kind", 2)),
+           _table(Q, 2, _col(Q, "Other", 9, multi=True))]
+    return _vt_run(work, "ptab", old, new, {("tables", (P, R)): "rename"},
+                   [(P, [(PLAN, *PLAN_CODES)]), (Q, [(OTHER, *OTHER_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_rename_column(work):
+    """The multi column Plan is renamed to Sched."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2))]
+    new = [_table(P, 1, _col(P, "Sched", 1, multi=True), _col(P, "Kind", 2))]
+    return _vt_run(work, "col", old, new, {("columns", (P, PLAN, "SchedId")): "rename"}, [(P, [(PLAN, *PLAN_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_flip(work):
+    """The column Plan goes from multi to single (nullable, so nothing needs a backfill) with the decision
+    `new_empty`."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2))]
+    new = [_table(P, 1, _col(P, "Plan", 1), _col(P, "Kind", 2))]
+    return _vt_run(work, "flip", old, new, {("flips", (P, PLAN)): "new_empty"}, [(P, [(PLAN, *PLAN_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_drift(work):
+    """The multi column Plan loses the code ``Other`` (O3_1_1_3) from its list; a stored value is one of the old
+    codes."""
+    old = [_table(P, 1, _col(P, "Plan", 1, multi=True))]
+    new = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST[:3], multi=True))]
+    return _vt_run(work, "drift", old, new, {}, [(P, [(PLAN, "O3_1_1_3", PLAN_CODES[1])])])
+
+
+def _assert_whole_migration(run, value_tables=None, kept=frozenset()):
+    """The migrated catalog is the fresh build's, plus the value tables (and columns) the decisions leave behind."""
+    left_columns, left_tables = _kept_columns(run.decisions, run.stem, str(run.old_schema))
+    assert left_columns == set(kept)
+    assert left_tables == (value_tables or {})
+    _assert_same_catalog(_catalog(run.database), _catalog(run.fresh), left_columns, value_tables=left_tables)
+
+
+def test_ac18_removal_drop_of_a_multi_column_drops_its_table_and_history_only(vt_drop):
+    """The value table and its history table go (versioning off, then both dropped) with their constraints; the second
+    multi column's table and the parent keep their rows, history and periods."""
+    run = vt_drop
+    gone, other = value_table_name(P, PLAN), value_table_name(P, MODE)
+    _assert_whole_migration(run)  # no extra: the catalog is the fresh build's
+    tables = _tables(run.database)
+    assert gone not in tables and f"{gone}History" not in tables
+    assert {other, f"{other}History", P, f"{P}History"} <= set(tables)
+    assert _objects_named(run.database, f"PK_{gone}", parent_foreign_key_name(gone, P, MSSQL),
+                          coded_foreign_key_name(gone, PLAN, MSSQL)) == []
+    _assert_periods(run.before_periods, _periods(run.database), dropped={gone})
+    _assert_value_set(run.database, other, f"{P}Id", MODE, run.parents[P], *MODE_CODES)
+
+
+def test_ac18_removal_keep_of_a_multi_column_on_a_touched_parent_keeps_the_table_history_and_parent_fk(vt_keep):
+    """The step drops the parent's column Note and adds Fresh, yet the kept value table stays whole: table, history,
+    rows, periods, PK, and its parent foreign key under its own name; only its lookup foreign key is gone."""
+    run = vt_keep
+    name = value_table_name(P, PLAN)
+    _assert_whole_migration(run, {name: (P, PLAN)})
+    assert _foreign_key_names(run.database, name) == [parent_foreign_key_name(name, P, MSSQL)]
+    assert _primary_key_names(run.database, name) == [f"PK_{name}"]
+    assert _lookup_foreign_keys(run.database) == [(P, "KindId", coded_foreign_key_name(P, "KindId", MSSQL))]
+    assert _scalar_in(run.database, "SELECT COL_LENGTH(?, ?)", f"dbo.{P}", "Note") is None  # the parent was touched
+    _assert_periods(run.before_periods, _periods(run.database))
+    _assert_value_set(run.database, name, f"{P}Id", PLAN, run.parents[P], *PLAN_CODES)
+
+
+def test_ac18_parent_table_rename_renames_value_table_history_pk_and_parent_id_column(vt_rename_parent):
+    """With versioning ON: the value table, its history table, its PK (``sp_rename ... N'OBJECT'``) and its parent id
+    column
+    get the new names, its foreign keys are re-created under the new names, and rows and periods survive; the other
+    table's value table is untouched."""
+    run = vt_rename_parent
+    old, new = value_table_name(P, PLAN), value_table_name(R, PLAN)
+    _assert_whole_migration(run)
+    tables = _tables(run.database)
+    assert old not in tables and f"{old}History" not in tables and P not in tables
+    assert {new, f"{new}History", R} <= set(tables)
+    assert _primary_key_names(run.database, new) == [f"PK_{new}"]
+    assert _foreign_key_names(run.database, new) == sorted([
+        parent_foreign_key_name(new, R, MSSQL), coded_foreign_key_name(new, PLAN, MSSQL)])
+    assert _objects_named(run.database, f"PK_{old}", parent_foreign_key_name(old, P, MSSQL),
+                          coded_foreign_key_name(old, PLAN, MSSQL)) == []
+    # the history table pairs with the renamed table and has the renamed parent id column (the old name is gone)
+    assert _scalar_in(run.database, "SELECT h.name FROM sys.tables t JOIN sys.tables h "
+                      "ON h.object_id = t.history_table_id WHERE t.name = ?", new) == f"{new}History"
+    assert _scalar_in(run.database, "SELECT COL_LENGTH(?, ?)", f"dbo.{new}History", f"{R}Id") == 4
+    assert _scalar_in(run.database, "SELECT COL_LENGTH(?, ?)", f"dbo.{new}History", f"{P}Id") is None
+    _assert_periods(run.before_periods, _periods(run.database), renamed={P: R, old: new})
+    _assert_value_set(run.database, new, f"{R}Id", PLAN, run.parents[P], *PLAN_CODES)
+    other = value_table_name(Q, OTHER)  # the table that was not renamed
+    _assert_value_set(run.database, other, f"{Q}Id", OTHER, run.parents[Q], *OTHER_CODES)
+
+
+def test_ac18_multi_column_rename_renames_value_table_history_pk_and_value_column(vt_rename_column):
+    """With versioning ON: the value table, its history table, its PK and its value column (in the history table too)
+    get
+    the new names, both foreign keys are re-created under them, and rows and periods survive."""
+    run = vt_rename_column
+    old, new = value_table_name(P, PLAN), value_table_name(P, "SchedId")
+    _assert_whole_migration(run)
+    tables = _tables(run.database)
+    assert old not in tables and f"{old}History" not in tables
+    assert {new, f"{new}History"} <= set(tables)
+    assert _primary_key_names(run.database, new) == [f"PK_{new}"]
+    assert _foreign_key_names(run.database, new) == sorted([
+        parent_foreign_key_name(new, P, MSSQL), coded_foreign_key_name(new, "SchedId", MSSQL)])
+    assert _objects_named(run.database, f"PK_{old}", coded_foreign_key_name(old, PLAN, MSSQL)) == []
+    for table in (new, f"{new}History"):
+        assert _scalar_in(run.database, "SELECT COL_LENGTH(?, ?)", f"dbo.{table}", PLAN) is None
+        assert _scalar_in(run.database, "SELECT COL_LENGTH(?, ?)", f"dbo.{table}", "SchedId") == 32
+    _assert_periods(run.before_periods, _periods(run.database), renamed={old: new})
+    _assert_value_set(run.database, new, f"{P}Id", "SchedId", run.parents[P], *PLAN_CODES)
+
+
+def test_ac18_multi_to_single_flip_with_new_empty_sets_the_value_table_aside_and_adds_the_column(vt_flip):
+    """The value table, its history table and its PK are renamed to ``<name>_pre_<stem>`` and keep their rows and
+    periods;
+    its parent foreign key is re-added under the set-aside name and its lookup foreign key is gone; the single column is
+    added NULL (current and history) with its own lookup foreign key; the old table name is free again."""
+    run = vt_flip
+    name = value_table_name(P, PLAN)
+    aside = f"{name}_pre_{run.stem}"
+    _assert_whole_migration(run, {aside: (P, PLAN)})
+    tables = _tables(run.database)
+    assert name not in tables and f"{name}History" not in tables
+    assert {aside, f"{aside}History"} <= set(tables)
+    assert _primary_key_names(run.database, aside) == [f"PK_{aside}"]
+    assert _foreign_key_names(run.database, aside) == [parent_foreign_key_name(aside, P, MSSQL)]
+    assert _objects_named(run.database, f"PK_{name}", parent_foreign_key_name(name, P, MSSQL),
+                          coded_foreign_key_name(name, PLAN, MSSQL)) == []
+    assert _lookup_foreign_keys(run.database) == sorted([(P, "KindId", coded_foreign_key_name(P, "KindId", MSSQL)),
+                                                         (P, PLAN, coded_foreign_key_name(P, PLAN, MSSQL))])
+    history_rows = len(run.before_periods[P][1])
+    assert _values(run.database, P, PLAN) == [None]
+    assert _values(run.database, P, PLAN, history=True) == [None] * history_rows
+    _assert_periods(run.before_periods, _periods(run.database), renamed={name: aside})
+    _assert_value_set(run.database, aside, f"{P}Id", PLAN, run.parents[P], *PLAN_CODES)
+
+
+def test_ac17_a_multi_columns_drift_check_reads_the_value_table_and_its_history(vt_drift):
+    """A stored code the target list dropped is counted in the value table and in its history, never printed, and the
+    migration completes with the value kept as stored."""
+    run = vt_drift
+    name, stale = value_table_name(P, PLAN), "O3_1_1_3"
+    for scope in ("current", "history"):
+        assert f"warning drift: {name}.{PLAN} ({scope}): 1 stored value(s) not in the target value list" in run.output
+    assert stale not in run.output
+    _assert_whole_migration(run)
+    assert _value_rows(run.database, name, f"{P}Id", PLAN, run.parents[P])[0] == [stale]  # kept as stored
+    _assert_periods(run.before_periods, _periods(run.database))

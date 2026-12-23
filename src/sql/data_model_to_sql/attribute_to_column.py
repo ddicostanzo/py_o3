@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from base.o3_standard_value import has_standard_values, is_coded
+from base.o3_standard_value import has_standard_values, is_coded, is_multi_coded
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
@@ -126,6 +126,19 @@ class AttributeToSQLColumn:
         return is_coded(self.attribute)
 
     @property
+    def is_multi_coded(self) -> bool:
+        """
+        Whether the attribute is stored in a value table instead of a column: ``base.o3_standard_value.is_multi_coded``
+        of the attribute (#270). Evaluated per call, never cached.
+
+        Returns
+        -------
+        bool
+            True when the attribute is coded and allows more than one value
+        """
+        return is_multi_coded(self.attribute)
+
+    @property
     def column_spec(self) -> ColumnSpec:
         """
         The column as structured data: unquoted name, the dialect's type text, nullability and DEFAULT.
@@ -141,6 +154,22 @@ class AttributeToSQLColumn:
         sql_type = (self.dialect.string_type_short(CODED_COLUMN_LENGTH) if self.is_coded
                     else self.dialect.type_map[self.column_data_type])
         return ColumnSpec(self.column_name, sql_type, self._nullable, self._default)
+
+    @property
+    def required(self) -> bool:
+        """
+        Whether the attribute is required: True exactly when the current nullability rule makes its column NOT NULL.
+
+        Defined for every attribute, including a multi-coded one whose column is left out of the parent table (#270
+        D4): a value table cannot enforce "at least one", so the writers and the snapshot read this instead of
+        re-deriving the rule. It follows ``phi_allowed`` for the PHI-dependent wordings, as the column does.
+
+        Returns
+        -------
+        bool
+            ``not nullable``, the same answer as ``column_spec.nullable`` negated
+        """
+        return not self._nullable
 
     @property
     def column_nullable(self) -> str:

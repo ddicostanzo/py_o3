@@ -95,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     except (json.JSONDecodeError, KeyError) as e:
         print(f"Error: Failed to parse input schema: {e}", file=sys.stderr)
         return 1
+    except ValueError as e:  # an unrecognized MoreThanOneValueAllowed flag (#270 D2)
+        print(f"Error: Invalid input schema: {e}", file=sys.stderr)
+        return 1
 
     try:
         all_commands = ddl_commands(model, sql_type, args.input, clean=args.clean, phi_allowed=args.phi_allowed,

@@ -12,6 +12,15 @@ if TYPE_CHECKING:
 REFERENCE_SYSTEM_MARKER = 'Reference System'
 _PLACEHOLDER_MARKERS = (REFERENCE_SYSTEM_MARKER, 'Current ICD standard')
 
+# The six forms of the MoreThanOneValueAllowed flag in every buildable schema, read trimmed and lower-cased (#270 D2).
+# RegistrationBasis is multi because some rows need several values.
+_MULTI_FLAGS = frozenset({
+    'yes',
+    'yes, if isplansum = true',
+    'no for component reirradiation value type, yes for cumulative reirradiation value types',
+})
+_SINGLE_FLAGS = frozenset({'', 'no'})
+
 
 class O3StandardValue:
     """
@@ -96,6 +105,58 @@ def is_coded(attribute: O3Attribute) -> bool:
         False for an empty list and for a list of placeholders only; True otherwise
     """
     return any(not is_placeholder_value(str(value)) for value in attribute.standard_values_list)
+
+
+def allows_multiple_values(attribute: O3Attribute) -> bool:
+    """
+    Whether the attribute's ``MoreThanOneValueAllowed`` flag reads as multi (#270 D2).
+
+    The flag is read trimmed and lower-cased. ``yes``, ``yes, if isplansum = true`` and the RegistrationBasis text
+    ``no for component reirradiation value type, yes for cumulative reirradiation value types`` are multi; a blank flag
+    and ``no`` are single. Any other text, or a flag that is not a string, fails loud.
+
+    Parameters
+    ----------
+    attribute: O3Attribute
+        the attribute; only ``more_than_one_value_allowed`` is read (plus the names for the error)
+
+    Returns
+    -------
+    bool
+        True for a multi flag, False for a single flag
+
+    Raises
+    ------
+    ValueError
+        for any other flag; the message names the key element, the attribute and the flag text
+    """
+    flag = attribute.more_than_one_value_allowed
+    text = flag.strip().lower() if isinstance(flag, str) else None
+    if text in _MULTI_FLAGS:
+        return True
+    if text in _SINGLE_FLAGS:
+        return False
+    raise ValueError(f"Unrecognized MoreThanOneValueAllowed flag {flag!r} on attribute {attribute.value_name!r} of "
+                     f"key element {attribute.key_element.key_element_name!r}")
+
+
+def is_multi_coded(attribute: O3Attribute) -> bool:
+    """
+    Whether the attribute is stored in a value table: coded (``is_coded``) and multi (``allows_multiple_values``).
+
+    The result is never cached: callers evaluate it per use.
+
+    Parameters
+    ----------
+    attribute: O3Attribute
+        the attribute
+
+    Returns
+    -------
+    bool
+        True when the attribute gets value-table storage
+    """
+    return is_coded(attribute) and allows_multiple_values(attribute)
 
 
 if __name__ == "__main__":

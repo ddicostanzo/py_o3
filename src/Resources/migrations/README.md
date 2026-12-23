@@ -21,7 +21,8 @@ scripts can leave the earlier ones behind.
    column's value list, written as the human-readable value name; the script stores the value's NumericCode, because
    a coded column holds the code (#253). A name the list gives two codes is refused. Re-run `migrate` (step 4) as
    often as you like: it names each remaining problem and the entry to add. The draft's `relabels` section needs no
-   curation (see "Relabels" below).
+   curation (see "Relabels" below). A column that is single in one schema and multi-valued in the other needs a
+   `flips` entry (see "Value tables" below).
 3. **Commit** the decisions file here, next to the other steps. A step's `from` must be the previous step's `to`.
 4. **Migrate.** `py-o3 migrate --from <basename of the schema the database was built from> -o <dir> [--server mssql]
    [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-patient-hash] [--clean]`.
@@ -80,6 +81,119 @@ catalog guard. Consequences for a migration:
   columns plus the coded foreign keys of the tables a `keep` decision leaves in place exceed 253: the MERGE runs while
   the `from` schema's coded foreign keys still reference the lookup, and SQL Server cannot MERGE into a table
   referenced by more than 253 foreign keys.
+
+## Value tables (multi-valued attributes)
+
+A coded attribute whose `MoreThanOneValueAllowed` flag allows several values (`is_multi_coded`) is stored in the value
+table `<Parent>_<column without the Id suffix>` (`Patient_Race`), not in a column of its parent (#270; the README's
+"Value tables for multi-valued attributes" describes the table). The snapshot keeps such an attribute as a column entry
+of its parent marked `multi`: nullable, with the old NOT NULL kept as `required` (the writers enforce it), and the value
+table's two foreign keys (to the parent, named by `parent_foreign_key_name`, and to the lookup, named by
+`coded_foreign_key_name`) are listed with the parent's. Consequences for a migration:
+
+- **Decisions name (table, column)** like every other entry: the parent table and the column the attribute has
+  (`Patient`, `RaceId`). The script resolves a multi column to its value table. The `renames`, `toggles` and `removals`
+  sections work per (table, column) as before.
+- **No type change, nullability change or backfill applies to a multi column**, and the draft emits none (a required
+  multi attribute that is NOT NULL in one schema and multi in both needs no entry). An added multi column, even a
+  required one, creates its value table empty: the writers enforce `required`. A `backfills` entry for a multi column
+  is refused as stale (`stale decision: backfills entry T.C: it is a multi column (value-table storage): a backfill
+  cannot apply to it`). The value list is compared by code, as for any coded column.
+- **Pre-checks read the value table.** Drift counts, the membership check, the removed-code checks and the `TABLOCKX`
+  lock list of a multi column read the value table and its history, not the parent.
+- **The catalog guard has a row for every value table of the `from` schema** (the table with its history, the
+  `<Parent>Id` column and the value column), so a database built before #270, which has none, stops at the guard: rebuild
+  it.
+- **The 253 counts include the value tables' lookup foreign keys** (the build-time check, guard 50001 and guard 50002
+  below read the same list as the DDL).
+
+What each change does:
+
+| Change | DDL emitted |
+|---|---|
+| Added multi column on an existing table | `CREATE TABLE` of the value table (with history) in the new-tables batch, then both foreign keys in the foreign-key batch. The parent gets no `ADD COLUMN`. |
+| Added table | Also its value tables, and both foreign keys of each. |
+| Removal `drop` of a multi column | System versioning OFF, then `DROP TABLE` of the value table and its history. |
+| Removal `keep` of a multi column | The value table, its history and its parent foreign key stay. Its lookup foreign key is dropped, as a kept column's is, so it is not counted for 253. |
+| Removal `drop` of a table | Also drops its value tables (before the table). |
+| Removal `keep` of a table | Its value tables stay with both foreign keys; their lookup foreign keys count toward 253 like the kept table's own coded columns. |
+| Renamed parent table | `sp_rename` of each value table, its history table, its primary key (`PK_<ValueTable>`, `N'OBJECT'`) and its `<Parent>Id` column, with system versioning ON. Its foreign keys are dropped and re-added under the new names. |
+| Renamed multi column | `sp_rename` of the value table, its history table, its primary key and its value column. Its foreign keys are dropped and re-added. |
+| Any other change to the parent | None: a value table is not dropped and re-added with a touched parent. |
+
+A value table that a step drops is left under its old name until the drop batch, which runs after the renames.
+
+### Flips
+
+A **flip** is the same column (same table and column name) that is single in one schema and multi in the other. It
+needs a decision under the optional `flips` key (a file without the key has none, so older files stay valid and
+`version` stays 1). The draft lists each flip with `"decision": "TODO"` and `"reason": "TODO"`, plus `direction`
+(`single_to_multi` or `multi_to_single`) and the old and new value lists by code (`from_codes`, `to_codes`; information
+only, validation ignores them). `table` is the table's name in the `to` schema.
+
+```json
+"flips": [{"table": "T", "column": "CId", "decision": "new_empty|copy|TODO", "reason": "...",
+           "direction": "single_to_multi", "from_codes": ["..."], "to_codes": ["..."]}]
+```
+
+- **`new_empty`** sets the old storage aside; nothing is destroyed and no value moves. Single -> multi renames the
+  column `<Column>_pre_<to-stem>` (`<to-stem>` is the file name of the `to` schema without `.json`) and makes it
+  nullable, then creates the value table (empty). Multi -> single renames the value table, its history table and its
+  primary key to `<ValueTable>_pre_<to-stem>`, drops its lookup foreign key (as for a kept value table) and re-adds its
+  parent foreign key under the set-aside table's name, then adds the single column. The new names let a later step
+  create `<ValueTable>` again, because SQL Server constraint names are schema-wide.
+- **`copy`** is allowed only when there is nothing to move. A pre-check aborts the script with
+  `pre-check flip-copy failed: <table>.<column> (current|history): <n> row(s)` on any non-NULL value (single -> multi)
+  or any value row (multi -> single), in the current or the history table. With no data, `copy` emits what `new_empty`
+  does except that the old storage is dropped instead of set aside.
+- **`TODO`** is refused.
+
+A flip under a renamed parent table is handled (the value table is renamed straight to its set-aside name). A flip is
+not a rename: see the refusals below.
+
+### Same-name toggles
+
+A column that changes between plain and coded-and-multi keeps its name, so it is a same-name toggle in `toggles`
+(`"from"` equal to `"to"`), not a flip. It is accepted only when the multi side is decided `new_empty`; the script then
+sets the old storage aside exactly as a flip does. A same-name toggle with no multi side is refused (`change kind
+'same-name toggle' has no DDL mapping`), and so is a `copy`.
+
+### Refused combinations
+
+At validation (`migrate` exits 1 and writes no file); each message names the entry:
+
+- a flip with no `flips` entry (`missing decision: add a flips entry for T.C (single -> multi; new_empty or copy)`), a
+  `TODO` or invalid decision on one, or a `flips` entry for a column that is not a flip (stale);
+- a `copy` toggle whose old or new side is multi (`copy toggle T.a -> b is refused: its old|new side is multi
+  (value-table storage) and a copy would write data; use new_empty`): a copy would write data, which migrations never do;
+- a `backfills` entry for a multi column (stale, above), and therefore for a flip column;
+- a rename of a column between single and multi storage (`rename T.a -> b is refused: it changes the column between
+  single and multi storage, a rename and a flip in one step; decide not_rename, or curate it as two steps`).
+
+When the script is generated (`MigrationScriptError`, no file is written):
+
+- **A multi -> single flip, or a same-name multi -> plain toggle, onto a single column that is NOT NULL in the `to`
+  schema** (`... changes from multi to single storage and is NOT NULL in the 'to' schema: the step cannot backfill it`).
+  The old rows would have no value, and validation treats a backfill entry on a flip column as stale, so such a step
+  cannot be migrated. Under `phi_allowed` every required attribute is NOT NULL, so check the flags too. Curate it
+  another way: split the change across steps through an intermediate schema file in which the column is nullable, or
+  rebuild the database from the new schema.
+- **A value table cannot be set aside unless the `to` schema file name stem holds only letters, digits and underscores**
+  (`cannot set aside the value table of <Parent>.<Column>: the to-schema file name stem must hold only letters, digits
+  and underscores`), because the set-aside parent foreign key is written unquoted. Every stem under `src/Resources`
+  qualifies.
+- A set-aside table, history table, primary key or foreign key name over 128 characters (`the set-aside <kind> name for
+  <Parent>.<Column> exceeds 128 characters`).
+- A kept or set-aside value table whose name, history table name, primary key name or parent foreign key name equals an
+  object the step adds (an added or renamed table or history table, a created value table, an added foreign key), compared
+  without case: SQL Server object names are schema-wide. The 2025 attribute `ReirradiationEvaluation.DVHMetric` against
+  the 2026 table `ReirradiationEvaluation_DVHMetric` is the example. Curate the earlier step to `drop` the value table,
+  or rename the other object.
+
+**Kept and set-aside value tables keep their parent foreign key.** A value table from a column `keep`, like one that a
+flip set aside, still references its parent table, so a later step that drops that parent fails at `DROP TABLE` (Msg
+3726), as a kept whole table already does. Drop the kept value table and its history table by hand first (system
+versioning off, then `DROP TABLE` for both), or choose `drop` in the earlier step.
 
 ## The 253-reference guards (run time)
 
@@ -163,7 +277,8 @@ NumericCode used by two different values is refused, naming the code.
                     "decision": "convert|new_empty|TODO", "note": "<text form for convert-to-text>", "reason": "..."}],
   "removals": [{"table": "T", "column": "C or null for a table", "decision": "drop|keep|TODO", "reason": "..."}],
   "backfills": [{"table": "T", "column": "C", "value": "...|TODO", "reason": "..."},
-                {"table": "T", "column": "C", "nullable": true, "reason": "..."}]
+                {"table": "T", "column": "C", "nullable": true, "reason": "..."}],
+  "flips": [{"table": "T", "column": "C", "decision": "new_empty|copy|TODO", "reason": "..."}]
 }
 ```
 
@@ -174,14 +289,18 @@ Decision values:
   value. After a `not_rename`, add a `removals` entry for the old column (and a `backfills` entry if the new column
   is NOT NULL); validation names what is missing.
 - **toggles** (a coded column and a plain column for the same attribute): `copy` keeps the value; `new_empty` adds
-  the new column empty and the old column follows the `removals` rule.
+  the new column empty and the old column follows the `removals` rule. A multi side allows only `new_empty` (see
+  "Value tables").
 - **type_changes**: `convert` converts in place; `new_empty` renames the old column aside and adds a new one. A
   conversion to text stores SQL Server's `CONVERT(varchar, x)` form; `note` shows it.
-- **removals**: `drop`, or `keep` (the column stays and becomes nullable). A table removal has `"column": null`.
+- **removals**: `drop`, or `keep` (the column stays and becomes nullable; a multi column's value table stays). A table
+  removal has `"column": null`.
 - **backfills**: the value for existing rows of a new NOT NULL column. When a coded column's value list has no
   Unknown, Not documented, Not specified or Other member, do not invent a value: use `"nullable": true` instead of
   `value` (never both). The column is added NULL, existing rows stay NULL, and the migrated database differs from the
   fresh build on that column's nullability. New writes still supply a value. A coded backfill names the value; the
   column stores its code.
+- **flips** (optional): a column single in one schema and multi in the other: `new_empty` sets the old storage aside,
+  `copy` is allowed only with no data (see "Value tables").
 - **relabels** (draft only): the codes whose lookup row changes, listed for information; there is no decision to make
   and a curated file may omit the section.

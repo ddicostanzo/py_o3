@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from helpers.validate_sql_server_type import check_sql_server_type
+from sql.column_spec import ColumnSpec, render_column
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
 from sql.dialect import SQLDialect
@@ -150,8 +151,42 @@ class KeyElementTableCreator(SQLTable):
         -------
             None
         """
-        for this_attr in self.key_element.list_attributes:
-            self.columns.append(AttributeToSQLColumn(this_attr, self.phi_allowed, self.sql_server_type))
+        for column in self._attribute_columns():
+            if not column.is_multi_coded:  # a multi-coded attribute lives in its value table (#270)
+                self.columns.append(column)
+
+    def _attribute_columns(self) -> list[AttributeToSQLColumn]:
+        """
+        One ``AttributeToSQLColumn`` per attribute of the key element, in attribute order, multi-coded included.
+        """
+        return [AttributeToSQLColumn(attribute, self.phi_allowed, self.sql_server_type)
+                for attribute in self.key_element.list_attributes]
+
+    @property
+    def multi_coded_attributes(self) -> list[AttributeToSQLColumn]:
+        """
+        The key element's multi-coded attributes (``is_multi_coded``), in attribute order, as the column objects the
+        table leaves out. Each has the column name, ``column_spec`` and ``required`` the value table and the writers
+        use. Computed per call, never cached.
+
+        Returns
+        -------
+        list[AttributeToSQLColumn]
+            the attributes stored in value tables
+        """
+        return [column for column in self._attribute_columns() if column.is_multi_coded]
+
+    def value_table_creators(self) -> list[ValueTableCreator]:
+        """
+        One ``ValueTableCreator`` per multi-coded attribute, in attribute order.
+
+        Returns
+        -------
+        list[ValueTableCreator]
+            the value tables of this key element
+        """
+        return [ValueTableCreator(self.sql_server_type, self.table_name, column)
+                for column in self.multi_coded_attributes]
 
     def _create_foreign_key_columns(self) -> None:
         """
@@ -227,6 +262,66 @@ class CustomTable(SQLTable):
         _text = f'{self.table_prefix} (\n{_joined_field_list}\n)\n{self.table_suffix}\n'
 
         return _text
+
+
+class ValueTableCreator(CustomTable):
+    """
+    The value table of one multi-coded attribute (#270 D3): one row per (parent row, code).
+
+    The table is named by ``foreign_keys.value_table_name`` and holds ``<Parent>Id INT NOT NULL``, the attribute's
+    own column (``varchar(32)`` / ``text``, NOT NULL, the same name the column had in the parent), ``HistoryUser``
+    and the dialect's history columns, with a primary key ``PK_<table>`` on the two id columns. It has no identity
+    column. History comes from ``table_suffix`` (MSSQL system versioning, the PostgreSQL ``<T>History`` block), as for
+    every generated table. Its two foreign keys (to the parent and to ``StandardValuesLookup``) are separate
+    statements: ``foreign_keys.parent_foreign_key_text`` and ``CodedForeignKey``.
+    """
+
+    def __init__(self, sql_server_type: SupportedSQLServers, parent_table_name: str, column: AttributeToSQLColumn):
+        """
+        Parameters
+        ----------
+        sql_server_type: SupportedSQLServers
+            the SQL server type to use
+        parent_table_name: str
+            the unquoted table name of the attribute's key element (``KeyElementTableCreator.table_name``)
+        column: AttributeToSQLColumn
+            the attribute's column object; it must be coded (``is_coded``)
+
+        Raises
+        ------
+        ValueError
+            if the attribute is not coded, or its column has the name of the parent id column
+        """
+        # imported here: foreign_keys imports this module (KeyElementTableCreator)
+        from sql.data_model_to_sql.foreign_keys import value_table_name
+
+        if not column.is_coded:
+            raise ValueError(f"Attribute '{column.attribute.string_code}' is not coded and has no value table")
+        parent_id = f"{parent_table_name}Id"
+        value_column = column.column_name
+        if value_column.lower() == parent_id.lower():
+            raise ValueError(f"The value table of attribute '{column.attribute.string_code}' would have two columns "
+                             f"named {parent_id}")
+        dialect = get_dialect(sql_server_type)
+        static_columns = {
+            "parent_id": render_column(ColumnSpec(parent_id, "INT", nullable=False), dialect),
+            "value": render_column(ColumnSpec(value_column, column.column_spec.sql_type, nullable=False), dialect),
+        }
+        super().__init__(sql_server_type, value_table_name(parent_table_name, value_column), static_columns)
+
+        self.parent_table_name = parent_table_name
+        self.column = column
+        self.column_name = value_column
+        self.parent_id_column = parent_id
+        self.primary_key_name = dialect.identifier(f"PK_{self.table_name}").strip('"[]')
+        _id = dialect.identifier
+        self.static_columns["primary_key"] = (f"CONSTRAINT {_id(self.primary_key_name)} "
+                                              f"PRIMARY KEY ({_id(parent_id)}, {_id(value_column)})")
+        self.columns = [self.static_columns["parent_id"],
+                        self.static_columns["value"],
+                        self.history_user_column,
+                        self.history_timestamp_column,
+                        self.static_columns["primary_key"]]
 
 
 def distinct_standard_values(items: list[O3StandardValue]) -> list[O3StandardValue]:

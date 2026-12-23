@@ -109,6 +109,10 @@ def coded_columns(model: O3DataModel, sql_server_type: SupportedSQLServers,
     """
     The (table, column) pair of every coded column, in key element then attribute order.
 
+    A multi-coded attribute (``is_multi_coded``, #270) is stored in a value table, so its pair is (value table, value
+    column), named by ``value_table_name``, in the attribute's own position. The 253-reference check, the PostgreSQL
+    FK-name checks and the migration counts all read this one list.
+
     A column is coded when ``AttributeToSQLColumn.is_coded`` says so (``base.o3_standard_value.is_coded``): the same
     predicate that gives it the ``varchar(32)`` type, so the foreign keys and the column types cannot disagree. The
     ``Id`` name suffix is the broader naming predicate (``has_standard_values``): a column whose list holds only
@@ -133,7 +137,9 @@ def coded_columns(model: O3DataModel, sql_server_type: SupportedSQLServers,
         table_name = KeyElementTableCreator(sql_server_type, key_element, phi_allowed).table_name
         for attribute in key_element.list_attributes:
             column = AttributeToSQLColumn(attribute, phi_allowed, sql_server_type)
-            if column.is_coded:
+            if column.is_multi_coded:
+                pairs.append((value_table_name(table_name, column.column_name), column.column_name))
+            elif column.is_coded:
                 pairs.append((table_name, column.column_name))
     return pairs
 
@@ -163,6 +169,81 @@ def coded_foreign_key_name(table_name: str, column_name: str, sql_server_type: S
     """
     check_sql_server_type(sql_server_type)
     return get_dialect(sql_server_type).identifier(f"fk_{table_name}_{column_name}").strip('"[]')
+
+
+def value_table_name(parent_table: str, column: str) -> str:
+    """
+    The name of the value table of a multi-coded attribute: ``<ParentTable>_<column without the trailing Id>``.
+
+    ``Patient``, ``RaceId`` gives ``Patient_Race``. This is the one place the name is built (#270 D3).
+
+    Parameters
+    ----------
+    parent_table: str
+        the unquoted parent table name
+    column: str
+        the unquoted coded column name of the attribute (it ends with ``Id``)
+
+    Returns
+    -------
+    str
+        the unquoted value table name
+    """
+    stem = column[:-2] if column.endswith("Id") else column
+    return f"{parent_table}_{stem}"
+
+
+def parent_foreign_key_name(value_table: str, parent_table: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The name of the foreign key from a value table to its parent table, as emitted in the DDL.
+
+    ``fk_<value table>_<parent table>``, following the relationship-FK convention above; on PostgreSQL a name over 63
+    bytes is shortened by the dialect (#80). The one place the name is built (#270 D3).
+
+    Parameters
+    ----------
+    value_table: str
+        the unquoted value table name (see ``value_table_name``)
+    parent_table: str
+        the unquoted parent table name
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the unquoted constraint name as emitted
+    """
+    check_sql_server_type(sql_server_type)
+    return get_dialect(sql_server_type).identifier(f"fk_{value_table}_{parent_table}").strip('"[]')
+
+
+def parent_foreign_key_text(value_table: str, parent_table: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The ALTER TABLE statement that adds a value table's foreign key to its parent table's identity column.
+
+    ON DELETE and ON UPDATE are literally NO ACTION on both dialects, unlike the relationship foreign keys' PostgreSQL
+    RESTRICT and CASCADE: a cascade fails on SQL Server with Msg 1785, and identity keys never update (#270 D3).
+
+    Parameters
+    ----------
+    value_table: str
+        the unquoted value table name (see ``value_table_name``)
+    parent_table: str
+        the unquoted parent table name
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the statement, named by ``parent_foreign_key_name``, ending in ``; and a newline``
+    """
+    q = get_dialect(sql_server_type).identifier
+    name = parent_foreign_key_name(value_table, parent_table, sql_server_type)
+    parent_id = q(f"{parent_table}Id")
+    return (f"ALTER TABLE {q(value_table)} ADD CONSTRAINT {q(name)} FOREIGN KEY ({parent_id}) "
+            f"REFERENCES {q(parent_table)} ({parent_id}) ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
 
 
 def check_lookup_foreign_key_limit(count: int, sql_server_type: SupportedSQLServers) -> None:

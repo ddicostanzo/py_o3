@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
-from api.workflow import create_model, dvh_ingest_source_table
+from api.workflow import create_model, dvh_ingest_source_table, value_table_creators
 from aria_load import preflight
 from aria_load.rows import RowSchema
 from dicom_ingest import coded_values, o3_writer
@@ -92,8 +92,11 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, patients=((7,),), plans=((11, 7),), rowcount=1, raise_on=()):
-        self.script = [("FROM Patient", list(patients)), ("FROM RTTreatedPlan p", list(plans))]
+    def __init__(self, patients=((7,),), plans=((11, 7),), rowcount=1, raise_on=(), xrt_ids=((21,),),
+                 device_set=()):
+        self.script = [("FROM Patient", list(patients)), ("FROM RTTreatedPlan p", list(plans)),
+                       ("FROM RTTreatedPlanDetailsXRT WHERE RTTreatedPlanId", list(xrt_ids)),
+                       (f"FROM {coded_values.DELIVERY_DEVICE_VALUE_TABLE} WHERE", [(code,) for code in device_set])]
         self.rowcount = rowcount
         self.raise_on = list(raise_on)
         self.next_id = 100
@@ -170,6 +173,15 @@ def sql_starting(conn, prefix):
     return [e for e in conn.statements if e[1].startswith(prefix)]
 
 
+DEVICE_TABLE = coded_values.DELIVERY_DEVICE_VALUE_TABLE  # RTTreatedPlanDetailsXRT_DeliveryDevice (#270)
+XRT_ID = 21  # the XRT row the fake connection lists for plan 11
+
+
+def device_inserts(conn):
+    """The Delivery Device value table INSERT statements, as (statement, params)."""
+    return [e for e in sql_starting(conn, f"INSERT INTO {DEVICE_TABLE}")]
+
+
 # --- DDL -------------------------------------------------------------------------------------------------------
 
 class TestDVHIngestSourceDDL:
@@ -224,11 +236,11 @@ class TestCodedValues:
         assert delivery_device_for(machine_map, "SYNTHETIC_TrueBeam2") is None
         assert delivery_device_for(machine_map, None) is None
         _, conn = run(make_facts(machine_name="synthetic_truebeam1 "), machine_map=machine_map)
-        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [LINAC]
+        assert [e[2] for e in device_inserts(conn)] == [(XRT_ID, LINAC, "py-o3 ingest-dicom")]
 
     def test_writer_normalizes_a_raw_map(self):
         _, conn = run(make_facts(machine_name="fake_machine"), machine_map={" FAKE_Machine": "Ring Linac"})
-        assert [e[2][0] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [RING_LINAC]
+        assert [e[2] for e in device_inserts(conn)] == [(XRT_ID, RING_LINAC, "py-o3 ingest-dicom")]
 
     def test_machine_map_refuses_keys_that_collide_after_normalizing(self, tmp_path, capsys):
         p = tmp_path / "map.json"
@@ -309,7 +321,8 @@ class TestCodedValues:
             creator = KeyElementTableCreator(SupportedSQLServers.MSSQL, model.key_elements_by_string_code[table],
                                              phi_allowed=True)
             creator.sql_table()
-            assert [c.attribute.string_code for c in creator.columns
+            # a multi-coded attribute (the Delivery Device) is no parent column: its column is on its value table (#270)
+            assert [c.attribute.string_code for c in [*creator.columns, *creator.multi_coded_attributes]
                     if hasattr(c, "attribute") and c.column_name == column] == [attribute]
 
     def test_a_delivery_map_value_without_a_code_aborts_at_load(self, tmp_path, monkeypatch):
@@ -454,8 +467,13 @@ PROBE_SHA = o3_probes.expected_schema_sha256(o3_probes.PACKAGED_SCHEMA_FILE)
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
-def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=()):
-    """A fake connection answering the version, the two visibility and the coded-FK statements.
+def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1, raise_on=(),
+               race_column=None, race_visible=1, race_fk=1):
+    """A fake connection answering the version, the three visibility, the two coded-FK and the race column statements.
+
+    ``visible`` answers Patient then the lookup; ``race_visible`` answers ``Patient_Race``. ``coded_fk`` answers the
+    statement bound to ``Patient`` and ``race_fk`` the one bound to ``Patient_Race``. ``race_column`` is the
+    ``COL_LENGTH`` of ``Patient.RaceId`` (None: the column does not exist, the healthy case, #270).
 
     Answers are keyed on the ``o3_probes`` statement constants by equality, never on SQL substrings, so a
     reworded statement is still answered and an unknown statement fails the test. ``raise_on`` holds
@@ -473,9 +491,11 @@ def probe_conn(version=((PROBE_SHA, "phi_allowed"),), visible=(1, 1), coded_fk=1
             if sql == o3_probes.VERSION_SQL:
                 self._rows = list(version)
             elif sql == o3_probes.VISIBLE_SQL:  # one answer per visibility query: Patient, lookup
-                self._rows = [(next(answers),)]
+                self._rows = [(race_visible if params == (o3_probes.RACE_VALUE_TABLE,) else next(answers),)]
+            elif sql == o3_probes.RACE_COLUMN_SQL:
+                self._rows = [(race_column,)]
             elif sql == o3_probes.CODED_FK_SQL:
-                self._rows = [(coded_fk,)]
+                self._rows = [(race_fk if params[0] == o3_probes.RACE_VALUE_TABLE else coded_fk,)]
             else:
                 raise AssertionError("a statement the probe does not send")
 
@@ -495,6 +515,10 @@ class TestSchemaRefusal:
             (o3_probes.VISIBLE_SQL, ("Patient",)),
             (o3_probes.VISIBLE_SQL, (foreign_keys.LOOKUP_TABLE_NAME,)),
             (o3_probes.CODED_FK_SQL, (CODED_FK_PARENT_TABLE, foreign_keys.LOOKUP_TABLE_NAME, CODED_FK_COLUMN,
+                                      foreign_keys.LOOKUP_KEY_COLUMN)),
+            (o3_probes.RACE_COLUMN_SQL, (CODED_FK_PARENT_TABLE, "RaceId")),  # #270
+            (o3_probes.VISIBLE_SQL, ("Patient_Race",)),
+            (o3_probes.CODED_FK_SQL, ("Patient_Race", foreign_keys.LOOKUP_TABLE_NAME, "RaceId",
                                       foreign_keys.LOOKUP_KEY_COLUMN))]
         assert conn.kinds() == ["rollback", "close"]  # the read transaction ends and the connection closes
 
@@ -502,7 +526,8 @@ class TestSchemaRefusal:
         conn = probe_conn()
         O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal()
         sent = {id(sql) for _, sql, _ in conn.statements}
-        assert {id(o3_probes.VERSION_SQL), id(o3_probes.VISIBLE_SQL), id(o3_probes.CODED_FK_SQL)} <= sent
+        assert {id(o3_probes.VERSION_SQL), id(o3_probes.VISIBLE_SQL), id(o3_probes.CODED_FK_SQL),
+                id(o3_probes.RACE_COLUMN_SQL)} <= sent
 
     def test_the_expected_sha_is_the_packaged_schema_files(self):
         assert o3_probes.expected_schema_sha256() == PROBE_SHA
@@ -536,9 +561,26 @@ class TestSchemaRefusal:
         conn = probe_conn(coded_fk=answer)
         assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
 
+    @pytest.mark.parametrize("knobs,expected", [
+        (dict(race_column=8), o3_probes.MSG_PRE_270),
+        (dict(race_visible=0), o3_probes.MSG_NOT_VISIBLE.format(table="Patient_Race")),
+        (dict(race_fk=0), o3_probes.MSG_PRE_270),
+        (dict(race_fk=None), o3_probes.MSG_PRE_270)])
+    def test_a_database_without_the_race_value_table_is_refused(self, knobs, expected):
+        """#270 AC15: the three refusal cases of the race probe, after the existing probes pass."""
+        conn = probe_conn(**knobs)
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == expected
+        assert conn.kinds() == ["rollback", "close"]
+
+    def test_the_race_probe_comes_after_the_coded_fk_probe(self):
+        conn = probe_conn(coded_fk=0, race_column=8)
+        assert O3Writer(lambda: conn, "FAKE_TEMPLATE").schema_refusal() == o3_probes.MSG_CODED_FK
+        assert not [1 for _, sql, _ in conn.statements if sql is o3_probes.RACE_COLUMN_SQL]
+
     @pytest.mark.parametrize("key,expected", [
         (o3_probes.VERSION_SQL, o3_probes.MSG_VERSION_READ),
         (o3_probes.VISIBLE_SQL, o3_probes.MSG_NOT_VISIBLE.format(table="Patient")),
+        (o3_probes.RACE_COLUMN_SQL, o3_probes.MSG_PRE_270),
         (o3_probes.CODED_FK_SQL, o3_probes.MSG_CODED_FK)])
     def test_a_driver_error_gives_the_step_message_and_never_its_text(self, key, expected, capsys, caplog):
         caplog.set_level(logging.DEBUG)
@@ -673,21 +715,23 @@ class TestPlanUpdate:
 
 
 class TestEbrt:
-    def test_update_only(self):
+    def test_the_code_is_inserted_into_the_value_table_only(self):
         _, conn = run()
-        assert [e[2] for e in sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT")] == [
-            (LINAC, "py-o3 ingest-dicom", 11)]
-        assert not [e for e in conn.statements if re.match(r"(INSERT|DELETE)\b.*RTTreatedPlanDetailsXRT", e[1])]
+        assert [e[2] for e in device_inserts(conn)] == [(XRT_ID, LINAC, "py-o3 ingest-dicom")]
+        assert sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT SET") == []
+        assert not [e for e in conn.statements
+                    if re.match(r"(INSERT INTO|DELETE FROM)\s+RTTreatedPlanDetailsXRT\b", e[1])]
 
     def test_unmapped_machine_skipped_with_warning(self, caplog):
         caplog.set_level(logging.WARNING)
         _, conn = run(machine_map={})
         assert sql_starting(conn, "UPDATE RTTreatedPlanDetailsXRT") == []
+        assert not [e for e in conn.statements if DEVICE_TABLE in e[1]]
         assert any(r.levelno == logging.WARNING for r in caplog.records)
 
     def test_no_ebrt_row_warns_and_continues(self, caplog):
         caplog.set_level(logging.WARNING)
-        outcome, conn = run(rowcount=0)
+        outcome, conn = run(xrt_ids=())
         assert outcome.status is not PlanStatus.REFUSED
         assert any("no EBRT row" in r.getMessage() for r in caplog.records)
         assert not [e for e in conn.statements if e[1].startswith("INSERT INTO RTTreatedPlanDetailsXRT")]
@@ -882,12 +926,12 @@ class TestDvh:
 
 SQL_WORDS = {
     "SELECT", "FROM", "WHERE", "JOIN", "ON", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "IN", "OUTPUT",
-    "INSERTED", "p", "c",
+    "INSERTED", "p", "c", "WITH", "UPDLOCK", "HOLDLOCK", "AND",
 }
 
 
 def ddl_schema():
-    """{table: {column: not_null}} for the 2026 _Fixed MSSQL build (phi_allowed) plus DVHIngestSource.
+    """{table: {column: not_null}} for the 2026 _Fixed MSSQL build (phi_allowed), its value tables, and DVHIngestSource.
 
     O3 columns come from each generator's structured ``column_spec`` (the source the DDL text is rendered from), so
     no column type can be missed (#22). The identity, HistoryUser and temporal columns are added from the table
@@ -900,6 +944,12 @@ def ddl_schema():
         creator.sql_table()  # populates creator.columns
         cols = {c.column_spec.name: not c.column_spec.nullable for c in creator.columns}
         schema[creator.table_name] = cols | _fixed_columns(creator)
+    for value_table in value_table_creators(model, SupportedSQLServers.MSSQL, True):
+        # parent id and value column are NOT NULL; the table has no identity column (its key is the pair)
+        assert value_table.history_user_column.startswith("HistoryUser ")
+        schema[value_table.table_name] = {
+            value_table.parent_id_column: True, value_table.column_name: True,
+            "HistoryUser": "NOT NULL" in value_table.history_user_column, "ValidFrom": False, "ValidTo": False}
     side = DVHIngestSource(SupportedSQLServers.MSSQL)
     schema[side.table_name] = {name: "NOT NULL" in text for name, text in side.static_columns.items()} | _fixed_columns(
         side)
@@ -922,10 +972,14 @@ class TestSchemaConformance:
         assert "DicomStructureSetUID" in schema["RTTreatedPlan"]
         assert schema["O3Measurement"]["KeyElementGUID"] is True  # uniqueidentifier: the old DDL regex skipped it
 
-    def test_every_name_exists_and_not_null_columns_are_filled(self):
+    @pytest.mark.parametrize("stored", [(), (RING_LINAC,)], ids=["empty_set", "other_code_stored"])
+    def test_every_name_exists_and_not_null_columns_are_filled(self, stored):
         schema = ddl_schema()
-        _, conn = run(structure_facts(), group_slots())
+        _, conn = run(structure_facts(), group_slots(), device_set=stored)
         assert conn.statements
+        if stored:  # the replacement runs the stamp and the DELETE too, and they are checked below like the rest
+            assert sql_starting(conn, f"UPDATE {DEVICE_TABLE} SET HistoryUser") and sql_starting(
+                conn, f"DELETE FROM {DEVICE_TABLE}")
         inserted = set()
         for _, sql, _p in conn.statements:
             words = set(re.findall(r"[A-Za-z_]\w*", sql)) - SQL_WORDS
@@ -952,4 +1006,4 @@ class TestSchemaConformance:
                 required = {c for c, nn in schema[table].items() if nn and c != f"{table}Id"}
                 assert required <= set(cols), (table, required - set(cols))
         assert inserted == {"RTPlanningStructureSet", "RTPlanningStructure", "DVHCurve", "DVHIngestSource",
-                            "DVHMetric"}
+                            "DVHMetric", DEVICE_TABLE}

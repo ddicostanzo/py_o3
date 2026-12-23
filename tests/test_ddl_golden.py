@@ -17,26 +17,38 @@ counted against the model's coded columns (the goldens already have the lookup, 
 it, so the lookup block itself needs no allowance), and (7) PostgreSQL
 trigger-based history (#44): the trigger
 functions before the first table and, after each table's ";", its <T>History table and three triggers, each block
-exactly the dialect's text for that table and exactly 56 of them (every golden table). The goldens stay unedited, so
-any other change fails.
+exactly the dialect's text for that table and exactly 56 of them (every golden table), and (8) value tables (#270): a
+multi-coded attribute is stored in its own table ``<Parent>_<Column without Id>``, not in a parent column. The
+allowance strips the value tables from the generated DDL (on PostgreSQL with their history blocks) and checks, by
+name, that the parent columns missing against the golden are exactly the model's multi-coded set; it then drops those
+columns from the golden. The value tables' coded foreign keys are checked as moved (6a, to the value tables), and their
+parent foreign keys are stripped as one contiguous block whose name set equals the value tables' parent-FK names. The
+goldens stay unedited, so any other change fails (``test_a_change_outside_the_value_tables_still_fails``).
 Regeneration follows tests/fixtures/ddl/README.md.
 """
+import functools
 import os
 import re
+import tempfile
 import warnings
 
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import o3_schema_version_table
-from base.o3_standard_value import is_coded
+from api.workflow import create_value_tables, o3_schema_version_table
+from base.o3_standard_value import is_coded, is_multi_coded
 from cli import main
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import (
     leave_letters_numbers_spaces_underscores_dashes,
     leave_only_letters_numbers_or_underscore,
 )
-from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn, column_name_for
+from sql.data_model_to_sql.foreign_keys import (
+    parent_foreign_key_name,
+    parent_foreign_key_text,
+    value_table_name,
+)
 from sql.dialects import get_dialect
 from sql.dialects.psql_dialect import PSQLDialect
 from sql.owned_tables import aria_source_key_create
@@ -110,16 +122,103 @@ def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O
         assert by_code[code] == f"('{ke}', '{attr}', {dialect.string_literal(item.value_name)}, '{code}', 'db_creation')"
 
 
+def _table_of(ke) -> str:
+    return leave_only_letters_numbers_or_underscore(ke.string_code)
+
+
 def _coded_pairs(model: O3DataModel) -> set[tuple[str, str]]:
     """The (table, column) pairs of the model's coded attributes, from the shared predicate (#258): a placeholder-only
     list keeps its ``Id`` name and its String type, so it is neither narrowed nor given a foreign key."""
-    return {(leave_only_letters_numbers_or_underscore(ke.string_code), column_name_for(attr.string_code, True))
+    return {(_table_of(ke), column_name_for(attr.string_code, True))
             for ke in model.key_elements.values() for attr in ke.list_attributes if is_coded(attr)}
 
 
+def _multi_pairs(model: O3DataModel) -> set[tuple[str, str]]:
+    """The (parent table, column) pairs of the model's multi-coded attributes (#270): the columns that left their
+    parent tables for a value table."""
+    return {(_table_of(ke), column_name_for(attr.string_code, True))
+            for ke in model.key_elements.values() for attr in ke.list_attributes if is_multi_coded(attr)}
+
+
+def _value_tables(model: O3DataModel) -> dict[str, tuple[str, str]]:
+    """{value table name: (parent table, column)} for every multi-coded attribute, named by ``value_table_name``."""
+    return {value_table_name(table, column): (table, column) for table, column in sorted(_multi_pairs(model))}
+
+
+def _create_table_columns(ddl: str) -> dict[str, list[str]]:
+    """{table: [first word of each line between ``CREATE TABLE t (`` and the closing ``)``]} of a DDL text."""
+    tables: dict[str, list[str]] = {}
+    current = None
+    for line in ddl.split("\n"):
+        if m := re.fullmatch(r"CREATE TABLE (\w+) \(", line):
+            current = tables.setdefault(m.group(1), [])
+        elif current is not None and line.startswith(")"):
+            current = None
+        elif current is not None:
+            current.append(line.partition(" ")[0])
+    return tables
+
+
+def _strip_value_tables(actual: str, model: O3DataModel, server: SupportedSQLServers) -> str:
+    """#270: the DDL without the value tables, each found exactly once by name; on PostgreSQL the block includes the
+    table's history block (the ``<T>History`` table and its triggers), on MSSQL the SYSTEM_VERSIONING tail."""
+    dialect = get_dialect(server)
+    # the CLI default (no PHI); the value tables' text does not depend on it
+    creators = create_value_tables(model, server, False)
+    assert set(creators) == set(_value_tables(model))
+    for table in _value_tables(model):
+        name = dialect.identifier(table).strip('"[]')
+        if server == SupportedSQLServers.MSSQL:
+            block = re.compile(rf"CREATE TABLE {name} \(\n.*?HISTORY_TABLE = dbo\.{name}History\)\);\n\n", re.S)
+        else:
+            block = re.compile(rf"CREATE TABLE {name} \(\n.*?\)\n;\nCREATE TABLE {name}History \(LIKE {name}\);\n"
+                               rf".*?ON {name} FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate\(\);\n", re.S)
+        found = list(block.finditer(actual))
+        assert len(found) == 1, name
+        # the block is exactly what the value table's creator writes (as every PostgreSQL history block is the
+        # dialect's text): a changed value table is not accepted just because it is a value table
+        assert found[0].group(0).rstrip("\n") == creators[table].rstrip("\n"), name
+        actual = block.sub("", actual)
+        assert f"CREATE TABLE {name} " not in actual and f"CREATE TABLE {name}History " not in actual, name
+    return actual
+
+
+def _drop_multi_columns(golden: str, actual: str, model: O3DataModel, phi_allowed: bool,
+                        server: SupportedSQLServers) -> str:
+    """#270: the golden without its multi-coded parent columns, after checking by name that they are exactly the
+    columns the generated parent tables lack. The generated tables have no column the golden lacks. A dropped line is
+    the unnarrowed column (``varchar(max)`` on MSSQL, ``text`` on PostgreSQL), and its old NOT NULL equals the
+    attribute's ``required`` (D4)."""
+    attributes = {(_table_of(ke), column_name_for(attr.string_code, True)): attr
+                  for ke in model.key_elements.values() for attr in ke.list_attributes if is_multi_coded(attr)}
+    golden_columns, actual_columns = _create_table_columns(golden), _create_table_columns(actual)
+    assert set(golden_columns) == set(actual_columns)  # the same tables once the value tables are stripped
+    missing = {(t, c) for t, columns in golden_columns.items() for c in set(columns) - set(actual_columns[t])}
+    extra = {(t, c) for t, columns in actual_columns.items() for c in set(columns) - set(golden_columns[t])}
+    assert not extra
+    assert missing == _multi_pairs(model) and missing  # by name, not by count
+    lines, table, dropped = [], None, set()
+    for line in golden.split("\n"):
+        if m := re.fullmatch(r"CREATE TABLE (\w+) \(", line):
+            table = m.group(1)
+        elif table is not None and line.startswith(")"):
+            table = None
+        elif table is not None and (table, line.partition(" ")[0]) in missing:
+            name, _, rest = line.partition(" ")
+            assert rest.startswith(("varchar(max) ", "text ")), line
+            required = AttributeToSQLColumn(attributes[(table, name)], phi_allowed, server).required
+            assert ("NOT NULL" in rest) is required, line
+            dropped.add((table, name))
+            continue
+        lines.append(line)
+    assert dropped == missing  # each multi column appears once in the golden
+    return "\n".join(lines)
+
+
 def _narrow_coded_columns(golden: str, model: O3DataModel) -> str:
-    """#253: the MSSQL golden with ``varchar(max)`` replaced by ``varchar(32)`` on exactly the model's coded columns."""
-    coded = _coded_pairs(model)
+    """#253: the MSSQL golden with ``varchar(max)`` replaced by ``varchar(32)`` on exactly the model's single-coded
+    columns. A multi-coded column is no parent column any more (#270): ``_drop_multi_columns`` removed it before."""
+    coded = _coded_pairs(model) - _multi_pairs(model)
     lines, table, narrowed = [], None, set()
     for line in golden.split("\n"):
         if m := re.fullmatch(r"CREATE TABLE (\w+) \(", line):
@@ -133,7 +232,7 @@ def _narrow_coded_columns(golden: str, model: O3DataModel) -> str:
                 line = f"{name} varchar(32){rest.removeprefix('varchar(max)')}"
                 narrowed.add((table, name))
         lines.append(line)
-    assert narrowed == coded  # each coded column appears once in the golden, as varchar(max)
+    assert narrowed == coded  # each single-coded column appears once in the golden, as varchar(max)
     return "\n".join(lines)
 
 
@@ -144,11 +243,34 @@ _CODED_FK = re.compile(r"^ALTER TABLE (\w+) ADD CONSTRAINT (\w+) FOREIGN KEY \((
 
 def _strip_coded_foreign_keys(actual: str, model: O3DataModel) -> str:
     """#253: the DDL without its coded foreign key block, which must be one contiguous block of exactly one statement
-    per coded (table, column) of the model."""
-    coded = _coded_pairs(model)
+    per coded column of the model. A multi-coded column's foreign key moved with it (#270): it is on the value table,
+    on the same column name, and no foreign key is left on the parent column."""
+    multi = _multi_pairs(model)
+    expected = (_coded_pairs(model) - multi) | {(value_table_name(t, c), c) for t, c in multi}
     matches = list(_CODED_FK.finditer(actual))
-    assert len(matches) == len(coded) > 0
-    assert {(m.group(1), m.group(3)) for m in matches} == coded
+    assert len(matches) == len(expected) > 0
+    assert {(m.group(1), m.group(3)) for m in matches} == expected
+    assert not {(m.group(1), m.group(3)) for m in matches} & multi  # none left on a parent column
+    start, end = matches[0].start(), matches[-1].end()
+    assert "".join(m.group(0) for m in matches) == actual[start:end]  # contiguous, nothing between them
+    return actual[:start] + actual[end:]
+
+
+def _strip_parent_foreign_keys(actual: str, model: O3DataModel, server: SupportedSQLServers) -> str:
+    """#270: the DDL without the value tables' parent foreign keys: one contiguous block whose set of names equals the
+    parent-FK names of the value tables, each statement the one ``parent_foreign_key_text`` writes."""
+    tables = _value_tables(model)
+    expected = {parent_foreign_key_name(vt, parent, server) for vt, (parent, _) in tables.items()}
+    # a foreign key of a value table to a table other than the lookup (the lookup ones are the coded foreign keys)
+    names = "|".join(map(re.escape, tables))
+    parent_fk = re.compile(rf"^ALTER TABLE ({names}) ADD CONSTRAINT (\w+) FOREIGN KEY \((\w+)\) "
+                           r"REFERENCES (?!StandardValuesLookup )(\w+) \((\w+)\) "
+                           r"ON DELETE NO ACTION ON UPDATE NO ACTION;\n", re.M)
+    matches = list(parent_fk.finditer(actual))
+    assert {m.group(2) for m in matches} == expected and len(matches) == len(tables) > 0
+    for m in matches:
+        assert tables[m.group(1)][0] == m.group(4)
+        assert m.group(0) == parent_foreign_key_text(m.group(1), m.group(4), server)
     start, end = matches[0].start(), matches[-1].end()
     assert "".join(m.group(0) for m in matches) == actual[start:end]  # contiguous, nothing between them
     return actual[:start] + actual[end:]
@@ -185,15 +307,23 @@ def test_a_placeholder_only_column_needs_no_allowance(tmp_path, golden, flags, s
     assert ("DiagStaging", "PrimaryICDCodesWhenTreatingSecondaryId") not in _coded_pairs(model)
 
 
-@pytest.mark.parametrize("golden, flags, server, widened, build_flags", _CASES, ids=[c[0] for c in _CASES])
-def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened, build_flags):
-    out = tmp_path / "out.sql"
+@functools.cache
+def _generated(flags: tuple[str, ...]) -> tuple[str, O3DataModel]:
+    """The CLI's DDL for the 2025 _Fixed schema, and the model it was built from (cached: the text is immutable)."""
     with warnings.catch_warnings():  # --clean warns about an HPV status data type; expected
         warnings.simplefilter("ignore")
-        assert main(["-i", _SCHEMA, "-o", str(out), *flags]) == 0  # the lookup is always built (#253)
-        model = O3DataModel(_SCHEMA, clean="--clean" in flags)
-    with open(out, newline="", encoding="utf-8") as f:  # PostgreSQL labels may carry non-ASCII
-        actual = f.read()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out.sql")
+            assert main(["-i", _SCHEMA, "-o", out, *flags]) == 0  # the lookup is always built (#253)
+            with open(out, newline="", encoding="utf-8") as f:  # PostgreSQL labels may carry non-ASCII
+                actual = f.read()
+        return actual, O3DataModel(_SCHEMA, clean="--clean" in flags)
+
+
+def _check_against_golden(actual: str, golden: str, flags: list[str], server: SupportedSQLServers, widened: int,
+                          build_flags: str) -> None:
+    """Every assertion of the golden comparison: ``actual`` equals the golden plus exactly the allowed delta."""
+    model = O3DataModel(_SCHEMA, clean="--clean" in flags)
     with open(os.path.join(_GOLDEN_DIR, golden), newline="", encoding="utf-8") as f:
         expected = f.read()
 
@@ -204,13 +334,16 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     create, insert = o3_schema_version_table(_SCHEMA, server, build_flags)
 
     assert f", '{build_flags}');\n" in insert  # the literal flags, not a value computed by canonical_build_flags
+    actual = _strip_value_tables(actual, model, server)  # (8): before the history blocks, which hold theirs
     if server == SupportedSQLServers.PSQL:
         assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES
         actual, history_tables = _strip_psql_history(actual)
         assert len(history_tables) == len(set(history_tables)) == _GOLDEN_TABLES
+    expected = _drop_multi_columns(expected, actual, model, "--phi-allowed" in flags, server)
     if server == SupportedSQLServers.MSSQL:
         expected = _narrow_coded_columns(expected, model)
     actual = _strip_coded_foreign_keys(actual, model)
+    actual = _strip_parent_foreign_keys(actual, model, server)
     expected, golden_list = _split_lookup_rows(expected)
     actual, actual_rows = _split_lookup_rows(actual)
     golden_rows = set(golden_list)  # a set: the golden repeats one identical row (#20)
@@ -225,6 +358,67 @@ def test_2025_fixed_ddl_matches_golden(tmp_path, golden, flags, server, widened,
     # the golden ends at the DVHIngestSource FK (no trailing newline); the CLI adds "\n", then the AriaSourceKey
     # table, then the version table
     assert actual == expected + "\n" + aria_source_key_create(server) + create + insert
+
+
+@pytest.mark.parametrize("golden, flags, server, widened, build_flags", _CASES, ids=[c[0] for c in _CASES])
+def test_2025_fixed_ddl_matches_golden(golden, flags, server, widened, build_flags):
+    actual, _ = _generated(tuple(flags))
+    _check_against_golden(actual, golden, flags, server, widened, build_flags)
+
+
+def _add_column_to_parent(actual: str) -> str:
+    """One extra column on the Patient table (a parent of value tables)."""
+    return actual.replace("CREATE TABLE Patient (\n", "CREATE TABLE Patient (\nSYNTHETIC_ExtraColumn int NULL,\n", 1)
+
+
+def _drop_a_single_parent_column(actual: str) -> str:
+    """A single-valued column removed from Patient: the missing set is then no longer exactly the multi-coded set."""
+    return re.sub(r"^DateOfBirth [^\n]*\n", "", actual, count=1, flags=re.M)
+
+
+def _add_a_statement_between_the_foreign_keys(actual: str) -> str:
+    """A line inside the parent foreign key block (between two of its statements): it stops being contiguous."""
+    marker = "ALTER TABLE PatientInformation_Insurance ADD CONSTRAINT "
+    assert marker in actual
+    return actual.replace(marker, "-- SYNTHETIC_comment\n" + marker, 1)
+
+
+def _move_a_coded_foreign_key_back_to_the_parent(actual: str) -> str:
+    """The coded FK of Patient_Race put back on Patient.RaceId (where it was before the value tables)."""
+    old = "ALTER TABLE Patient_Race ADD CONSTRAINT "
+    assert old in actual
+    return re.sub(r"ALTER TABLE Patient_Race (ADD CONSTRAINT \w+ FOREIGN KEY \()RaceId"
+                  r"(\) REFERENCES StandardValuesLookup)", r"ALTER TABLE Patient \1RaceId\2", actual, count=1)
+
+
+def _extra_table(actual: str) -> str:
+    """A table the golden does not have, right before the lookup."""
+    lookup = "CREATE TABLE StandardValuesLookup ("
+    return actual.replace(lookup, "CREATE TABLE SYNTHETIC_Extra (SYNTHETIC_ExtraId int NULL);\n" + lookup, 1)
+
+
+def _add_column_to_a_value_table(actual: str) -> str:
+    """One extra column on a value table: the stripped block must be exactly what the value table's creator writes."""
+    head = "CREATE TABLE Patient_Race (\n"
+    return actual.replace(head, head + "SYNTHETIC_ExtraColumn int NULL,\n", 1)
+
+
+_MUTATIONS = [_add_column_to_parent, _drop_a_single_parent_column, _add_a_statement_between_the_foreign_keys,
+              _move_a_coded_foreign_key_back_to_the_parent, _extra_table, _add_column_to_a_value_table]
+
+
+@pytest.mark.parametrize("mutate", _MUTATIONS, ids=[m.__name__.lstrip("_") for m in _MUTATIONS])
+@pytest.mark.parametrize("golden, flags, server, widened, build_flags", [_CASES[0], _CASES[2]],
+                         ids=["mssql", "psql"])
+def test_a_change_outside_the_value_tables_still_fails(golden, flags, server, widened, build_flags, mutate):
+    """AC7: the allowance accepts the value tables and the columns that moved, and nothing else. The unmutated text
+    passes; the same text with one change outside the value tables fails the comparison."""
+    actual, _ = _generated(tuple(flags))
+    _check_against_golden(actual, golden, flags, server, widened, build_flags)
+    mutated = mutate(actual)
+    assert mutated != actual
+    with pytest.raises(AssertionError):
+        _check_against_golden(mutated, golden, flags, server, widened, build_flags)
 
 
 def test_module_docstring_lists_item_6_before_6a():

@@ -66,7 +66,8 @@ class MSSQLDialect:
     def identifier(self, name: str) -> str:
         """
         The identifier as emitted: quoted when it is a reserved word. SQL Server's 128-character limit is never
-        reached by O3 names (the longest is 84), so nothing is shortened.
+        reached by O3 names (the longest is 101, a value table foreign key name in the raw 2026 schema), so nothing
+        is shortened.
 
         Parameters
         ----------

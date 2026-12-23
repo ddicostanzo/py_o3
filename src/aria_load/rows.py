@@ -13,9 +13,18 @@ Row data contract for the writer (``o3_writer``)
   whose value is NULL: a NULL means "the loader's value is NULL", so a changed source becomes an UPDATE to NULL.
   No other column is ever set (INSERT leaves the rest NULL, UPDATE never touches them). ``DoseCalculationVoxelSize``,
   ``DicomDoseUID``, ``DicomStructureSetUID`` and ``DicomImageSeriesUID`` are ingest-dicom's and are never present.
-* ``shared`` holds the two shared columns of spec 7.4 (``RTTreatedPlan.PatientPositionId`` and
-  ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``), disjoint from ``owned``. The writer applies the 7.4 ownership rule
-  to them and stores the written values in ``AriaSourceKey.SharedValues``; ``{}`` for every other table.
+* ``shared`` holds the shared column of spec 7.4 that stays in its parent row (``RTTreatedPlan.PatientPositionId``),
+  disjoint from ``owned``. The writer applies the 7.4 ownership rule to it and stores the written value in
+  ``AriaSourceKey.SharedValues``; ``{}`` for every other table. The other shared attribute, the XRT Delivery Device,
+  is multi-coded and lives in a value table, so it is in ``shared_sets`` (below), not in ``shared``.
+* ``sets`` and ``shared_sets`` (#270, multi-value storage) carry the multi-coded attributes the loader sets: a column
+  name to a de-duplicated tuple of O3 codes (every name of the set goes through ``RowSchema.coded_value``). A multi
+  column is stored in its value table, never in the parent row, so it is in neither ``owned`` nor ``shared`` and never
+  reaches the parent's INSERT, UPDATE or SELECT. ``sets`` holds every loader-owned multi column of the table, an empty
+  tuple when the loader has no value (the writer then stamps and removes a stored code); ``shared_sets`` holds the
+  shared one (the value table ``RTTreatedPlanDetailsXRT_DeliveryDevice``): the writer replaces it only under the
+  shared rule (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required
+  check. Both are ``{}`` for a skip row.
 * Values are Python types: ``str`` (a coded ``...Id`` column holds the O3 ``NumericCode`` of the standard value,
   e.g. ``O3_0010100_00001``, never its name; the builders work with readable value names and ``RowSchema`` converts
   them when the row is built, #253), ``int`` (``bit`` columns hold 0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
@@ -214,6 +223,31 @@ _PARENT_TABLE: dict[str, str | tuple[str, ...]] = {
 
 # ------------------------------------------------------------------ column names from the schema
 
+@dataclass(frozen=True)
+class ValueTable:
+    """The value table of one multi-coded attribute of a written table (#270), as the DDL names it.
+
+    Attributes
+    ----------
+    table : str
+        The parent table.
+    name : str
+        The value table (``Patient_Race``), from ``ValueTableCreator.table_name``.
+    parent_column : str
+        The value table's parent id column (``PatientId``).
+    column : str
+        The value column, which keeps the attribute's column name (``RaceId``); it is the column name in ``sets``.
+    required : bool
+        ``AttributeToSQLColumn.required`` of the attribute: the writer refuses an empty set.
+    """
+
+    table: str
+    name: str
+    parent_column: str
+    column: str
+    required: bool
+
+
 class RowSchema:
     """The DDL columns of every table the loader writes, built once from an ``O3DataModel``.
 
@@ -242,6 +276,7 @@ class RowSchema:
         self._parents: dict[str, dict[str, str]] = {}
         self._identity: dict[str, str] = {}
         self._attribute_of: dict[str, dict[str, str]] = {}
+        self._value_tables: dict[str, tuple[ValueTable, ...]] = {}
         self._codes = StandardValueCodes(model)
         for table in WRITTEN_TABLES:
             element = model.key_elements_by_string_code[table]
@@ -260,6 +295,17 @@ class RowSchema:
                 else:
                     self._parents[table][column.relationship.predicate_element] = column.column_spec.name
             self._specs[table] = tuple(specs)
+            # a multi-coded attribute has no column in the parent table (creator.columns left it out), but the loader
+            # still names it by its attribute: register it here, never in ``_specs`` (#270). The creators are asked
+            # once, for this schema object; nothing is cached across schemas.
+            multi = creator.multi_coded_attributes
+            tables = creator.value_table_creators()
+            for column in multi:
+                self._by_code[table][column.attribute.string_code] = column.column_name
+                self._attribute_of[table][column.column_name] = column.attribute.string_code
+            self._value_tables[table] = tuple(
+                ValueTable(table, v.table_name, v.parent_id_column, v.column_name, column.required)
+                for column, v in zip(multi, tables, strict=True))
 
     def column(self, table: str, string_code: str) -> str:
         """The DDL column name of the attribute ``string_code`` of ``table`` (``column_name_for``).
@@ -343,6 +389,63 @@ class RowSchema:
             return None
         return self._codes.code_for(attribute, value)
 
+    def coded_set(self, table: str, column: str, value: object) -> tuple[str, ...]:
+        """The set to store for the multi column ``column`` of ``table``: the O3 codes of ``value``, de-duplicated.
+
+        ``value`` is what a builder knows: None (no value, the empty set), one value name, or several. Each name goes
+        through ``coded_value`` (so an unlisted name raises ``UnknownStandardValue``); two names that give one code
+        are written once. Order is the first occurrence.
+
+        Parameters
+        ----------
+        table : str
+            An O3 table name from ``WRITTEN_TABLES``.
+        column : str
+            The DDL column name of a multi-coded attribute, e.g. ``RaceId``.
+        value : object
+            None, a value name, or an iterable of value names.
+
+        Returns
+        -------
+        tuple[str, ...]
+            The codes; empty for None.
+
+        Raises
+        ------
+        KeyError
+            The table or column is unknown.
+        UnknownStandardValue
+            A name is not one the attribute lists.
+        """
+        names = () if value is None else (value,) if isinstance(value, str) else tuple(value)
+        codes = (self.coded_value(table, column, name) for name in names if name is not None)
+        return tuple(dict.fromkeys(code for code in codes if code is not None))
+
+    def value_tables(self, table: str) -> tuple[ValueTable, ...]:
+        """Every value table of ``table`` (one per multi-coded attribute, attribute order)."""
+        return self._value_tables[table]
+
+    def is_multi(self, table: str, column: str) -> bool:
+        """Whether ``column`` of ``table`` is a multi-coded attribute stored in a value table."""
+        return any(v.column == column for v in self._value_tables[table])
+
+    def value_table(self, table: str, column: str) -> ValueTable:
+        """The value table of the multi column ``column`` of ``table``.
+
+        Raises
+        ------
+        KeyError
+            ``column`` is not a multi-coded column of ``table``.
+        """
+        for found in self._value_tables[table]:
+            if found.column == column:
+                return found
+        raise KeyError(column)
+
+    def value_table_names(self) -> tuple[str, ...]:
+        """The names of every value table of the written tables."""
+        return tuple(v.name for table in WRITTEN_TABLES for v in self._value_tables[table])
+
     def parent_column(self, table: str, parent_table: str) -> str:
         """The foreign key column of ``table`` that points at ``parent_table`` (``ChildRelationshipToColumn``).
 
@@ -379,6 +482,10 @@ class RowSchema:
         return tuple(s.name for s in self._specs[table] if not s.nullable and s.default is None
                      and s.name not in parents)
 
+    def required_multi_columns(self, table: str) -> tuple[str, ...]:
+        """The required multi-coded columns of ``table``: the writer refuses an empty set for each (#270 D4)."""
+        return tuple(v.column for v in self._value_tables[table] if v.required)
+
 
 def required_column_gaps(
     schema: RowSchema, sources: Mapping[str, Iterable[str]] | None = None,
@@ -406,7 +513,8 @@ def required_column_gaps(
         built = TABLE_COLUMNS[table]
         produced = {schema.column(table, c) for c in built.owned + built.shared}
         covered = {schema.column(table, c) for c in declared.get(table, ())} & produced
-        gaps.extend((table, name) for name in schema.required_columns(table) if name not in covered)
+        required = (*schema.required_columns(table), *schema.required_multi_columns(table))
+        gaps.extend((table, name) for name in required if name not in covered)
     return gaps
 
 
@@ -429,7 +537,10 @@ def missing_required_values(row: O3Row, schema: RowSchema) -> tuple[str, ...]:
     if row.skip_reason is not None:
         return ()  # a skip row writes nothing, so it has no required values
     values = {**row.owned, **row.shared}
-    return tuple(name for name in schema.required_columns(row.table) if values.get(name) is None)
+    missing = [name for name in schema.required_columns(row.table) if values.get(name) is None]
+    sets = {**row.sets, **row.shared_sets}  # an empty set is missing, a multi column absent from the row too (#270 D4)
+    missing.extend(name for name in schema.required_multi_columns(row.table) if not sets.get(name))
+    return tuple(missing)
 
 
 # ------------------------------------------------------------------ row data
@@ -495,6 +606,12 @@ class O3Row:
         pair changes; pass ``parent=None, parent_column=None`` with ``parents`` to replace them.
     skip_reason : str | None
         Set on a skip row: the builder's reason for not writing this entity (see the module docstring).
+    sets : dict[str, tuple[str, ...]]
+        Loader-owned multi-coded columns (value-table storage, #270): column name to a de-duplicated tuple of codes.
+        Never part of ``owned``.
+    shared_sets : dict[str, tuple[str, ...]]
+        The shared multi-coded column, same shape as ``sets``; written under the shared rule (spec D8), see
+        ``O3Writer``.
 
     Raises
     ------
@@ -517,6 +634,8 @@ class O3Row:
     unmapped: tuple[tuple[str, str, int], ...] = ()
     parents: tuple[tuple[str, RowRef], ...] = ()
     skip_reason: str | None = None
+    sets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    shared_sets: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (self.parent is None) != (self.parent_column is None):
@@ -597,10 +716,15 @@ def _make_row(
     if set(values) != set(declared.owned) | set(declared.shared):
         raise ValueError(f"row values do not match the declared columns of {table}")
     # the one place a value name becomes an O3 code (#253); the natural key reads the same converted values
-    converted = {c: schema.coded_value(table, schema.column(table, c), values[c])
+    # a multi column goes to ``sets`` / ``shared_sets`` as a tuple of codes, never into ``owned`` / ``shared`` (#270)
+    multi = {c for c in declared.owned + declared.shared if schema.is_multi(table, schema.column(table, c))}
+    converted = {c: schema.coded_set(table, schema.column(table, c), values[c]) if c in multi
+                 else schema.coded_value(table, schema.column(table, c), values[c])
                  for c in declared.owned + declared.shared}
-    owned = {schema.column(table, c): converted[c] for c in declared.owned}
-    shared = {schema.column(table, c): converted[c] for c in declared.shared}
+    owned = {schema.column(table, c): converted[c] for c in declared.owned if c not in multi}
+    shared = {schema.column(table, c): converted[c] for c in declared.shared if c not in multi}
+    sets = {schema.column(table, c): converted[c] for c in declared.owned if c in multi}
+    shared_sets = {schema.column(table, c): converted[c] for c in declared.shared if c in multi}
     return O3Row(
         table=table,
         natural_key={schema.column(table, c): converted[c] for c in _NATURAL_CODES.get(table, ())},
@@ -613,6 +737,8 @@ def _make_row(
         parents=parents,
         facts=facts or RowFacts(),
         unmapped=_unmapped(counter) if counter else (),
+        sets=sets,
+        shared_sets=shared_sets,
     )
 
 
@@ -642,7 +768,8 @@ def build_patient_row(
     ``PatIDS`` is set on insert only: the writer never overwrites it, and an existing Patient whose stored value
     differs from this one refuses the patient (``o3_writer.REFUSAL_PATIDS``).
     Dates are ``date`` values, ``AgeAtDeath`` needs both dates, ``EthnicityId`` is ``Hispanic or Latino`` when the
-    race label is Hispanic (which then leaves ``RaceId`` NULL). Natural key: MRN (scope ``root``).
+    race label is Hispanic (which then leaves the race set, the value table ``Patient_Race``, empty). Natural key:
+    MRN (scope ``root``).
 
     Parameters
     ----------
@@ -833,8 +960,9 @@ def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMa
     """The details row of a plan (spec 5.6): ``RTTreatedPlanDetailsXRT`` for an EBRT plan,
     ``RTTreatedPlanDetailsBrachytherapy`` for a brachy plan, None for a RADPHARM plan.
 
-    The XRT ``DeliveryDeviceId`` is the shared column: ``delivery_device_map.json`` by the treating machine's
-    ``MachineId`` (NULL when there is no real machine or it is unmapped). The brachytherapy delivery device is NULL.
+    The XRT Delivery Device is the shared set (value table ``RTTreatedPlanDetailsXRT_DeliveryDevice``):
+    ``delivery_device_map.json`` by the treating machine's ``MachineId`` (an empty set when there is no real machine
+    or it is unmapped). The brachytherapy delivery device is an empty set.
     Natural key: the plan's only details row (empty ``natural_key``, scope ``parent``). ``unmapped`` counts an
     ``RTTreatmentTechnique`` that leaves the technique NULL, and ``xrt_energy`` (``<other>``, once per plan) when
     the energy ends NULL and ``rules.has_dropped_energy`` (an electron or proton record below 500 keV).

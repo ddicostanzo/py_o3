@@ -18,10 +18,15 @@
   ``Patient.SexAtBirthId`` to that column (#253). The coded columns hold the O3 ``NumericCode``; a database built by
   the older generator has the same schema SHA and ``BuildFlags`` but holds value names, so this check is what tells
   the two apart. The names are bound as parameters and resolve like the ``AriaSourceKey`` check (the login's default
-  schema).
+  schema);
+* ``Patient`` Race is multi-coded and lives in the value table ``Patient_Race`` (#270): ``Patient`` has no ``RaceId``
+  column (``COL_LENGTH`` is NULL), ``Patient_Race`` is visible to the login, and ``Patient_Race.RaceId`` is a foreign
+  key to ``StandardValuesLookup.NumericCode``. A database built before #270 is rebuilt; a missing grant on
+  ``Patient_Race`` is named as such.
 
-The version, visibility and coded foreign key steps are ``sql.o3_probes`` (no ODBC driver; ``ingest-dicom`` runs the
-same steps). The order is version, ``AriaSourceKey``, visibility, coded foreign key, clock.
+The version, visibility, coded foreign key and race value table steps are ``sql.o3_probes`` (no ODBC driver;
+``ingest-dicom`` runs the same steps). The order is version, ``AriaSourceKey``, visibility, coded foreign key, race
+value table, clock.
 
 It also reads the run start, ``SELECT SYSUTCDATETIME()`` on the O3 server (naive UTC), which the orphan count uses.
 ``--dry-run`` skips every O3 step and never asks for the O3 connection.
@@ -70,6 +75,7 @@ MSG_VERSION = o3_probes.MSG_VERSION
 MSG_PHI = o3_probes.MSG_PHI
 MSG_NOT_VISIBLE = o3_probes.MSG_NOT_VISIBLE
 MSG_CODED_FK = o3_probes.MSG_CODED_FK
+MSG_PRE_270 = o3_probes.MSG_PRE_270
 MSG_SIDECAR = "the AriaSourceKey table does not exist in the O3 database"
 MSG_CLOCK = "cannot read the O3 server time"
 
@@ -174,7 +180,7 @@ def _o3_checks(connection: Any, expected_sha: str, coded_fk_column: str) -> date
 
     ``coded_fk_column`` is the DDL name of the coded column whose foreign key to ``StandardValuesLookup`` must exist.
     The order is version (``phi_allowed`` required), ``AriaSourceKey``, visibility of ``Patient`` and the lookup,
-    coded foreign key, clock; the first failure is raised.
+    coded foreign key, the ``Patient_Race`` value table (#270), clock; the first failure is raised.
     """
     failure: str | None = None
     run_start = None
@@ -193,6 +199,8 @@ def _o3_checks(connection: Any, expected_sha: str, coded_fk_column: str) -> date
             failure = o3_probes.check_visible(cursor)
         if failure is None:
             failure = o3_probes.check_coded_fk(cursor, coded_fk_column)
+        if failure is None:
+            failure = o3_probes.check_race_value_table(cursor)
         if failure is None:
             try:
                 cursor.execute(_CLOCK_SQL)

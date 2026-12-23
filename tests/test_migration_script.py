@@ -18,7 +18,7 @@ import pytest
 import migrations.mssql_script as mssql_script
 import sql.data_model_to_sql.foreign_keys as fk_module
 from api.data_model import O3DataModel
-from api.workflow import canonical_build_flags, create_standard_value_lookup_table
+from api.workflow import canonical_build_flags, create_standard_value_lookup_table, value_table_creators
 from helpers.enums import SupportedSQLServers
 from migrations.decisions import ValidatedDecisions, check_decisions, load_decisions, sha256_of
 from migrations.diff import (
@@ -37,6 +37,7 @@ from migrations.mssql_script import (
     lookup_refresh_script,
     migration_script,
 )
+from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator
 from tests.test_migration_decisions import T, _a, _bf, _dec, _nb, _pair, _rem, _ren, _snap, _tc, _tog
 from tests.test_migration_diff import _attr, _ke
@@ -273,6 +274,14 @@ class TestGuard:
         old_cols = {(t.name, c.name): c for t in validated.old.tables.values() for c in t.columns}
         for table, column in wanted:
             col = old_cols[(table, column)]
+            if col.multi:
+                # a multi column is stored in its value table (#270): the guard checks that table's two columns and
+                # no guard row names the column on its parent (AC20)
+                value_table = value_table_name(table, column)
+                assert f"('{table}', '{column}'," not in guard, (table, column)
+                assert guard.count(f"('{value_table}', '{column}', 'varchar', 32, NULL, NULL, 0)") == 1, value_table
+                assert guard.count(f"('{value_table}', '{table}Id', 'int', NULL, NULL, NULL, 0)") == 1, value_table
+                continue
             base = re.match(r"\w+", col.sql_type).group().lower()
             assert f"('{table}', '{column}', '{base}'," in guard, (table, column)
             assert guard.count(f"('{table}', '{column}',") == 1
@@ -388,8 +397,10 @@ class TestPreChecks:
             for col in table.columns:
                 source = renamed.get((table.name, col.name), col.name)
                 old = old_cols.get((table.name, source))
-                if col.coded and old is not None and old.coded:
-                    expected.add((table.name, source))
+                if col.coded and old is not None and old.coded and old.multi == col.multi:
+                    # a multi column is read from its value table (#270)
+                    expected.add((value_table_name(table.name, source), source) if col.multi
+                                 else (table.name, source))
         assert expected
         found = set(re.findall(r"PRINT CONCAT\('warning drift: (\w+)\.(\w+) \(current\): '", pre))
         assert found == expected
@@ -684,7 +695,17 @@ class TestDdlMapping:
         new_batch = _first(b, "CREATE TABLE")
         for name in validated.diff.added_tables:
             assert creators[name].sql_table().rstrip("\n") in b[new_batch]
-        assert b[new_batch].count("CREATE TABLE") == 19
+        # the value tables of the new multi columns and of the added tables are created in the same batch (#270):
+        # each is the fresh build's ValueTableCreator text, and a value table the old schema already had is not
+        old_multi = {(t.name, c.name) for t in validated.old.tables.values() for c in t.columns if c.multi}
+        value_tables = value_table_creators(model, SupportedSQLServers.MSSQL, True)
+        created = [vt for vt in value_tables if (vt.parent_table_name, vt.column_name) not in old_multi]
+        assert len(created) == 24
+        for vt in value_tables:
+            assert (vt.table_name in b[new_batch]) == (vt in created), vt.table_name
+        for vt in created:
+            assert vt.sql_table().rstrip("\n") in b[new_batch]
+        assert b[new_batch].count("CREATE TABLE") == 19 + len(created)
         assert new_batch < _first(b, "ADD CONSTRAINT fk_")
 
     def test_missing_schemas_dir_refuses_when_the_to_schema_is_needed(self):
@@ -1429,9 +1450,17 @@ class TestCodedColumns:
         validated, script, _ = real
         patient = [fk for fk in validated.new.tables["Patient"].foreign_keys if fk.referenced_table == "StandardValuesLookup"]
         assert patient
-        for fk in patient:
+        old_fk_names = {fk.name for t in validated.old.tables.values() for fk in t.foreign_keys}
+        on_parent = [fk for fk in patient if fk.table == "Patient"]
+        assert on_parent and len(on_parent) < len(patient)
+        for fk in on_parent:
             assert fk.text.rstrip("\n") in script
             assert f"ALTER TABLE [dbo].[Patient] DROP CONSTRAINT IF EXISTS [{fk.name}];" in script
+        # the Patient_Race foreign key (#270) is on the value table, which the step keeps: it is neither dropped nor
+        # added again, because the table and its FK are unchanged
+        for fk in (f for f in patient if f.table != "Patient"):
+            assert fk.name in old_fk_names and fk.text.rstrip("\n") not in script
+            assert f"[{fk.name}]" not in script
 
     def test_the_script_builds_its_dialect_through_get_dialect(self):
         source = (ROOT / "src" / "migrations" / "mssql_script.py").read_text(encoding="utf-8")

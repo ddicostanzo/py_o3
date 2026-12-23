@@ -10,7 +10,9 @@ A migration is a curated JSON decisions file (spec: ``docs/specs/2026-12-03-o3-s
 Validation raises ``DecisionsError`` listing every problem; each names the offending entry or the entry to add.
 
 Keying conventions: a column entry names its table by the NEW table name, and a rename's ``type_changes`` entry
-names the NEW column. The decision ``not_rename`` is the spec's ``not_renames`` list.
+names the NEW column. A multi-coded column (value-table storage, #270) is keyed (table, column) like any other, by
+its parent table and column; a flip (the same column single in one schema and multi in the other) has an entry under
+the optional ``flips`` key, which a file without it simply lacks (``version`` stays 1). The decision ``not_rename`` is the spec's ``not_renames`` list.
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ TABLE_DECISIONS = COLUMN_DECISIONS = ("rename", "not_rename", TODO)
 TOGGLE_DECISIONS = ("copy", "new_empty", TODO)
 TYPE_DECISIONS = ("convert", "new_empty", TODO)
 REMOVAL_DECISIONS = ("drop", "keep", TODO)
+FLIP_DECISIONS = ("new_empty", "copy", TODO)
 # Type-change categories the DDL mapping covers (widening needs no decision but is ALTER COLUMN).
 DDL_TYPE_CATEGORIES = (CROSS_FAMILY, NARROWING, WIDENING)
 # A type change needs a decision only in these categories.
@@ -186,7 +189,11 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     for those entries once the pair is decided). A coded backfill is pre-filled with the first target-list member
     matching Unknown, Not documented, Not specified, then Other, with reason ``"TODO"``. The last key, ``relabels``,
     lists every NumericCode whose lookup row the migration rewrites (a new label or a new attribute, ``find_relabels``)
-    for information only: it needs no decision and validation ignores it.
+    for information only: it needs no decision and validation ignores it. A flip (``diff.flips``) is listed under the
+    optional ``flips`` key, after ``backfills`` and before ``relabels``, only when the diff has one: ``table``,
+    ``column``, ``decision`` and ``reason`` (``"TODO"``), then ``direction`` and the old and new value lists by
+    NumericCode (``from_codes`` / ``to_codes``, information only). A multi entry never gets a type change, nullability
+    or backfill entry.
 
     Parameters
     ----------
@@ -236,7 +243,7 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
         value = _sentinel(col.values) if col.coded else TODO
         backfills.append({"table": ref.table, "column": ref.column, "value": value, "reason": TODO})
 
-    return {
+    draft = {
         "version": VERSION,
         "from": {"file": Path(from_path).name, "sha256": sha256_of(from_path)},
         "to": {"file": Path(to_path).name, "sha256": sha256_of(to_path)},
@@ -253,8 +260,13 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
                          for t in diff.type_changes if t.category in _DECIDED_CATEGORIES],
         "removals": removals,
         "backfills": backfills,
-        "relabels": relabels,
     }
+    if diff.flips:  # the key exists only for a flip, so a draft without one is byte-for-byte as before
+        draft["flips"] = [{"table": f.table, "column": f.column, "decision": TODO, "reason": TODO,
+                           "direction": f.direction, "from_codes": list(f.old_codes), "to_codes": list(f.new_codes)}
+                          for f in diff.flips]
+    draft["relabels"] = relabels
+    return draft
 
 
 def dumps_decisions(decisions: dict) -> str:
@@ -441,7 +453,11 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     for a ``new_empty`` type change on a NOT NULL column); a removal, backfill or type_changes entry that is stale; a
     coded backfill outside the target value list or naming a value the list gives two codes; a nullable backfill
     that is not exactly ``true``, that also has a value, or that is on a column that is not coded or whose list has an
-    Unknown-like member.
+    Unknown-like member. For multi-coded columns (#270) it also refuses: a flip with no ``flips`` entry, a ``TODO`` or
+    invalid decision on one (``new_empty`` or ``copy``), a stale one; a ``copy`` toggle with a multi side; a backfill
+    on a multi column; and a rename between a single and a multi column (a rename and a flip in one step). A
+    same-name coded flag change is refused as having no DDL mapping, except a plain <-> multi toggle decided
+    ``new_empty`` (the script sets the old storage aside as a flip does).
 
     The ``relabels`` section of a draft is information only and is not read here.
 
@@ -494,8 +510,14 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         category = item.comparison.type_category
         if category is not None and category not in DDL_TYPE_CATEGORIES:
             problems.add(f"change kind '{category}' has no DDL mapping: {item.table}.{item.old} -> {item.new}")
+    toggle_entries = decisions.get("toggles")
+    same_name_new_empty = {(e["table"], e["from"]) for e in (toggle_entries if isinstance(toggle_entries, list) else [])
+                           if isinstance(e, dict) and isinstance(e.get("table"), str) and isinstance(e.get("from"), str)
+                           and e.get("from") == e.get("to") and e.get("decision") == "new_empty"}
     for t in diff.toggles:
-        if t.old == t.new:
+        # #270 D11: a same-name plain <-> multi toggle with new_empty sets the old storage aside as a flip does; every
+        # other same-name toggle (and a copy, which would write data) stays refused
+        if t.old == t.new and not ((t.old_multi or t.new_multi) and (t.table, t.old) in same_name_new_empty):
             problems.add(f"change kind 'same-name toggle' has no DDL mapping: {t.table}.{t.old} "
                          f"changes its coded flag without a new name")
 
@@ -510,6 +532,20 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
                 for t in diff.toggles}
     toggles_kept = problems.audit("toggles", found, required, decisions=TOGGLE_DECISIONS,
                                   stale_why=lambda k: "it is not a coded/plain toggle in the diff")
+
+    # ---- multi columns (#270): a rename that is also a flip, and a copy that would write data
+    for (table, src, dst), entry in renames_kept.items():
+        pair = next(c for c in diff.rename_candidates if (c.table, c.old, c.new) == (table, src, dst))
+        if entry.get("decision") == "rename" and pair.old_multi != pair.new_multi:
+            problems.add(f"rename {_name((table, src, dst))} is refused: it changes the column between single and "
+                         f"multi storage, a rename and a flip in one step; decide not_rename, or curate it as two "
+                         f"steps")
+    for (table, src, dst), entry in toggles_kept.items():
+        pair = next(t for t in diff.toggles if (t.table, t.old, t.new) == (table, src, dst))
+        if entry.get("decision") == "copy" and (pair.old_multi or pair.new_multi):
+            side = "old" if pair.old_multi else "new"
+            problems.add(f"copy toggle {_name((table, src, dst))} is refused: its {side} side is multi (value-table "
+                         f"storage) and a copy would write data; use new_empty")
 
     carried = []  # (label, source key, target key) of accepted renames and copy toggles
     undecided = []
@@ -620,6 +656,8 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         if key in produced:
             return "its values carry over through the accepted rename or copy, so it needs no backfill"
         col = new_column(*key)
+        if col is not None and col.multi:
+            return "it is a multi column (value-table storage): a backfill cannot apply to it"
         if col is not None and col.nullable:
             return "the target is nullable and needs no backfill"
         return "it is not a new NOT NULL column (or a new_empty type change) in the diff"
@@ -656,6 +694,14 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
             elif len(codes) > 1:  # the column stores a code, and a name with two codes cannot pick one
                 problems.add(f"backfills entry {_name(key)}: value {value!r} is ambiguous: the target value list "
                              f"gives it more than one code")
+
+    # ---- flips: the same column single in one schema and multi in the other
+    found = problems.entries("flips", decisions.get("flips"), lambda e: (e["table"], e["column"]))
+    required = {(f.table, f.column): f"add a flips entry for {f.table}.{f.column} "
+                                     f"({f.direction.replace('_to_', ' -> ')}; new_empty or copy)"
+                for f in diff.flips}
+    problems.audit("flips", found, required, decisions=FLIP_DECISIONS,
+                   stale_why=lambda k: "it is not a single/multi flip of a surviving column in the diff")
 
     if problems.items:
         raise DecisionsError(problems.items)

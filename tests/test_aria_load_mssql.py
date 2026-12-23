@@ -9,6 +9,11 @@ O3 target, built from the CLI DDL (``--phi-allowed --clean``). ``aria_load.cli.m
 patient + DicomPlanUID lookup are checked. The Prescription and Phase stage (seed header) is checked per table, with its
 skip and status counts, and a prescription that left Approved after the load (spec 6) is run last.
 
+A coded attribute that allows several values lives in a value table (#270): Patient Race, the XRT and Brachytherapy
+Technique and the Delivery Device are read from ``Patient_Race`` and the like, never from a column of the parent. The
+module checks the set round trips (a changed Race replaces the set and the temporal history names the remover; an
+ingest-dicom Delivery Device replaces the shared set) and the restricted-login probes, including ``Patient_Race``.
+
 Patient classification (#162): patients A to G carry SYNTHETIC_ placeholder names, which the classifier excludes at R10,
 so every run passes an owner-only ``--exclusions`` file whose ``include`` lists their MRNs (the override path); the
 synthetic QA patient Q (seed header) is classified qa / R5, is not in that list and is never loaded.
@@ -36,7 +41,9 @@ from api.workflow import create_model, ddl_commands  # noqa: E402
 from aria_load import cli as aria_cli  # noqa: E402
 from aria_load import preflight  # noqa: E402
 from aria_load.o3_writer import REFUSAL_PATIDS  # noqa: E402
+from aria_load.rows import HISTORY_USER as ARIA_HISTORY_USER  # noqa: E402
 from aria_load.rows import RowSchema  # noqa: E402
+from dicom_ingest import coded_values  # noqa: E402
 from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from dicom_ingest.private_output import open_private  # noqa: E402
@@ -129,6 +136,9 @@ NOT_LOADED_PLANS = {"SYNTHETIC_PLAN_QA", "SYNTHETIC_PLAN_MO", "SYNTHETIC_PLAN_T"
 O3_CODE = re.compile(r"O3_\d{7}_\d{5}\Z")  # what a coded ...Id column stores (#253)
 UNMAPPED_NOTHING = {"inserted": 0, "adopted": 0, "updated": 0, "skipped": 0, "refused": 0}
 EXCLUSIONS_FILE = "include_fixture_patients.json"
+SEED_USER = "FAKE_seed_user"  # the HistoryUser a test stamps on a stored value-table row, to tell the remover apart
+# Patient A's race in the DWH: DimLookup 3 is White (seed), 4 Asian, 0 the NA placeholder (no race)
+RACE_WHITE, RACE_ASIAN, RACE_NONE = 3, 4, 0
 
 
 @functools.cache
@@ -212,6 +222,80 @@ def dwh(databases):
 
 def _scalar(cur, sql, *params):
     return cur.execute(sql, *params).fetchone()[0]
+
+
+def _vt(table, column):
+    """The value table of a multi-coded column of a written table, as the loader's own ``RowSchema`` names it."""
+    return _row_schema().value_table(table, column)
+
+
+def _set_by_plan(cur, table, column):
+    """``{plan name: sorted codes}`` of a multi-coded column of a plan details table, read from its value table."""
+    vt = _vt(table, column)
+    found = {}
+    for name, code in cur.execute(
+            f"SELECT p.Name, v.{vt.column} FROM {table} x "
+            "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId "
+            f"JOIN {vt.name} v ON v.{vt.parent_column} = x.{vt.parent_column}").fetchall():
+        found.setdefault(name, []).append(code)
+    return {name: sorted(codes) for name, codes in found.items()}
+
+
+def _codes(cur, vt, parent_id):
+    """The current set of one parent row, sorted."""
+    return sorted(r[0] for r in cur.execute(
+        f"SELECT {vt.column} FROM {vt.name} WHERE {vt.parent_column} = ?", parent_id).fetchall())
+
+
+def _history_of_set(cur, vt, parent_id):
+    """``(code, HistoryUser, ValidFrom, ValidTo)`` of every history row of one parent row's value table, oldest period
+    end first. A stamp and DELETE in one transaction share the transaction's begin time, so the stamped row has
+    ValidFrom = ValidTo: every ``FOR SYSTEM_TIME`` form, ``ALL`` included, skips it, and only a direct read of
+    ``<value table>History`` shows it (spec D5)."""
+    return [tuple(r) for r in cur.execute(
+        f"SELECT {vt.column}, HistoryUser, ValidFrom, ValidTo FROM {vt.name}History WHERE {vt.parent_column} = ? "
+        "ORDER BY ValidTo, ValidFrom", parent_id).fetchall()]
+
+
+def _restamp(cur, vt, parent_id, code, user):
+    """Set the stored row's HistoryUser to a FAKE_ user (autocommit), so a later remover's stamp is not the same
+    text."""
+    cur.execute(f"UPDATE {vt.name} SET HistoryUser = ? WHERE {vt.parent_column} = ? AND {vt.column} = ?",
+                user, parent_id, code)
+
+
+def _assert_removed_by(history, code, user):
+    """The last history row of ``code`` is the remover's stamp (``user``, ValidFrom = ValidTo); an earlier row holds the
+    FAKE_ user the test stamped on the stored code before the change."""
+    rows = [row for row in history if row[0] == code]
+    assert len(rows) >= 2, f"the history of the removed code has {len(rows)} row(s)"
+    _, stamped_user, valid_from, valid_to = rows[-1]
+    assert stamped_user == user and valid_from == valid_to, "the remover's HistoryUser is not in the history"
+    assert SEED_USER in {row[1] for row in rows[:-1]}, "the stamped test user is not in the history"
+
+
+def _assert_all_skips_the_remover(cur, vt, parent_id, code):
+    """``FOR SYSTEM_TIME ALL`` returns exactly the history rows of ``code`` with a non-empty period: SQL Server skips
+    the remover's zero-length stamp row in every ``FOR SYSTEM_TIME`` form, so only ``<value table>History`` shows it.
+    The removed code itself stays readable through ``ALL`` (its earlier versions)."""
+    seen = {tuple(r) for r in cur.execute(
+        f"SELECT HistoryUser, ValidFrom, ValidTo FROM {vt.name} FOR SYSTEM_TIME ALL "
+        f"WHERE {vt.parent_column} = ? AND {vt.column} = ?", parent_id, code).fetchall()}
+    history = [row for row in _history_of_set(cur, vt, parent_id) if row[0] == code]
+    assert seen == {(user, start, end) for _, user, start, end in history if start < end}
+    assert SEED_USER in {user for user, _, _ in seen}
+    assert any(start == end for _, _, start, end in history)  # the remover's row exists, in History only
+
+
+@contextlib.contextmanager
+def _o3_autocommit(databases):
+    """A cursor on the O3 database that commits every statement, so a test's UPDATE is visible to the writer."""
+    conn = _connect(databases.o3)
+    conn.autocommit = True
+    try:
+        yield conn.cursor()
+    finally:
+        conn.close()
 
 
 def _history_rows(cur):
@@ -385,23 +469,30 @@ def test_modality_energy_and_details(o3):
         _code("RTTreatedPlan", "ModalityId", name) for name in ("Photon", "Proton", "HDR"))
     # 'Pd-103 Model 200' resolves to Pd-103; PERMANENT technique
     assert modality["SYNTHETIC_PLAN_M"] == _code("RTTreatedPlan", "ModalityId", "LDR-PERM")
-    xrt = {r[0]: (r[1], r[2]) for r in o3.execute(
-        "SELECT p.Name, x.TechniqueId, x.Energy FROM RTTreatedPlanDetailsXRT x "
+    xrt = {r[0]: r[1] for r in o3.execute(
+        "SELECT p.Name, x.Energy FROM RTTreatedPlanDetailsXRT x "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = x.RTTreatedPlanId").fetchall()}
     assert set(xrt) == {f"SYNTHETIC_PLAN_{s}" for s in PLAN_LETTERS if s not in "CM"}
-    assert xrt["SYNTHETIC_PLAN_A"] == (_code("RTTreatedPlanDetailsXRT", "TechniqueId", "VMAT"), "X06")
+    # the Technique allows several values (#270): it is read from its value table, one code for plan A
+    xrt_technique = _set_by_plan(o3, "RTTreatedPlanDetailsXRT", "TechniqueId")
+    assert xrt_technique["SYNTHETIC_PLAN_A"] == [_code("RTTreatedPlanDetailsXRT", "TechniqueId", "VMAT")]
+    assert xrt["SYNTHETIC_PLAN_A"] == "X06"
     # plan G: a 6000 keV record with the FFF fluence add-on (DimActualAddOnID3), a 10000 keV record with an add-on of
     # another type (#182), and a 15000 keV record with a PrimaryFluenceMode / SYNTHETIC_FLUENCE add-on while EnergyMode
     # '15X FFF' names FFF for 15 MV: the other delivered fluence mode vetoes EnergyMode (#188), so FFF only on 6 MV
-    assert xrt["SYNTHETIC_PLAN_G"][1] == "X06FFF, X10, X15"
-    assert xrt["SYNTHETIC_PLAN_B"][1] == "P070-100"
-    brachy = {r[0]: (r[1], r[2]) for r in o3.execute(
-        "SELECT p.Name, b.TechniqueId, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "
+    assert xrt["SYNTHETIC_PLAN_G"] == "X06FFF, X10, X15"
+    assert xrt["SYNTHETIC_PLAN_B"] == "P070-100"
+    brachy = {r[0]: r[1] for r in o3.execute(
+        "SELECT p.Name, b.Energy FROM RTTreatedPlanDetailsBrachytherapy b "
         "JOIN RTTreatedPlan p ON p.RTTreatedPlanId = b.RTTreatedPlanId").fetchall()}
     assert set(brachy) == {"SYNTHETIC_PLAN_C", "SYNTHETIC_PLAN_M"}
-    assert brachy["SYNTHETIC_PLAN_C"] == (_code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "CAV"), "Ir-192")
+    brachy_technique = _set_by_plan(o3, "RTTreatedPlanDetailsBrachytherapy", "TechniqueId")
+    assert brachy_technique["SYNTHETIC_PLAN_C"] == [_code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "CAV")]
+    assert brachy["SYNTHETIC_PLAN_C"] == "Ir-192"
     # #166: the spelling 'Pd-103 Model 200' stores the canonical isotope; PERMANENT maps to INSTIT
-    assert brachy["SYNTHETIC_PLAN_M"] == (_code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "INSTIT"), "Pd-103")
+    assert brachy_technique["SYNTHETIC_PLAN_M"] == [
+        _code("RTTreatedPlanDetailsBrachytherapy", "TechniqueId", "INSTIT")]
+    assert brachy["SYNTHETIC_PLAN_M"] == "Pd-103"
 
 
 def test_brachy_isotopes_and_techniques_are_all_mapped(runs):
@@ -411,8 +502,16 @@ def test_brachy_isotopes_and_techniques_are_all_mapped(runs):
 
 
 def test_patient_demographics(o3):
-    (row,) = o3.execute("SELECT SexAtBirthId, RaceId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'").fetchall()
-    assert (row[0], row[1]) == (_code("Patient", "SexAtBirthId", "Male"), _code("Patient", "RaceId", "White"))
+    (row,) = o3.execute("SELECT SexAtBirthId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'").fetchall()
+    assert row[0] == _code("Patient", "SexAtBirthId", "Male")
+    # Race allows several values (#270): one row per code in Patient_Race, no RaceId column on Patient
+    race = _vt("Patient", "RaceId")
+    assert _scalar(o3, "SELECT COL_LENGTH('Patient', 'RaceId')") is None
+    assert {mrn: code for mrn, code in o3.execute(
+        f"SELECT p.MRN, v.{race.column} FROM Patient p JOIN {race.name} v ON v.{race.parent_column} = p.PatientId"
+    ).fetchall()} == {f"SYNTHETIC_MRN_{letter}": _code("Patient", "RaceId", label) for letter, label in zip(
+        "ABCDEFG", ("White", "Asian", "White", "White", "Asian", "White", "White"), strict=True)}
+    assert _scalar(o3, f"SELECT COUNT(*) FROM {race.name}") == 7  # one code each, none for a patient without a race
     (row,) = o3.execute(
         "SELECT i.PostalCodeDomicile, i.LanguageSpokenAtHomeId FROM PatientInformation i "
         "JOIN Patient p ON p.PatientId = i.PatientId WHERE p.MRN = 'SYNTHETIC_MRN_D'").fetchall()
@@ -425,26 +524,36 @@ def test_patient_demographics(o3):
 
 
 def _written_coded_columns(cur):
-    """(table, column, foreign key name) of every coded column of a table the loader writes."""
-    return [tuple(r) for r in cur.execute(
+    """(table, column, foreign key name, parent table) of every coded column of a table the loader writes: a coded
+    column of a written table, or of the value table of one of its multi-coded attributes (#270, where the parent table
+    is the written table that owns the attribute)."""
+    parents = {vt.name: vt.table for table in WRITTEN for vt in _row_schema().value_tables(table)}
+    return [(r[0], r[1], r[2], parents.get(r[0], r[0])) for r in cur.execute(
         "SELECT pt.name, pc.name, fk.name FROM sys.foreign_keys fk "
         "JOIN sys.tables pt ON pt.object_id = fk.parent_object_id "
         "JOIN sys.foreign_key_columns k ON k.constraint_object_id = fk.object_id "
         "JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id "
         "WHERE fk.referenced_object_id = OBJECT_ID('StandardValuesLookup') ORDER BY pt.name, pc.name").fetchall()
-        if r[0] in WRITTEN]
+        if r[0] in WRITTEN or r[0] in parents]
 
 
 def test_every_stored_coded_value_is_a_lookup_code_of_its_own_attribute(o3):
     """#253: each coded column the loader writes holds O3 codes that join the lookup under the column's own attribute."""
     columns = _written_coded_columns(o3)
-    assert ("Patient", "SexAtBirthId", coded_foreign_key_name("Patient", "SexAtBirthId", SupportedSQLServers.MSSQL)
-            ) in columns
+    assert ("Patient", "SexAtBirthId", coded_foreign_key_name("Patient", "SexAtBirthId", SupportedSQLServers.MSSQL),
+            "Patient") in columns
+    # the multi-coded attributes the loader writes are checked on their value tables, under the parent's attribute
+    for table, column in (("Patient", "RaceId"), ("RTTreatedPlanDetailsXRT", "TechniqueId"),
+                          ("RTTreatedPlanDetailsXRT", "DeliveryDeviceId"),
+                          ("RTTreatedPlanDetailsBrachytherapy", "TechniqueId")):
+        name = _vt(table, column).name
+        assert (name, column, coded_foreign_key_name(name, column, SupportedSQLServers.MSSQL), table) in columns
+    assert all(table not in WRITTEN or not _row_schema().is_multi(table, column) for table, column, *_ in columns)
     stored = 0
-    for table, column, _ in columns:
+    for table, column, _, parent in columns:
         values = [r[0] for r in o3.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL").fetchall()]
         assert all(O3_CODE.match(v) for v in values), (table, column)
-        attribute = _row_schema().attribute_of(table, column)
+        attribute = _row_schema().attribute_of(parent, column)
         joined = _scalar(o3, f"SELECT COUNT(*) FROM {table} t JOIN StandardValuesLookup l ON l.NumericCode = t.{column} "
                              f"WHERE l.Attribute = ?", attribute)
         assert joined == len(values), (table, column)  # no value belongs to another attribute's list
@@ -483,6 +592,14 @@ def test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database(da
         assert _scalar(cur, o3_probes.CODED_FK_SQL, *args, o3_probes.LOOKUP_KEY_COLUMN) == 1
         assert _scalar(cur, o3_probes.CODED_FK_SQL, *args, "FAKE_NotACol") == 0
         assert o3_probes.check_visible(cur) is None
+        # the Patient Race sentinel (#270 D10): Patient has no RaceId column, Patient_Race has it (a varchar(32)) and
+        # the foreign key to the lookup, and nothing is refused
+        assert _scalar(cur, o3_probes.RACE_COLUMN_SQL, preflight.CODED_FK_PARENT_TABLE, o3_probes.RACE_COLUMN) is None
+        assert _scalar(cur, o3_probes.RACE_COLUMN_SQL, o3_probes.RACE_VALUE_TABLE, o3_probes.RACE_COLUMN) == 32
+        race_args = (o3_probes.RACE_VALUE_TABLE, o3_probes.LOOKUP_TABLE_NAME, o3_probes.RACE_COLUMN)
+        assert _scalar(cur, o3_probes.CODED_FK_SQL, *race_args, o3_probes.LOOKUP_KEY_COLUMN) == 1
+        assert _scalar(cur, o3_probes.CODED_FK_SQL, *race_args, "FAKE_NotACol") == 0
+        assert o3_probes.check_race_value_table(cur) is None
     finally:
         conn.close()
 
@@ -490,7 +607,9 @@ def test_the_preflight_coded_foreign_key_probe_passes_on_the_rebuilt_database(da
 def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(databases):
     """#258: a SQL login that can read O3SchemaVersion, Patient and AriaSourceKey but has nothing on
     StandardValuesLookup gets OBJECT_ID NULL for the lookup. The preflight says so, naming the table, and not that the
-    database was built before coded columns stored O3 codes; once the login is granted SELECT it passes."""
+    database was built before coded columns stored O3 codes. Once the lookup is granted, Patient and the lookup are
+    visible and Patient_Race is not (#270 AC15): the message names Patient_Race. It passes once the login is granted
+    SELECT on Patient_Race too."""
     login = f"FAKE_py_o3_it_{uuid.uuid4().hex[:8]}"
     password = f"FAKE_{uuid.uuid4().hex}Aa1!"
     master = _connect("master")
@@ -520,7 +639,13 @@ def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(d
         assert str(refused.value) == preflight.MSG_NOT_VISIBLE.format(table="StandardValuesLookup")
         assert str(refused.value) != preflight.MSG_CODED_FK
 
-        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")  # positive control
+        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")
+        with pytest.raises(preflight.PreflightError) as race_refused:  # AC15: only the value table is not visible
+            run_preflight_checks()
+        assert str(race_refused.value) == preflight.MSG_NOT_VISIBLE.format(table=o3_probes.RACE_VALUE_TABLE)
+        assert str(race_refused.value) != preflight.MSG_PRE_270  # a missing grant is not "rebuild the database"
+
+        admin.cursor().execute(f"GRANT SELECT ON dbo.{o3_probes.RACE_VALUE_TABLE} TO [{login}]")  # positive control
         assert run_preflight_checks().tzinfo is None  # passes: the server time comes back
     finally:
         try:
@@ -657,10 +782,75 @@ def test_second_run_adds_no_history_rows(runs):
     assert runs.after_second.history == runs.after_first.history
 
 
+# --- a changed Race: the set is replaced and the history names the remover (#270 AC8) -------------------------------
+
+def _set_race(dwh, lookup_id):
+    dwh.execute("UPDATE DWH.FactPatient SET DimLookupID_Race = ? WHERE DimPatientID = 1", lookup_id)  # patient A
+
+
+def test_a_changed_race_replaces_the_set_and_the_history_names_the_remover(runs, databases, dwh, tmp_path):
+    """Spec AC8 on SQL Server, patient A alone (``--mrn-file``). Each load follows a change in the DWH, and the O3 set
+    ends where it began ({White}), so the sections below read the state the two runs left:
+
+    1. the same value: nothing is written (the HistoryUser the test stamped on the stored code is still there, and
+       there is no history row), and the Patient row is ``unchanged``;
+    2. another value (Asian): the new code is INSERTed, the old one is stamped and DELETEd; the old code's history ends
+       with the stamp row (ValidFrom = ValidTo) that holds the loader's HistoryUser, after a row that holds the
+       FAKE_ user the test stamped before the load; the Patient row counts ``updated`` (D7);
+    3. no value (the NA lookup row): the set is emptied and stamped the same way;
+    4. the value back: White is INSERTed again (its earlier row was deleted, so the primary key is free).
+    """
+    vt = _vt("Patient", "RaceId")
+    white, asian = (_code("Patient", "RaceId", name) for name in ("White", "Asian"))
+    mrn_file = tmp_path / "race_mrns.txt"
+    mrn_file.write_text("SYNTHETIC_MRN_A\n", encoding="utf-8")
+
+    def load(tag):
+        code, report, out = _load_aria(databases, tmp_path, tag, "--mrn-file", str(mrn_file))
+        assert code == 0 and report["aborted"] is None and report["refusals"] == {}
+        assert report["patients"] == {"read": 1, "committed": 1, "refused": 0}
+        assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+        return report["tables"]["Patient"]
+
+    unchanged = {**UNMAPPED_NOTHING, "unchanged": 1}
+    updated = {**UNMAPPED_NOTHING, "updated": 1, "unchanged": 0}
+    with _o3_autocommit(databases) as cur:
+        patient_id = _scalar(cur, "SELECT PatientId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'")
+        assert _codes(cur, vt, patient_id) == [white]
+        try:
+            _restamp(cur, vt, patient_id, white, SEED_USER)
+            before = _history_of_set(cur, vt, patient_id)
+            assert load("race_same") == unchanged  # 1
+            assert _history_of_set(cur, vt, patient_id) == before
+            assert _scalar(cur, f"SELECT HistoryUser FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id
+                           ) == SEED_USER
+
+            _set_race(dwh, RACE_ASIAN)  # 2
+            assert load("race_asian") == updated
+            assert _codes(cur, vt, patient_id) == [asian]
+            _assert_removed_by(_history_of_set(cur, vt, patient_id), white, ARIA_HISTORY_USER)
+            _assert_all_skips_the_remover(cur, vt, patient_id, white)
+
+            _restamp(cur, vt, patient_id, asian, SEED_USER)  # 3
+            _set_race(dwh, RACE_NONE)
+            assert load("race_none") == updated
+            assert _codes(cur, vt, patient_id) == []
+            _assert_removed_by(_history_of_set(cur, vt, patient_id), asian, ARIA_HISTORY_USER)
+
+            _set_race(dwh, RACE_WHITE)  # 4
+            assert load("race_back") == updated
+            assert _codes(cur, vt, patient_id) == [white]
+            history = _history_of_set(cur, vt, patient_id)
+            assert load("race_again") == unchanged  # the restored set is stable: nothing more is written
+            assert _history_of_set(cur, vt, patient_id) == history
+        finally:
+            _set_race(dwh, RACE_WHITE)  # the later sections read the seed
+
+
 # --- ingest-dicom -----------------------------------------------------------------------------------------------
 
-def _ingest_plan(databases, ordinal, mrn, plan_uid):
-    writer = O3Writer(lambda: _connect(databases.o3), "SYNTHETIC_TEMPLATE", {"TB_SD_2022": "Linac"})
+def _ingest_plan(databases, ordinal, mrn, plan_uid, device="Linac"):
+    writer = O3Writer(lambda: _connect(databases.o3), "SYNTHETIC_TEMPLATE", {"TB_SD_2022": device})
     facts = PlanFacts(ordinal, mrn, plan_uid, patient_position="HFS", machine_name="TB_SD_2022", dvh_status="skipped")
     return writer.write_plan(facts, [])
 
@@ -669,11 +859,42 @@ def test_ingest_dicom_finds_the_loaded_plan_by_patient_and_plan_uid(runs, databa
     outcome = _ingest_plan(databases, 1, "SYNTHETIC_MRN_A", "SYNTHETIC_UID_A")
     assert outcome.status is PlanStatus.PARTIAL  # matched and updated; only the missing structure set and DVH skip
     assert outcome.reasons == ["no structure set read", "dvh not written"]
-    assert _scalar(o3, "SELECT DeliveryDeviceId FROM RTTreatedPlanDetailsXRT x JOIN RTTreatedPlan p "
-                       "ON p.RTTreatedPlanId = x.RTTreatedPlanId WHERE p.DicomPlanUID = 'SYNTHETIC_UID_A'"
-                   ) == _code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", "Linac")
+    # the Delivery Device is a set in its value table (#270); ingest-dicom replaced it with {Linac}
+    assert _set_by_plan(o3, "RTTreatedPlanDetailsXRT", "DeliveryDeviceId")["SYNTHETIC_PLAN_A"] == [
+        _code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", "Linac")]
     assert _scalar(o3, "SELECT PatientPositionId FROM RTTreatedPlan WHERE DicomPlanUID = 'SYNTHETIC_UID_A'"
                    ) == _code("RTTreatedPlan", "PatientPositionId", "Supine")
+
+
+def test_ingest_dicom_replaces_the_delivery_device_set_and_leaves_an_equal_set_alone(runs, databases):
+    """Spec AC11 on SQL Server: the XRT Delivery Device set of plan A is replaced with the one code ingest-dicom has
+    (INSERT it, stamp ``HistoryUser`` on every other code, DELETE it), the history names ingest-dicom as the remover,
+    and an equal set is not written at all (no stamp, no history row). The set ends as it began, {Linac}."""
+    vt = _vt("RTTreatedPlanDetailsXRT", "DeliveryDeviceId")
+    linac, ring = (_code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", name) for name in ("Linac", "Ring Linac"))
+    with _o3_autocommit(databases) as cur:
+        (xrt_id,) = [r[0] for r in cur.execute(
+            f"SELECT x.{vt.parent_column} FROM RTTreatedPlanDetailsXRT x JOIN RTTreatedPlan p "
+            "ON p.RTTreatedPlanId = x.RTTreatedPlanId WHERE p.DicomPlanUID = 'SYNTHETIC_UID_A'").fetchall()]
+        assert _codes(cur, vt, xrt_id) == [linac]  # the test above left it
+        _restamp(cur, vt, xrt_id, linac, SEED_USER)
+        before = _history_of_set(cur, vt, xrt_id)
+
+        same = _ingest_plan(databases, 5, "SYNTHETIC_MRN_A", "SYNTHETIC_UID_A")  # the same device: an equal set
+        assert (same.status, same.reasons) == (PlanStatus.PARTIAL, ["no structure set read", "dvh not written"])
+        assert _codes(cur, vt, xrt_id) == [linac]
+        assert _history_of_set(cur, vt, xrt_id) == before  # nothing was written
+        assert _scalar(cur, f"SELECT HistoryUser FROM {vt.name} WHERE {vt.parent_column} = ?", xrt_id) == SEED_USER
+
+        other = _ingest_plan(databases, 6, "SYNTHETIC_MRN_A", "SYNTHETIC_UID_A", device="Ring Linac")
+        assert (other.status, other.reasons) == (PlanStatus.PARTIAL, ["no structure set read", "dvh not written"])
+        assert _codes(cur, vt, xrt_id) == [ring]
+        history = _history_of_set(cur, vt, xrt_id)
+        _assert_removed_by(history, linac, coded_values.HISTORY_USER)
+        _assert_all_skips_the_remover(cur, vt, xrt_id, linac)
+
+        back = _ingest_plan(databases, 7, "SYNTHETIC_MRN_A", "SYNTHETIC_UID_A")
+        assert back.status is PlanStatus.PARTIAL and _codes(cur, vt, xrt_id) == [linac]
 
 
 def test_ingest_dicom_checks_the_patient_and_does_not_match_unloaded_plans(runs, databases):

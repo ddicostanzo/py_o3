@@ -10,7 +10,12 @@ import pytest
 
 import migrations.diff as diff_module
 from api.data_model import O3DataModel
-from api.workflow import coded_foreign_key_constraints, foreign_key_constraints
+from api.workflow import (
+    coded_foreign_key_constraints,
+    foreign_key_constraints,
+    value_table_creators,
+    value_table_parent_foreign_keys,
+)
 from base.o3_standard_value import has_standard_values, is_coded
 from helpers.enums import SupportedSQLServers
 from migrations.diff import (
@@ -26,6 +31,7 @@ from migrations.diff import (
     value_codes,
 )
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
+from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 
@@ -100,13 +106,19 @@ class TestSnapshot:
                 creator = KeyElementTableCreator(SupportedSQLServers.MSSQL, ke, phi_allowed=phi_allowed)
                 fresh[creator.table_name] = creator.sql_table()
         assert set(snap.tables) == set(fresh)
+        multi_names = {(t.name, c.name) for t in snap.tables.values() for c in t.columns if c.multi}
+        value_tables = value_table_creators(model, SupportedSQLServers.MSSQL, phi_allowed)
+        # a multi entry is a snapshot column of its parent (#270) but not a column of the fresh parent table: the
+        # fresh build has its value table, named by the same column name
+        assert multi_names == {(vt.parent_table_name, vt.column_name) for vt in value_tables}
         for name, ddl in fresh.items():
             lines = ddl.split("(\n", 1)[1].split(",\n")
-            texts = [c.text for c in snap.tables[name].columns]
+            texts = [c.text for c in snap.tables[name].columns if not c.multi]
             assert lines[0].startswith(f"{name}Id INT IDENTITY")
             assert lines[1:1 + len(texts)] == texts, name
             assert lines[1 + len(texts)].startswith("HistoryUser")
         fresh_fks = sorted([*foreign_key_constraints(model, SupportedSQLServers.MSSQL),
+                            *value_table_parent_foreign_keys(value_tables, SupportedSQLServers.MSSQL),
                             *coded_foreign_key_constraints(model, SupportedSQLServers.MSSQL, phi_allowed)])
         assert sorted(fk.text for t in snap.tables.values() for fk in t.foreign_keys) == fresh_fks
 
@@ -435,9 +447,14 @@ class TestCodedForeignKeys:
             snap = snapshot_schema(NEW_REAL, phi_allowed=True)
         for table in snap.tables.values():
             names = {c.name for c in table.columns if c.coded}
+            multi = {c.name for c in table.columns if c.multi}
             coded_fks = {fk.name: fk for fk in table.foreign_keys if fk.referenced_table == "StandardValuesLookup"}
-            assert set(coded_fks) == {coded_foreign_key_name(table.name, n, SupportedSQLServers.MSSQL) for n in names}
-            assert all(fk.table == table.name for fk in coded_fks.values())
+            # a multi column's FK is on its value table (#270), named for that table and the same column
+            expected = {}
+            for n in names:
+                owner = value_table_name(table.name, n) if n in multi else table.name
+                expected[coded_foreign_key_name(owner, n, SupportedSQLServers.MSSQL)] = owner
+            assert {name: fk.table for name, fk in coded_fks.items()} == expected
         assert sum(1 for t in snap.tables.values() for fk in t.foreign_keys
                    if fk.referenced_table == "StandardValuesLookup") == 218
 

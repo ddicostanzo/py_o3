@@ -13,6 +13,8 @@ from pathlib import Path
 
 from api.data_model import O3DataModel
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
+from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.o3_probes import PACKAGED_SCHEMA_FILE
 
 O3_SCHEMA_PATH = PACKAGED_SCHEMA_FILE  # the file load-aria checks the database against
@@ -20,10 +22,15 @@ O3_SCHEMA_PATH = PACKAGED_SCHEMA_FILE  # the file load-aria checks the database 
 # The attribute (string code) behind each coded column the ingest writes. The same column name can exist on other
 # tables with another attribute (TypeId, DoseUnitsId), so a column's code is always looked up under its own attribute.
 PATIENT_POSITION_ATTRIBUTE = "RTTreatedPlan_PatientPosition"  # RTTreatedPlan.PatientPositionId
-DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # RTTreatedPlanDetailsXRT.DeliveryDeviceId
+DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # multi-coded: a value table, not a column
 STRUCTURE_TYPE_ATTRIBUTE = "RTPlanningStructure_Type"  # RTPlanningStructure.TypeId
 DOSE_UNITS_ATTRIBUTE = "DVHCurve_DoseUnits"  # DVHCurve.DoseUnitsId
 COMPARISON_TYPE_ATTRIBUTE = "DVHMetric_ComparisonType"  # DVHMetric.ComparisonTypeId
+
+# The Delivery Device value table (#270): the column and table names come from the DDL rules, never from literals.
+XRT_TABLE = "RTTreatedPlanDetailsXRT"
+DELIVERY_DEVICE_COLUMN = column_name_for(DELIVERY_DEVICE_ATTRIBUTE, True)  # DeliveryDeviceId
+DELIVERY_DEVICE_VALUE_TABLE = value_table_name(XRT_TABLE, DELIVERY_DEVICE_COLUMN)  # RTTreatedPlanDetailsXRT_DeliveryDevice
 
 HISTORY_USER = "py-o3 ingest-dicom"
 DOSE_UNITS = "cGy"
@@ -44,7 +51,8 @@ STRUCTURE_TYPE_MAP: dict[str, str] = {
     "CONTROL": "Dose Tuning", "DOSE_REGION": "Dose Tuning",
 }
 
-# RTTreatedPlanDetailsXRT.DeliveryDeviceId: the O3 Delivery Device list, which a machine map may point at.
+# RTTreatedPlanDetailsXRT_DeliveryDevice (value table, column DeliveryDeviceId): the O3 Delivery Device list, which a
+# machine map may point at.
 DELIVERY_DEVICES: tuple[str, ...] = ("Linac", "Ring Linac", "MR Linac", "Robotic Linac", "kV", "Multi-Source")
 
 DELIVERY_DEVICE_MAP_PATH = Path(__file__).resolve().parent.parent / "Resources" / "delivery_device_map.json"

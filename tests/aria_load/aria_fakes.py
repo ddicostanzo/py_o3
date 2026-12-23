@@ -5,6 +5,7 @@ Only SYNTHETIC_ / FAKE_ values. A fake never opens a database: statements are an
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Iterable
 from datetime import datetime
@@ -103,18 +104,27 @@ class FakeConfig:
 
 def o3_answers(*, sha: str | None = None, flags: str = "clean,include_lookup,phi_allowed",
                sidecar: bool = True, coded_fk: bool = True, invisible: str | None = None,
+               race_column: bool = False, race_fk: bool = True,
                now: datetime = RUN_START, version_rows: list | None = None, orphan_rows: Iterable[tuple] = ()) -> list[tuple[str, Any]]:
     """The answers of a healthy O3 database to the preflight and orphan statements.
 
     ``coded_fk=False`` answers the coded-column foreign key probe as a database built by the older generator would
     (no foreign key from ``Patient.SexAtBirthId`` to ``StandardValuesLookup``). ``invisible="Patient"`` answers 0 to
     the visibility statement (``OBJECT_ID(?, N'U')``) bound to that table name only, as a login with no permission on
-    the table gets it; the ``AriaSourceKey`` statement (its name is a literal, no parameter) is not affected.
+    the table gets it (``invisible="Patient_Race"`` is the #270 grant case); the ``AriaSourceKey`` statement (its name
+    is a literal, no parameter) is not affected.
+
+    The #270 race probe is answered healthy by default: ``COL_LENGTH`` of ``Patient.RaceId`` is NULL and
+    ``Patient_Race.RaceId`` is a foreign key to the lookup. ``race_column=True`` answers a length (a database built
+    before #270, whose ``Patient`` still has the column); ``race_fk=False`` answers 0 to the foreign key statement
+    bound to ``Patient_Race`` only. ``coded_fk`` answers only the statement bound to the other tables.
     """
     rows = version_rows if version_rows is not None else [(sha or schema_sha(), flags)]
     return [
         ("O3SchemaVersion", rows),
-        ("sys.foreign_keys", [(1 if coded_fk else 0,)]),  # before OBJECT_ID: that probe names OBJECT_ID too
+        ("COL_LENGTH", [(8 if race_column else None,)]),  # the #270 race probe: NULL when Patient has no RaceId
+        # before OBJECT_ID: that probe names OBJECT_ID too; the statement is bound to the parent table first
+        ("sys.foreign_keys", lambda parent, *_: [(1 if (race_fk if parent == "Patient_Race" else coded_fk) else 0,)]),
         ("OBJECT_ID(?", lambda table: [(0 if table == invisible else 1,)]),  # the visibility step, name bound
         ("OBJECT_ID", [(1 if sidecar else 0,)]),
         ("SYSUTCDATETIME", [(now,)]),
@@ -310,6 +320,13 @@ class MemoryO3(WriterFakeDb):
     It answers exactly the statements ``O3Writer`` and ``count_orphans`` issue, from in-memory tables, so a second
     run finds the sidecar rows and current values the first run left. Statements it does not know are answered with
     no rows (an adopt SELECT finds nothing).
+
+    Value tables (#270) are stored apart from ``tables``: ``values[value table][(parent id, code)]`` is the
+    row (``HistoryUser``). It answers the set SELECT by parent id, the value-table INSERT (no OUTPUT; a repeated
+    (parent id, code) raises an ``IntegrityError`` like the primary key), the ``HistoryUser`` stamp UPDATE and the
+    DELETE, which appends ``(value table, parent id, code, HistoryUser at the DELETE)`` to ``removed`` (what history
+    keeps as the remover). The parent-row ``UPDLOCK, HOLDLOCK`` SELECT returns no rows. ``seed_value`` stores a code
+    as an earlier run or a person left it; ``codes`` reads a set.
     """
 
     def __init__(self, schema: Any) -> None:
@@ -317,6 +334,56 @@ class MemoryO3(WriterFakeDb):
         self.schema = schema
         self.tables: dict[str, dict[int, dict[str, Any]]] = {}
         self.sidecar: dict[int, dict[str, Any]] = {}
+        self.values: dict[str, dict[tuple[Any, str], dict[str, Any]]] = {}
+        self.removed: list[tuple[str, Any, str, Any]] = []
+        self._value_tables = {v.name for table in WRITTEN_TABLES for v in schema.value_tables(table)}
+
+    def seed_value(self, value_table: str, parent_id: Any, code: str, history_user: str = "SYNTHETIC seed") -> None:
+        """Store ``code`` in the set of the parent row ``parent_id`` of ``value_table``."""
+        self.values.setdefault(value_table, {})[(parent_id, code)] = {"HistoryUser": history_user}
+
+    def codes(self, value_table: str, parent_id: Any) -> set[str]:
+        """The stored set of the parent row ``parent_id`` of ``value_table``."""
+        return {code for (parent, code) in self.values.get(value_table, {}) if parent == parent_id}
+
+    def replace_set(self, value_table: str, parent_id: Any, codes: Iterable[str],
+                    history_user: str = "SYNTHETIC ingest") -> None:
+        """Make the stored set of ``parent_id`` equal ``codes``, as another writer (ingest-dicom) would between runs."""
+        for code in self.codes(value_table, parent_id):
+            self.values[value_table].pop((parent_id, code))
+        for code in codes:
+            self.seed_value(value_table, parent_id, code, history_user)
+
+    def shared_values(self, o3_table: str, o3_id: Any) -> Any:
+        """The parsed ``SharedValues`` of the sidecar row of ``o3_table`` row ``o3_id`` (None when it holds NULL)."""
+        (found,) = [r for r in self.sidecar.values() if r["O3Table"] == o3_table and r["O3RowId"] == o3_id]
+        return None if found["SharedValues"] is None else json.loads(found["SharedValues"])
+
+    def _value_statement(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]] | None:
+        """The answer to a statement on a value table, or None when ``sql`` is not one."""
+        found = (re.match(r"INSERT INTO (\S+) \((.*?)\) VALUES", sql) if "OUTPUT" not in sql else None) \
+            or re.match(r"UPDATE (\S+) SET", sql) or re.match(r"DELETE FROM (\S+) WHERE", sql) \
+            or re.match(r"SELECT .* FROM (\S+) WHERE", sql)
+        if found is None or found.group(1).strip('[]"') not in self._value_tables:
+            return None
+        table = found.group(1).strip('[]"')
+        rows = self.values.setdefault(table, {})
+        if sql.startswith("INSERT"):
+            names = self._names(found.group(2))
+            parent, code = params[0], params[1]
+            if (parent, code) in rows:
+                raise pyodbc.IntegrityError("23000", "primary key violation")
+            rows[(parent, code)] = {"HistoryUser": params[names.index("HistoryUser")]}
+            return []
+        if sql.startswith("UPDATE"):
+            user, parent, code = params
+            rows[(parent, code)]["HistoryUser"] = user
+            return []
+        if sql.startswith("DELETE"):
+            parent, code = params
+            self.removed.append((table, parent, code, rows.pop((parent, code))["HistoryUser"]))
+            return []
+        return [(code,) for (parent, code) in rows if parent == params[0]]
 
     @staticmethod
     def _names(text: str) -> list[str]:
@@ -326,6 +393,11 @@ class MemoryO3(WriterFakeDb):
         for fragment, error in self.failures:
             if fragment in sql:
                 raise error
+        if "UPDLOCK" in sql:
+            return []  # the parent-row lock SELECT (D9) reads nothing the writer uses
+        answer = self._value_statement(sql, params)
+        if answer is not None:
+            return answer
         if sql.startswith("INSERT INTO AriaSourceKey"):
             names = self._names(sql[sql.index("(") + 1:sql.index(")")])
             self.next_id += 1
