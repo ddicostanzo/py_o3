@@ -184,3 +184,79 @@ class TestAC18ColumnNamesMatchDDL:
         entry = _make_entry(o3_key_element="Patient", o3_attribute=value_name)
         assert list(_columns(model, entry)) == [expected]
         assert expected in ddl_columns["Patient"]
+
+
+class TestMultiCodedValueTables:
+    """#270 D12, AC22: a multi-coded attribute maps to its value table and value column."""
+
+    @staticmethod
+    def _model():
+        # Built inside the test, after the multi_value_storage fixture has turned the switch on.
+        return O3DataModel(_FIXED_2026, clean=True)
+
+    def test_patient_race_maps_to_value_table(self, multi_value_storage):
+        entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")
+        (mapping,) = Loader(self._model()).target_map(_make_extract_query([entry]))
+        assert mapping == TargetMapping("Patient", "Patient_Race", {"RaceId": "Race"})
+
+    def test_single_attributes_keep_the_key_element_table(self, multi_value_storage):
+        entries = [
+            _make_entry(o3_attribute="Patient MRN", model_alias="Mrn"),
+            _make_entry(o3_attribute="Sex at Birth", model_alias="Sex"),
+        ]
+        (mapping,) = Loader(self._model()).target_map(_make_extract_query(entries))
+        assert mapping == TargetMapping("Patient", "Patient", {"MRN": "Mrn", "SexAtBirthId": "Sex"})
+
+    def test_parent_and_value_table_are_separate_mappings_of_one_key_element(self, multi_value_storage):
+        entries = [
+            _make_entry(o3_attribute="Patient Reported Race", model_alias="Race"),
+            _make_entry(o3_attribute="Sex at Birth", model_alias="Sex"),
+        ]
+        maps = Loader(self._model()).target_map(_make_extract_query(entries))
+        assert maps == [
+            TargetMapping("Patient", "Patient", {"SexAtBirthId": "Sex"}),
+            TargetMapping("Patient", "Patient_Race", {"RaceId": "Race"}),
+        ]
+
+    def test_duplicate_target_in_a_value_table_still_raises(self, multi_value_storage):
+        entries = [
+            _make_entry(o3_attribute="Patient Reported Race", model_alias="Race"),
+            _make_entry(o3_attribute="Patient Reported Race", dwh_column="Other", model_alias="Other"),
+        ]
+        with pytest.raises(ValueError, match=r"Patient_Race\.\[RaceId\].*Race.*Other"):
+            Loader(self._model()).target_map(_make_extract_query(entries))
+
+    def test_switch_off_maps_race_to_the_key_element_table(self):
+        entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")
+        (mapping,) = Loader(self._model()).target_map(_make_extract_query([entry]))
+        assert mapping == TargetMapping("Patient", "Patient", {"RaceId": "Race"})
+
+    def test_every_attribute_targets_value_table_iff_multi_coded(self, multi_value_storage):
+        from base.o3_standard_value import is_multi_coded
+        from sql.data_model_to_sql.foreign_keys import value_table_name
+
+        model = self._model()
+        loader = Loader(model)
+        multi = 0
+        for ke_name, ke in model.key_elements.items():
+            for attr in ke.list_attributes:
+                entry = _make_entry(o3_key_element=ke_name, o3_attribute=attr.value_name)
+                (mapping,) = loader.target_map(_make_extract_query([entry]))
+                (col,) = mapping.column_map
+                parent = ke.string_code
+                if is_multi_coded(attr):
+                    multi += 1
+                    assert mapping.table == value_table_name(parent, col), (ke_name, attr.value_name)
+                else:
+                    assert mapping.table == parent, (ke_name, attr.value_name)
+                assert mapping.key_element == ke_name
+        assert multi == 79
+
+    def test_runner_comment_names_the_value_table(self, multi_value_storage):
+        from etl.pipeline.runner import ETLRunner
+
+        entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")
+        extractor = MagicMock()
+        extractor.generate_query.return_value = _make_extract_query([entry])
+        text = ETLRunner(extractor, Loader(self._model()))._ETLRunner__render("billing", None, None)
+        assert "-- Patient_Race.[RaceId] <- [Race]" in text

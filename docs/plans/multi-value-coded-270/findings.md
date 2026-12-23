@@ -92,3 +92,15 @@ only).
   - Weak test assertions in `test_multi_value.py`: line 85 (substring), line 171 (`> 79`), line 188 (length only),
     lines 151-152 (`hasattr`).
   - `test_multi_value.py` imports helpers from `test_migration_diff`.
+
+## task-08
+
+- `TargetMapping` keeps `key_element` (the O3 key element) and `table` (the table the columns land in). A multi-coded
+  attribute gets its own mapping `TargetMapping("Patient", "Patient_Race", {"RaceId": alias})`; mappings are now keyed and
+  sorted by (key element, table), so the parent table's mapping sorts before its value tables. `ETLRunner` is unchanged:
+  its `-- Patient` header repeats once per table and the line is `-- Patient_Race.[RaceId] <- [alias]`.
+- The duplicate-target check stays per mapping, so two entries for one attribute collide on `Patient_Race.[RaceId]`.
+- `is_multi_coded` is called per entry; the table name comes from `value_table_name` (the one name builder). The loader
+  is MSSQL-named like before (no PostgreSQL shortening).
+- Tests: `TestMultiCodedValueTables` in `tests/etl/test_loader.py` (sweeps all 79 multi-coded attributes of the 2026
+  fixed schema, plus a runner render check). The MagicMock-model tests never hit the switch-on path.

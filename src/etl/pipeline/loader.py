@@ -5,22 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from api.data_model import O3DataModel
-from base.o3_standard_value import has_standard_values
+from base.o3_standard_value import has_standard_values, is_multi_coded
 from etl.pipeline.extractor import ExtractQuery
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.foreign_keys import value_table_name
 
 
 @dataclass
 class TargetMapping:
-    """Where the mapped columns of one extract land in one O3 key-element table.
+    """Where the mapped columns of one extract land in one O3 table of one key element.
+
+    A key element has one table for its single attributes and, since #270, one value table per multi-coded
+    attribute (for example ``Patient_Race``); each of those is its own mapping with the same ``key_element``.
 
     Parameters
     ----------
     key_element : str
         The O3 key element name (for example ``"Patient Encounter"``).
     table : str
-        The O3 table name generated for that key element.
+        The O3 table the columns land in: the key element's table, or the value table of a multi-coded attribute.
     column_map : dict[str, str]
         ``{o3_column: source_alias}``; the source alias is the column name the extract SELECT returns.
     """
@@ -49,7 +53,10 @@ class Loader:
         self.__o3_model = o3_model
 
     def target_map(self, extract: ExtractQuery) -> list[TargetMapping]:
-        """Group the extract's active crosswalk entries by O3 key-element table.
+        """Group the extract's active crosswalk entries by O3 table.
+
+        An entry for a multi-coded attribute (``is_multi_coded``, evaluated per entry) targets its value table and
+        value column (``Patient_Race.RaceId``); every other entry targets its key element's table.
 
         Parameters
         ----------
@@ -59,7 +66,7 @@ class Loader:
         Returns
         -------
         list[TargetMapping]
-            One mapping per O3 key element, sorted by key element name.
+            One mapping per O3 table, sorted by key element name, then table name.
 
         Raises
         ------
@@ -67,7 +74,7 @@ class Loader:
             If no entry is active, an entry names an unknown key element or attribute, or two
             entries target the same O3 column. The message carries only schema names and aliases.
         """
-        mappings: dict[str, TargetMapping] = {}
+        mappings: dict[tuple[str, str], TargetMapping] = {}
 
         for entry in extract.columns_mapped:
             if not entry.is_active:
@@ -76,11 +83,14 @@ class Loader:
             o3_col = column_name_for(attr.string_code, has_standard_values(attr))
             source_alias = entry.model_alias or entry.dwh_column
 
-            mapping = mappings.get(entry.o3_key_element)
+            ke = self.__key_element(entry.o3_key_element)
+            table = leave_only_letters_numbers_or_underscore(ke.string_code)
+            if is_multi_coded(attr):
+                table = value_table_name(table, o3_col)
+
+            mapping = mappings.get((entry.o3_key_element, table))
             if mapping is None:
-                ke = self.__key_element(entry.o3_key_element)
-                table = leave_only_letters_numbers_or_underscore(ke.string_code)
-                mapping = mappings[entry.o3_key_element] = TargetMapping(entry.o3_key_element, table)
+                mapping = mappings[(entry.o3_key_element, table)] = TargetMapping(entry.o3_key_element, table)
 
             existing = mapping.column_map.get(o3_col)
             if existing is not None and existing != source_alias:
@@ -95,7 +105,7 @@ class Loader:
                 "No O3 key elements found in the extract query's mapped columns."
             )
 
-        return [mappings[name] for name in sorted(mappings)]
+        return [mappings[key] for key in sorted(mappings)]
 
     def __key_element(self, element_name: str):
         """Return the key element, or raise ValueError if the model does not have it."""
