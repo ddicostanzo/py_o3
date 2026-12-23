@@ -333,3 +333,9 @@ Wave review of task-06 (`45a2b55..a6064d4`, opus, static only while the final su
 - Full suite, default mode, on `a6064d4`: 6163 passed, 125 skipped (603 s).
 - The background UTF-8-off full run was killed by the harness for low memory (not a failure); rerun in the foreground
   in two halves (see below).
+- UTF-8-off full suite (`PYTHONUTF8=0 ... python -X utf8=0 -m pytest`) on `dd8360f`, foreground in two halves:
+  `tests/aria_load tests/etl tests/test_[a-l]*.py` 4231 passed, 55 skipped; `tests/test_[m-z]*.py` 1932 passed, 70
+  skipped. Total 6163 passed, 125 skipped, equal to the default-mode run.
+- `ruff check .` clean. `gen_byte_identity.py` on `dd8360f` printed exactly the three baseline lines (ddl_mssql.sql
+  333441, ddl_mssql_clean.sql 333447, real_0001.sql 402524, same sha256).
+- Pushed with `CLAUDE_SKIP_TESTS=1`: the suite ran in both modes on this tree (a findings.md entry is the only change).
