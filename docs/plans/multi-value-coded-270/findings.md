@@ -67,7 +67,9 @@ only).
 - 2026-12-22 (scope addition, review-group-3 W1): `src/migrations/decisions.py` refuses every same-name
   coded/plain toggle ("same-name toggle has no DDL mapping"). D11/AC18 need a same-name plain->multi `new_empty` (and
   `copy` when empty) toggle, so task-12 relaxes that refusal for a toggle whose multi side has a `flips` entry.
-  `decisions.py` joins task-12's file set.
+  `decisions.py` joins task-12's file set. Corrected after task-12: a same-name toggle is never in `diff.flips`, and
+  the spec refuses a `copy` toggle with a multi side, so the relaxation is "a side is multi and the toggle entry is
+  decided `new_empty`" (no `flips` entry); every other same-name toggle stays refused.
 - 2026-12-22 (review-group-3 W2): the ingest-dicom lock is per XRT row by identity (list the plan's rows, then
   `UPDLOCK, HOLDLOCK` on `RTTreatedPlanDetailsXRTId = ?` before each set read), not a HOLDLOCK on the unindexed
   `RTTreatedPlanId`, which took range locks on the whole XRT table until the plan committed.
@@ -374,3 +376,52 @@ only).
 - W4-N6 (deferred): a pre-#270 scalar SharedValues entry is treated as nothing recorded and stays while the stored set
   is not empty; the SharedValues read precedes the parent-row lock (same as the single-column path). Moot under the
   D14 rebuild.
+
+## task-12
+
+- Files: `src/migrations/mssql_script.py`, `src/migrations/decisions.py` (scope addition), `tests/test_migration_value_tables_script.py`
+  (33 new tests in the classes `TestParentRename`, `TestColumnRename`, `TestFlipSingleToMulti`, `TestFlipMultiToSingle`,
+  `TestFlipUnderRenamedParent`, `TestSameNameToggle`, `TestNameRefusals`), `tests/test_migration_decisions.py` (one test:
+  a same-name toggle with no multi side stays refused even with `new_empty`).
+- Design: after every decision is planned, `_Builder._plan_value_tables` gives each `_old_vts` entry one fate and emits
+  the `sp_rename`s into `rename_tables` straight to the final name (a parent rename plus a column rename gives one rename,
+  no middle name). Order per value table: table, history table, PK (`N'OBJECT'`), the parent id column (if the parent is
+  renamed), the value column (if renamed). Versioning stays ON. FKs are never renamed: the `fk_removed` / `fk_added`
+  name diff already drops the old FKs and adds the new ones; only the set-aside table's parent FK and a kept value
+  table's parent FK under a renamed parent are built by hand (`extra_fk_adds`, `parent_foreign_key_text`).
+- Exact PK rename form (for the container tests; not runnable locally): `EXEC sp_rename '[dbo].[PK_<old>]', 'PK_<new>',
+  N'OBJECT';`.
+- W4-W1 drop order: value tables in `dropped_vts` (a dropped column, a dropped parent, a flip `copy`) are never renamed;
+  the DROP batch still names them by their old name.
+- W4-W1 kept value table under a renamed parent: it IS renamed with its parent (table, history, PK, parent id column),
+  its old-named parent FK is dropped and re-added under the new names; its lookup FK is dropped as always. A kept
+  value table of a kept whole table is left alone (its parent cannot be renamed).
+- W4-W1 guard rows: a multi column rename no longer calls `_rename`/`_expect` (no row for a parent column that does not
+  exist, the parent is not touched). The guard has VT rows by from-schema names; a renamed parent's guard row is its old
+  name. Tests assert both.
+- Group-3 flip under a renamed parent: HANDLED in both directions (`Flip.table` is the new name, the old storage is read
+  through `_old_name`). single -> multi: the column is set aside (or dropped) in the renamed table; multi -> single: the
+  value table is renamed straight to `<NewParent>_<Col>_pre_<stem>` with its parent id column renamed too.
+- Group-3 multi -> single onto a NOT NULL single column: REFUSED at generation time (`MigrationScriptError` naming the
+  table and column, "cannot backfill"). Validation rejects a backfill entry for a flip column as stale, so no backfill
+  can exist. Applies to a same-name multi -> plain toggle too. Hazard to know: under `phi_allowed` a required attribute is
+  NOT NULL, so such a flip is refused there.
+- W4-N1: the flip `copy` pre-check is the first real caller of the multi routing of `_count`; the tests read the
+  generated script end to end (TABLOCKX on the value table, current and history reads, THROW text), single -> multi reads
+  the parent (`IS NOT NULL`), multi -> single reads the value table and its history (`1 = 1`).
+- `copy` with no data: the old storage is dropped (`DROP COLUMN` / versioning OFF + DROP of the table and history), no
+  set-aside name exists. The flip `copy` pre-check runs before the renames, so it uses the from-schema names.
+- Same-name toggle: `decisions.py` relaxes the refusal only for a toggle with a multi side (`old_multi` or `new_multi`)
+  whose entry is decided `new_empty`; a `copy` still gets the unchanged message (and the copy-with-a-multi-side message),
+  every other same-name toggle stays refused. The multi -> plain direction is implemented too (same helper as the flip).
+- Decisions Log vs brief: the log says "whose multi side has a `flips` entry" and mentions `copy` when empty; a same-name
+  toggle is never in `diff.flips` and the spec refuses a `copy` toggle with a multi side, so the brief and spec were
+  followed (decision `new_empty` on the toggle entry; no `flips` entry).
+- Name checks (`_plan_value_tables`): objects that stay (kept value tables incl. those of a kept whole table, set-aside
+  tables) -- table, `<T>History`, `PK_<T>`, parent FK (and both FKs for a kept whole table) -- are compared, ignoring
+  case, with objects the step adds (added tables and histories, created value tables with history and PK, `fk_added`
+  names, renamed value table targets, renamed table targets and their histories). A set-aside table, history table, PK or parent FK name over 128 characters is
+  refused naming the kind, the parent table and the column (the stem is not repeated). Key-element PKs are system
+  named, so only value-table PKs take part.
+- Gotchas: `_lit` emits plain `'...'` (no `N`), `N'COLUMN'` / `N'OBJECT'` for the type argument; the test helper `_renames`
+  parses that. A to-file stem of 110+ characters needs a long file name in `tmp_path`.

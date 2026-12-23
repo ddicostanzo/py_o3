@@ -430,6 +430,14 @@ class TestRefusals:
         monkeypatch.setattr(decisions_module, "classify_diff", lambda o, n: odd)
         _refused(_dec(toggles=[_tog("A", "A")]), old, new, "same-name toggle", "no DDL mapping", f"{T}.A")
 
+    def test_same_name_toggle_without_a_multi_side_stays_refused_even_with_new_empty(self, monkeypatch):
+        # only a plain <-> multi toggle decided new_empty is scriptable (#270 D11); a single coded <-> plain one is not
+        old, new = _pair([_a("A", 1)], [_a("A", 1)])
+        cmp = compare_columns(old.tables[T].columns[0], new.tables[T].columns[0])
+        odd = MigrationDiff(toggles=(Toggle(T, "O3_1_1", "A", "A", "plain_to_coded", cmp),))
+        monkeypatch.setattr(decisions_module, "classify_diff", lambda o, n: odd)
+        _refused(_dec(toggles=[_tog("A", "A", "new_empty")]), old, new, "same-name toggle", "no DDL mapping", f"{T}.A")
+
     # --- NumericCode pair: removal / backfill follow the decision (each case names the entry to add)
 
     def test_not_rename_without_removal_entry(self):

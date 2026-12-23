@@ -25,7 +25,15 @@ column of the parent. The step creates the value tables of an added multi column
 (versioning OFF, then DROP of the table and its history) and leaves every other value table alone: a ``keep`` removal
 leaves the table, its history and its parent FK and drops only its lookup FK. Drift counts and pre-checks of a multi
 column read the value table and its history; the catalog guard has a row for every value table of the ``from`` schema.
-Renames, flips and set-aside of value tables are not planned here yet (a later task adds them).
+A renamed parent table or a renamed multi column renames the value table, its history table, its PK and the renamed id
+or value column (``sp_rename`` with versioning ON); its foreign keys are dropped and re-added under the new names, never
+renamed. A flip (the same column single in one schema and multi in the other) and a same-name plain -> multi toggle
+decided ``new_empty`` set the old storage aside (a column ``<Column>_pre_<to-stem>``, or a value table, its history and
+its PK renamed ``..._pre_<to-stem>`` with its parent FK re-added under the new name); decided ``copy`` it moves no data:
+a pre-check aborts on any stored value, and then the old storage is dropped instead. The step refuses a kept or
+set-aside value table whose name or constraint name equals an object the step adds, a set-aside name over 128
+characters, a multi -> single flip onto a NOT NULL column (the step cannot backfill it), and every message names only
+tables, columns and counts.
 """
 from __future__ import annotations
 
@@ -56,6 +64,8 @@ from sql.data_model_to_sql.foreign_keys import (
     LOOKUP_TABLE_NAME,
     check_lookup_foreign_key_limit,
     coded_columns,
+    parent_foreign_key_name,
+    parent_foreign_key_text,
     value_table_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator, PatientIdentifierHash
@@ -416,6 +426,7 @@ class _Builder:
         self.col_renames = [(e["table"], e["from"], e["to"]) for e in renames.get("columns") or []
                             if e.get("decision") == "rename"]
         self.toggle_decision = {(e["table"], e["from"], e["to"]): e["decision"] for e in d.get("toggles") or []}
+        self.flip_decision = {(e["table"], e["column"]): e["decision"] for e in d.get("flips") or []}
         self.type_decision = {(e["table"], e["column"]): e["decision"] for e in d.get("type_changes") or []}
         self.removal = {(e["table"], e["column"]): e["decision"] for e in d.get("removals") or []}
         backfills = d.get("backfills") or []
@@ -430,6 +441,9 @@ class _Builder:
         self.created_vts: dict[str, tuple[str, ColumnDef]] = {}
         self.dropped_vts: list[str] = []  # a dropped multi column's table and every value table of a dropped parent
         self.kept_vts: set[str] = set()  # value tables of a multi column whose removal decision is keep
+        self.aside_vts: set[str] = set()  # value tables a multi -> single flip or toggle (new_empty) sets aside
+        self.extra_fk_adds: list[ForeignKey] = []  # parent FKs re-added under a renamed or set-aside value table
+        self._vt_column_renames: dict[tuple[str, str], str] = {}  # (old parent, old column) -> new column, multi only
         self._model: O3DataModel | None = None
         self._defaults = 0
 
@@ -512,6 +526,12 @@ class _Builder:
         for table, old_name, new_name in self.col_renames:
             old_col, new_col = self._oc(table, old_name), self._nc(table, new_name)
             produced.add((table, new_name))
+            if old_col.multi or new_col.multi:  # the values are in a value table: nothing in the parent is renamed
+                if old_col.multi != new_col.multi:  # decisions refuse it (a rename and a flip); fail closed anyway
+                    raise MigrationScriptError(f"rename of {table}.{old_name} -> {new_name} changes the column between "
+                                               f"single and multi storage (a rename and a flip in one step)")
+                self._vt_column_renames[(self._old_name(table), old_name)] = new_name
+                continue
             if self.type_decision.get((table, new_name)) == "new_empty":
                 self._aside(table, old_col)
                 self._add(table, new_col)
@@ -522,7 +542,14 @@ class _Builder:
             decision = self.toggle_decision[(toggle.table, toggle.old, toggle.new)]
             new_col = self._nc(toggle.table, toggle.new)
             produced.add((toggle.table, toggle.new))
-            if decision == "copy":
+            if toggle.old == toggle.new:  # same-name plain <-> multi (decisions refuses every other same-name toggle)
+                old_col = self._oc(toggle.table, toggle.old)
+                if decision != "new_empty" or not (old_col.multi or new_col.multi):
+                    raise MigrationScriptError(f"toggle {toggle.table}.{toggle.old} keeps its name: only a plain <-> "
+                                               f"multi toggle decided new_empty can be scripted")
+                self._retire(toggle.table, old_col, copy=False)
+                self._add_stored(toggle.table, old_col, new_col)
+            elif decision == "copy":
                 old_col = self._oc(toggle.table, toggle.old)
                 self._rename(toggle.table, old_col, toggle.new)
                 self._convert(toggle.table, old_col, new_col, copy=True)
@@ -573,6 +600,14 @@ class _Builder:
             self.touched.add(child)
             self._expect(child, self._old_cols[(child, old_col)])
             self.rename_tables.append(f"EXEC sp_rename {_lit(_t(child) + '.' + _q(old_col))}, {_lit(new_col)}, N'COLUMN';")
+        for flip in self.diff.flips:
+            decision = self.flip_decision.get((flip.table, flip.column))
+            if decision not in ("new_empty", "copy"):
+                raise MigrationScriptError(f"flip {flip.table}.{flip.column} has no usable decision (new_empty or "
+                                           f"copy)")
+            old_col, new_col = self._oc(flip.table, flip.column), self._nc(flip.table, flip.column)
+            self._retire(flip.table, old_col, copy=decision == "copy")
+            self._add_stored(flip.table, old_col, new_col)
         for table in self.dropped_tables:
             self.touched.add(table)
             self.guard_tables.add(table)
@@ -582,7 +617,129 @@ class _Builder:
             for col in self.new.tables[table].columns:
                 if col.multi:
                     self.created_vts[value_table_name(table, col.name)] = (table, col)
+        self._plan_value_tables()
         self._drift()
+
+    def _retire(self, table: str, old_col: ColumnDef, *, copy: bool) -> None:
+        """
+        Plan what happens to the old storage of a column that is single in one schema and multi in the other.
+
+        ``table`` is the new table name; the old storage is under ``_old_name(table)``. ``copy`` moves no data: a
+        pre-check aborts on any stored value (a non-NULL parent column, or any value row, in the current or the history
+        table), then the old storage is dropped. Otherwise it is set aside: a column is renamed ``<Column>_pre_<stem>``
+        and made nullable, a value table is renamed (see ``_plan_value_tables``). Nothing is written or destroyed.
+        """
+        old_table = self._old_name(table)
+        stored_table, stored_column = self._stored(old_table, old_col)
+        if copy:
+            cond = "1 = 1" if old_col.multi else f"{_q(old_col.name)} IS NOT NULL"
+            self._count(stored_table, stored_column, "flip-copy", cond)
+        if old_col.multi:
+            if copy:
+                self.dropped_vts.append(stored_table)
+            else:
+                self.aside_vts.add(stored_table)
+        elif copy:
+            self._expect(table, old_col)
+            self._touch(table)
+            self._no_default(table, old_col, "dropping the column")
+            self.ddl_drop.append(f"ALTER TABLE {_t(table)} DROP COLUMN {_q(old_col.name)};")
+        else:
+            self._aside(table, old_col)
+
+    def _add_stored(self, table: str, old_col: ColumnDef, new_col: ColumnDef) -> None:
+        """Add the new storage after ``_retire``; a single column that follows a value table must be nullable."""
+        if old_col.multi and not new_col.multi and not new_col.nullable:
+            raise MigrationScriptError(f"{table}.{new_col.name} changes from multi to single storage and is NOT NULL "
+                                       f"in the 'to' schema: the step cannot backfill it (the table's rows would have "
+                                       f"no value)")
+        self._add(table, new_col)
+
+    @staticmethod
+    def _object_names(table: str) -> tuple[str, str, str]:
+        """The value table's own objects: the table, its history table and its primary key (``PK_<table>``)."""
+        return table, f"{table}History", _MSSQL_DIALECT.identifier(f"PK_{table}").strip('"[]')
+
+    def _plan_value_tables(self) -> None:
+        """
+        Give every value table of the ``from`` schema its one fate and emit the renames (``rename_tables``).
+
+        A table the step drops (a dropped column or parent, a ``copy`` flip) is left under its old name: the DROP batch
+        runs after the renames and names it as it is. A value table of a kept whole table is left alone. Every other
+        value table is renamed when its parent table or its column is renamed, or set aside by a flip (the table, its
+        history table and its PK, ``<name>_pre_<to-stem>``): one ``sp_rename`` per object, straight to the final name,
+        with versioning ON. A value table that a ``keep`` removal leaves behind follows its parent's rename like a kept
+        column does. Foreign keys are never renamed: the old ones are dropped (``foreign_keys``) and a parent FK is
+        re-added under the final names here. Refuses a set-aside name over 128 characters, then checks the names
+        (``_check_names``).
+        """
+        kept_names: dict[str, str] = {}  # lower-cased name -> description, of objects that stay or are set aside
+        added_names: dict[str, str] = {}  # lower-cased name -> description, of objects the step adds or renames to
+        for name, (parent, col) in self._old_vts.items():
+            if name in self.dropped_vts:
+                continue
+            if parent in self.kept_tables:  # left alone, with both its FKs
+                self._note(kept_names, f"kept value table {name}", self._object_names(name))
+                self._note(kept_names, f"kept value table {name}",
+                           tuple(fk.name for fk in self.old.tables[parent].foreign_keys if fk.table == name))
+                continue
+            new_parent = self.table_renames.get(parent, parent)
+            new_col = self._vt_column_renames.get((parent, col.name), col.name)
+            target = value_table_name(new_parent, new_col)
+            aside = name in self.aside_vts
+            if aside:
+                target = f"{target}_pre_{self.stem}"
+            fk_name = parent_foreign_key_name(target, new_parent, _MSSQL)
+            if aside:
+                objects = zip(("table", "history table", "primary key", "foreign key"),
+                              (*self._object_names(target), fk_name), strict=True)
+                too_long = [what for what, obj in objects if len(obj) > 128]
+                if too_long:
+                    raise MigrationScriptError(f"the set-aside {too_long[0]} name for {parent}.{col.name} exceeds 128 "
+                                               f"characters")
+            if target != name:
+                self._rename_value_table(name, target, parent, new_parent, col.name, new_col)
+            if aside or (name in self.kept_vts and new_parent != parent):
+                self.extra_fk_adds.append(ForeignKey(fk_name, target, new_parent,
+                                                     parent_foreign_key_text(target, new_parent, _MSSQL)))
+            if aside:
+                self._note(kept_names, f"set-aside value table {target}", (*self._object_names(target), fk_name))
+            elif name in self.kept_vts:
+                self._note(kept_names, f"kept value table {target}", (*self._object_names(target), fk_name))
+            elif target != name:
+                self._note(added_names, f"renamed value table {target}", self._object_names(target))
+        for table in self.diff.added_tables:
+            self._note(added_names, f"added table {table}", (table, f"{table}History"))
+        for table in self.table_renames.values():
+            self._note(added_names, f"renamed table {table}", (table, f"{table}History"))
+        for name in self.created_vts:
+            self._note(added_names, f"added value table {name}", self._object_names(name))
+        for fk in self.diff.fk_added:
+            self._note(added_names, f"added foreign key {fk.name}", (fk.name,))
+        for lowered, description in kept_names.items():
+            if lowered in added_names:
+                raise MigrationScriptError(f"{description} and {added_names[lowered]} would have the same object name "
+                                           f"{lowered!r}: SQL Server object names are schema-wide and compare ignoring "
+                                           f"case")
+
+    @staticmethod
+    def _note(registry: dict[str, str], description: str, names: tuple[str, ...]) -> None:
+        for name in names:
+            registry.setdefault(name.lower(), description)
+
+    def _rename_value_table(self, old: str, new: str, old_parent: str, new_parent: str, old_col: str,
+                            new_col: str) -> None:
+        """``sp_rename`` of a value table, its history table, its PK, then its parent id and value columns."""
+        old_pk, new_pk = self._object_names(old)[2], self._object_names(new)[2]
+        self.rename_tables += [
+            f"EXEC sp_rename {_lit(_t(old))}, {_lit(new)};",
+            f"EXEC sp_rename {_lit(_t(old + 'History'))}, {_lit(new + 'History')};",
+            f"EXEC sp_rename {_lit(_t(old_pk))}, {_lit(new_pk)}, N'OBJECT';",
+        ]
+        for before, after in ((f"{old_parent}Id", f"{new_parent}Id"), (old_col, new_col)):
+            if before != after:
+                self.rename_tables.append(f"EXEC sp_rename {_lit(_t(new) + '.' + _q(before))}, {_lit(after)}, "
+                                          f"N'COLUMN';")
 
     @staticmethod
     def _alter(table: str, column: str, sql_type: str, nullable: bool) -> str:
@@ -702,20 +859,23 @@ class _Builder:
 
     def _value_table_fk(self, fk: ForeignKey, removed: bool, drops: list[ForeignKey]) -> None:
         """
-        Plan one FK of an existing value table (#270): append it to ``drops`` or leave it alone, never re-add it here.
+        Plan one FK of an existing value table (#270): append it to ``drops`` or leave it alone (re-adds are planned
+        elsewhere: ``fk_added``, ``extra_fk_adds``).
 
         A value table is not touched by a changed parent (the parent's identity column does not change), so its FKs
         are not dropped and re-added with the parent's. The two FKs go only with a ``from``-schema FK that the ``to``
-        schema lacks (``removed``): a dropped column or parent, or the lookup FK of a kept column. The parent FK of a
-        kept column stays by an explicit branch (the table, its history and that FK stay, the lookup FK is dropped, as
-        a kept column's FK is today), and so do both FKs of a value table of a kept parent table.
+        schema lacks (``removed``): a dropped column or parent, a column or parent that is renamed (the new FKs are in
+        ``fk_added``), a flipped column, or the lookup FK of a kept column. The parent FK of a kept column stays by an
+        explicit branch (the table, its history and that FK stay, the lookup FK is dropped, as a kept column's FK is
+        today) unless its parent table is renamed: then it is dropped here and ``_plan_value_tables`` re-adds it under
+        the new names. Both FKs of a value table of a kept parent table stay.
         """
         parent = self._old_vts[fk.table][0]
         if parent in self.kept_tables:
             return
         if fk.table in self.kept_vts:
-            if fk.referenced_table == LOOKUP_TABLE_NAME:
-                drops.append(fk)
+            if fk.referenced_table == LOOKUP_TABLE_NAME or parent in self.table_renames:
+                drops.append(fk)  # the parent FK of a value table that follows a renamed parent is re-added
             return
         if removed:
             drops.append(fk)
@@ -726,7 +886,7 @@ class _Builder:
         renamed_old = set(self.table_renames)
         new_fks = {fk.name: fk for t in self.new.tables.values() for fk in t.foreign_keys}
         drops: list[ForeignKey] = []
-        adds: dict[str, ForeignKey] = {fk.name: fk for fk in self.diff.fk_added}
+        adds: dict[str, ForeignKey] = {fk.name: fk for fk in [*self.diff.fk_added, *self.extra_fk_adds]}
         for fk in [f for t in self.old.tables.values() for f in t.foreign_keys] + self._owned_fks():
             if fk.table in self._old_vts:  # a value table's FK (it is a key of no snapshot table)
                 self._value_table_fk(fk, fk in removed, drops)

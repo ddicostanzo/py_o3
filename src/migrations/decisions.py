@@ -455,7 +455,9 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     that is not exactly ``true``, that also has a value, or that is on a column that is not coded or whose list has an
     Unknown-like member. For multi-coded columns (#270) it also refuses: a flip with no ``flips`` entry, a ``TODO`` or
     invalid decision on one (``new_empty`` or ``copy``), a stale one; a ``copy`` toggle with a multi side; a backfill
-    on a multi column; and a rename between a single and a multi column (a rename and a flip in one step).
+    on a multi column; and a rename between a single and a multi column (a rename and a flip in one step). A
+    same-name coded flag change is refused as having no DDL mapping, except a plain <-> multi toggle decided
+    ``new_empty`` (the script sets the old storage aside as a flip does).
 
     The ``relabels`` section of a draft is information only and is not read here.
 
@@ -508,8 +510,14 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         category = item.comparison.type_category
         if category is not None and category not in DDL_TYPE_CATEGORIES:
             problems.add(f"change kind '{category}' has no DDL mapping: {item.table}.{item.old} -> {item.new}")
+    toggle_entries = decisions.get("toggles")
+    same_name_new_empty = {(e["table"], e["from"]) for e in (toggle_entries if isinstance(toggle_entries, list) else [])
+                           if isinstance(e, dict) and isinstance(e.get("table"), str) and isinstance(e.get("from"), str)
+                           and e.get("from") == e.get("to") and e.get("decision") == "new_empty"}
     for t in diff.toggles:
-        if t.old == t.new:
+        # #270 D11: a same-name plain <-> multi toggle with new_empty sets the old storage aside as a flip does; every
+        # other same-name toggle (and a copy, which would write data) stays refused
+        if t.old == t.new and not ((t.old_multi or t.new_multi) and (t.table, t.old) in same_name_new_empty):
             problems.add(f"change kind 'same-name toggle' has no DDL mapping: {t.table}.{t.old} "
                          f"changes its coded flag without a new name")
 

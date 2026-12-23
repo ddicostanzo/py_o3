@@ -553,3 +553,432 @@ class TestPreCheckRouting:
         builder._convert(P, column, column, copy=True)
         assert builder.locked == [P]
         assert re.findall(r"FROM \[dbo\]\.\[(\w+)\] WHERE", "\n".join(builder.checks)) == [P, f"{P}History"]
+
+
+# ---------------------------------------------------------------- task-12: renames, flips, set-aside, name refusals
+
+R = "SYNTHETICR"  # the new name of P in a rename step
+STEM = "SYN_NEW"  # the to-stem of the synthetic steps (the to file is SYN_NEW.json)
+
+
+def _entry(**fields) -> dict:
+    return {**fields, "reason": "SYNTHETIC reason"}
+
+
+def _run(tmp_path: Path, old: list[dict], new: list[dict], *, new_file: str = "SYN_NEW.json", **sections):
+    """
+    Validate and script a synthetic step with any decision sections (``removals``, ``tables``, ``columns``,
+    ``toggles``, ``flips``, ``backfills``, ``type_changes``); returns ``(validated, script)``.
+    """
+    old_path, new_path = _write(tmp_path / "SYN_OLD.json", *old), _write(tmp_path / new_file, *new)
+    decisions = {"version": 1, "from": {"file": old_path.name, "sha256": sha256_of(old_path)},
+                 "to": {"file": new_path.name, "sha256": sha256_of(new_path)},
+                 "renames": {"tables": sections.get("tables", []), "columns": sections.get("columns", [])},
+                 "toggles": sections.get("toggles", []), "type_changes": sections.get("type_changes", []),
+                 "removals": sections.get("removals", []), "backfills": sections.get("backfills", [])}
+    if "flips" in sections:
+        decisions["flips"] = sections["flips"]
+    flags = sections.get("flags") or {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        validated = load_decisions(decisions, tmp_path, **flags)
+        return validated, migration_script(validated, canonical_build_flags(**flags), schemas_dir=tmp_path)
+
+
+def _renames(script: str) -> list[tuple[str, str, str | None]]:
+    """``(object, new name, type)`` of every ``sp_rename`` of the script, objects without the ``[dbo].`` prefix."""
+    found = re.findall(r"^EXEC sp_rename '([^']*)', '([^']*)'(?:, N'(\w+)')?;$", script, re.M)
+    bare = lambda text: text.replace("[dbo].", "").replace("[", "").replace("]", "")  # noqa: E731
+    return [(bare(old), new, kind or None) for old, new, kind in found]
+
+
+def _vt_renames(script: str, name: str) -> list[tuple[str, str, str | None]]:
+    """The ``sp_rename`` statements that name the value table or its history (as the table or as the container)."""
+    return [r for r in _renames(script) if r[0].split(".")[0] in (name, f"{name}History", f"PK_{name}")]
+
+
+def _plan_value_table(table: str, n: int = 1) -> dict:
+    return _table(table, n, _attribute(table, "Plan", 1, LIST, multi=True), _attribute(table, "Kind", 2, LIST))
+
+
+class TestParentRename:
+    def _step(self, tmp_path, **sections):
+        return _run(tmp_path, [_plan_value_table(P), _table(Q, 2, _attribute(Q, "Other", 9, LIST))],
+                    [_plan_value_table(R), _table(Q, 2, _attribute(Q, "Other", 9, LIST))],
+                    tables=[_entry(**{"from": P, "to": R, "decision": "rename"})], **sections)
+
+    def test_renames_the_value_table_its_history_pk_and_parent_id_column_with_versioning_on(
+            self, multi_value_storage, tmp_path):
+        validated, script = self._step(tmp_path)
+        old, new = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
+        assert _vt_renames(script, old) == [
+            (old, new, None), (f"{old}History", f"{new}History", None), (f"PK_{old}", f"PK_{new}", "OBJECT")]
+        assert (f"{new}.{P}Id", f"{R}Id", "COLUMN") in _renames(script)
+        assert "SYSTEM_VERSIONING = OFF" not in script and "DROP TABLE" not in script
+        # the whole rename batch runs before the column and FK-add batches
+        batches = _batches(script)
+        assert _first(batches, f"sp_rename '[dbo].[{old}]'") < _first(batches, "ADD CONSTRAINT")
+
+    def test_foreign_keys_are_dropped_and_re_added_never_renamed(self, multi_value_storage, tmp_path):
+        _, script = self._step(tmp_path)
+        old, new = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
+        dropped = set(_dropped_constraints(script))
+        assert {(old, parent_foreign_key_name(old, P, MSSQL)), (old, coded_foreign_key_name(old, "PlanId", MSSQL))} \
+            <= dropped
+        added = {(t, c) for t, c, _ in _added_constraints(script)}
+        assert {(new, parent_foreign_key_name(new, R, MSSQL)), (new, coded_foreign_key_name(new, "PlanId", MSSQL))} \
+            <= added
+        assert not [r for r in _renames(script) if r[1].startswith("fk_") or r[0].startswith("fk_")]
+        assert not [r for r in _renames(script) if r[2] == "OBJECT" and not r[1].startswith("PK_")]
+
+    def test_the_guard_checks_the_from_schema_names(self, multi_value_storage, tmp_path):
+        _, script = self._step(tmp_path)
+        old = value_table_name(P, "PlanId")
+        guard = _batches(script)[1]
+        assert f"('{old}', NULL, NULL, NULL, NULL, NULL, NULL)" in guard
+        assert f"('{old}', '{P}Id', 'int', NULL, NULL, NULL, 0)" in guard
+        assert f"('{old}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in guard
+        assert R not in guard and value_table_name(R, "PlanId") not in guard
+
+    def test_a_dropped_value_table_under_a_renamed_parent_is_dropped_under_its_old_name(
+            self, multi_value_storage, tmp_path):
+        new = [_table(R, 1, _attribute(R, "Kind", 2, LIST))]
+        validated, script = _run(tmp_path, [_plan_value_table(P)], new,
+                                 tables=[_entry(**{"from": P, "to": R, "decision": "rename"})],
+                                 removals=[_removal(R, "PlanId", "drop")])
+        old = value_table_name(P, "PlanId")
+        assert _vt_renames(script, old) == []  # a table that is dropped is not renamed first
+        batches = [b[len(PREFIX) + 1:] for b in _batches(script)[2:]]
+        off = next(i for i, b in enumerate(batches) if f"[dbo].[{old}] SET (SYSTEM_VERSIONING = OFF)" in b)
+        assert batches[off + 1].splitlines()[:2] == [f"DROP TABLE [dbo].[{old}];", f"DROP TABLE [dbo].[{old}History];"]
+        assert value_table_name(R, "PlanId") not in script
+
+    def test_a_kept_value_table_under_a_renamed_parent_follows_its_parent(self, multi_value_storage, tmp_path):
+        new = [_table(R, 1, _attribute(R, "Kind", 2, LIST))]
+        _, script = _run(tmp_path, [_plan_value_table(P)], new,
+                         tables=[_entry(**{"from": P, "to": R, "decision": "rename"})],
+                         removals=[_removal(R, "PlanId", "keep")])
+        old, new_name = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
+        assert (old, new_name, None) in _vt_renames(script, old) and (f"PK_{old}", f"PK_{new_name}", "OBJECT") \
+            in _vt_renames(script, old)
+        dropped, added = set(_dropped_constraints(script)), {(t, c) for t, c, _ in _added_constraints(script)}
+        assert (old, parent_foreign_key_name(old, P, MSSQL)) in dropped  # the old-named FK is dropped ...
+        assert (new_name, parent_foreign_key_name(new_name, R, MSSQL)) in added  # ... and re-added under the new names
+        assert (old, coded_foreign_key_name(old, "PlanId", MSSQL)) in dropped
+        assert not any(t == new_name and c.startswith("fk_") and "PlanId" in c for t, c in added)  # no lookup FK back
+        assert "SYSTEM_VERSIONING = OFF" not in script
+
+
+class TestColumnRename:
+    def _step(self, tmp_path, *, parent_renamed=False):
+        table = R if parent_renamed else P
+        old = [_table(P, 1, _attribute(P, "Plan", 1, LIST, multi=True), _attribute(P, "Kind", 2, LIST))]
+        new = [_table(table, 1, _attribute(table, "Sched", 1, LIST, multi=True), _attribute(table, "Kind", 2, LIST))]
+        tables = [_entry(**{"from": P, "to": R, "decision": "rename"})] if parent_renamed else []
+        return _run(tmp_path, old, new, tables=tables,
+                    columns=[_entry(table=table, **{"from": "PlanId", "to": "SchedId", "decision": "rename"})])
+
+    def test_renames_the_value_table_history_pk_and_value_column(self, multi_value_storage, tmp_path):
+        validated, script = self._step(tmp_path)
+        old, new = value_table_name(P, "PlanId"), value_table_name(P, "SchedId")
+        assert _vt_renames(script, old) == [
+            (old, new, None), (f"{old}History", f"{new}History", None), (f"PK_{old}", f"PK_{new}", "OBJECT")]
+        assert (f"{new}.PlanId", "SchedId", "COLUMN") in _renames(script)
+        assert not [r for r in _renames(script) if r[0].startswith(f"{P}.")]  # the parent's columns are not renamed
+        assert "SYSTEM_VERSIONING = OFF" not in script
+        added = {(t, c) for t, c, _ in _added_constraints(script)}
+        assert {(new, parent_foreign_key_name(new, P, MSSQL)), (new, coded_foreign_key_name(new, "SchedId", MSSQL))} \
+            <= added
+        assert (old, coded_foreign_key_name(old, "PlanId", MSSQL)) in set(_dropped_constraints(script))
+        assert not [r for r in _renames(script) if r[1].startswith("fk_") or r[0].startswith("fk_")]
+
+    def test_the_guard_has_no_row_for_a_parent_column_that_does_not_exist(self, multi_value_storage, tmp_path):
+        _, script = self._step(tmp_path)
+        guard = _batches(script)[1]
+        old = value_table_name(P, "PlanId")
+        assert f"('{P}', 'PlanId'," not in guard and f"('{P}', 'SchedId'," not in guard
+        assert f"('{old}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in guard
+        assert f"('{old}', '{P}Id', 'int', NULL, NULL, NULL, 0)" in guard
+
+    def test_the_parent_is_not_touched_by_a_multi_column_rename(self, multi_value_storage, tmp_path):
+        _, script = self._step(tmp_path)
+        assert _table_actions(script, P) == []
+        assert (P, coded_foreign_key_name(P, "KindId", MSSQL)) not in set(_dropped_constraints(script))
+
+    def test_a_parent_rename_and_a_column_rename_rename_the_value_table_once_to_its_final_name(
+            self, multi_value_storage, tmp_path):
+        _, script = self._step(tmp_path, parent_renamed=True)
+        old, final = value_table_name(P, "PlanId"), value_table_name(R, "SchedId")
+        assert _vt_renames(script, old) == [
+            (old, final, None), (f"{old}History", f"{final}History", None), (f"PK_{old}", f"PK_{final}", "OBJECT")]
+        assert [r for r in _renames(script) if r[0].startswith(f"{final}.")] == [
+            (f"{final}.{P}Id", f"{R}Id", "COLUMN"), (f"{final}.PlanId", "SchedId", "COLUMN")]
+        assert not [r for r in _renames(script) if value_table_name(R, "PlanId") in r[0] + r[1]]  # no middle name
+
+
+def _flip_step(tmp_path, direction: str, decision: str, *, parent_renamed: bool = False, allow: str = "Yes",
+               new_file: str = "SYN_NEW.json"):
+    """A one-column flip (``PlanId``), optionally under a renamed parent; ``direction``: single_to_multi or reverse."""
+    to_multi = direction == "single_to_multi"
+    table = R if parent_renamed else P
+
+    def make(name: str, multi: bool) -> dict:
+        return _table(name, 1, _attribute(name, "Plan", 1, LIST, multi=multi, allow=allow),
+                      _attribute(name, "Kind", 2, LIST))
+
+    tables = [_entry(**{"from": P, "to": R, "decision": "rename"})] if parent_renamed else []
+    return _run(tmp_path, [make(P, not to_multi)], [make(table, to_multi)], tables=tables, new_file=new_file,
+                flips=[_entry(table=table, column="PlanId", decision=decision)])
+
+
+class TestFlipSingleToMulti:
+    def test_new_empty_sets_the_column_aside_nullable_and_creates_the_value_table(self, multi_value_storage, tmp_path):
+        validated, script = _flip_step(tmp_path, "single_to_multi", "new_empty", allow="No")
+        name = value_table_name(P, "PlanId")
+        assert [f.direction for f in validated.diff.flips] == ["single_to_multi"]
+        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"ALTER TABLE [dbo].[{P}] ALTER COLUMN [PlanId_pre_{STEM}] varchar(32) NULL;" in script  # now nullable
+        assert list(_create_blocks(script)) == [name]
+        assert {(t, c) for t, c, _ in _added_constraints(script)} >= {
+            (name, parent_foreign_key_name(name, P, MSSQL)), (name, coded_foreign_key_name(name, "PlanId", MSSQL))}
+        assert (P, coded_foreign_key_name(P, "PlanId", MSSQL)) in set(_dropped_constraints(script))  # the old lookup FK
+        assert not re.search(r"DROP COLUMN \[PlanId", script)  # nothing is destroyed
+        assert f"('{P}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in _batches(script)[1]  # the old column is expected
+
+    def test_new_empty_of_a_nullable_column_needs_no_alter(self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "single_to_multi", "new_empty")
+        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert "ALTER COLUMN [PlanId_pre" not in script
+
+    def test_copy_aborts_on_any_value_in_the_current_or_history_table_then_drops_the_column(
+            self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "single_to_multi", "copy")
+        name = value_table_name(P, "PlanId")
+        pre = _batches(script)[2]  # the first post-guard batch
+        assert f"SELECT @n = COUNT(*) FROM [dbo].[{P}] WITH (TABLOCKX, HOLDLOCK);" in pre
+        for scope, table in (("current", P), ("history", f"{P}History")):
+            assert f"SELECT @n = COUNT(*) FROM [dbo].[{table}] WHERE [PlanId] IS NOT NULL;" in pre
+            assert f"pre-check flip-copy failed: {P}.PlanId ({scope}): " in pre
+        assert pre.count("THROW 50002, @msg, 1;") >= 2
+        assert f"ALTER TABLE [dbo].[{P}] DROP COLUMN [PlanId];" in script
+        assert "_pre_" not in script  # dropped, not set aside
+        assert list(_create_blocks(script)) == [name]
+
+    def test_no_data_statement_and_pure_ascii(self, multi_value_storage, tmp_path):
+        for decision in ("new_empty", "copy"):
+            _, script = _flip_step(tmp_path, "single_to_multi", decision)
+            assert script.isascii()
+            for batch in _batches(script)[2:]:
+                if "MERGE [dbo].[StandardValuesLookup]" in batch:
+                    continue
+                text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
+                assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE)
+
+
+class TestFlipMultiToSingle:
+    def test_new_empty_sets_the_table_history_and_pk_aside_and_re_adds_the_parent_fk(
+            self, multi_value_storage, tmp_path):
+        validated, script = _flip_step(tmp_path, "multi_to_single", "new_empty")
+        name = value_table_name(P, "PlanId")
+        aside = f"{name}_pre_{STEM}"
+        assert [f.direction for f in validated.diff.flips] == ["multi_to_single"]
+        assert _vt_renames(script, name) == [
+            (name, aside, None), (f"{name}History", f"{aside}History", None), (f"PK_{name}", f"PK_{aside}", "OBJECT")]
+        dropped = set(_dropped_constraints(script))
+        assert {(name, coded_foreign_key_name(name, "PlanId", MSSQL)),
+                (name, parent_foreign_key_name(name, P, MSSQL))} <= dropped
+        added = {(t, c, r) for t, c, r in _added_constraints(script)}
+        assert (aside, parent_foreign_key_name(aside, P, MSSQL), P) in added  # re-added under the set-aside name
+        assert not [a for a in added if a[0] == aside and a[2] == LOOKUP_TABLE_NAME]  # the lookup FK is gone
+        assert (P, coded_foreign_key_name(P, "PlanId", MSSQL), LOOKUP_TABLE_NAME) in added  # the single column's FK
+        assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NULL;" in script.replace("ADD PlanId", "ADD [PlanId]")
+        assert "SYSTEM_VERSIONING = OFF" not in script and "DROP TABLE" not in script
+        assert not [r for r in _renames(script) if r[1].startswith("fk_") or r[0].startswith("fk_")]
+        # the guard still expects the from-schema value table and no parent column
+        guard = _batches(script)[1]
+        assert f"('{name}', NULL, NULL, NULL, NULL, NULL, NULL)" in guard and f"('{P}', 'PlanId'," not in guard
+
+    def test_the_rename_batch_runs_before_the_column_is_added_and_the_foreign_keys(self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "multi_to_single", "new_empty")
+        name = value_table_name(P, "PlanId")
+        batches = _batches(script)
+        assert _first(batches, f"sp_rename '[dbo].[{name}]'") < _first(batches, f"ALTER TABLE [dbo].[{P}] ADD") \
+            < _first(batches, "ADD CONSTRAINT")
+
+    def test_copy_aborts_on_any_value_row_in_the_current_or_history_table_then_drops_the_table(
+            self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "multi_to_single", "copy")
+        name = value_table_name(P, "PlanId")
+        pre = _batches(script)[2]
+        assert f"SELECT @n = COUNT(*) FROM [dbo].[{name}] WITH (TABLOCKX, HOLDLOCK);" in pre  # the value table, not P
+        assert f"[dbo].[{P}] WITH (TABLOCKX" not in pre
+        for scope, table in (("current", name), ("history", f"{name}History")):
+            assert f"SELECT @n = COUNT(*) FROM [dbo].[{table}] WHERE 1 = 1;" in pre
+            assert f"pre-check flip-copy failed: {name}.PlanId ({scope}): " in pre
+        assert _vt_renames(script, name) == [] and "_pre_" not in script
+        batches = [b[len(PREFIX) + 1:] for b in _batches(script)[2:]]
+        off_text = f"ALTER TABLE [dbo].[{name}] SET (SYSTEM_VERSIONING = OFF);"
+        off = next(i for i, b in enumerate(batches) if b == off_text)
+        assert batches[off + 1] == f"DROP TABLE [dbo].[{name}];\nDROP TABLE [dbo].[{name}History];"
+        assert f"ALTER TABLE [dbo].[{P}] ADD" in script
+        assert not [a for a in _added_constraints(script) if a[0] == name]
+
+    def test_a_not_null_single_column_is_refused_because_nothing_can_backfill_it(self, multi_value_storage, tmp_path):
+        with pytest.raises(MigrationScriptError) as raised:
+            _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No")
+        text = str(raised.value)
+        assert f"{P}.PlanId" in text and "NOT NULL" in text and "cannot backfill" in text
+
+
+class TestFlipUnderRenamedParent:
+    def test_single_to_multi_sets_the_column_aside_in_the_renamed_table_and_creates_the_new_value_table(
+            self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "single_to_multi", "new_empty", parent_renamed=True)
+        new = value_table_name(R, "PlanId")
+        assert f"EXEC sp_rename '[dbo].[{P}]', '{R}';" in script
+        assert f"EXEC sp_rename '[dbo].[{R}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert list(_create_blocks(script)) == [new]
+        batches = _batches(script)
+        assert _first(batches, f"EXEC sp_rename '[dbo].[{P}]'") < _first(batches, f"sp_rename '[dbo].[{R}].[PlanId]'")
+        guard = _batches(script)[1]
+        assert f"('{P}', 'PlanId'," in guard and f"('{R}'," not in guard  # the from-schema names
+
+    def test_single_to_multi_copy_reads_the_old_table_name_before_the_rename(self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "single_to_multi", "copy", parent_renamed=True)
+        pre = _batches(script)[2]
+        assert f"FROM [dbo].[{P}] WHERE [PlanId] IS NOT NULL;" in pre and f"FROM [dbo].[{P}History] WHERE" in pre
+        assert f"ALTER TABLE [dbo].[{R}] DROP COLUMN [PlanId];" in script
+
+    def test_multi_to_single_renames_the_value_table_straight_to_the_set_aside_name_of_the_new_parent(
+            self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "multi_to_single", "new_empty", parent_renamed=True)
+        old = value_table_name(P, "PlanId")
+        aside = f"{value_table_name(R, 'PlanId')}_pre_{STEM}"
+        assert _vt_renames(script, old) == [
+            (old, aside, None), (f"{old}History", f"{aside}History", None), (f"PK_{old}", f"PK_{aside}", "OBJECT")]
+        assert (f"{aside}.{P}Id", f"{R}Id", "COLUMN") in _renames(script)
+        assert (aside, parent_foreign_key_name(aside, R, MSSQL), R) in set(_added_constraints(script))
+        assert (old, parent_foreign_key_name(old, P, MSSQL)) in set(_dropped_constraints(script))
+        assert (old, coded_foreign_key_name(old, "PlanId", MSSQL)) in set(_dropped_constraints(script))
+
+    def test_multi_to_single_copy_drops_the_value_table_under_its_old_name(self, multi_value_storage, tmp_path):
+        _, script = _flip_step(tmp_path, "multi_to_single", "copy", parent_renamed=True)
+        old = value_table_name(P, "PlanId")
+        assert _vt_renames(script, old) == []
+        assert f"DROP TABLE [dbo].[{old}];" in script and f"[dbo].[{old}] WITH (TABLOCKX" in _batches(script)[2]
+        assert f"ALTER TABLE [dbo].[{R}] ADD" in script
+
+
+# a placeholder-only list is plain text with an Id suffix; the same attribute with real values and the flag is multi
+PLACEHOLDER = ("Reference System(s) for Values: SYNTHETIC_ICD",)
+
+
+def _toggle_step(tmp_path, direction: str, decision: str, *, allow: str = "No", new_file: str = "SYN_NEW.json"):
+    """A same-name toggle of ``PlanId``: ``plain_to_multi`` or ``multi_to_plain`` (``allow``: the plain nulls)."""
+    plain = _table(P, 1, _attribute(P, "Plan", 1, PLACEHOLDER, allow=allow), _attribute(P, "Kind", 2, LIST))
+    multi = _table(P, 1, _attribute(P, "Plan", 1, LIST, multi=True), _attribute(P, "Kind", 2, LIST))
+    old, new = ([plain], [multi]) if direction == "plain_to_multi" else ([multi], [plain])
+    return _run(tmp_path, old, new, new_file=new_file,
+                toggles=[_entry(table=P, **{"from": "PlanId", "to": "PlanId", "decision": decision})])
+
+
+class TestSameNameToggle:
+    def test_plain_to_multi_with_new_empty_sets_the_old_column_aside_as_a_flip_does(
+            self, multi_value_storage, tmp_path):
+        validated, script = _toggle_step(tmp_path, "plain_to_multi", "new_empty")
+        name = value_table_name(P, "PlanId")
+        assert [(t.old, t.new, t.new_multi) for t in validated.diff.toggles] == [("PlanId", "PlanId", True)]
+        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"ALTER TABLE [dbo].[{P}] ALTER COLUMN [PlanId_pre_{STEM}] " in script  # NOT NULL plain: now nullable
+        assert list(_create_blocks(script)) == [name]
+        assert "DROP COLUMN" not in script
+        added = {(t, c) for t, c, _ in _added_constraints(script)}
+        assert {(name, parent_foreign_key_name(name, P, MSSQL)),
+                (name, coded_foreign_key_name(name, "PlanId", MSSQL))} <= added
+
+    def test_multi_to_plain_with_new_empty_sets_the_value_table_aside(self, multi_value_storage, tmp_path):
+        validated, script = _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="Yes")
+        name = value_table_name(P, "PlanId")
+        aside = f"{name}_pre_{STEM}"
+        assert [(t.old_multi, t.new_multi) for t in validated.diff.toggles] == [(True, False)]
+        assert _vt_renames(script, name)[0] == (name, aside, None)
+        assert (aside, parent_foreign_key_name(aside, P, MSSQL), P) in set(_added_constraints(script))
+
+    def test_copy_with_a_multi_side_is_refused_at_validation(self, multi_value_storage, tmp_path):
+        for direction in ("plain_to_multi", "multi_to_plain"):
+            with pytest.raises(Exception, match=r"same-name toggle|copy toggle"):
+                _toggle_step(tmp_path, direction, "copy")
+
+    def test_multi_to_plain_onto_a_not_null_column_is_refused(self, multi_value_storage, tmp_path):
+        with pytest.raises(MigrationScriptError, match=rf"{P}\.PlanId.*NOT NULL.*cannot backfill"):
+            _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No")
+
+
+class TestNameRefusals:
+    def _kept(self, tmp_path, added: str):
+        """A step that keeps the value table of P.PlanId and adds a table named ``added``."""
+        old = [_plan_value_table(P)]
+        new = [_table(P, 1, _attribute(P, "Kind", 2, LIST)), _table(added, 5, _attribute(added, "Note", 6))]
+        return _run(tmp_path, old, new, removals=[_removal(P, "PlanId", "keep")])
+
+    def test_a_kept_value_table_named_like_an_added_table_is_refused(self, multi_value_storage, tmp_path):
+        with pytest.raises(MigrationScriptError, match=rf"kept value table {value_table_name(P, 'PlanId')} .* added "
+                                                       rf"table {value_table_name(P, 'PlanId')}"):
+            self._kept(tmp_path, value_table_name(P, "PlanId"))
+
+    def test_a_kept_value_tables_history_pk_or_parent_fk_named_like_an_added_table_is_refused(
+            self, multi_value_storage, tmp_path):
+        name = value_table_name(P, "PlanId")
+        for clash in (f"{name}History", f"PK_{name}", parent_foreign_key_name(name, P, MSSQL)):
+            with pytest.raises(MigrationScriptError, match=re.escape(clash.lower())):
+                self._kept(tmp_path, clash)
+
+    def test_the_comparison_ignores_case(self, multi_value_storage, tmp_path):
+        with pytest.raises(MigrationScriptError, match="same object name"):
+            self._kept(tmp_path, value_table_name(P, "PlanId").lower())
+
+    def test_a_kept_value_table_of_a_kept_whole_table_is_checked_too(self, multi_value_storage, tmp_path):
+        old = [_plan_value_table(P), _table(Q, 2, _attribute(Q, "Other", 9, LIST))]
+        new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST)), _table(value_table_name(P, "PlanId"), 5)]
+        with pytest.raises(MigrationScriptError, match=r"kept value table SYNTHETICP_Plan "):
+            _run(tmp_path, old, new, removals=[_removal(P, None, "keep")])
+
+    def test_a_set_aside_value_table_named_like_an_added_table_is_refused(self, multi_value_storage, tmp_path):
+        aside = f"{value_table_name(P, 'PlanId')}_pre_{STEM}"
+        for clash in (aside, f"{aside}History", f"PK_{aside}", parent_foreign_key_name(aside, P, MSSQL)):
+            old = [_plan_value_table(P)]
+            new = [_table(P, 1, _attribute(P, "Plan", 1, LIST), _attribute(P, "Kind", 2, LIST)),
+                   _table(clash, 5, _attribute(clash, "Note", 6))]
+            pattern = rf"set-aside value table {aside} .*{re.escape(clash.lower())}"
+            with pytest.raises(MigrationScriptError, match=pattern):
+                _run(tmp_path, old, new, flips=[_entry(table=P, column="PlanId", decision="new_empty")])
+
+    def test_a_set_aside_value_table_name_over_128_characters_is_refused_naming_the_object(
+            self, multi_value_storage, tmp_path):
+        base = len(value_table_name(P, "PlanId")) + len("_pre_")
+        # the table fits in 128 characters; its history table (7 more) does not
+        fits = "S" * (128 - base)
+        with pytest.raises(MigrationScriptError, match=rf"set-aside history table name for {P}\.PlanId exceeds 128"):
+            _flip_step(tmp_path, "multi_to_single", "new_empty", new_file=f"{fits}.json", allow="Yes")
+        over = "S" * (129 - base)
+        with pytest.raises(MigrationScriptError, match=rf"set-aside table name for {P}\.PlanId exceeds 128"):
+            _flip_step(tmp_path, "multi_to_single", "new_empty", new_file=f"{over}.json")
+        # the same step with a short stem is fine
+        assert "sp_rename" in _flip_step(tmp_path, "multi_to_single", "new_empty")[1]
+
+    def test_a_set_aside_column_name_over_128_characters_is_refused_for_a_single_to_multi_flip(
+            self, multi_value_storage, tmp_path):
+        stem = "S" * (129 - len("PlanId_pre_"))
+        with pytest.raises(MigrationScriptError, match=r"aside column name for SYNTHETICP\.PlanId exceeds 128"):
+            _flip_step(tmp_path, "single_to_multi", "new_empty", new_file=f"{stem}.json")
+
+    def test_a_table_renamed_to_the_name_of_a_kept_value_table_is_refused(self, multi_value_storage, tmp_path):
+        kept = value_table_name(Q, "PlanId")
+        old = [_plan_value_table(Q, 2), _table(P, 1, _attribute(P, "Mode", 7, LIST))]
+        new = [_table(Q, 2, _attribute(Q, "Kind", 2, LIST)), _table(kept, 1, _attribute("X", "Mode", 7, LIST))]
+        with pytest.raises(MigrationScriptError, match=rf"kept value table {kept} .*renamed table {kept}"):
+            _run(tmp_path, old, new, tables=[_entry(**{"from": P, "to": kept, "decision": "rename"})],
+                 removals=[_removal(Q, "PlanId", "keep")])
+
+    def test_the_real_step_has_no_collision(self, multi_value_storage):
+        _real()  # raises on any kept or set-aside name that an added object shares
