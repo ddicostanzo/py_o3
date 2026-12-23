@@ -67,6 +67,8 @@ from sql.data_model_to_sql.foreign_keys import (
     parent_foreign_key_name,
     parent_foreign_key_text,
     value_table_name,
+    value_table_parent_column,
+    value_table_primary_key_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator, PatientIdentifierHash
 from sql.dialects import get_dialect
@@ -521,7 +523,8 @@ class _Builder:
         produced: set[tuple[str, str]] = set()
         for name, (parent, col) in self._old_vts.items():  # the guard expects every value table of the from schema
             self.guard_tables.add(name)
-            self.guard_columns[(name, f"{parent}Id")] = self._identity(f"{parent}Id")
+            parent_column = value_table_parent_column(parent)
+            self.guard_columns[(name, parent_column)] = self._identity(parent_column)
             self.guard_columns[(name, col.name)] = dataclasses.replace(col, nullable=False)
         for table, old_name, new_name in self.col_renames:
             old_col, new_col = self._oc(table, old_name), self._nc(table, new_name)
@@ -658,7 +661,7 @@ class _Builder:
     @staticmethod
     def _object_names(table: str) -> tuple[str, str, str]:
         """The value table's own objects: the table, its history table and its primary key (``PK_<table>``)."""
-        return table, f"{table}History", _MSSQL_DIALECT.identifier(f"PK_{table}").strip('"[]')
+        return table, f"{table}History", value_table_primary_key_name(table, _MSSQL)
 
     def _plan_value_tables(self) -> None:
         """
@@ -740,7 +743,8 @@ class _Builder:
             f"EXEC sp_rename {_lit(_t(old + 'History'))}, {_lit(new + 'History')};",
             f"EXEC sp_rename {_lit(_t(old_pk))}, {_lit(new_pk)}, N'OBJECT';",
         ]
-        for before, after in ((f"{old_parent}Id", f"{new_parent}Id"), (old_col, new_col)):
+        for before, after in ((value_table_parent_column(old_parent), value_table_parent_column(new_parent)),
+                              (old_col, new_col)):
             if before != after:
                 self.rename_tables.append(f"EXEC sp_rename {_lit(_t(new) + '.' + _q(before))}, {_lit(after)}, "
                                           f"N'COLUMN';")

@@ -154,3 +154,44 @@ only).
   does under the CI collation); pyodbc returns the trailing space of a `varchar` unchanged (so `seeded` compares equal
   to the history value); the stamp UPDATE and DELETE with an `nvarchar` parameter match the collation-equal stored
   row; the container's default collation is `_CI_`.
+
+## task-03
+
+- Files changed: `src/sql/data_model_to_sql/foreign_keys.py`, `src/sql/data_model_to_sql/table_generator.py`,
+  `src/dicom_ingest/o3_writer.py`, `src/migrations/mssql_script.py`, `tests/test_value_table_names.py` (new),
+  `tests/test_value_tables.py`, `AGENTS.md`, and this file. Same set as the task's `files`.
+- `foreign_keys.py`: new `value_table_parent_column(parent)` and `value_table_primary_key_name(table, server)` (PK
+  through the dialect identifier, quotes stripped, server type checked); `value_table_name` raises `ValueError` naming
+  the column (and the table) when the column does not end with `Id`; a private `_identity_column_name` reads the
+  parent's identity from `get_dialect(t).identity_column(parent).split()[0].strip('"[]')`, and
+  `parent_foreign_key_text` uses it for the referenced column and `value_table_parent_column` for the FK column
+  (both re-quoted with `q`; the statement text is unchanged, also for a 69-byte PostgreSQL parent). The `SQLDialect`
+  protocol is untouched.
+- Users of the functions: `ValueTableCreator.__init__` (lazy import extended; parent id, PK name, and
+  `dialect.integer_type.upper()`: `INT` on MSSQL, `INTEGER` on PostgreSQL, D3), `mssql_script._Builder._plan` (guard
+  column of a from-schema value table), `_rename_value_table` (both sides of the parent-id rename), `_object_names`
+  (PK). `mssql_script.py` has no non-docstring `"PK_"` string left. `_plan` ~593-598 (a table's own identity) and
+  `decisions.py` ~396 are left alone on purpose (other concepts).
+- ingest-dicom constants: `_XRT_ID_COLUMN` is gone; `_XRT_IDENTITY_COLUMN = f"{XRT_TABLE}Id"` (used by
+  `_SELECT_XRT_ROWS`, `_LOCK_XRT_ROW`) and `_XRT_PARENT_COLUMN = value_table_parent_column(XRT_TABLE)` (the four set
+  statements). All six SQL constants are byte-identical (pinned as literal text). `_LOCK_XRT_ROW` was re-wrapped in
+  parentheses over two lines (same string).
+- Tests (`tests/test_value_table_names.py`, 51 tests, local builders, no import from another test module): function
+  outputs and docstrings, D5 refusal, D2 (key element `Tag` with attribute `Tag_Tag`, so the creator really refuses
+  `TagId`, case-insensitively), per-site output pins and per-site source checks (AST of the named functions and of the
+  ingest constants' assignments), the identity split on both dialects (synthetic, XRT, a 69-byte parent), the PK name
+  pinned equal between script and creator, an AST scan of `mssql_script.py` for `PK_` (docstrings excluded, the helper
+  itself tested). Mutation check: reverting the ingest constant, the `_rename_value_table` / `_object_names` sites
+  and the creator's PK to literals failed 5 tests; reverted.
+- `tests/test_value_tables.py`: the 79-table pin is `<Parent>Id INTEGER NOT NULL` on PostgreSQL and `INT` on MSSQL.
+- AGENTS.md: foreign_keys.py line, the `<Parent>Id INT NOT NULL` text (INT/INTEGER per dialect, the two functions,
+  the `Id` suffix refusal) and the widened "Build-time name checks" sentence (closes W1-N4).
+- Gotchas / not done: README.md line ~163 still says `<ParentTable>Id INT NOT NULL` without the PostgreSQL
+  `INTEGER` (README is not in this task's `files`; left for the orchestrator). The tests/fixtures/ddl goldens hold no
+  value table, so D3 changes none of them. Ruff's SIM300 autofix turned an assert into a Yoda-reversed long line:
+  rewritten as a dict comparison.
+- Byte-identity generator, before (master baseline) and after the change, identical:
+  - `ddl_mssql.sql 333441 13a3a1ef907c10e1d677b77811ffb1a0ef8a6795b848a3b3e9839ce5a3cf87f1`
+  - `ddl_mssql_clean.sql 333447 ad04cf53e254d690126d231115135e04d396e0eda3fd5af2ca324dedab627079`
+  - `real_0001.sql 402524 43d42153caed7db9c615a4209fc96f510cb3de044fe29aa55806ad94b69ba17a`
+- Verification: full suite 6120 passed, 125 skipped; UTF-8-off run of the nine DDL/migration/value-table files 559 passed (not the full suite in that mode, as briefed); `ruff check .` clean.

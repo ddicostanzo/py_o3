@@ -82,7 +82,8 @@ src/
       relationship_to_column.py # ChildRelationshipToColumn — <Predicate>Id INT NOT NULL foreign key column
       foreign_keys.py          # ForeignKeysConstraints — ALTER TABLE FK commands; coded_columns, coded_foreign_key_name
                                #   (the one FK-name function), CodedForeignKey, the 253-reference limit check;
-                               #   value_table_name, parent_foreign_key_name, parent_foreign_key_text (#270)
+                               #   value_table_name, value_table_parent_column, value_table_primary_key_name,
+                               #   parent_foreign_key_name, parent_foreign_key_text (#270, #272)
     aria_integration/
       queried_datatable.py     # Datatable — base class for parameterized SQL queries via pyodbc
       patient.py               # Patient — queries Aria DWH for patient data
@@ -275,18 +276,21 @@ SQLTable (base: table_name, columns, sql_server_type)
   model is built). A **multi-coded** attribute (`is_multi_coded` = `is_coded` and multi; 79 in 2026 _Fixed, with and
   without `--clean`; a plain multi attribute keeps its column) has no column in its parent: `KeyElementTableCreator`
   leaves it out (`multi_coded_attributes`) and `ValueTableCreator` builds the table `<Parent>_<column without Id>`
-  (`foreign_keys.value_table_name`, the one name function), columns `<Parent>Id INT NOT NULL` and the old column name
-  (`varchar(32)` / `text`, NOT NULL), `HistoryUser` and the dialect's history (MSSQL system versioning;
-  PostgreSQL `table_suffix`), PK `PK_<table>` on both ids. Two FKs, both NO ACTION (cascades fail with Msg 1785): to the
-  parent's identity (`foreign_keys.parent_foreign_key_name` / `parent_foreign_key_text`) and to
-  `StandardValuesLookup(NumericCode)` (`coded_foreign_key_name`). `coded_columns` returns (value table, value column) in
+  (`foreign_keys.value_table_name`, the one name function; it raises `ValueError` for a column without the `Id`
+  suffix), columns `<Parent>Id INT NOT NULL` (`INTEGER` on PostgreSQL, the dialect's integer type; the name from
+  `foreign_keys.value_table_parent_column`) and the old column name (`varchar(32)` / `text`, NOT NULL), `HistoryUser`
+  and the dialect's history (MSSQL system versioning; PostgreSQL `table_suffix`), PK `PK_<table>` on both ids
+  (`foreign_keys.value_table_primary_key_name`, also used by the migration script). Two FKs, both NO ACTION (cascades
+  fail with Msg 1785): to the parent's identity (`foreign_keys.parent_foreign_key_name` / `parent_foreign_key_text`)
+  and to `StandardValuesLookup(NumericCode)` (`coded_foreign_key_name`). `coded_columns` returns (value table, value column) in
   the attribute's own position, so the 253 check, the PSQL FK-name checks and the migration counts stay on one list:
   the 218 lookup FKs of 2026 _Fixed are 139 on parent columns and 79 on value tables. DDL order: key element tables,
   value tables, lookup, relationship FKs, parent FKs of the value tables, coded FKs. A value table cannot enforce "at
   least one": `AttributeToSQLColumn.required` (the old NOT NULL) is enforced by the writers (`required value missing`),
   and the migration snapshot keeps the entry `nullable` with `required` set. Build-time name checks
-  (`workflow._check_value_table_names`) fail on a value-table or history-table name equal to another table's
-  (case-insensitive) and on equal constraint names. Writers: load-aria `O3Row.sets` / `shared_sets` and
+  (`workflow._check_value_table_names`, run on every build) fail on any table, history-table or constraint name that
+  collides with another in its namespace (case-insensitive), value table or not; on MSSQL two tables differing only in
+  case collide too. Writers: load-aria `O3Row.sets` / `shared_sets` and
   `O3Writer._write_sets`, ingest-dicom `_replace_device_sets`: lock the parent row (`UPDLOCK, HOLDLOCK`), read the
   set, stamp `HistoryUser` and DELETE the codes not wanted, then INSERT the missing ones (an equal set writes nothing;
   removing first lets a collation-equal but byte-different stored code be replaced instead of tripping the PK); the XRT

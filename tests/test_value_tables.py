@@ -108,14 +108,15 @@ class TestValueTablesInTheDDL:
         dialect = PSQLDialect() if server is _PSQL else None
         ident = dialect.identifier if dialect else (lambda name: name)
         string = "text" if server is _PSQL else "varchar(32)"
+        integer = "INTEGER" if server is _PSQL else "INT"  # the dialect's integer type (#272 D3)
         history_user = "HistoryUser text NOT NULL" if server is _PSQL else "HistoryUser varchar(max) NOT NULL"
         history = (["HistoryDateTime timestamptz DEFAULT CURRENT_TIMESTAMP"] if server is _PSQL else
                    ["ValidFrom datetime2 GENERATED ALWAYS AS ROW Start",
                     "ValidTo datetime2 GENERATED ALWAYS AS ROW End",
                     "PERIOD FOR SYSTEM_TIME(ValidFrom, ValidTo)"])
         for parent, column, value_table in multi:
-            expected = [f"{ident(parent + 'Id')} INT NOT NULL", f"{ident(column)} {string} NOT NULL", history_user,
-                        *history,
+            expected = [f"{ident(parent + 'Id')} {integer} NOT NULL", f"{ident(column)} {string} NOT NULL",
+                        history_user, *history,
                         f"CONSTRAINT {ident('PK_' + value_table)} PRIMARY KEY ({ident(parent + 'Id')}, {ident(column)})"]
             assert tables[ident(value_table)] == expected, value_table
 

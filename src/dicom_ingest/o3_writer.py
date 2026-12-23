@@ -38,6 +38,7 @@ from dicom_ingest.coded_values import (
 from dicom_ingest.models import PlanFacts, PlanOutcome, PlanStatus, SlotResult
 from dicom_ingest.slots import RX_TYPES
 from sql import o3_probes
+from sql.data_model_to_sql.foreign_keys import value_table_parent_column
 
 logger = logging.getLogger(__name__)
 
@@ -53,22 +54,27 @@ _SELECT_PLAN = (
 # a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
 # (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
 # ``RTTreatedPlanId``, which has no index, would take range locks on the whole XRT table until the plan commits.
-_XRT_ID_COLUMN = f"{XRT_TABLE}Id"
-_SELECT_XRT_ROWS = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
-_LOCK_XRT_ROW = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_ID_COLUMN} = ?"
+# Two concepts, equal by design (the value table's foreign key references the identity): the XRT table's own identity
+# column, and the parent-id column of its value table.
+_XRT_IDENTITY_COLUMN = f"{XRT_TABLE}Id"
+_XRT_PARENT_COLUMN = value_table_parent_column(XRT_TABLE)
+_SELECT_XRT_ROWS = f"SELECT {_XRT_IDENTITY_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
+_LOCK_XRT_ROW = (
+    f"SELECT {_XRT_IDENTITY_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_IDENTITY_COLUMN} = ?"
+)
 _SELECT_DEVICE_SET = (
-    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ?"
+    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_PARENT_COLUMN} = ?"
 )
 _INSERT_DEVICE = (
-    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_ID_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
+    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_PARENT_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
     "VALUES (?, ?, ?)"
 )
 _STAMP_DEVICE = (
     f"UPDATE {DELIVERY_DEVICE_VALUE_TABLE} SET HistoryUser = ? "
-    f"WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+    f"WHERE {_XRT_PARENT_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
 )
 _DELETE_DEVICE = (
-    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_PARENT_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
 )
 _DELETE_STRUCTURES = (
     "DELETE FROM RTPlanningStructure WHERE RTPlanningStructureSetId IN "
