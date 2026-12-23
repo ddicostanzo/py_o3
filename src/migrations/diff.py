@@ -15,7 +15,7 @@ every table and are not in the snapshot. py_o3-owned tables (``StandardValuesLoo
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from api.data_model import O3DataModel
@@ -23,11 +23,15 @@ from api.workflow import canonical_build_flags
 from base.o3_standard_value import is_coded
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
+from sql.column_spec import render_column
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.foreign_keys import (
     LOOKUP_TABLE_NAME,
     CodedForeignKey,
     ForeignKeysConstraints,
+    parent_foreign_key_name,
+    parent_foreign_key_text,
+    value_table_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialect import ColumnGenerator
@@ -71,7 +75,8 @@ class ColumnDef:
     precision, scale : int | None
         For ``number`` types as SQL Server reports them (``int`` is precision 10, scale 0).
     nullable : bool
-        ``True`` for ``NULL``.
+        ``True`` for ``NULL``. A multi entry is always ``True`` (its values live in a value table, which cannot
+        enforce "at least one"); ``required`` carries the attribute's own rule.
     default : str | None
         The DEFAULT expression text (e.g. ``'='``), or ``None``.
     numeric_code : str | None
@@ -90,6 +95,13 @@ class ColumnDef:
         The NumericCode of each ``values`` entry, index-parallel, spelled as ``StandardValuesLookup`` stores it
         (sanitized like the lookup rows). The list is deduplicated by (name, code) pair, so a raw release that gives
         one name two codes keeps both. Value-list comparisons and membership checks use the codes.
+    multi : bool
+        Whether the attribute is stored in a value table (``is_multi_coded``, #270) instead of in this column. The
+        entry stays a column of the parent table's snapshot, at the attribute's position, so toggles, removals,
+        renames and decisions keep working per (table, column). Always ``False`` while the multi-value switch is off.
+    required : bool
+        Only for a multi entry: ``AttributeToSQLColumn.required``, whether the current nullability rule would make the
+        column NOT NULL. ``False`` on every other entry. A change in ``required`` alone is not a diff item.
     """
 
     name: str
@@ -106,20 +118,23 @@ class ColumnDef:
     values: tuple[str, ...]
     source: str
     codes: tuple[str, ...] = ()
+    multi: bool = False
+    required: bool = False
 
 
 @dataclass(frozen=True)
 class ForeignKey:
     """
-    A foreign key as the generator emits it: a relationship FK (``ForeignKeysConstraints``) or the FK from a coded
-    column to ``StandardValuesLookup (NumericCode)`` (``CodedForeignKey``).
+    A foreign key as the generator emits it: a relationship FK (``ForeignKeysConstraints``), the FK from a coded
+    column to ``StandardValuesLookup (NumericCode)`` (``CodedForeignKey``), or, for a multi entry, the two FKs of its
+    value table (lookup and parent, ``parent_foreign_key_text``).
 
     Attributes
     ----------
     name : str
         Constraint name (``fk_<subject>_<predicate>``, or ``coded_foreign_key_name`` for a coded column).
     table : str
-        The referencing (subject) table.
+        The referencing (subject) table; a multi entry's two FKs name its value table.
     referenced_table : str
         The referenced (predicate) table; ``StandardValuesLookup`` for a coded column.
     text : str
@@ -147,7 +162,8 @@ class TableSnapshot:
         Generated columns in emission order (foreign key columns, then attribute columns).
     foreign_keys : tuple[ForeignKey, ...]
         The table's foreign keys (it is the subject): the relationship FKs, then one FK to ``StandardValuesLookup``
-        per coded column.
+        per coded column. A multi entry adds two, both with ``table`` = its value table: the lookup FK and the parent
+        FK (they are listed here, under the parent, like the table's other FKs).
     """
 
     name: str
@@ -341,7 +357,9 @@ def compare_columns(old: ColumnDef, new: ColumnDef) -> DefinitionDiff:
     Compare two column definitions (type family, length, precision, nullability, value list).
 
     The value lists are compared by NumericCode: a changed name under an unchanged code is a relabel (``find_relabels``),
-    not a list change.
+    not a list change. A multi entry (``multi``) stores its values in a value table, so when either side is multi no
+    type change is reported and the nullability is taken from the old side (nullability and type belong to the column
+    a multi entry does not have).
 
     Parameters
     ----------
@@ -358,6 +376,8 @@ def compare_columns(old: ColumnDef, new: ColumnDef) -> DefinitionDiff:
     if old.coded and new.coded:
         added = tuple(dict.fromkeys(c for c in new.codes if c not in old.codes))
         removed = tuple(dict.fromkeys(c for c in old.codes if c not in new.codes))
+    if old.multi or new.multi:
+        return DefinitionDiff(old.sql_type, new.sql_type, None, old.nullable, old.nullable, added, removed)
     return DefinitionDiff(old.sql_type, new.sql_type, _type_category(old, new), old.nullable, new.nullable,
                           added, removed)
 
@@ -388,7 +408,9 @@ class RenameCandidate:
     A removed and an added column of one table sharing an attribute NumericCode and the same coded flag.
 
     Only a candidate: both columns also stay in ``added_columns`` / ``removed_columns``. ``comparison`` is the pair
-    compared as a surviving column, i.e. what changes if the rename is accepted.
+    compared as a surviving column, i.e. what changes if the rename is accepted. ``old_multi`` / ``new_multi`` say
+    whether a side is a multi entry; a pair with one multi side would be a rename and a flip in one step, which
+    validation refuses.
     """
 
     table: str
@@ -396,6 +418,8 @@ class RenameCandidate:
     old: str
     new: str
     comparison: DefinitionDiff
+    old_multi: bool = False
+    new_multi: bool = False
 
 
 @dataclass(frozen=True)
@@ -405,7 +429,8 @@ class Toggle:
 
     Never also a rename candidate. ``direction`` is ``"plain_to_coded"`` or ``"coded_to_plain"``. ``comparison`` is
     the pair compared as a surviving column (its value-list fields are empty: only one side is coded). ``old`` and
-    ``new`` are equal in the rare case that a same-named column changes its coded flag.
+    ``new`` are equal in the rare case that a same-named column changes its coded flag. ``old_multi`` / ``new_multi``
+    say whether a side is a multi entry (value-table storage); a ``copy`` toggle with a multi side is refused.
     """
 
     table: str
@@ -414,6 +439,8 @@ class Toggle:
     new: str
     direction: str
     comparison: DefinitionDiff
+    old_multi: bool = False
+    new_multi: bool = False
 
 
 @dataclass(frozen=True)
@@ -447,6 +474,34 @@ class ValueListChange:
     removed: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Flip:
+    """
+    A coded column that survives under the same name but is single (a column) in one schema and multi (a value table)
+    in the other. A new diff category: it needs a decision under the ``flips`` key of the decisions file.
+
+    Never also a type change, nullability change, value-list change, toggle or rename candidate. The value lists are
+    given by NumericCode (as the decisions file's ``from_codes`` / ``to_codes``).
+
+    Attributes
+    ----------
+    table : str
+        The table (the new name, as for every column entry).
+    column : str
+        The column name, the same in both schemas.
+    direction : str
+        ``"single_to_multi"`` or ``"multi_to_single"``.
+    old_codes, new_codes : tuple[str, ...]
+        The NumericCode of each value of the old and the new list, in list order.
+    """
+
+    table: str
+    column: str
+    direction: str
+    old_codes: tuple[str, ...] = ()
+    new_codes: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, kw_only=True)
 class ColumnDiff:
     """
@@ -465,6 +520,8 @@ class ColumnDiff:
     type_changes, nullability_changes, value_list_changes
         Changes on columns that survive under the same name. Candidates and toggles are not repeated here; their
         pair changes are in their ``comparison``.
+    flips : tuple[Flip, ...]
+        Surviving coded columns that are single in one schema and multi in the other. Not repeated in the lists above.
     """
 
     added_columns: tuple[ColumnRef, ...] = ()
@@ -474,6 +531,7 @@ class ColumnDiff:
     type_changes: tuple[TypeChange, ...] = ()
     nullability_changes: tuple[NullabilityChange, ...] = ()
     value_list_changes: tuple[ValueListChange, ...] = ()
+    flips: tuple[Flip, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -597,6 +655,11 @@ def _flags(phi_allowed: bool, clean: bool, include_lookup: bool, include_patient
 
 def _column_def(column: ColumnGenerator) -> ColumnDef:
     spec = column.column_spec
+    multi = isinstance(column, AttributeToSQLColumn) and column.is_multi_coded
+    text = column.column_creation_text
+    if multi:  # the values live in a value table: the entry is a plain nullable column with no DEFAULT (#270 D11)
+        spec = replace(spec, nullable=True, default=None)
+        text = render_column(spec, column.dialect)
     family, length, precision, scale = parse_sql_type(spec.sql_type)
     if isinstance(column, AttributeToSQLColumn):
         attribute = column.attribute
@@ -608,9 +671,27 @@ def _column_def(column: ColumnGenerator) -> ColumnDef:
         numeric_code, coded, source = attribute.numeric_code, is_coded(attribute), "attribute"
     else:
         numeric_code, coded, values, codes, source = None, False, (), (), "relationship"
-    return ColumnDef(name=spec.name, text=column.column_creation_text, sql_type=spec.sql_type, family=family,
+    return ColumnDef(name=spec.name, text=text, sql_type=spec.sql_type, family=family,
                      length=length, precision=precision, scale=scale, nullable=spec.nullable, default=spec.default,
-                     numeric_code=numeric_code, coded=coded, values=values, source=source, codes=codes)
+                     numeric_code=numeric_code, coded=coded, values=values, source=source, codes=codes, multi=multi,
+                     required=multi and column.required)
+
+
+def _snapshot_columns(creator: KeyElementTableCreator, element) -> tuple[ColumnDef, ...]:
+    """
+    The table's generated columns in emission order: foreign key columns, then one entry per attribute.
+
+    ``creator.columns`` leaves out the multi-coded attributes (their values live in a value table), so each is merged
+    back at its attribute's position; with the switch off there is none and the columns are the creator's own.
+    """
+    multi = {id(c.attribute): c for c in creator.multi_coded_attributes}
+    if not multi:
+        return tuple(_column_def(c) for c in creator.columns)
+    attributes = {id(c.attribute): c for c in creator.columns if isinstance(c, AttributeToSQLColumn)}
+    columns = [c for c in creator.columns if not isinstance(c, AttributeToSQLColumn)]
+    for attribute in element.list_attributes:
+        columns.append(multi.get(id(attribute)) or attributes[id(attribute)])
+    return tuple(_column_def(c) for c in columns)
 
 
 def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool = False,
@@ -645,7 +726,7 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
         creator = KeyElementTableCreator(_DIALECT, element, phi_allowed=phi_allowed)
         creator.sql_table()  # public way to populate creator.columns (it builds them when empty)
         name = creator.table_name
-        columns = tuple(_column_def(c) for c in creator.columns)
+        columns = _snapshot_columns(creator, element)
         if name in tables:
             raise ValueError(f"duplicate table '{name}'")
         names = [c.name for c in columns]
@@ -658,7 +739,15 @@ def snapshot_model(model: O3DataModel, *, phi_allowed: bool = False, clean: bool
             fks[fk.fk_name] = ForeignKey(fk.fk_name, fk.subject_table_name, fk.predicate_table_name,
                                          fk.column_creation_text)
         for column in columns:  # one FK to the lookup per coded column, named and spelled by the generator
-            if column.coded:
+            if column.multi:  # the pair sits on the value table: lookup FK (as coded_columns names it) and parent FK
+                value_table = value_table_name(name, column.name)
+                coded_fk = CodedForeignKey(value_table, column.name, _DIALECT)
+                fks[coded_fk.fk_name] = ForeignKey(coded_fk.fk_name, value_table, LOOKUP_TABLE_NAME,
+                                                   coded_fk.column_creation_text)
+                parent_name = parent_foreign_key_name(value_table, name, _DIALECT)
+                fks[parent_name] = ForeignKey(parent_name, value_table, name,
+                                              parent_foreign_key_text(value_table, name, _DIALECT))
+            elif column.coded:
                 coded_fk = CodedForeignKey(name, column.name, _DIALECT)
                 fks[coded_fk.fk_name] = ForeignKey(coded_fk.fk_name, name, LOOKUP_TABLE_NAME,
                                                    coded_fk.column_creation_text)
@@ -692,7 +781,7 @@ def snapshot_schema(path: str | Path, *, phi_allowed: bool = False, clean: bool 
 
 def _toggle(table: str, old: ColumnDef, new: ColumnDef, code: str | None) -> Toggle:
     direction = "plain_to_coded" if new.coded else "coded_to_plain"
-    return Toggle(table, code, old.name, new.name, direction, compare_columns(old, new))
+    return Toggle(table, code, old.name, new.name, direction, compare_columns(old, new), old.multi, new.multi)
 
 
 def diff_table_pair(old: TableSnapshot, new: TableSnapshot) -> ColumnDiff:
@@ -724,17 +813,22 @@ def diff_table_pair(old: TableSnapshot, new: TableSnapshot) -> ColumnDiff:
             if r.coded != a.coded:
                 toggles.append(_toggle(table, r, a, r.numeric_code))
             else:
-                renames.append(RenameCandidate(table, r.numeric_code, r.name, a.name, compare_columns(r, a)))
+                renames.append(RenameCandidate(table, r.numeric_code, r.name, a.name, compare_columns(r, a),
+                                               r.multi, a.multi))
 
     type_changes: list[TypeChange] = []
     nullability: list[NullabilityChange] = []
     value_lists: list[ValueListChange] = []
+    flips: list[Flip] = []
     for name, o in old_cols.items():
         n = new_cols.get(name)
         if n is None:
             continue
         if o.coded != n.coded:
             toggles.append(_toggle(table, o, n, o.numeric_code))
+            continue
+        if o.multi != n.multi:  # a coded column, single on one side and multi on the other: a flip, not a change
+            flips.append(Flip(table, name, "single_to_multi" if n.multi else "multi_to_single", o.codes, n.codes))
             continue
         cmp = compare_columns(o, n)
         if cmp.type_category:
@@ -748,7 +842,7 @@ def diff_table_pair(old: TableSnapshot, new: TableSnapshot) -> ColumnDiff:
         added_columns=tuple(ColumnRef(table, c.name) for c in added),
         removed_columns=tuple(ColumnRef(old.name, c.name) for c in removed),
         rename_candidates=tuple(renames), toggles=tuple(toggles), type_changes=tuple(type_changes),
-        nullability_changes=tuple(nullability), value_list_changes=tuple(value_lists),
+        nullability_changes=tuple(nullability), value_list_changes=tuple(value_lists), flips=tuple(flips),
     )
 
 
@@ -803,7 +897,7 @@ def classify_diff(old: SchemaSnapshot, new: SchemaSnapshot) -> MigrationDiff:
 
 
 __all__ = [
-    "ColumnDef", "ColumnDiff", "ColumnRef", "DefinitionDiff", "ForeignKey", "MigrationDiff", "NullabilityChange",
+    "ColumnDef", "ColumnDiff", "ColumnRef", "DefinitionDiff", "Flip", "ForeignKey", "MigrationDiff", "NullabilityChange",
     "Relabel", "RenameCandidate", "SchemaSnapshot", "SnapshotError", "TableRenameCandidate", "TableSnapshot",
     "Toggle", "TypeChange", "ValueListChange", "classify_diff", "compare_columns", "diff_table_pair", "find_relabels",
     "parse_sql_type", "snapshot_model", "snapshot_schema", "value_codes",

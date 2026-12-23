@@ -223,3 +223,43 @@ only).
   parameter.
 - For task-13: with the switch on, the XRT `SharedValues` is NULL until task-13 writes the shared set (the shared
   column left the parent row, so `_insert` / `_compare_and_update` no longer see it).
+## task-03
+
+- Names task-04 and task-12 build on (all in `migrations/diff.py` unless noted):
+  - `ColumnDef.multi` and `ColumnDef.required` (both default False). `required` is set only on a multi entry, from
+    `AttributeToSQLColumn.required`. A multi entry has `nullable=True`, `default=None`, `text` rendered NULL, and keeps
+    `coded=True`, `values`, `codes`, `sql_type` (`varchar(32)`).
+  - A multi entry sits at its attribute's position in `TableSnapshot.columns` (`_snapshot_columns` merges
+    `creator.multi_coded_attributes` back by attribute identity; with the switch off it is `creator.columns` as before).
+  - Its two `ForeignKey`s are in the PARENT's `TableSnapshot.foreign_keys`, `table` = `value_table_name(parent, column)`:
+    the lookup FK (`CodedForeignKey(value_table, column)`, `referenced_table` = `StandardValuesLookup`) and the parent
+    FK (`parent_foreign_key_name`, `referenced_table` = parent, `text` = `parent_foreign_key_text`). So `fk_added` /
+    `fk_removed` also list value-table FKs, whose `table` is not a key in `SchemaSnapshot.tables`.
+  - `Flip(table, column, direction, old_codes, new_codes)`; `direction` is `"single_to_multi"` or
+    `"multi_to_single"`. `table` is the NEW table name. `ColumnDiff.flips` (so `MigrationDiff.flips`, and
+    `ValidatedDecisions.diff.flips`, with accepted table renames merged in as for every column list). A flip is not
+    also a toggle, rename candidate, type, nullability or value-list change.
+  - `Toggle.old_multi/new_multi` and `RenameCandidate.old_multi/new_multi` (defaults False, appended last).
+  - `compare_columns`: when either side is multi it reports `type_category=None` and `new_nullable = old.nullable`.
+  - Decisions: `FLIP_DECISIONS = ("new_empty", "copy", TODO)` in `decisions.py`; the file key is `flips`
+    (`decisions.get("flips")`, absent means none), keyed (table, column) by the NEW table name. The draft entry is
+    `{table, column, decision, reason, direction, from_codes, to_codes}` (the last three are information only, and are
+    my names; validation ignores them).
+  - Validation refusals (messages name the entry): `missing decision: add a flips entry for T.C (single -> multi; ...)`,
+    `TODO decision/reason in flips entry T.C`, `invalid decision ... in flips entry`, `stale decision: flips entry`,
+    `copy toggle T.a -> b is refused: its <old|new> side is multi ...`, `rename T.a -> b is refused: ... a rename and a
+    flip in one step`, `stale decision: backfills entry T.C: it is a multi column ...`.
+- Oracles passed on the first run with the switch on: the 2025 -> 2026 draft is byte-identical to
+  `expected_draft_20250128_to_20261106.json` (on and off); the real 0001 validates unchanged (`REAL_FLAGS`:
+  `phi_allowed`, `include_patient_hash`); the 5 multi-in-both columns whose `required` differs give no
+  nullability or type item.
+- Reading of the criterion "a rename and a flip of the same column": only a column rename candidate whose two sides
+  differ in `multi` (a decided `rename`) is refused. A flip inside a table whose parent table is renamed is NOT refused
+  (the flip is keyed by the new table name); task-12's script must cope with both in one step, or refuse it itself.
+- **Gap (not fixed): the same-name plain <-> multi toggle.** D11 and a task-12 criterion need a same-name plain ->
+  multi `new_empty` toggle to validate, but `decisions.py` (check_decisions, "change kind 'same-name toggle' has no DDL
+  mapping") still refuses every toggle whose old and new column names are equal, and no task-03 criterion covers it. I
+  left it alone. In `diff_table_pair` the coded-flag check stays ahead of the flip check, so that case is a Toggle
+  (with `new_multi`/`old_multi` set), never a Flip. The planner must decide who relaxes the refusal for a multi side
+  (task-12 does not own `decisions.py`).
+- Not covered by a test of mine: with the switch on, the existing script generator was not run (task-04's).
