@@ -162,3 +162,13 @@ Files: `src/aria_load/cli.py`, `tests/aria_load/test_cli_run_record.py` (new), `
 
 ## final-verification
 - HEAD 369436e: ruff check . clean; compileall ok; pytest in four chunks (a background full run was stopped by the host for low memory): 3015+1748+1648 = 6411 passed, 2+51+68 = 121 skipped, 0 failed (baseline 6053 passed, 121 skipped).
+
+## review-loop-pass-1
+- Code review (opus) on the PR #276 diff: no BLOCKING finding, no WARNING. One NOTE deferred (an AUTH value with a trailing space is reported as a missing USERID).
+- Spec-axis review (opus) against plan.json: the implementation meets the spec. 19 mutants, all killed. A B8 probe's output was byte-identical to master apart from the settings line.
+- BLOCKING R1, fixed in 30378ff. The class is "run-record docs do not match the code". The README said a failed write leaves no file at the path; an existing file is in fact kept. Every instance of the class was fixed: --run-record added to the README collision list, "both reports" changed to "the reports", PY_O3_SETTINGS for the load role marked pending (rt-warehouse #95), and the spec's tests/contracts/__init__.py sentence corrected. test_readme_run_record_statements_match_the_writer_and_the_collision_check pins the class.
+- Deferred findings are filed in py_o3 #277: the wave-review WARNINGs and NOTEs plus the review-round NOTE.
+
+## review-loop-pass-1-verify
+- VERIFIED (opus, read-only). Every new statement in 30378ff matches the code. The new test fails on each of three mutations: the false sentence restored, the false sentence added next to the new one, and --run-record removed from _first_collision. The commit touches docs and one test only. 78 passed (docs and run_record tests).
+- Non-blocking: if unlinking the temporary file after a failed write itself fails, the error is swallowed and the temporary file is left behind. This predates the commit and is added to #277.
