@@ -1341,3 +1341,41 @@ class TestTheRealReaderWithOverrides:
         world, reader, connection = self.setup_world(monkeypatch, [cohort_row(1)])
         run(["--dry-run"], capsys)
         assert all(sql.lstrip().startswith("SELECT") for sql, _ in connection.executed)
+
+
+# ------------------------------------------------------------------ header settings line (A14)
+
+def _header_lines(out: str) -> list[str]:
+    return out.splitlines()
+
+
+class TestHeaderSettingsLine:
+    @pytest.mark.parametrize(("aura", "o3"), [("environment", ".env"), (".env", "environment"),
+                                              ("environment", "environment"), (".env", ".env")])
+    def test_a_write_run_names_both_sources_right_after_the_target_line(self, monkeypatch, capsys, aura, o3):
+        world = World(monkeypatch, [bundle(1)])
+        world.aura_cfg.settings_source, world.o3_cfg.settings_source = aura, o3
+        code, out, _ = run(["--yes"], capsys)
+        lines = _header_lines(out)
+        at = next(i for i, line in enumerate(lines) if line.startswith("target O3 (server / database): "))
+        assert code == 0
+        assert lines[at] == "target O3 (server / database): FAKE_O3_SERVER / FAKE_O3_DATABASE"
+        assert lines[at + 1] == f"settings: Aura from {aura}, O3 from {o3}"
+        assert lines[at + 2].startswith("mode: ")
+
+    @pytest.mark.parametrize("aura", ["environment", ".env"])
+    def test_a_dry_run_names_the_aura_source_only(self, monkeypatch, capsys, aura):
+        world = World(monkeypatch, [bundle(1)])
+        world.aura_cfg.settings_source = aura
+        code, out, _ = run(["--dry-run"], capsys)
+        lines = _header_lines(out)
+        at = next(i for i, line in enumerate(lines) if line.startswith("target O3 (server / database): "))
+        assert code == 0
+        assert lines[at] == "target O3 (server / database): none (dry run: no O3 connection)"
+        assert lines[at + 1] == f"settings: Aura from {aura}"
+        assert "O3 from" not in out
+
+    def test_the_default_fake_source_is_the_dotenv_file(self, monkeypatch, capsys):
+        World(monkeypatch, [bundle(1)])
+        _, out, _ = run(["--yes"], capsys)
+        assert "settings: Aura from .env, O3 from .env" in _header_lines(out)

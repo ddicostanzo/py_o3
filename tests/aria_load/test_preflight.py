@@ -15,6 +15,7 @@ from aria_load.maps import MapError
 from aria_load.preflight import PreflightError, expected_schema_sha256, run_preflight
 from helpers.enums import ServerToConnect
 from sql import o3_probes
+from sql.connection.mssql import ConfigError
 from sql.data_model_to_sql import foreign_keys
 from tests.aria_load.aria_fakes import (
     FIXED_SCHEMA,
@@ -593,3 +594,96 @@ class TestSharedProbes:
 def test_packaged_schema_file_is_the_2026_fixed_file():
     assert preflight.SCHEMA_FILE.name == "O3_20261106_Fixed.json"
     json.loads(preflight.SCHEMA_FILE.read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------------------------ ConfigError text and settings source (A12, A8)
+
+class RaisingCreate:
+    """A ``create_connection`` that raises ``error`` for ``server`` and answers from ``env`` otherwise."""
+
+    def __init__(self, env: Env, server: ServerToConnect, error: Exception) -> None:
+        self.env, self.server, self.error = env, server, error
+
+    def __call__(self, server: ServerToConnect) -> FakeConfig:
+        if server is self.server:
+            raise self.error
+        return self.env.create(server)
+
+
+def _fail_create(create, dry_run: bool = False) -> PreflightError:
+    with pytest.raises(PreflightError) as info:
+        run_preflight(dry_run=dry_run, create_connection=create)
+    return info.value
+
+
+class TestConfigErrorText:
+    @pytest.mark.parametrize(("server", "template"), [(ServerToConnect.Aura, preflight.MSG_AURA),
+                                                      (ServerToConnect.O3, preflight.MSG_O3)])
+    def test_a_config_error_prints_its_text(self, server, template):
+        text = "Missing required config key 'FAKE_KEY' in the environment."
+        error = _fail_create(RaisingCreate(Env(), server, ConfigError(text)))
+        assert str(error) == template.format(error_class=text)
+        assert text in str(error) and "ConfigError" not in str(error)
+
+    def test_the_aura_message_reads_as_documented(self):
+        error = _fail_create(RaisingCreate(Env(), ServerToConnect.Aura, ConfigError("FAKE_TEXT")))
+        assert str(error) == "cannot open the DWH (Aura) connection (FAKE_TEXT)"
+
+    @pytest.mark.parametrize("server", [ServerToConnect.Aura, ServerToConnect.O3])
+    def test_another_exception_still_prints_the_class_name(self, server):
+        error = _fail_create(RaisingCreate(Env(), server, RuntimeError("SYNTHETIC_CREATE_VALUE")))
+        template = preflight.MSG_AURA if server is ServerToConnect.Aura else preflight.MSG_O3
+        assert str(error) == template.format(error_class="RuntimeError")
+        assert "SYNTHETIC_CREATE_VALUE" not in str(error)
+
+    @pytest.mark.parametrize("server", [ServerToConnect.Aura, ServerToConnect.O3])
+    def test_the_error_is_raised_outside_the_except_block(self, server):
+        error = _fail_create(RaisingCreate(Env(), server, ConfigError("FAKE_TEXT")))
+        assert error.__cause__ is None and error.__context__ is None and error.__suppress_context__ is False
+
+    @pytest.mark.parametrize("server", [ServerToConnect.Aura, ServerToConnect.O3])
+    @pytest.mark.parametrize("kind", ["config", "other", "connect"])
+    def test_no_sentinel_value_reaches_stdout_or_stderr(self, server, kind, capsys):
+        sentinel = "SYNTHETIC_SENTINEL_VALUE_1"
+        if kind == "config":  # a ConfigError names keys and fixed text, never a value
+            create = RaisingCreate(Env(), server, ConfigError("Missing required config key 'FAKE_KEY'"))
+        elif kind == "other":
+            create = RaisingCreate(Env(), server, RuntimeError(sentinel))
+        else:
+            kw = {"aura_error": RuntimeError(sentinel)} if server is ServerToConnect.Aura else {"o3_error": RuntimeError(sentinel)}
+            create = Env(**kw).create
+        error = _fail_create(create)
+        out, err = capsys.readouterr()
+        assert sentinel not in out + err + str(error) + repr(error)
+
+    def test_the_message_constants_are_unchanged(self):
+        assert preflight.MSG_AURA == "cannot open the DWH (Aura) connection ({error_class})"
+        assert preflight.MSG_O3 == o3_probes.MSG_O3 == "cannot open the O3 connection ({error_class})"
+
+
+class TestSettingsSource:
+    def test_trailing_fields_default_to_none_so_positional_construction_works(self):
+        fields = list(preflight.Preflight.__dataclass_fields__)
+        assert fields[-3:] == ["patient_class_rules", "aura_settings_source", "o3_settings_source"]
+        pre = preflight.Preflight(None, None, None, None, None, None, RUN_START)
+        assert pre.aura_settings_source is None and pre.o3_settings_source is None
+
+    @pytest.mark.parametrize(("aura", "o3"), [("environment", ".env"), (".env", "environment"),
+                                              ("environment", "environment"), (".env", ".env")])
+    def test_a_write_run_carries_both_sources(self, aura, o3):
+        env = Env()
+        env.aura.settings_source, env.o3.settings_source = aura, o3
+        result = run_preflight(dry_run=False, create_connection=env.create)
+        assert (result.aura_settings_source, result.o3_settings_source) == (aura, o3)
+
+    @pytest.mark.parametrize("aura", ["environment", ".env"])
+    def test_a_dry_run_carries_the_aura_source_only(self, aura):
+        env = Env()
+        env.aura.settings_source = aura
+        result = run_preflight(dry_run=True, create_connection=env.create)
+        assert result.aura_settings_source == aura and result.o3_settings_source is None
+
+    def test_a_fake_config_defaults_to_the_dotenv_source(self):
+        assert FakeConfig("FAKE_H", "FAKE_D", FakeConnection([])).settings_source == ".env"
+        assert FakeConfig("FAKE_H", "FAKE_D", FakeConnection([]), settings_source="environment").settings_source \
+            == "environment"

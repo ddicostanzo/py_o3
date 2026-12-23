@@ -193,8 +193,12 @@ def _header(args: argparse.Namespace, pre, cohort: Cohort, full_run: bool) -> li
         flag for flag, given in (("--mrn-file", args.mrn_file), ("--limit", args.limit),
                                  ("--since", args.since)) if given is not None) + ")"
     target = "none (dry run: no O3 connection)" if args.dry_run else f"{pre.o3_server} / {pre.o3_database}"
+    settings = f"settings: Aura from {pre.aura_settings_source}"
+    if not args.dry_run:
+        settings += f", O3 from {pre.o3_settings_source}"
     return ["py-o3 load-aria",
             f"target O3 (server / database): {target}",
+            settings,
             "mode: " + ("dry-run (nothing is written)" if args.dry_run else "write"),
             f"run: {scope}",
             _cohort_line(cohort, args.limit is not None)]
