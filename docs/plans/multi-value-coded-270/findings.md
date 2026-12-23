@@ -81,3 +81,14 @@ only).
 - `value_table_name` / `parent_foreign_key_name` are in `foreign_keys.py`; no import cycle (it imports only
   helpers/sql modules, `base/` does not import it).
 - The full suite takes about 11 minutes locally; run it in the background.
+
+## review-group-1 (task-01, commit 0ee494f): PASS
+
+- No BLOCKING or WARNING findings. The `src/cli.py` `except ValueError` (outside the plan's files) is accepted: a
+  criterion needs `py-o3 -i` to fail with the message.
+- Deferred NOTEs (for the PR's hardening issue):
+  - `cli.py:98`: the comment is narrower than the clause, which also catches `UnicodeDecodeError`.
+  - `value_table_name` silently accepts a column with no `Id` suffix.
+  - Weak test assertions in `test_multi_value.py`: line 85 (substring), line 171 (`> 79`), line 188 (length only),
+    lines 151-152 (`hasattr`).
+  - `test_multi_value.py` imports helpers from `test_migration_diff`.
