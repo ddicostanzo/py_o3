@@ -267,7 +267,7 @@ writes no file; an I/O error while writing several step scripts can leave the ea
 ## Load Aria data into O3
 
 ```bash
-uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--private-report refused.csv] [--patids TEXT] [--yes]
+uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limit N] [--since YYYY-MM-DD] [--report run.json] [--run-id ID --run-record run-record.json] [--private-report refused.csv] [--patids TEXT] [--yes]
 ```
 
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
@@ -484,6 +484,15 @@ There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not
   a prescription's anatomy or dose items alone does not change that column and is not detected. Map-file edits and DWH
   load lag are not detected either, so run a periodic full load as well.
 - `--report PATH`: the run report as JSON. The folder must exist.
+- `--run-id ID`: the run id for the run record (see [Run record](#run-record)). Given together with `--run-record` or not
+  at all; one without the other exits 2. `ID` is 1 to 64 ASCII letters, digits, `.`, `_` or `-`, starts with a letter or
+  digit, does not end with `.` and is not a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to
+  `LPT9`, also with an extension such as `NUL.txt`). A bad id exits 2 with a fixed message that does not echo it.
+- `--run-record PATH`: the run record as JSON, for the conductor (see [Run record](#run-record)). Given together with
+  `--run-id`. The folder must exist and the path must not be a folder. It must be a different file from `--report`,
+  `--private-report`, `--mrn-file` and the exclusions file (exit 2, `Error: <flag> and <flag> must be different files`).
+  These options, the folder check and the package version check all run before the private report is claimed and before
+  the preflight.
 - `--private-report PATH`: an owner-only CSV (`mrn,reason,table,source_table,source_key,valid_mrn`): one line per refused
   patient (MRN and reason; the other columns empty), then one line per entity skip of a committed patient (MRN, reason,
   O3 table, Aria source table and key), so a skipped row can be found and fixed by hand, then one line per loaded
@@ -647,8 +656,41 @@ an unattended run (`--yes`) to be sure that the environment, not a stray `.env`,
   every patient read was refused with `internal error: <ClassName>` or `database error: <ClassName>` (for example an
   O3 login that can read but not insert): the loader prints
   `Error: every patient was refused with an internal or database error` after the summary, in write and dry runs
-  alike, and still writes both reports. A run in which any patient was refused for another reason exits 0.
-- 2: usage, preflight or confirmation failure. Nothing was written.
+  alike, and still writes both reports. A run in which any patient was refused for another reason exits 0. A
+  `--run-record` file that cannot be written also exits 1 (`Error: cannot write the --run-record file (<ClassName>)`,
+  after the summary; the other reports are still written).
+- 2: usage, preflight or confirmation failure. Nothing was written, so there is no run record. Usage failures include
+  `--run-id` without `--run-record` (or the reverse), a `--run-id` that fails the rule above, a `--run-record` that is
+  empty, holds a NUL, names a missing folder or a folder, or is the same file as another path option, and an installed
+  `py-o3` version that is missing or not valid for the record (checked only when the two options are given).
+
+### Run record
+
+`--run-id ID --run-record PATH` make the run write a JSON run record that the conductor (rt-warehouse) reads after the
+tool exits. The record carries counts and fixed labels only, like `--report`: no MRN, name, UID or free text.
+
+- Contents: `run_record_version` 1; `run_id` (from `--run-id`); `tool` (`name` `py-o3`, `version` the installed package
+  version, `commit` `null`); `components` (empty); `command` `load-aria`; `mode` (`write` or `dry-run`); `started_at` and
+  `finished_at`; `status` (`completed`, or `aborted` with `aborted_reason`, the fixed abort text of the report);
+  `counts` (`cohort_size`, `patients_read`, `patients_committed`, `patients_refused`, `internal_errors`,
+  `database_errors`); `reasons`; and `report`, the same dict as the `--report` file.
+- Timestamps: UTC, `YYYY-MM-DDTHH:MM:SS.ffffffZ`. `started_at` is the host's clock, read once at the start of the run,
+  before the option checks. `finished_at` is `started_at` plus the monotonic time elapsed since, so a clock step during
+  a long run cannot put it before `started_at`. The O3 server's clock is not used.
+- `reasons`: one `refused` entry per refusal reason and one `skipped` entry per entity-skip reason, each with its count.
+  Test and QA exclusions, prescriptions no longer approved and orphans are not reasons: they recur every run and are
+  only in `report`.
+- When it is written: after the load returns, completed or aborted. An interrupt (Ctrl+C) inside the load is an
+  aborted run (`aborted_reason` `interrupted`), so the record says `aborted` and the run exits 1. No record is written
+  after a usage, preflight or confirmation failure (exit 2), or after an interrupt or unexpected error before the load
+  returns (exit 1), as for `--report`; the conductor stores a non-zero exit without a record as a failure.
+- How it is written: to a temporary file in the same folder, then moved into place, so a reader never sees a half
+  file; a failed write leaves neither the file nor the temporary one.
+- Order of the writes: `--report`, then `--run-record`, then `--private-report`. The record is still written when the
+  `--report` write failed. If building or writing the record fails (any exception, not only an I/O error), the loader
+  prints `Error: cannot write the --run-record file (<ClassName>)` and the run exits 1; `--report` and
+  `--private-report` are still written.
+- Without the two options nothing changes: no record, and the same output files, console output and exit codes.
 
 ### Run order
 

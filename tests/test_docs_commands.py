@@ -465,3 +465,78 @@ def test_agents_database_connectivity_documents_the_connection_settings():
     assert "placeholder" not in text.lower()
     assert "raises `ValueError`" not in text
     assert "`.env` file with prefixed keys" not in text
+
+
+# ------------------------------------------------------------------ load-aria --run-id / --run-record (Part B)
+
+def _readme_subsection(heading: str) -> str:
+    """The text of a `### <heading>` subsection of the README load-aria section, up to the next heading."""
+    match = re.search(rf"^### {re.escape(heading)}\n(.*?)(?=^#{{2,3}} )", _readme_load_aria() + "\n## end\n",
+                      re.MULTILINE | re.DOTALL)
+    assert match, f"README load-aria section lost its '{heading}' subsection"
+    return match.group(1)
+
+
+def test_readme_load_aria_usage_line_and_options_document_the_run_record_options():
+    section = _readme_load_aria()
+    usage = next(line for line in section.splitlines() if line.startswith("uv run py-o3 load-aria "))
+    assert "[--run-id ID --run-record run-record.json]" in usage
+    assert usage.index("[--report run.json]") < usage.index("--run-id") < usage.index("[--private-report")
+    flat = _flat(section)
+    assert re.search(r"^- `--run-id ID`:", section, re.MULTILINE)
+    assert re.search(r"^- `--run-record PATH`:", section, re.MULTILINE)
+    assert "Given together with `--run-record` or not at all; one without the other exits 2" in flat
+    assert "1 to 64 ASCII letters, digits, `.`, `_` or `-`, starts with a letter or digit, does not end with `.`" in flat
+    assert "is not a Windows device name" in flat
+    assert "does not echo it" in flat
+    assert "a different file from `--report`, `--private-report`, `--mrn-file` and the exclusions file" in flat
+    assert "before the private report is claimed and before the preflight" in flat
+
+
+def test_readme_exit_codes_cover_the_run_record():
+    flat = _flat(_readme_subsection("Exit codes"))
+    cli = _load_aria_module("aria_load.cli")
+    assert cli.RUN_RECORD_FAILED.format(error_class="<ClassName>") in flat.replace("`", "")
+    assert "the other reports are still written" in flat
+    assert "so there is no run record" in flat
+    assert "`--run-id` without `--run-record` (or the reverse)" in flat
+    assert "`py-o3` version that is missing or not valid" in flat
+
+
+def test_readme_run_record_section_documents_contents_timing_and_write_order():
+    section = _readme_subsection("Run record")
+    flat = _flat(section)
+    record_module = _load_aria_module("aria_load.run_record")
+    report_module = _load_aria_module("aria_load.report")
+    cli = _load_aria_module("aria_load.cli")
+    report = report_module.LoadReport(mode="dry-run", full_run=True, cohort_size=1)
+    record = record_module.build_run_record("SYNTHETIC_run", "0.0.0", report, record_module.start_clock())
+    for key in (*record, *record["counts"], *record["tool"]):
+        assert f"`{key}`" in section, f"the Run record section does not name `{key}`"
+    for word in ("`completed`", "`aborted`", "`aborted_reason`", "`refused`", "`skipped`", "`write`", "`dry-run`"):
+        assert word in section
+    assert "YYYY-MM-DDTHH:MM:SS.ffffffZ" in section and "monotonic" in flat
+    assert "before the option checks" in flat and "The O3 server's clock is not used" in flat
+    assert "the same dict as the `--report` file" in flat
+    assert "no MRN, name, UID or free text" in flat
+    assert "Test and QA exclusions, prescriptions no longer approved and orphans are not reasons" in flat
+    assert "after the load returns, completed or aborted" in flat
+    assert "`aborted_reason` `interrupted`" in flat and "exits 1" in flat
+    assert "No record is written after a usage, preflight or confirmation failure (exit 2)" in flat
+    assert "before the load returns (exit 1)" in flat
+    assert "`--report`, then `--run-record`, then `--private-report`" in flat
+    assert "still written when the `--report` write failed" in flat
+    assert cli.RUN_RECORD_FAILED.format(error_class="<ClassName>") in flat.replace("`", "")
+    assert "any exception, not only an I/O error" in flat
+    assert "Without the two options nothing changes" in flat
+    assert "temporary file in the same folder" in flat
+
+
+def test_run_record_option_texts_stay_in_the_cli_module_docstring():
+    doc = _load_aria_module("aria_load.cli").__doc__
+    flat = " ".join(doc.split())
+    assert "``--run-id`` and ``--run-record`` go together" in flat
+    assert "``--report``, ``--run-record``, ``--private-report``" in flat
+    assert "never from a ``finally`` block or an exit callback" in flat
+    assert "``--run-record`` file that could not be written" in flat
+    assert "so no run record" in flat
