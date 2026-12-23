@@ -74,7 +74,7 @@ src/
                                #   history), psql_dialect.py (type map, history triggers, 63-byte identifier
                                #   shortening, #80). The O3 -> SQL type maps are each dialect's type_map
     connection/
-      mssql.py                 # MSSQLConnection — pyodbc connection via .env config
+      mssql.py                 # MSSQLConnection — pyodbc connection via environment or .env config
     data_model_to_sql/
       table_generator.py       # SQLTable, KeyElementTableCreator, CustomTable, StandardListTableCreator,
                                #   LookupTableCreator, ValueTableCreator (#270), PatientIdentifierHash
@@ -314,17 +314,33 @@ When enabled, `O3Attribute` performs three cleaning steps:
 3. **`__clean_value_data_types`**: Normalizes data types ("Int"→"Integer", "Numeric"→"Decimal", "string"→"String", date inference from value name)
 
 ### Database Connectivity
-- `MSSQLConnection` reads config from `.env` file with prefixed keys (e.g., `O3_SERVER`, `AURA_DATABASE`)
+- `MSSQLConnection` reads config from environment variables or a `.env` file, with prefixed keys (e.g., `O3_SERVER`,
+  `AURA_DATABASE`). `ingest-dicom` and `load-aria` open O3 (and `load-aria` Aura) through the same
+  `create_connection`, so the rules below cover both
 - Supports SQL auth (UID/PWD) and Windows Integrated auth
 - `ServerToConnect` enum selects O3 or Aura database; `load-aria` opens both (Aura read-only, O3 for the writes)
-- Keys per prefix: `DRIVER`, `SERVER`, `DATABASE`, `SCHEMA`, `AUTH` (`SQL` or `INTEGRATED`), `USERID`, `PASSWORD`
-  (all required), plus optional `ENCRYPT` (default `yes`) and `TRUSTSERVERCERTIFICATE` (default `no`)
-- `.env` lookup: the working directory's own `.env` first (its parents are not searched); when there is none,
-  `find_dotenv()` walks up from the installed `sql/connection/mssql.py` and uses the first `.env` found (in a
-  checkout or an in-project `.venv` that reaches the project root and above; in a REPL or debugger it walks up from
-  the working directory) (#127, #143)
-- Values are read with `interpolate=False` (#84). A required key with no value raises `ValueError` naming the key,
-  never its value (#83). Values are ODBC-escaped when the connection string is built (#51)
+- Keys per prefix: `DRIVER`, `SERVER`, `DATABASE`, `SCHEMA`, `AUTH` (`SQL` or `INTEGRATED`) are required, plus optional
+  `ENCRYPT` (default `yes`) and `TRUSTSERVERCERTIFICATE` (default `no`). `USERID` and `PASSWORD` are required only when
+  `AUTH` is `SQL`; under `INTEGRATED` they may be absent, bare or empty and are never used
+- Source, per prefix (`O3_`, `AURA_`): when any environment variable starts with the prefix, the environment wins
+  entirely and the sources are never mixed (a key only `.env` has is not used); otherwise `.env` is read. The match
+  is case-sensitive (Windows upper-cases environment names) and uses the exact prefix, so `PRODO3_SERVER` and `O3_SERVER_OLD` are ignored in the environment
+  and in `.env` (the prefix is stripped by length, not `split('_')`)
+- `PY_O3_SETTINGS=environment` makes every prefix come from the environment: a prefix with no variable raises
+  `ConfigError`, `.env` is never read, and any other value raises `ConfigError` (it fails closed). The conductor sets it
+  for the load role, so a stray `.env` cannot pick a server
+- Environment values are literal: no quote stripping, no comment handling, no `${VAR}` expansion. An empty required
+  variable is refused; an empty optional variable counts as unset (the default applies). `.env` empty-value behaviour
+  is unchanged: a bare required key is refused, `KEY=` is a value
+- `.env` lookup (for a prefix not in the environment): the working directory's own `.env` first (its parents are not
+  searched); when there is none, `find_dotenv()` walks up from the installed `sql/connection/mssql.py` and uses the
+  first `.env` found (in a checkout or an in-project `.venv` that reaches the project root and above; in a REPL or
+  debugger it walks up from the working directory) (#127, #143)
+- Values are read with `interpolate=False` (#84). A missing or empty required key raises `ConfigError` (a `ValueError`)
+  naming the key and the source (`environment` or `.env`), never a value (#83); the preflight prints that text, every
+  other exception only its class name. Values are ODBC-escaped when the connection string is built (#51)
+- The `load-aria` header prints one line per run naming the source of each opened connection (a dry run only Aura),
+  e.g. `settings: Aura from environment, O3 from environment`
 - `Datatable` base class provides generator-based and batch query execution via pyodbc
 
 ### rt_dvh (DVH library)

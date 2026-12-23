@@ -12,7 +12,7 @@ uv sync --extra dev
 
 The `py-o3` command is then available through `uv run py-o3 --help`. The wheel installs its modules under generic
 top-level names (`api`, `sql`, `helpers`, `migrations`, ...), so install it into its own environment
-(`uv tool install .` or pipx), not next to other packages. Every command that connects to a database reads `.env`
+(`uv tool install .` or pipx), not next to other packages. Every command that connects to a database reads its settings from the environment or `.env`
 as described in [Environment setup](#environment-setup).
 
 On Windows, numpy can fail with `DLL load failed while importing _multiarray_umath` when `.venv` is on a network or
@@ -272,7 +272,7 @@ uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limi
 
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
 writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
-connection is the `AURA_*` keys of `.env`, the O3 connection the `O3_*` keys (see
+connection is the `AURA_*` settings (environment or `.env`), the O3 connection the `O3_*` settings (environment or `.env`) (see
 [Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and deletes no entity row (patient, course, plan, ...); the only rows
 it deletes are value table rows, to make a stored set equal to Aria's value (see
 [Value tables](#value-tables-for-multi-valued-attributes) and [Run order](#run-order)).
@@ -432,10 +432,10 @@ Before anything is written the loader stops with exit 2 when any check fails. `-
 | The map files validate | `the Aria map files do not validate: <file>` |
 | The patient class rules file (`patient_class_rules.json`) validates (a missing key, a non-list or a non-string entry fails). `<file>` is the file name followed by the fixed problem: the key name, or for an unreadable file or bad JSON the exception class name; never a value | `the patient class rules file does not validate: <file>` |
 | The packaged schema file reads | `the packaged O3 schema file cannot be read or parsed (<ClassName>)` |
-| The DWH connection opens | `cannot open the DWH (Aura) connection (<ClassName>)` |
+| The DWH connection opens. `<ClassName>` is the exception class name; for a missing, empty or invalid setting it is the text of the `ConfigError` instead, which names the key and the source, never a value | `cannot open the DWH (Aura) connection (<ClassName>)` |
 | The DWH has every table and column the loader reads (schema `DWH`; names compared without case; the first missing column is named, then ` (and N more)`) | `the DWH lacks <Table>.<Column>, which load-aria reads` |
 | The DWH schema can be read | `the DWH schema cannot be read (<ClassName>)` |
-| The O3 connection opens | `cannot open the O3 connection (<ClassName>)` |
+| The O3 connection opens. `<ClassName>` is the exception class name; for a missing, empty or invalid setting it is the text of the `ConfigError` instead, which names the key and the source, never a value | `cannot open the O3 connection (<ClassName>)` |
 | `O3SchemaVersion` has a row | `O3SchemaVersion cannot be read or has no row` |
 | The newest `O3SchemaVersion` row has the SHA-256 of `O3_20261106_Fixed.json` | `the O3 database was not built from the packaged O3_20261106_Fixed.json` |
 | Its `BuildFlags` contain `phi_allowed` | `the O3 database was not built with --phi-allowed` |
@@ -622,7 +622,7 @@ review the excluded list, valid-MRN rows first; put misses into the override fil
 
 ### Header and confirmation
 
-Before any write the loader prints a header: the target O3 server and database names, the mode (write or dry-run),
+Before any write the loader prints a header: the target O3 server and database names, the source of the connection settings, the mode (write or dry-run),
 whether the run is full or partial, and the cohort line (`cohort: N patient(s) (excluded: R by the rules, F by the
 override file)`; counts only). R counts the rule exclusions the file does not lift (also when the file excludes the
 patient too), F the file's exclusions of patients the rules would load. Both cover every row the cohort query
@@ -630,6 +630,12 @@ returned, so with `--limit` they reach past the N loaded patients and the line e
 The prompt needs both stdin and stdout to be a terminal, so the answer is never given without seeing the header. With
 no terminal and no `--yes`, or when the answer is no, the loader exits 2 without writing. A dry run asks nothing.
 Progress lines every 500 patients carry counts only.
+
+The settings line names where each opened connection took its settings from (see [Environment setup](#environment-setup)):
+`settings: Aura from environment, O3 from environment`, `settings: Aura from .env, O3 from environment` or
+`settings: Aura from .env`, for example. A write run names Aura and O3; a dry run opens only Aura, so it names only Aura.
+The line carries no setting value, and no one sees it unless the run has a terminal or a log, so check it in the log of
+an unattended run (`--yes`) to be sure that the environment, not a stray `.env`, supplied the settings.
 
 ### Exit codes
 
@@ -774,7 +780,7 @@ uv run py-o3 ingest-dicom <folder> --template "Pelvis - Prostate" [--dry-run] [-
 
 Reads the RTPLAN, RTSTRUCT and RTDOSE files in a DICOM_Transport or rt-dataprep folder, pairs them by UID, and
 writes plan fields, structure sets, DVH curves, metrics and provenance into the O3 database (connection from the
-`O3_*` keys of `.env`), one transaction per plan. Each plan ends with one `plan #<n>: <outcome> (<reason>)` line.
+`O3_*` settings, environment or `.env`), one transaction per plan. Each plan ends with one `plan #<n>: <outcome> (<reason>)` line.
 Logs and stdout never contain an MRN, name, UID, path or ROI name.
 
 - `--template` is a file stem from `src/Resources/dvh_templates/` (case-insensitive); it is stored as
@@ -1140,8 +1146,22 @@ ALTER TABLE O3SchemaVersion ALTER COLUMN AppliedAt TYPE timestamptz USING Applie
 
 ## Environment setup
 
-Every command that connects to a database (`MSSQLConnection`: `ingest-dicom`, `load-aria` and the Aria queries) needs a `.env`
-file with prefixed keys; `.env.example` is the template. DDL generation, migrations and the ETL export never connect.
+Every command that connects to a database (`MSSQLConnection`: `ingest-dicom`, `load-aria` and the Aria queries) needs
+connection settings: prefixed keys, set as environment variables or in a `.env` file. `.env.example` is the template.
+`ingest-dicom` and `load-aria` read their settings the same way: `ingest-dicom` opens O3 with the `O3_*` settings, from
+the environment or `.env` as above. DDL generation, migrations and the ETL export never connect.
+
+**Which source is used.** Each prefix is read from one source: when any environment variable starts with `O3_` (or
+`AURA_`), the environment wins entirely for that prefix, and every key of that prefix comes from the environment. The
+sources are never mixed for one prefix: a key that only `.env` has is not used, so `O3_ENCRYPT` set only in `.env`
+gives the default `yes`. `.env` is read only when a prefix has no variable in the environment, and the two prefixes
+are decided separately (`O3_*` from the environment and `AURA_*` from `.env` is allowed). The prefix match is
+case-sensitive and exact (Windows upper-cases environment variable names, so there a lower-case name is the same variable as its upper-case form), and a process with both prefixes in the environment never opens a `.env`.
+
+**Environment only.** Set `PY_O3_SETTINGS=environment` (a deployment, such as the rt-warehouse load role, sets it) to
+make every prefix come from the environment. A prefix with no variable there is an error that names the prefix, and
+`.env` is never read, so a stray `.env` cannot pick a server. Any other value is an error with a fixed message that
+does not repeat the value, so the switch fails closed.
 
 `.env` is looked up in this order:
 
@@ -1152,7 +1172,8 @@ file with prefixed keys; `.env.example` is the template. DDL generation, migrati
    project root; for a `uv tool` or pipx install it walks up from that tool's environment. In an interactive
    session or under a debugger, python-dotenv walks up from the working directory instead.
 
-To be sure which file is used, run from the directory that holds `.env`.
+To be sure which file is used, run from the directory that holds `.env`. The lookup applies only to a prefix that is
+not in the environment.
 
 Keys, each with an `O3_` prefix (the O3 database) or an `AURA_` prefix (the Aria data warehouse):
 
@@ -1163,18 +1184,29 @@ Keys, each with an `O3_` prefix (the O3 database) or an `AURA_` prefix (the Aria
 | `DATABASE` | yes | Database name |
 | `SCHEMA` | yes | Schema name |
 | `AUTH` | yes | `SQL` (user and password) or `INTEGRATED` (Windows authentication) |
-| `USERID` | yes | Login name (needs a value even under `INTEGRATED`) |
-| `PASSWORD` | yes | Login password (needs a value even under `INTEGRATED`) |
-| `ENCRYPT` | no | Default `yes`; any value other than exactly `yes` (case-sensitive) warns |
-| `TRUSTSERVERCERTIFICATE` | no | Default `no`; exactly `yes` (case-sensitive) warns that the certificate is not validated |
+| `USERID` | with `AUTH=SQL` | Login name; not required under `INTEGRATED` |
+| `PASSWORD` | with `AUTH=SQL` | Login password; not required under `INTEGRATED` |
+| `ENCRYPT` | no | Default `yes`; any value other than exactly `yes` (case-sensitive) warns; empty in the environment means the default |
+| `TRUSTSERVERCERTIFICATE` | no | Default `no`; exactly `yes` (case-sensitive) warns that the certificate is not validated; empty in the environment means the default |
 
-Values are used as python-dotenv returns them, with interpolation turned off: `${VAR}` is kept as written, not
-expanded. python-dotenv still treats ` #` in an unquoted value as a comment, so single-quote any value that contains
-one. Every required key needs a value; a bare `O3_PASSWORD` line is refused, even under Integrated auth, with a
-`ValueError` that names the key but never a value. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
+**Values.** Environment values are literal: no quote stripping, no comment handling and no `${VAR}` expansion; the
+value is used as it is. `.env` values are used as python-dotenv returns them, with interpolation turned off: `${VAR}`
+is kept as written, not expanded. python-dotenv still treats ` #` in an unquoted value as a comment, so single-quote
+any value that contains one. When the ODBC connection string is built, any value that contains `;`, `{` or `}`, or
 starts or ends with whitespace, is wrapped in braces with `}` doubled, so a password such as `a;b}c` works as written.
 `*_DRIVER` may be written with or without its braces (`{ODBC Driver 18 for SQL Server}` or
 `ODBC Driver 18 for SQL Server`); surrounding whitespace is ignored.
+
+**Empty values.** Every required key needs a value (`USERID` and `PASSWORD` only with `AUTH=SQL`). An empty required variable (`O3_SERVER=`) is refused, because an
+empty string is the only way to leave a variable without a value. An empty optional variable (`O3_ENCRYPT=`,
+`O3_TRUSTSERVERCERTIFICATE=`) counts as unset, so the default applies. `.env` is unchanged: a bare `O3_SERVER` line
+is refused, and `O3_SERVER=` in `.env` is still a value. (`O3_PASSWORD` is the same, but only with `AUTH=SQL`.) Under `AUTH=INTEGRATED`, `USERID` and `PASSWORD` may be
+absent, bare or empty, from either source; the connection string never uses them. A missing, empty or invalid setting
+raises a `ConfigError` (a `ValueError`) that names the key and the source (`environment` or `.env`), never a value, and
+`load-aria` prints that text in its preflight message.
+
+**Header line.** `load-aria` prints one line in its header that names the source of each connection the run opened,
+for example `settings: Aura from environment, O3 from .env`. It carries no value. A dry run opens only Aura.
 
 > **Upgrade note (#51):** earlier versions did not escape connection string values. If you worked around that by
 > wrapping a server, database, user or password value in braces yourself in `.env`, remove those braces and write the
@@ -1186,6 +1218,14 @@ starts or ends with whitespace, is wrapped in braces with `}` doubled, so a pass
 > **Upgrade note (#84):** `.env` values are no longer interpolated. If a value relied on `${VAR}` expansion (for
 > example `O3_PASSWORD=${DB_PASSWORD}`), write the value itself in `.env`. A value that contains `$` is now read
 > exactly as written.
+
+> **Upgrade note (rt-warehouse #11):** `.env` keys are now matched by the exact prefix. Only keys that start with the
+> exact prefix `O3_` or `AURA_` are read, in the environment and in `.env`. A key that merely contains `O3` or `AURA`
+> used to be read: `PRODO3_SERVER` or `O3_SERVER_OLD` was taken as `SERVER`. Both are now ignored. Rename any such
+> key, or remove it.
+>
+> Under `AUTH=INTEGRATED`, `USERID` and `PASSWORD` are no longer required, so a `.env` that carries them still works
+> and one that omits them now works too.
 
 ## Running tests
 

@@ -241,3 +241,184 @@ def test_readme_lists_every_exclusions_file_error_message():
     rows = [line for line in _readme_load_aria().splitlines() if line.startswith("| ")]
     missing = [text for text in messages if not any(f"`{text}`" in row for row in rows)]
     assert not missing, f"README 'Load Aria data into O3' tables miss: {missing}"
+
+
+# --- Connection settings docs (rt-warehouse #11): environment variables, precedence, Integrated auth ---------------
+
+def _flat(text: str) -> str:
+    """The text with block-quote markers removed and every run of whitespace (including line wraps) collapsed."""
+    return " ".join(re.sub(r"^>\s?", "", text, flags=re.MULTILINE).split())
+
+
+def _readme_section(heading: str) -> str:
+    """The README text under a level-2 ``## <heading>``, up to the next level-2 heading, whitespace collapsed."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", readme, re.MULTILINE | re.DOTALL)
+    assert match, f"README.md lost its '{heading}' section"
+    return match.group(1)
+
+
+def _agents_connectivity() -> str:
+    """The AGENTS.md "Database Connectivity" bullets, up to the next heading, whitespace collapsed."""
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    match = re.search(r"^### Database Connectivity\n(.*?)(?=^#)", agents, re.MULTILINE | re.DOTALL)
+    assert match, "AGENTS.md lost its 'Database Connectivity' section"
+    return _flat(match.group(1))
+
+
+def _mssql_module():
+    return _load_aria_module("sql.connection.mssql")
+
+
+def _settings_switch_text() -> str:
+    """``PY_O3_SETTINGS=environment``, built from the constants ``create_connection`` reads."""
+    mssql = _mssql_module()
+    return f"{mssql._SETTINGS_SWITCH}={mssql._SETTINGS_SWITCH_VALUE}"
+
+
+def test_settings_switch_is_the_documented_name_and_value():
+    """The names the docs pin below are the ones the code reads."""
+    mssql = _mssql_module()
+    assert (mssql._SETTINGS_SWITCH, mssql._SETTINGS_SWITCH_VALUE) == ("PY_O3_SETTINGS", "environment")
+    assert (mssql.SOURCE_ENVIRONMENT, mssql.SOURCE_DOTENV) == ("environment", ".env")
+
+
+def test_readme_environment_setup_documents_the_precedence_rule():
+    text = _flat(_readme_section("Environment setup"))
+    mssql = _mssql_module()
+    # Per prefix: any variable that starts with the prefix switches the whole prefix to the environment.
+    assert "Each prefix is read from one source" in text
+    assert "when any environment variable starts with `O3_`" in text
+    assert "`AURA_`" in text
+    assert "the environment wins entirely" in text
+    assert "never mixed" in text
+    assert "the prefix match is case-sensitive" in text.lower()
+    assert "Windows upper-cases environment variable names" in text
+    assert f"`{mssql.SOURCE_DOTENV}` is read only when a prefix has no variable in the {mssql.SOURCE_ENVIRONMENT}" in text
+    # The environment-only switch.
+    assert f"`{_settings_switch_text()}`" in text
+    assert "`.env` is never read" in text
+    assert "Any other value is an error" in text
+    assert "fails closed" in text
+
+
+def test_readme_documents_literal_environment_values_and_the_empty_value_rules():
+    text = _flat(_readme_section("Environment setup"))
+    assert "Environment values are literal: no quote stripping, no comment handling and no `${VAR}` expansion" in text
+    assert "An empty required variable (`O3_SERVER=`) is refused" in text
+    assert "An empty optional variable (`O3_ENCRYPT=`, `O3_TRUSTSERVERCERTIFICATE=`) counts as unset" in text
+    assert "so the default applies" in text
+    assert "`.env` is unchanged" in text
+    assert "`O3_SERVER=` in `.env` is still a value" in text
+    assert "a bare `O3_SERVER` line is refused" in text
+    assert "(`O3_PASSWORD` is the same, but only with `AUTH=SQL`.)" in text
+    # The error is a ConfigError that names the key and the source, never a value.
+    assert "`ConfigError`" in text
+    assert "never a value" in text
+
+
+def test_readme_key_table_says_userid_and_password_are_not_required_under_integrated():
+    section = _readme_section("Environment setup")
+    rows = {re.match(r"\| `(\w+)`", line).group(1): line for line in section.splitlines()
+            if re.match(r"\| `\w+` \|", line)}
+    assert {"AUTH", "USERID", "PASSWORD"} <= set(rows), sorted(rows)
+    for key in ("USERID", "PASSWORD"):
+        assert "`AUTH=SQL`" in rows[key], rows[key]
+        assert "not required under `INTEGRATED`" in rows[key], rows[key]
+    for key in ("DRIVER", "SERVER", "DATABASE", "SCHEMA", "AUTH"):
+        assert "| yes |" in rows[key], rows[key]
+    text = _flat(section)
+    assert "needs a value even under" not in text
+    assert "placeholder" not in text.lower()
+    assert "refused, even under Integrated auth" not in text
+
+
+def test_documented_integrated_auth_needs_no_userid_or_password():
+    """The README says USERID and PASSWORD are not required under INTEGRATED; the code agrees."""
+    mssql = _mssql_module()
+    keys = {"DRIVER": "SYNTHETIC_DRIVER", "SERVER": "localhost", "DATABASE": "SYNTHETIC_DB",
+            "SCHEMA": "SYNTHETIC_SCHEMA", "AUTH": "INTEGRATED"}
+    for extra in ({}, {"USERID": None, "PASSWORD": None}, {"USERID": "", "PASSWORD": ""}):
+        assert mssql.MSSQLConnection({**keys, **extra}).authentication.value == "INTEGRATED"
+    for source in (mssql.SOURCE_ENVIRONMENT, mssql.SOURCE_DOTENV):
+        try:
+            mssql.MSSQLConnection({**keys, "AUTH": "SQL"}, settings_source=source)
+        except mssql.ConfigError as exc:
+            assert "USERID" in str(exc), exc
+        else:
+            raise AssertionError("AUTH=SQL must still require USERID and PASSWORD")
+
+
+def test_readme_documents_the_exact_prefix_change_for_dotenv_keys():
+    text = _flat(_readme_section("Environment setup"))
+    assert "Only keys that start with the exact prefix `O3_` or `AURA_` are read, in the environment and in `.env`" in text
+    assert "`PRODO3_SERVER`" in text and "`O3_SERVER_OLD`" in text
+    assert "now ignored" in text
+    assert "Upgrade note (rt-warehouse #11)" in _readme_section("Environment setup")
+
+
+def test_readme_says_ingest_dicom_uses_the_same_settings():
+    """``ingest-dicom`` opens O3 through the same ``create_connection``, so the same sources apply."""
+    assert "MSSQLConnection.create_connection(ServerToConnect.O3)" in (
+        ROOT / "src" / "dicom_ingest" / "cli.py").read_text(encoding="utf-8")
+    text = _flat(_readme_section("Environment setup"))
+    assert "`ingest-dicom` and `load-aria` read their settings the same way" in text
+    assert "`ingest-dicom` opens O3 with the `O3_*` settings, from the environment or `.env` as above" in text
+
+
+def test_readme_documents_the_settings_header_line_and_the_preflight_text():
+    """The README header line is what ``_header`` prints; the preflight rows say a setting error prints its text."""
+    mssql = _mssql_module()
+    cli = _load_aria_module("aria_load.cli")
+    section = _flat(_readme_load_aria())
+    from types import SimpleNamespace as NS
+    cohort = NS(dim_patient_ids=[], exclusion_summary=NS(by_group={}, overrides={}))
+
+    def header(dry_run: bool, aura: str, o3: str | None) -> list[str]:
+        args = NS(dry_run=dry_run, mrn_file=None, limit=None, since=None)
+        pre = NS(aura_settings_source=aura, o3_settings_source=o3, o3_server="localhost", o3_database="SYNTHETIC_DB")
+        return cli._header(args, pre, cohort, True)
+
+    env, dotenv = mssql.SOURCE_ENVIRONMENT, mssql.SOURCE_DOTENV
+    for dry_run, aura, o3 in ((False, env, env), (False, dotenv, env), (True, dotenv, None)):
+        line = header(dry_run, aura, o3)[2]
+        assert line.startswith("settings: Aura from "), line
+        assert f"`{line}`" in section, f"README header description misses {line!r}"
+    assert "`settings: Aura from environment, O3 from environment`" in section
+    assert "a dry run opens only Aura" in section
+    assert "never a value" in section
+
+    rows = [line for line in _readme_load_aria().splitlines() if line.startswith("| ")]
+    preflight = _load_aria_module("aria_load.preflight")
+    for message in (preflight.MSG_AURA, preflight.MSG_O3):
+        template = message.replace("{error_class}", "<ClassName>")
+        (row,) = [r for r in rows if f"`{template}`" in r]
+        assert "`ConfigError`" in row, row
+        assert "names the key and the source, never a value" in row, row
+
+
+def test_readme_other_sections_name_both_settings_sources():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    flat = _flat(readme)
+    assert "Every command that connects to a database reads its settings from the environment or `.env`" in flat
+    assert "the `AURA_*` settings (environment or `.env`)" in flat
+    assert "the `O3_*` settings (environment or `.env`)" in flat
+
+
+def test_agents_database_connectivity_documents_the_connection_settings():
+    text = _agents_connectivity()
+    mssql = _mssql_module()
+    assert f"`{_settings_switch_text()}`" in text
+    assert "the environment wins entirely" in text and "never mixed" in text
+    assert "exact prefix" in text and "`PRODO3_SERVER`" in text
+    assert "environment values are literal" in text.lower()
+    assert "an empty required variable is refused" in text.lower()
+    assert "an empty optional variable counts as unset" in text.lower()
+    assert "`USERID` and `PASSWORD` are required only when `AUTH` is `SQL`" in text
+    assert "ConfigError" in text and "never a value" in text
+    assert "`ingest-dicom`" in text and "`load-aria`" in text
+    assert f"settings: Aura from {mssql.SOURCE_ENVIRONMENT}" in text
+    assert "(all required)" not in text
+    assert "placeholder" not in text.lower()
+    assert "raises `ValueError`" not in text
+    assert "`.env` file with prefixed keys" not in text
