@@ -222,3 +222,51 @@ criterion met; task-03 criteria 1-11 met, 12 (full suite in both UTF-8 modes) pa
   leaves the bad spelling on patient A. Deferred (optional `finally` restore).
 - W2-N5 (`tests/test_o3_writer_mssql.py` ~66): `XRT_ID = f"{XRT}Id"` built by hand on the test side. Deferred.
 - W2-N6: `_identity_column_name` one-line docstring; allowed for simple helpers. No change.
+
+## task-04
+
+- Files changed: `src/migrations/mssql_script.py`, `tests/test_migration_value_tables_script.py`,
+  `tests/test_migration_script.py`, `src/Resources/migrations/README.md`, and this file. Same set as the task's `files`.
+- M1: `_plan_value_tables` has an `elif name in self.kept_vts and new_parent != parent` branch after the set-aside
+  check. It refuses with `the kept <kind> name for <NewParent>.<Column> exceeds 128 characters (its parent <Old> is
+  renamed)`, `<kind>` the first of table, history table, primary key, foreign key. The set-aside branch and the new one
+  share `_Builder._over_long` (the set-aside message is unchanged). A renamed value table that is not kept is not
+  checked (spec M1). Boundary pinned: with a 59-character parent the longest name is 127 and passes, 60 makes the FK
+  129; 120 makes the history table first (table 125, history 132); 124 makes the table first.
+- M2: `_check_rename_targets` runs at the end of `_plan_value_tables`, after the kept/added check (untouched). Targets
+  come from `_rename_targets` (each renamed table and its history table, then each renamed value table's table,
+  history table and PK, in the order of the from schema's value tables; recorded by `_rename_value_table` in
+  `_vt_renames`). The present set is built with `setdefault` in a fixed order: from-snapshot tables and histories,
+  value tables with history and PK, from-snapshot FKs not in `self.foreign_keys()[0]`, then `_owned_object_names()`.
+  A target is skipped against the set only when it equals its own old name (per kind), and is then compared with the
+  targets already claimed. Message: `<target> and <object> would have the same object name '<lower>': ...`.
+- `_owned_object_names()` is module level (the creators' `table_name` / `foreign_key_name`,
+  `ARIA_SOURCE_KEY_CONSTRAINTS`; literals `AK_NumericCode`, `O3SchemaVersion`, `AriaSourceKey`); the patient hash
+  objects are always in it. One test pins all 13 names against the DDL of `O3_20261106_Fixed` with
+  `include_patient_hash=True`, and one pins that `mssql_script.py` has no `aria_load` import.
+- T1: the toggle test is parametrized per direction, `DecisionsError` and the whole copy-toggle sentence (old/new side).
+  T2: `TestCatalogGuard` pins the `WHERE e.C IS NULL AND (... temporal_type <> 2 ... <Table>History ...)` line, the
+  history join, and a table-level guard row per from-schema value table. T3: the filter in
+  `test_drift_warning_for_every_surviving_or_renamed_coded_column` is now an assertion
+  (`assert old.multi == col.multi`): no fixture flips a column, so it still never excludes one, but it fails if one
+  does.
+- Tests: `TestNameRefusals` (M1, 7 tests), `TestRenameTargetCollisions` (M2: dropped table, history target, unchanged
+  value table's history / PK / table / case variant, FK that stays vs. FK in the drops batch, another renamed object's
+  old name, value table target vs. table, set-aside target, 13 owned names, two targets equal, table target vs. a
+  renamed value table's history / PK, fixed order), `TestRenameTargetsThatAreNotCollisions` (case-only `Foo` ->
+  `FOO` with a value table, parent rename with value table, kept value table under a renamed parent, plain rename),
+  `TestOwnedNames`. Mutations by hand (each caught): own-old exclusion removed, all FKs counted, target-vs-target
+  dropped, history target off by one, PK target dropped, check order in M1 changed.
+- Gotchas: the fixture column name comes from the attribute StringCode after the first `_` (underscores removed), so a
+  synthetic table whose name holds `_` needs `_plain_table` (attribute code `T<n>_Note`) or `load_decisions` asks for a
+  column rename. A same-kind exact collision cannot be built (diff pairs exactly); fixtures use case variants and
+  cross-kind names. `self.foreign_keys()` is now called while the builder is constructed when a step renames anything
+  (a refusal from it, `kept table ... references renamed table`, now comes from `_Builder.__init__`; same exception).
+  The real 0001 step renames nothing, so the check returns before it.
+- Byte-identity generator, before and after the change, identical to the baseline:
+  - `ddl_mssql.sql 333441 13a3a1ef907c10e1d677b77811ffb1a0ef8a6795b848a3b3e9839ce5a3cf87f1`
+  - `ddl_mssql_clean.sql 333447 ad04cf53e254d690126d231115135e04d396e0eda3fd5af2ca324dedab627079`
+  - `real_0001.sql 402524 43d42153caed7db9c615a4209fc96f510cb3de044fe29aa55806ad94b69ba17a`
+- Verification: full suite 6163 passed, 125 skipped (was 6120 after task-03); UTF-8-off run of
+  `tests/test_migration_*.py` 600 passed, 45 skipped; `ruff check .` clean. The full suite in UTF-8-off mode stays
+  with Step 2.6.

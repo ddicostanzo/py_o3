@@ -32,8 +32,10 @@ decided ``new_empty`` set the old storage aside (a column ``<Column>_pre_<to-ste
 its PK renamed ``..._pre_<to-stem>`` with its parent FK re-added under the new name); decided ``copy`` it moves no data:
 a pre-check aborts on any stored value, and then the old storage is dropped instead. The step refuses a kept or
 set-aside value table whose name or constraint name equals an object the step adds, a set-aside name over 128
-characters, a multi -> single flip onto a NOT NULL column (the step cannot backfill it), and every message names only
-tables, columns and counts.
+characters, a kept value table that follows a renamed parent with a name over 128 characters, a rename target (a
+renamed table, a renamed, kept or set-aside value table and their history tables and PKs) that equals, ignoring case,
+any object present when the renames start (``_check_rename_targets``), a multi -> single flip onto a NOT NULL column
+(the step cannot backfill it), and every message names only tables, columns and counts.
 """
 from __future__ import annotations
 
@@ -73,7 +75,7 @@ from sql.data_model_to_sql.foreign_keys import (
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator, PatientIdentifierHash
 from sql.dialects import get_dialect
 from sql.dialects.mssql_dialect import MSSQL_SCHEMA
-from sql.owned_tables import DVHIngestSource
+from sql.owned_tables import ARIA_SOURCE_KEY_CONSTRAINTS, DVHIngestSource
 
 _MSSQL = SupportedSQLServers.MSSQL
 _MSSQL_DIALECT = get_dialect(_MSSQL)
@@ -404,6 +406,29 @@ def _lookup_merge_lines(model: O3DataModel, referencing: int = 0) -> list[str]:
     return lines
 
 
+def _owned_object_names() -> tuple[tuple[str, str], ...]:
+    """
+    ``(kind, name)`` of every py_o3-owned object outside the schema snapshot, in a fixed order.
+
+    Kinds: ``table``, ``history table``, ``foreign key``, ``constraint``. The rename-target check compares against
+    all of them whatever the build flags say (``PatientIdentifierHash``, its history table and its foreign key
+    included), so a database built with the other flags is still covered. Names come from the creators and constants
+    that emit them; ``AK_NumericCode``, ``O3SchemaVersion`` and ``AriaSourceKey`` are literals (as in
+    ``_check_value_table_names``), each pinned equal to the generated DDL by a test. ``O3SchemaVersion`` and
+    ``AriaSourceKey`` have no history table.
+    """
+    lookup = LookupTableCreator(_MSSQL, [])
+    dvh = DVHIngestSource(_MSSQL)
+    patient_hash = PatientIdentifierHash(_MSSQL, "PatientIdentifierHash")
+    owned: list[tuple[str, str]] = []
+    for table in (lookup.table_name, dvh.table_name, patient_hash.table_name):
+        owned += [("table", table), ("history table", f"{table}History")]
+    owned += [("table", "O3SchemaVersion"), ("table", "AriaSourceKey")]
+    owned += [("foreign key", dvh.foreign_key_name), ("foreign key", patient_hash.foreign_key_name)]
+    owned += [("constraint", name) for name in ("AK_NumericCode", *ARIA_SOURCE_KEY_CONSTRAINTS)]
+    return tuple(owned)
+
+
 # ---------------------------------------------------------------- the builder
 
 
@@ -445,6 +470,7 @@ class _Builder:
         self.kept_vts: set[str] = set()  # value tables of a multi column whose removal decision is keep
         self.aside_vts: set[str] = set()  # value tables a multi -> single flip or toggle (new_empty) sets aside
         self.extra_fk_adds: list[ForeignKey] = []  # parent FKs re-added under a renamed or set-aside value table
+        self._vt_renames: list[tuple[str, str]] = []  # (old, new) name of every value table the step renames
         self._vt_column_renames: dict[tuple[str, str], str] = {}  # (old parent, old column) -> new column, multi only
         self._model: O3DataModel | None = None
         self._defaults = 0
@@ -663,6 +689,18 @@ class _Builder:
         """The value table's own objects: the table, its history table and its primary key (``PK_<table>``)."""
         return table, f"{table}History", value_table_primary_key_name(table, _MSSQL)
 
+    @classmethod
+    def _over_long(cls, table: str, parent: str, fk_name: str) -> str | None:
+        """
+        The first object of a value table over 128 characters, as the message names it, or ``None``.
+
+        The order is the table, its history table, its primary key, then its parent foreign key ``fk_name`` (of
+        ``table`` to ``parent``); the primary key is shorter than the history table, so it is never first.
+        """
+        objects = zip(("table", "history table", "primary key", "foreign key"), (*cls._object_names(table), fk_name),
+                      strict=True)
+        return next((what for what, obj in objects if len(obj) > 128), None)
+
     def _plan_value_tables(self) -> None:
         """
         Give every value table of the ``from`` schema its one fate and emit the renames (``rename_tables``).
@@ -673,8 +711,9 @@ class _Builder:
         history table and its PK, ``<name>_pre_<to-stem>``): one ``sp_rename`` per object, straight to the final name,
         with versioning ON. A value table that a ``keep`` removal leaves behind follows its parent's rename like a kept
         column does. Foreign keys are never renamed: the old ones are dropped (``foreign_keys``) and a parent FK is
-        re-added under the final names here. Refuses a set-aside name over 128 characters, then checks the names
-        (``_check_names``).
+        re-added under the final names here. Refuses a set-aside name, or a kept value table's name under a renamed
+        parent, over 128 characters; then a kept or set-aside name equal to one the step adds; then, once every rename
+        is planned, a rename target equal to any object present when the renames start (``_check_rename_targets``).
         """
         kept_names: dict[str, str] = {}  # lower-cased name -> description, of objects that stay or are set aside
         added_names: dict[str, str] = {}  # lower-cased name -> description, of objects the step adds or renames to
@@ -698,12 +737,17 @@ class _Builder:
                     # the set-aside parent FK is written unquoted, like every FK the DDL renders
                     raise MigrationScriptError(f"cannot set aside the value table of {parent}.{col.name}: the to-schema "
                                                f"file name stem must hold only letters, digits and underscores")
-                objects = zip(("table", "history table", "primary key", "foreign key"),
-                              (*self._object_names(target), fk_name), strict=True)
-                too_long = [what for what, obj in objects if len(obj) > 128]
+                too_long = self._over_long(target, new_parent, fk_name)
                 if too_long:
-                    raise MigrationScriptError(f"the set-aside {too_long[0]} name for {parent}.{col.name} exceeds 128 "
+                    raise MigrationScriptError(f"the set-aside {too_long} name for {parent}.{col.name} exceeds 128 "
                                                f"characters")
+            elif name in self.kept_vts and new_parent != parent:
+                # a kept table follows its parent under names a fresh build would give it (and a fresh build has no 128
+                # check), so refuse here what SQL Server would reject at run time
+                too_long = self._over_long(target, new_parent, fk_name)
+                if too_long:
+                    raise MigrationScriptError(f"the kept {too_long} name for {new_parent}.{new_col} exceeds 128 "
+                                               f"characters (its parent {parent} is renamed)")
             if target != name:
                 self._rename_value_table(name, target, parent, new_parent, col.name, new_col)
             if aside or (name in self.kept_vts and new_parent != parent):
@@ -728,6 +772,72 @@ class _Builder:
                 raise MigrationScriptError(f"{description} and {added_names[lowered]} would have the same object name "
                                            f"{lowered!r}: SQL Server object names are schema-wide and compare ignoring "
                                            f"case")
+        self._check_rename_targets()
+
+    def _rename_targets(self) -> list[tuple[str, str, str]]:
+        """
+        ``(description, new name, its own old name)`` of every object the rename batch gives a new name, in a fixed
+        order: each renamed table and its history table, then each renamed value table's table, history table and PK (a
+        value table set aside by a flip, kept or following its parent alike), in the order of the ``from`` schema's
+        value tables.
+        """
+        targets: list[tuple[str, str, str]] = []
+        for old, new in self.table_renames.items():
+            targets += [(f"renamed table {new}", new, old), (f"history table of renamed table {new}", f"{new}History",
+                                                            f"{old}History")]
+        for old, new in self._vt_renames:
+            what = "set-aside" if old in self.aside_vts else "renamed"
+            kinds = ("", "history table of ", "primary key of ")
+            targets += [(f"{kind}{what} value table {new}", after, before)
+                        for kind, before, after in zip(kinds, self._object_names(old), self._object_names(new),
+                                                       strict=True)]
+        return targets
+
+    def _check_rename_targets(self) -> None:
+        """
+        Refuse a rename target that equals, ignoring case, an object present when the rename batch starts.
+
+        The batch runs after the FK drops and before the DROP batch, and its order is not simulated (conservative): a
+        target is compared with every table and history table of the ``from`` schema (the ones the step later drops
+        too), every value table of it with its history table and PK (a renamed one under its old name), every FK the
+        drops batch leaves, the py_o3-owned objects (``_owned_object_names``, whatever the build flags) and every other
+        target. Only a target's own old name is not compared, so a case-only rename is fine. ``diff.py`` pairs removed
+        and added names exactly, so these collisions come by case or across kinds. Targets are not compared with what
+        the step adds (an added table, a created value table). Raises ``MigrationScriptError`` naming both objects.
+        """
+        targets = self._rename_targets()
+        if not targets:
+            return
+        present: dict[str, str] = {}  # lower-cased name -> description, the first object that has it
+
+        def have(description: str, name: str) -> None:
+            present.setdefault(name.lower(), description)
+
+        for table in self.old.tables:
+            have(f"existing table {table}", table)
+            have(f"existing history table of table {table}", f"{table}History")
+        for name in self._old_vts:
+            table, history, pk = self._object_names(name)
+            have(f"existing value table {table}", table)
+            have(f"existing history table of value table {name}", history)
+            have(f"existing primary key of value table {name}", pk)
+        dropped = set(self.foreign_keys()[0])
+        for table in self.old.tables.values():
+            for fk in table.foreign_keys:
+                if fk not in dropped:
+                    have(f"existing foreign key {fk.name}", fk.name)
+        for kind, name in _owned_object_names():
+            have(f"py_o3 {kind} {name}", name)
+        claimed: dict[str, str] = {}
+        for description, name, own_old in targets:
+            lowered = name.lower()
+            other = None if lowered == own_old.lower() else present.get(lowered)
+            other = other or claimed.get(lowered)
+            if other:
+                raise MigrationScriptError(f"{description} and {other} would have the same object name {lowered!r}: "
+                                           f"SQL Server object names are schema-wide and compare ignoring case, and "
+                                           f"the renames run before anything is dropped")
+            claimed[lowered] = description
 
     @staticmethod
     def _note(registry: dict[str, str], description: str, names: tuple[str, ...]) -> None:
@@ -738,6 +848,7 @@ class _Builder:
                             new_col: str) -> None:
         """``sp_rename`` of a value table, its history table, its PK, then its parent id and value columns."""
         old_pk, new_pk = self._object_names(old)[2], self._object_names(new)[2]
+        self._vt_renames.append((old, new))
         self.rename_tables += [
             f"EXEC sp_rename {_lit(_t(old))}, {_lit(new)};",
             f"EXEC sp_rename {_lit(_t(old + 'History'))}, {_lit(new + 'History')};",
