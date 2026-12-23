@@ -1,0 +1,26 @@
+{
+  "aborted_reason": null,
+  "command": "load",
+  "components": [],
+  "counts": {},
+  "finished_at": "2026-01-02T03:04:06Z",
+  "mode": "write",
+  "reasons": [
+    {
+      "FAKE_Odd Key!": 1,
+      "code": "SYNTHETIC_reason_a",
+      "count": 1,
+      "outcome": "refused"
+    }
+  ],
+  "report": null,
+  "run_id": "SYNTHETIC_run_001",
+  "run_record_version": 1,
+  "started_at": "2026-01-02T03:04:05Z",
+  "status": "completed",
+  "tool": {
+    "commit": null,
+    "name": "synthetic_tool",
+    "version": "SYNTHETIC_1.0.0"
+  }
+}
