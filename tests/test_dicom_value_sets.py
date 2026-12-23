@@ -50,6 +50,8 @@ class ValueSetCursor:
             self._rows = [(PATIENT_ID,)]
         elif head.startswith("SELECT p.RTTreatedPlanId"):
             self._rows = [(PLAN_ID, PATIENT_ID)]
+        elif head.startswith(f"SELECT {XRT_TABLE}Id FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK)"):
+            self._rows = [(params[0],)] if params[0] in conn.xrt_ids else []
         elif head.startswith(f"SELECT {XRT_TABLE}Id FROM {XRT_TABLE} "):
             self._rows = [(i,) for i in conn.xrt_ids]
         elif head.startswith(f"SELECT DeliveryDeviceId FROM {VALUE_TABLE} "):
@@ -143,7 +145,7 @@ class TestReplaceSet:
         outcome = _run(conn)
         assert outcome.status is PlanStatus.PARTIAL  # no structure set, nothing else
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "INSERT"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "INSERT"]
         _, _, params = _value_writes(conn)[0]
         assert params == (31, LINAC, HISTORY_USER)
         assert conn.kinds() == ["commit", "close"]
@@ -152,14 +154,14 @@ class TestReplaceSet:
         conn = ValueSetConnection(sets={31: {LINAC}})
         _run(conn)
         assert _value_writes(conn) == []  # no statement writes the set
-        assert _verbs(conn) == ["SELECT", "SELECT"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT"]
         assert conn.sets == {31: {LINAC}}
 
     def test_other_code_is_replaced_insert_then_stamp_then_delete(self, multi_value_storage):
         conn = ValueSetConnection(sets={31: {RING_LINAC}})
         _run(conn)
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "INSERT", "UPDATE", "DELETE"]
         writes = _value_writes(conn)
         assert writes[0][2] == (31, LINAC, HISTORY_USER)
         stamp, delete = writes[1], writes[2]
@@ -171,13 +173,13 @@ class TestReplaceSet:
         conn = ValueSetConnection(sets={31: {LINAC, RING_LINAC}})
         _run(conn)
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "UPDATE", "DELETE"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "UPDATE", "DELETE"]
 
     def test_each_removed_code_is_stamped_right_before_its_delete(self, multi_value_storage):
         conn = ValueSetConnection(sets={31: {RING_LINAC, MR_LINAC}})
         _run(conn)
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "INSERT", "UPDATE", "DELETE", "UPDATE", "DELETE"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "INSERT", "UPDATE", "DELETE", "UPDATE", "DELETE"]
         writes = _value_writes(conn)
         for stamp, delete in ((writes[1], writes[2]), (writes[3], writes[4])):
             assert stamp[2][1:] == delete[2]  # the same (xrt id, code)
@@ -213,11 +215,20 @@ class TestLockAndTransaction:
         statements = [t for _, t, _ in _xrt_statements(conn)]
         locks = [i for i, t in enumerate(statements) if _is_lock(t)]
         reads = [i for i, t in enumerate(statements) if _is_set_read(t)]
-        assert len(reads) == len(xrt_ids) and locks
-        assert locks[0] < reads[0]
-        # the lock names the plan; it is the only way a row id reaches a read
-        lock_text = statements[locks[0]]
-        assert lock_text.endswith("WHERE RTTreatedPlanId = ?")
+        assert len(reads) == len(xrt_ids) == len(locks)
+        # each row is locked by its identity just before its own set is read
+        for lock, read in zip(locks, reads, strict=True):
+            assert lock == read - 1
+            assert statements[lock].endswith(f"WHERE {XRT_TABLE}Id = ?")
+        params = [p for _, t, p in _xrt_statements(conn)]
+        assert [params[i] for i in locks] == [params[i] for i in reads] == [(i,) for i in xrt_ids]
+
+    def test_no_range_lock_is_taken_on_the_plan_column(self, multi_value_storage):
+        conn = ValueSetConnection(xrt_ids=(31, 32), sets={})
+        _run(conn)
+        for _, text, _ in _xrt_statements(conn):
+            if "HOLDLOCK" in text:
+                assert "RTTreatedPlanId" not in text
 
     def test_lock_and_writes_run_in_the_plans_transaction(self, multi_value_storage):
         conn = ValueSetConnection(sets={31: {RING_LINAC}})
@@ -250,7 +261,7 @@ class TestSkips:
         outcome = _run(conn)
         assert outcome.status is PlanStatus.PARTIAL
         assert any("no EBRT row for plan, skipped" in r.getMessage() for r in caplog.records)
-        assert _verbs(conn) == ["SELECT"] and _is_lock(_xrt_statements(conn)[0][1])
+        assert _verbs(conn) == ["SELECT"] and _xrt_statements(conn)[0][1].endswith("WHERE RTTreatedPlanId = ?")
         assert conn.kinds() == ["commit", "close"]
 
     def test_machine_not_in_map_warns_and_touches_neither_table(self, multi_value_storage, caplog):
@@ -287,7 +298,7 @@ class TestSwitch:
     def test_the_switch_is_read_per_write_not_cached(self, multi_value_storage, monkeypatch):
         on = ValueSetConnection(sets={})
         _run(on)
-        assert [v for v, _, _ in _xrt_statements(on)] == ["SELECT", "SELECT", "INSERT"]
+        assert [v for v, _, _ in _xrt_statements(on)] == ["SELECT", "SELECT", "SELECT", "INSERT"]
         monkeypatch.setattr(o3_standard_value, "_MULTI_VALUE_STORAGE", False)
         off = ValueSetConnection(sets={})
         _run(off)
@@ -295,7 +306,7 @@ class TestSwitch:
         monkeypatch.setattr(o3_standard_value, "_MULTI_VALUE_STORAGE", True)
         again = ValueSetConnection(sets={})
         _run(again)
-        assert [v for v, _, _ in _xrt_statements(again)] == ["SELECT", "SELECT", "INSERT"]
+        assert [v for v, _, _ in _xrt_statements(again)] == ["SELECT", "SELECT", "SELECT", "INSERT"]
 
     def test_the_delivery_device_attribute_is_multi_coded_with_the_switch_on(self, multi_value_storage):
         assert coded_values.delivery_device_is_multi() is True

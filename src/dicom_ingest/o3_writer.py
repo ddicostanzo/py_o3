@@ -52,11 +52,12 @@ _SELECT_PLAN = (
 )
 _UPDATE_EBRT = "UPDATE RTTreatedPlanDetailsXRT SET DeliveryDeviceId = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?"
 # The Delivery Device value set (#270 D5, D8, D9). Table and column names come from the DDL rules; every value is
-# a parameter. The lock SELECT takes UPDLOCK, HOLDLOCK on the plan's XRT rows before any set is read.
+# a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
+# (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
+# ``RTTreatedPlanId``, which has no index, would take range locks on the whole XRT table until the plan commits.
 _XRT_ID_COLUMN = f"{XRT_TABLE}Id"
-_LOCK_XRT_ROWS = (
-    f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE RTTreatedPlanId = ?"
-)
+_SELECT_XRT_ROWS = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
+_LOCK_XRT_ROW = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_ID_COLUMN} = ?"
 _SELECT_DEVICE_SET = (
     f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ?"
 )
@@ -401,16 +402,19 @@ class O3Writer:
         """Make the Delivery Device set of every XRT row of the plan equal to ``{device}`` (D8), in the plan's
         transaction.
 
-        One SELECT ... WITH (UPDLOCK, HOLDLOCK) takes the plan's XRT rows before any set is read (D9). Per row the
-        set is read, the code is INSERTed when missing, then every other code gets its ``HistoryUser`` stamped and is
-        DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself is never updated.
+        The plan's XRT rows are listed, then each row is locked by its identity with UPDLOCK, HOLDLOCK before its
+        set is read (D9). Per row the set is read, the code is INSERTed when missing, then every other code gets its
+        ``HistoryUser`` stamped and is DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
+        is never updated.
         """
-        cur.execute(_LOCK_XRT_ROWS, plan_id)
+        cur.execute(_SELECT_XRT_ROWS, plan_id)
         xrt_ids = [row[0] for row in cur.fetchall()]
         if not xrt_ids:
             self._warn(facts, "no EBRT row for plan, skipped")
             return
         for xrt_id in xrt_ids:
+            cur.execute(_LOCK_XRT_ROW, xrt_id)
+            cur.fetchall()
             cur.execute(_SELECT_DEVICE_SET, xrt_id)
             stored = {row[0] for row in cur.fetchall()}
             if stored == {device}:

@@ -64,6 +64,13 @@ only).
 ## Decisions Log
 
 - 2026-12-22: plan committed as `893cd16` after three plan-review rounds and an advisor pass.
+- 2026-12-22 (scope addition, review-group-3 W1): `src/migrations/decisions.py` refuses every same-name
+  coded/plain toggle ("same-name toggle has no DDL mapping"). D11/AC18 need a same-name plain->multi `new_empty` (and
+  `copy` when empty) toggle, so task-12 relaxes that refusal for a toggle whose multi side has a `flips` entry.
+  `decisions.py` joins task-12's file set.
+- 2026-12-22 (review-group-3 W2): the ingest-dicom lock is per XRT row by identity (list the plan's rows, then
+  `UPDLOCK, HOLDLOCK` on `RTTreatedPlanDetailsXRTId = ?` before each set read), not a HOLDLOCK on the unindexed
+  `RTTreatedPlanId`, which took range locks on the whole XRT table until the plan committed.
 
 ## task-01
 
@@ -263,3 +270,17 @@ only).
   (with `new_multi`/`old_multi` set), never a Flip. The planner must decide who relaxes the refusal for a multi side
   (task-12 does not own `decisions.py`).
 - Not covered by a test of mine: with the switch on, the existing script generator was not run (task-04's).
+
+## review-group-3 (tasks 03, 06, 07; ac10486..5a5dd02): PASS
+
+- W1 (WARNING): `decisions.py` still refuses a same-name coded/plain toggle, so the D11 same-name plain->multi
+  `new_empty` flip cannot be expressed. Owner: task-12 (Decisions Log).
+- W2 (WARNING, fixed on the branch): ingest-dicom took `UPDLOCK, HOLDLOCK` with `WHERE RTTreatedPlanId = ?` (no index),
+  i.e. serializable range locks on the whole XRT table for the plan's transaction. Now per row by identity, as
+  load-aria locks a parent row. A load-aria/ingest-dicom run on the same plan can still deadlock; SQL Server picks a
+  victim (1205), which fails loud and rolls back that plan or patient. task-11 notes it in the README.
+- NOTE task-04: `fk_added` / `fk_removed` hold value-table FKs whose table is not a key of `SchemaSnapshot.tables`.
+- NOTE task-12: a flip under a renamed parent (`Flip.table` is the new name; the old storage is under the old name):
+  handle or refuse. A multi->single flip onto a NOT NULL single column has no backfill: refuse or handle.
+- NOTE (test-only, deferred): the `coded_values._delivery_device_attribute` cache is not cleared on an
+  `O3_SCHEMA_PATH` change; coded_values loads the model once more than needed.
