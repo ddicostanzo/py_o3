@@ -21,13 +21,17 @@ from dicom_ingest.coded_values import (
     COMPARISON_EQUAL,
     COMPARISON_TYPE_ATTRIBUTE,
     DELIVERY_DEVICE_ATTRIBUTE,
+    DELIVERY_DEVICE_COLUMN,
+    DELIVERY_DEVICE_VALUE_TABLE,
     DOSE_UNITS,
     DOSE_UNITS_ATTRIBUTE,
     HISTORY_USER,
     PATIENT_POSITION_ATTRIBUTE,
     STRUCTURE_TYPE_ATTRIBUTE,
+    XRT_TABLE,
     code_for,
     delivery_device_for,
+    delivery_device_is_multi,
     normalize_delivery_device_map,
     position_to_o3,
     structure_type_to_o3,
@@ -47,6 +51,26 @@ _SELECT_PLAN = (
     "JOIN RTCourse c ON c.RTCourseId = p.RTCourseId WHERE p.DicomPlanUID = ?"
 )
 _UPDATE_EBRT = "UPDATE RTTreatedPlanDetailsXRT SET DeliveryDeviceId = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?"
+# The Delivery Device value set (#270 D5, D8, D9). Table and column names come from the DDL rules; every value is
+# a parameter. The lock SELECT takes UPDLOCK, HOLDLOCK on the plan's XRT rows before any set is read.
+_XRT_ID_COLUMN = f"{XRT_TABLE}Id"
+_LOCK_XRT_ROWS = (
+    f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE RTTreatedPlanId = ?"
+)
+_SELECT_DEVICE_SET = (
+    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ?"
+)
+_INSERT_DEVICE = (
+    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_ID_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
+    "VALUES (?, ?, ?)"
+)
+_STAMP_DEVICE = (
+    f"UPDATE {DELIVERY_DEVICE_VALUE_TABLE} SET HistoryUser = ? "
+    f"WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+)
+_DELETE_DEVICE = (
+    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+)
 _DELETE_STRUCTURES = (
     "DELETE FROM RTPlanningStructure WHERE RTPlanningStructureSetId IN "
     "(SELECT RTPlanningStructureSetId FROM RTPlanningStructureSet WHERE RTTreatedPlanId = ?)"
@@ -366,9 +390,36 @@ class O3Writer:
         if device is None:
             self._warn(facts, "machine not in delivery device map, EBRT row skipped")
             return
+        if delivery_device_is_multi():  # asked per write, never cached (#270 temporary switch)
+            self._replace_device_sets(cur, facts, plan_id, device)
+            return
         cur.execute(_UPDATE_EBRT, device, HISTORY_USER, plan_id)
         if cur.rowcount == 0:
             self._warn(facts, "no EBRT row for plan, skipped")
+
+    def _replace_device_sets(self, cur: Any, facts: PlanFacts, plan_id: Any, device: str) -> None:
+        """Make the Delivery Device set of every XRT row of the plan equal to ``{device}`` (D8), in the plan's
+        transaction.
+
+        One SELECT ... WITH (UPDLOCK, HOLDLOCK) takes the plan's XRT rows before any set is read (D9). Per row the
+        set is read, the code is INSERTed when missing, then every other code gets its ``HistoryUser`` stamped and is
+        DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself is never updated.
+        """
+        cur.execute(_LOCK_XRT_ROWS, plan_id)
+        xrt_ids = [row[0] for row in cur.fetchall()]
+        if not xrt_ids:
+            self._warn(facts, "no EBRT row for plan, skipped")
+            return
+        for xrt_id in xrt_ids:
+            cur.execute(_SELECT_DEVICE_SET, xrt_id)
+            stored = {row[0] for row in cur.fetchall()}
+            if stored == {device}:
+                continue
+            if device not in stored:
+                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
+            for other in sorted(stored - {device}):
+                cur.execute(_STAMP_DEVICE, HISTORY_USER, xrt_id, other)
+                cur.execute(_DELETE_DEVICE, xrt_id, other)
 
     def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult],
                           codes: _PlanCodes) -> None:

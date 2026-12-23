@@ -13,6 +13,9 @@ from pathlib import Path
 
 from api.data_model import O3DataModel
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
+from base.o3_standard_value import is_multi_coded
+from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.o3_probes import PACKAGED_SCHEMA_FILE
 
 O3_SCHEMA_PATH = PACKAGED_SCHEMA_FILE  # the file load-aria checks the database against
@@ -24,6 +27,11 @@ DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # RTTreate
 STRUCTURE_TYPE_ATTRIBUTE = "RTPlanningStructure_Type"  # RTPlanningStructure.TypeId
 DOSE_UNITS_ATTRIBUTE = "DVHCurve_DoseUnits"  # DVHCurve.DoseUnitsId
 COMPARISON_TYPE_ATTRIBUTE = "DVHMetric_ComparisonType"  # DVHMetric.ComparisonTypeId
+
+# The Delivery Device value table (#270): the column and table names come from the DDL rules, never from literals.
+XRT_TABLE = "RTTreatedPlanDetailsXRT"
+DELIVERY_DEVICE_COLUMN = column_name_for(DELIVERY_DEVICE_ATTRIBUTE, True)  # DeliveryDeviceId
+DELIVERY_DEVICE_VALUE_TABLE = value_table_name(XRT_TABLE, DELIVERY_DEVICE_COLUMN)  # RTTreatedPlanDetailsXRT_DeliveryDevice
 
 HISTORY_USER = "py-o3 ingest-dicom"
 DOSE_UNITS = "cGy"
@@ -75,6 +83,31 @@ def code_for(attribute_string_code: str, value_name: str | None) -> str | None:
             name (never DICOM data).
     """
     return standard_value_codes().code_for(attribute_string_code, value_name)
+
+
+@functools.lru_cache(maxsize=1)
+def _delivery_device_attribute():
+    """The model's ``RTTreatedPlanDetailsXRT_DeliveryDevice`` attribute (packaged schema, ``clean=True``).
+
+    Only the attribute is cached. Whether it has value-table storage is asked per use (``delivery_device_is_multi``),
+    never remembered.
+    """
+    with warnings.catch_warnings():  # clean=True warns once per normalised attribute; keep stderr quiet
+        warnings.simplefilter("ignore", UserWarning)
+        model = O3DataModel(str(O3_SCHEMA_PATH), clean=True)
+    found = [a for key_element in model.key_elements.values() for a in key_element.list_attributes
+             if a.string_code == DELIVERY_DEVICE_ATTRIBUTE]
+    if len(found) != 1:
+        raise ValueError(f"Attribute {DELIVERY_DEVICE_ATTRIBUTE} is not unique in the model")
+    return found[0]
+
+
+def delivery_device_is_multi() -> bool:
+    """Whether ``RTTreatedPlanDetailsXRT`` Delivery Device is stored in a value table (``is_multi_coded``).
+
+    Evaluated on every call: nothing derived from the answer is cached.
+    """
+    return is_multi_coded(_delivery_device_attribute())
 
 
 def _norm(code: str) -> str:

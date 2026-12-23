@@ -168,3 +168,17 @@ only).
   - N4: the sentinel pin uses a literal, not the `o3_probes` constants.
   - N5: `_check_value_table_names` reserves `<T>History` names for non-versioned owned tables.
   - N6: README and `o3_writer` line widths.
+
+## task-07
+
+- `coded_values.py`: `XRT_TABLE`, `DELIVERY_DEVICE_COLUMN` (`column_name_for`), `DELIVERY_DEVICE_VALUE_TABLE`
+  (`value_table_name`), and `delivery_device_is_multi()`. Only the attribute is cached (`_delivery_device_attribute`,
+  one extra clean model load per process, separate from `standard_value_codes()` on purpose: a test clears that cache
+  and repoints `O3_SCHEMA_PATH`); the `is_multi_coded` answer is asked on every `_update_ebrt` call.
+- `o3_writer._update_ebrt`: switch off keeps `_UPDATE_EBRT` byte for byte. Switch on: one `SELECT RTTreatedPlanDetailsXRTId
+  ... WITH (UPDLOCK, HOLDLOCK) WHERE RTTreatedPlanId = ?` takes all the plan's XRT rows (no rows: the old "no EBRT row
+  for plan, skipped" warning), then per row a set read, INSERT if missing, then stamp (UPDATE HistoryUser) and DELETE of
+  each other code in sorted order. An equal set issues no write. The one lock SELECT precedes every set read (D9), rather
+  than one lock per row.
+- The writer opens no UPDATE of `RTTreatedPlanDetailsXRT` on this path; the stamp UPDATE targets the value table.
+- Tests: `tests/test_dicom_value_sets.py` (scripted cursor that keeps the stored sets). Existing dicom tests untouched.
