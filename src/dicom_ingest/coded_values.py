@@ -22,7 +22,7 @@ O3_SCHEMA_PATH = PACKAGED_SCHEMA_FILE  # the file load-aria checks the database 
 # The attribute (string code) behind each coded column the ingest writes. The same column name can exist on other
 # tables with another attribute (TypeId, DoseUnitsId), so a column's code is always looked up under its own attribute.
 PATIENT_POSITION_ATTRIBUTE = "RTTreatedPlan_PatientPosition"  # RTTreatedPlan.PatientPositionId
-DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # RTTreatedPlanDetailsXRT.DeliveryDeviceId
+DELIVERY_DEVICE_ATTRIBUTE = "RTTreatedPlanDetailsXRT_DeliveryDevice"  # multi-coded: a value table, not a column
 STRUCTURE_TYPE_ATTRIBUTE = "RTPlanningStructure_Type"  # RTPlanningStructure.TypeId
 DOSE_UNITS_ATTRIBUTE = "DVHCurve_DoseUnits"  # DVHCurve.DoseUnitsId
 COMPARISON_TYPE_ATTRIBUTE = "DVHMetric_ComparisonType"  # DVHMetric.ComparisonTypeId
@@ -51,7 +51,8 @@ STRUCTURE_TYPE_MAP: dict[str, str] = {
     "CONTROL": "Dose Tuning", "DOSE_REGION": "Dose Tuning",
 }
 
-# RTTreatedPlanDetailsXRT.DeliveryDeviceId: the O3 Delivery Device list, which a machine map may point at.
+# RTTreatedPlanDetailsXRT_DeliveryDevice (value table, column DeliveryDeviceId): the O3 Delivery Device list, which a
+# machine map may point at.
 DELIVERY_DEVICES: tuple[str, ...] = ("Linac", "Ring Linac", "MR Linac", "Robotic Linac", "kV", "Multi-Source")
 
 DELIVERY_DEVICE_MAP_PATH = Path(__file__).resolve().parent.parent / "Resources" / "delivery_device_map.json"

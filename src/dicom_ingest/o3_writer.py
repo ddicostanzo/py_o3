@@ -177,7 +177,8 @@ class _PlanCodes:
 
     Attributes:
         position: ``RTTreatedPlan.PatientPositionId``, or None when the DICOM position is unmapped.
-        device: ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``, or None when the machine is not in the map.
+        device: the code written to the value table ``RTTreatedPlanDetailsXRT_DeliveryDevice`` (column
+            ``DeliveryDeviceId``), or None when the machine is not in the map.
         structure_types: ``RTPlanningStructure.TypeId`` of each ROI of the structure set, in its order (None for an
             unmapped interpreted type).
         dose_units: ``DVHCurve.DoseUnitsId``.

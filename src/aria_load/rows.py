@@ -13,17 +13,18 @@ Row data contract for the writer (``o3_writer``)
   whose value is NULL: a NULL means "the loader's value is NULL", so a changed source becomes an UPDATE to NULL.
   No other column is ever set (INSERT leaves the rest NULL, UPDATE never touches them). ``DoseCalculationVoxelSize``,
   ``DicomDoseUID``, ``DicomStructureSetUID`` and ``DicomImageSeriesUID`` are ingest-dicom's and are never present.
-* ``shared`` holds the two shared columns of spec 7.4 (``RTTreatedPlan.PatientPositionId`` and
-  ``RTTreatedPlanDetailsXRT.DeliveryDeviceId``), disjoint from ``owned``. The writer applies the 7.4 ownership rule
-  to them and stores the written values in ``AriaSourceKey.SharedValues``; ``{}`` for every other table.
+* ``shared`` holds the shared column of spec 7.4 that stays in its parent row (``RTTreatedPlan.PatientPositionId``),
+  disjoint from ``owned``. The writer applies the 7.4 ownership rule to it and stores the written value in
+  ``AriaSourceKey.SharedValues``; ``{}`` for every other table. The other shared attribute, the XRT Delivery Device,
+  is multi-coded and lives in a value table, so it is in ``shared_sets`` (below), not in ``shared``.
 * ``sets`` and ``shared_sets`` (#270, multi-value storage) carry the multi-coded attributes the loader sets: a column
   name to a de-duplicated tuple of O3 codes (every name of the set goes through ``RowSchema.coded_value``). A multi
   column is stored in its value table, never in the parent row, so it is in neither ``owned`` nor ``shared`` and never
   reaches the parent's INSERT, UPDATE or SELECT. ``sets`` holds every loader-owned multi column of the table, an empty
   tuple when the loader has no value (the writer then stamps and removes a stored code); ``shared_sets`` holds the
-  shared one (``RTTreatedPlanDetailsXRT.DeliveryDeviceId``): the writer replaces it only under the shared rule
-  (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required check. Both
-  are ``{}`` for a skip row.
+  shared one (the value table ``RTTreatedPlanDetailsXRT_DeliveryDevice``): the writer replaces it only under the
+  shared rule (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required
+  check. Both are ``{}`` for a skip row.
 * Values are Python types: ``str`` (a coded ``...Id`` column holds the O3 ``NumericCode`` of the standard value,
   e.g. ``O3_0010100_00001``, never its name; the builders work with readable value names and ``RowSchema`` converts
   them when the row is built, #253), ``int`` (``bit`` columns hold 0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
@@ -767,7 +768,8 @@ def build_patient_row(
     ``PatIDS`` is set on insert only: the writer never overwrites it, and an existing Patient whose stored value
     differs from this one refuses the patient (``o3_writer.REFUSAL_PATIDS``).
     Dates are ``date`` values, ``AgeAtDeath`` needs both dates, ``EthnicityId`` is ``Hispanic or Latino`` when the
-    race label is Hispanic (which then leaves ``RaceId`` NULL). Natural key: MRN (scope ``root``).
+    race label is Hispanic (which then leaves the race set, the value table ``Patient_Race``, empty). Natural key:
+    MRN (scope ``root``).
 
     Parameters
     ----------
@@ -958,8 +960,9 @@ def build_plan_details_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMa
     """The details row of a plan (spec 5.6): ``RTTreatedPlanDetailsXRT`` for an EBRT plan,
     ``RTTreatedPlanDetailsBrachytherapy`` for a brachy plan, None for a RADPHARM plan.
 
-    The XRT ``DeliveryDeviceId`` is the shared column: ``delivery_device_map.json`` by the treating machine's
-    ``MachineId`` (NULL when there is no real machine or it is unmapped). The brachytherapy delivery device is NULL.
+    The XRT Delivery Device is the shared set (value table ``RTTreatedPlanDetailsXRT_DeliveryDevice``):
+    ``delivery_device_map.json`` by the treating machine's ``MachineId`` (an empty set when there is no real machine
+    or it is unmapped). The brachytherapy delivery device is an empty set.
     Natural key: the plan's only details row (empty ``natural_key``, scope ``parent``). ``unmapped`` counts an
     ``RTTreatmentTechnique`` that leaves the technique NULL, and ``xrt_energy`` (``<other>``, once per plan) when
     the energy ends NULL and ``rules.has_dropped_energy`` (an electron or proton record below 500 keV).

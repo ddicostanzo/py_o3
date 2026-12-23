@@ -102,7 +102,8 @@ write_sql_to_text("output.sql", fk_commands)
 ### Coded columns
 
 A coded column is an `...Id` column whose O3 attribute lists at least one standard value that is not a placeholder (see
-below; `Patient.SexAtBirthId`; 218 columns in the 2026-11-06 fixed schema). It holds the value's O3 `NumericCode`, for
+below; `Patient.SexAtBirthId`; 218 in the 2026-11-06 fixed schema, 139 as a column and 79 in a value table, see
+[Value tables](#value-tables-for-multi-valued-attributes)). It holds the value's O3 `NumericCode`, for
 example `O3_0010100_00001` for `Male`, not the value name, as `varchar(32)` (`text` in PostgreSQL), with a foreign key
 to `StandardValuesLookup (NumericCode)`. The column keeps its `Id` name; the lookup is always part of the DDL (#253). To
 read the names, join the lookup:
@@ -118,6 +119,8 @@ lookup does not list. A code a later schema drops is deactivated in the lookup (
 stored codes keep resolving. `ingest-dicom` and `load-aria` write the code for the value under each column's own
 attribute, and the migration scripts (`migrate`) keep the columns, their foreign keys and the lookup in step. A
 database built before this stored value names; there is no data migration for it, so rebuild it from the current DDL.
+A coded attribute that allows several values has no column in its parent table: it is stored in a value table (next
+section).
 
 An `Id` suffix does not always mean coded in a non-clean build (no `--clean`). There a standard values list can hold only
 placeholders (entries naming a reference system or an ICD standard, `Reference System...` or `Current ICD standard...`,
@@ -136,6 +139,73 @@ database code page is kept rather than stored as `?`. A database built earlier h
 collation that is lossless for the current schemas, and `migrate --refresh-lookup` works against it. Under another
 code page, a label holding a character that code page lacks is stored as `?`. The MERGE then finds it different on
 every run and rewrites it each time, with a history row, so rebuild such a database from the current DDL.
+
+### Value tables for multi-valued attributes
+
+O3 gives each attribute a `MoreThanOneValueAllowed` flag. A coded attribute whose flag allows several values is stored
+in a **value table**, one row per parent row and code, instead of a column of its parent (#270). The 2026-11-06 fixed
+schema has 79 such attributes, with and without `--clean`; the 2025 fixed schema has 56. A patient's races
+(`Patient_Race`), a plan's image guidance methods (`RTTreatedPlan_ImageGuidance`) and a staff member's types
+(`HCO_SiteStaff_SiteStaffType`) are examples.
+
+- **The rule.** The flag is read trimmed and without case. `Yes`, `Yes, if IsPlanSum = True` and the RegistrationBasis
+  text (`No for component reirradiation value type, yes for cumulative reirradiation value types`) are multi; a blank
+  flag and `No` are single. Any other text fails the build, naming the key element, the attribute and the text, for
+  every attribute. An attribute that is multi but not coded (text, numbers) keeps its single column.
+- **Name and columns.** The table is `<ParentTable>_<column without the Id suffix>`, so `Patient.RaceId` becomes
+  `Patient_Race`. Its columns are `<ParentTable>Id INT NOT NULL`, the attribute's old column name (`RaceId`,
+  `varchar(32)`, `text` in PostgreSQL, `NOT NULL`; it holds the O3 `NumericCode`, as a coded column does), `HistoryUser`
+  and the history columns. The primary key `PK_<ValueTable>` covers both id columns, so a code appears once per parent
+  row. There is no identity column.
+- **Two foreign keys**, both `NO ACTION`: `fk_<ValueTable>_<ParentTable>` to the parent's identity column, and
+  `fk_<ValueTable>_<Column>` to `StandardValuesLookup (NumericCode)`. The lookup still has 218 foreign keys pointing at
+  it (139 from parent columns, 79 from value tables), so the 253 limit counts them as before.
+- **History.** A value table has history like every table (SQL Server system versioning; on PostgreSQL the
+  `<ValueTable>History` table and triggers, see "PostgreSQL history").
+- **Required.** A value table cannot enforce "at least one value". A multi attribute whose column would have been
+  `NOT NULL` is required, and the writers refuse a row whose set for it is empty (`required value missing`). No table
+  either writer fills has a required multi attribute today.
+
+Read a set by joining the value table to its parent and to the lookup. The join returns one row per value (a patient
+with two races gives two rows, one with none gives one row with NULLs), unlike the lookup join above:
+
+```sql
+SELECT p.PatientId, r.RaceId AS RaceCode, l.StandardValueItemName AS Race
+FROM Patient AS p
+LEFT JOIN Patient_Race AS r ON r.PatientId = p.PatientId
+LEFT JOIN StandardValuesLookup AS l ON l.NumericCode = r.RaceId;
+```
+
+**Removed values and history (SQL Server).** To remove a code a writer first updates the row's `HistoryUser` to its own
+user (`py-o3 load-aria` or `py-o3 ingest-dicom`), then deletes the row, so the history row records who removed it. SQL
+Server gives every statement of a transaction the transaction's begin time, so that history row has `ValidFrom` equal to
+`ValidTo`, and `FOR SYSTEM_TIME AS OF`, `FROM`, `BETWEEN` and `CONTAINED IN` skip it. Read removed values with
+`FOR SYSTEM_TIME ALL`, or read `<ValueTable>History` directly:
+
+```sql
+SELECT PatientId, RaceId, HistoryUser, ValidFrom, ValidTo
+FROM Patient_Race FOR SYSTEM_TIME ALL
+ORDER BY PatientId, ValidFrom;
+```
+
+**Login grants.** The O3 login needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the value tables the writers use
+(`UPDATE` is for the `HistoryUser` stamp before a delete), and `SELECT` on `Patient_Race`, which both writers' preflight
+reads. `load-aria` writes seven: `Patient_Race`, `RTTreatedPlan_AdaptationOrRevision`,
+`RTTreatedPlanDetailsXRT_Technique`, `RTTreatedPlanDetailsXRT_IMRTLeafMotion`, `RTTreatedPlanDetailsXRT_DeliveryDevice`,
+`RTTreatedPlanDetailsBrachytherapy_Technique` and `RTTreatedPlanDetailsBrachytherapy_DeliveryDevice`. `ingest-dicom`
+writes only `RTTreatedPlanDetailsXRT_DeliveryDevice`.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.Patient_Race TO <o3_login>;
+-- the same for each of the other six value tables load-aria writes; ingest-dicom needs only
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.RTTreatedPlanDetailsXRT_DeliveryDevice TO <o3_login>;
+GRANT SELECT ON dbo.Patient_Race TO <o3_login>;
+```
+
+**Rebuild.** A database built before #270 has these attributes as columns of their parent tables. Both writers refuse it
+(`the O3 database was built before multi-valued attributes had value tables ...`, see the preflight table) and it must
+be rebuilt from the current DDL and reloaded. There is no move of data from columns to value tables. A migration
+(`migrate`) creates, keeps, drops, renames or sets aside value tables, see the migrations README.
 
 ## Command line
 
@@ -162,7 +232,7 @@ success, 1 when the schema cannot be read or the DDL cannot be built or written.
 
 On SQL Server, a build fails when more than 253 foreign keys would reference `StandardValuesLookup` (SQL Server cannot
 `MERGE` into such a table, and `--refresh-lookup` and the migration steps `MERGE`); the 2026-11-06 fixed schema has
-218.
+218. A value table's lookup foreign key counts as a column's did.
 
 ### Migrations (MSSQL)
 
@@ -179,6 +249,9 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
 A migration script keeps the coded columns' foreign keys and the lookup in step with the new schema (see the migrations
 README, "Coded columns store O3 codes"). A database built before coded columns stored O3 codes must be rebuilt. The
 catalog guard stops any step that touches a coded column; a step that touches none would pass and keep value names.
+Value tables are created, kept, dropped, renamed and set aside by the same steps, and a column that is single in one
+schema and multi in the other needs a `flips` decision (migrations README, "Value tables"). A database built before
+#270 has no value tables: its catalog guard stops, so rebuild it.
 
 `migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
 schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
@@ -193,7 +266,9 @@ uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limi
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
 writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
 connection is the `AURA_*` keys of `.env`, the O3 connection the `O3_*` keys (see
-[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and never deletes.
+[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and deletes no entity row (patient, course, plan, ...); the only rows
+it deletes are value table rows, to make a stored set equal to Aria's value (see
+[Value tables](#value-tables-for-multi-valued-attributes) and [Run order](#run-order)).
 
 Data flow:
 
@@ -204,7 +279,7 @@ Data flow:
    [Excluding test and QA patients](#excluding-test-and-qa-patients)).
 2. The DWH is read set-based, in chunks of patients, and grouped by patient in memory.
 3. Each patient is mapped to O3 rows with the hand-curated maps in `src/Resources/aria_maps/`. A value with no map
-   entry writes NULL and is counted.
+   entry writes NULL (an empty set for a multi-valued attribute) and is counted.
 4. Each patient is written in one transaction: `Patient`, `PatientInformation`, then per course `RTCourse`,
    `RTTreatedPlan`, `RTTreatedPlanDetailsXRT` (or `...Brachytherapy`) and `RTTreatedPlanTargetDose`, then for each
    Approved structured prescription of the course `RTPrescription`, `RTPhase` and their target doses (see
@@ -565,12 +640,29 @@ Progress lines every 500 patients carry counts only.
 ### Run order
 
 Run `load-aria` before `ingest-dicom`: `ingest-dicom` only matches rows that already exist. Never run the two at the
-same time; that is unsupported.
+same time; that is unsupported. If a run of each overlaps on the same plan anyway, both take `UPDLOCK, HOLDLOCK` locks
+(`load-aria` on the parent row of a value set, `ingest-dicom` on each `RTTreatedPlanDetailsXRT` row of the plan) and
+SQL Server can pick one of them as the deadlock victim (error 1205). That fails loud and nothing is half written: the
+victim's patient (`load-aria`) or plan (`ingest-dicom`) is rolled back and reported as a database error. Run it again.
 
-`RTTreatedPlan.PatientPositionId` and `RTTreatedPlanDetailsXRT.DeliveryDeviceId` are shared columns. The loader writes
-one only while it is NULL or still holds the value the loader last wrote (kept in `AriaSourceKey.SharedValues`). A
-value that `ingest-dicom` or a person has set is left alone, and the loader never writes NULL into a shared column.
+`RTTreatedPlan.PatientPositionId` is a shared column, and the Delivery Device of `RTTreatedPlanDetailsXRT` is a shared
+set (the value table `RTTreatedPlanDetailsXRT_DeliveryDevice`). The loader writes the column only while it is NULL or
+still holds the value the loader last wrote (kept in `AriaSourceKey.SharedValues`). It writes the set only when its own
+set is not empty and the stored set is empty or equals the set the loader last wrote (`SharedValues` records it as a
+sorted list, `{"DeliveryDeviceId": ["<code>", ...]}`). A value or set that `ingest-dicom` or a person has set is left
+alone, the loader never writes NULL into a shared column, and an empty set from the loader never changes the shared set.
 Every other column the loader writes is overwritten when the DWH value changes.
+
+The loader owns the sets of `Patient_Race`, `RTTreatedPlan_AdaptationOrRevision`, `RTTreatedPlanDetailsXRT_Technique`,
+`RTTreatedPlanDetailsXRT_IMRTLeafMotion`, `RTTreatedPlanDetailsBrachytherapy_Technique` and
+`RTTreatedPlanDetailsBrachytherapy_DeliveryDevice`, and makes each equal to the Aria value (a set holds at most one code
+today, because Aria gives one value per attribute; loading several is future work). The loader never has a value for
+`AdaptationOrRevision`, `IMRTLeafMotion` or the Brachytherapy delivery device, so an empty set is its value and a code
+stored there is removed. Per patient, in the patient's transaction, for a row with sets: lock the parent row
+(`SELECT ... WITH (UPDLOCK, HOLDLOCK)`), read the stored codes, insert the codes the table lacks, then for each stored
+code the loader no longer has update `HistoryUser`, then delete it. An equal set emits no statement and no history row; a
+change of a set alone counts the parent row as `updated`. `ingest-dicom` replaces the Delivery Device set whatever
+`load-aria` wrote (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)).
 
 A coded `...Id` column (a column whose O3 attribute lists a standard value that is not a placeholder) holds the
 `NumericCode` of the value, for example `O3_0010100_00001` for `Male` in `SexAtBirthId`, never its name;
@@ -591,7 +683,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Patient rolled back | `plan belongs to another course` | A plan matched by `DicomPlanUID` sits under another course of the same patient. The loader does not re-parent a row it did not create. |
 | Patient rolled back | `source row moved to another parent: <Table>` | A course or plan the loader wrote earlier now sits under another patient or course in Aria (a merge or a move). The loader does not re-parent rows; fix the O3 rows by hand. |
 | Patient rolled back | `PatIDS differs from this run` | The Patient found by MRN (or through its `AriaSourceKey` row) holds a `PatIDS` that is not exactly this run's `--patids` value (case and trailing spaces count; a blank or NULL stored value also refuses). The loader sets `PatIDS` on insert only and never overwrites it. Re-run with the `--patids` the O3 was first loaded with. A dry run never reads O3, so it cannot predict this refusal. |
-| Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL. Table and column names are not PHI. |
+| Patient rolled back | `required value missing: <Table>.<Column>` | A `NOT NULL` column would be NULL, or a required multi-valued attribute (see [Value tables](#value-tables-for-multi-valued-attributes)) has an empty set (`<Table>` is the parent table and `<Column>` the attribute's column name). Table and column names are not PHI. |
 | Patient rolled back | `ambiguous source row` | The DWH returned more than one `DimPrescription` row for one `ctrPrescriptionSer`, one `ctrPrescriptionAnatomySer` under two prescriptions, or one anatomy item serial with differing values. Not expected; guarded so a wrong dose is never written. It covers every reached prescription, whatever its status. No table is counted. |
 | Patient rolled back | `database error: <ClassName>` | A database error that is not a lost connection. Only the class name is kept. The lookup of prescriptions that left Approved can raise it too, counted on `RTPrescription`. |
 | Patient rolled back | `internal error: <ClassName>` | An unexpected error building or writing the patient's rows. Check the report when this count is not zero. |
@@ -645,9 +737,10 @@ deleted.
 - **Plan target dose.** `RTTreatedPlanTargetDose` holds one row per EBRT plan: `VolumeId` as the volume name and
   `PrimaryRefPointPlanned` as the dose, in `Gy` (`CGE` for proton plans). It is the planned dose to the primary
   reference point, not a volume prescription.
-- **Delivery device.** `src/Resources/delivery_device_map.json` sets `RTTreatedPlanDetailsXRT.DeliveryDeviceId`, keyed
-  by the treating machine's id. It is the same file `ingest-dicom` uses, and it ships seeded with the site's machines
-  (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)). A machine that is not in it gets NULL.
+- **Delivery device.** `src/Resources/delivery_device_map.json` sets the set of the value table
+  `RTTreatedPlanDetailsXRT_DeliveryDevice`, keyed by the treating machine's id. It is the same file `ingest-dicom` uses, and it ships seeded with the site's machines
+  (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)). A machine that is not in it gets an empty
+  set.
 - **Cause of death.** O3 string columns are `varchar(max)`. Non-ASCII text in `Patient.CauseOfDeath` is sent as
   Unicode but stored lossily, and a re-run does not rewrite it because the comparison uses the stored form.
 - **Nullable columns.** Some O3 columns the DWH cannot honestly fill are nullable in `O3_20261106_Fixed.json`
@@ -712,6 +805,14 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   `delivery_device_map.json` stay readable value names; every `delivery_device_map.json` output must resolve to a
   code when the map is loaded (otherwise the run exits 2 before any DICOM is read), and a name that does not resolve
   at write time refuses the plan by its exception class name (`UnknownStandardValue`) before the writer connects.
+- The Delivery Device is a set, the value table `RTTreatedPlanDetailsXRT_DeliveryDevice` (see
+  [Value tables](#value-tables-for-multi-valued-attributes)). For each `RTTreatedPlanDetailsXRT` row of the plan
+  (normally one), in the plan's transaction, the writer locks the row by its identity (`UPDLOCK, HOLDLOCK`), reads the
+  set, inserts the machine's code when it is missing, then updates `HistoryUser` to `py-o3 ingest-dicom` and deletes
+  every other code. An equal set is not written. It never updates the `RTTreatedPlanDetailsXRT` row itself. A machine
+  that is not in the map warns `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
+  `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that `ingest-dicom`
+  changed alone (see [Run order](#run-order)).
 - Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
   checks `load-aria` runs (see its preflight table): the newest `O3SchemaVersion` row has the SHA-256 of
   `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and
@@ -913,6 +1014,11 @@ lineage report, and export extract SQL. Treat it as experimental.
 ### SQL generation
 
 - `KeyElementTableCreator` maps each `O3KeyElement` to a `CREATE TABLE` statement with identity, attribute, foreign key, and history columns.
+- `KeyElementTableCreator` leaves out the columns of multi-coded attributes (`is_multi_coded`: coded and
+  `allows_multiple_values`); `ValueTableCreator` builds each one's value table, `<Parent>_<column without Id>`, with its
+  history, and `foreign_keys.value_table_name` and `parent_foreign_key_name` are the one place the names are built.
+  `ddl_commands` emits the value tables after the key element tables and their two foreign keys with the others;
+  `coded_columns` returns (value table, column) for them.
 - `AttributeToSQLColumn` maps O3 attributes to SQL columns using a priority-ordered data type resolution chain.
 - `ForeignKeysConstraints` generates `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY` commands from `ChildElement-Of` relationships.
 - `StandardListTableCreator` / `LookupTableCreator` create tables for standard value enumerations with batched `INSERT` commands.

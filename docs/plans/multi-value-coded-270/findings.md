@@ -584,3 +584,46 @@ only).
 - W6-N3 (task-11): stale comments naming `RTTreatedPlanDetailsXRT.DeliveryDeviceId` in `src/dicom_ingest/o3_writer.py`
   ~180, `src/dicom_ingest/coded_values.py` ~25/54, `src/aria_load/rows.py` ~17/24.
 - W6-N4 (deferred): redundant list comprehension around `sql_starting(...)` in `tests/test_dicom_o3_writer.py` ~181.
+
+## task-11
+
+- Files: `AGENTS.md`, `README.md`, `src/Resources/migrations/README.md`, plus comment/docstring-only edits in
+  `src/aria_load/rows.py`, `src/dicom_ingest/coded_values.py`, `src/dicom_ingest/o3_writer.py` (no code changed).
+- AGENTS.md: a new paragraph after "Coded columns hold O3 codes (#253)" (rule, names, columns, both FKs, history,
+  `required`, 253 count 218 = 139 parent columns + 79 value tables, probe, writers, migrations, ETL), the project
+  structure lines (workflow, o3_standard_value, o3_probes, table_generator, foreign_keys, migrations, aria_load,
+  dicom_ingest) and the six new test modules, `ValueTableCreator` in the class tree.
+- README: new section "Value tables for multi-valued attributes" right after "Coded columns" (rule, name, columns, FKs,
+  history, required, join example, `FOR SYSTEM_TIME ALL`, login grants, rebuild note); "Run order" now holds the
+  deadlock note (1205, victim rolled back, re-run), the shared set rule and the owned-set procedure; the Delivery Device
+  mapping note, the data-flow line, the refusal-table Meaning cell (Reason text unchanged, it is test-pinned), an
+  ingest-dicom bullet for the Delivery Device set, the "never deletes" sentence (value table rows are deleted now), the
+  "218 columns" count, the 253 sentence, the migrations pointer and the Architecture bullet. AC23: no
+  `RTTreatedPlanDetailsXRT.DeliveryDeviceId` is left in README.
+- Migrations README: new "Value tables" section (decisions keyed by table and column, no type/nullability/backfill for a
+  multi column, pre-checks, catalog guard, 253, a table of what each change emits), "Flips", "Same-name toggles",
+  "Refused combinations" (validation, then script generation: NOT NULL multi -> single, to-stem, 128 characters, name
+  collisions), the kept and set-aside value tables' parent FK (Msg 3726); the shape block and decision values gained
+  `flips`.
+- Grants (derived from `TABLE_COLUMNS` and `RowSchema`, not from memory): load-aria writes 7 value tables
+  (`Patient_Race`, `RTTreatedPlan_AdaptationOrRevision`, `RTTreatedPlanDetailsXRT_Technique`,
+  `..._IMRTLeafMotion`, `..._DeliveryDevice` (shared), `RTTreatedPlanDetailsBrachytherapy_Technique`,
+  `..._DeliveryDevice`); ingest-dicom writes `RTTreatedPlanDetailsXRT_DeliveryDevice`.
+- Stale comments fixed (W6-N3): `dicom_ingest/o3_writer.py` `_PlanCodes.device`; `dicom_ingest/coded_values.py`
+  `DELIVERY_DEVICE_ATTRIBUTE` comment and the `DELIVERY_DEVICES` comment; `aria_load/rows.py` the module docstring's
+  `shared` bullet (it named the XRT `DeliveryDeviceId` as a `shared` column; it is in `shared_sets`) and `shared_sets`
+  bullet, `build_patient_row` ("leaves `RaceId` NULL" -> the race set empty) and `build_plan_details_row` (the shared
+  column / "NULL" wording -> shared set / empty set). A sweep of all 79 `Parent.Column` names over `src/`, `README.md`,
+  `AGENTS.md`, `tools/`, `scripts/` and `docs/plans/aria-load` finds no other stale mention in `src`; the remaining hits are the
+  probe's own `Patient.RaceId` sentinel text (correct). Deliberately left: `rows.py` ~70 and ~967 ("the column it feeds
+  ends NULL", "leaves the technique NULL") still describe the mapped value being None, which is true for a set.
+  Outside the file set, not edited: `docs/plans/aria-load/findings.md:367` names the old `shared` columns.
+- Spec/code differences found while documenting (the docs follow the code):
+  - a value table's FKs are not dropped and re-added with a touched parent (D11 table says the FKs are dropped and
+    re-added with touched tables); only renames, `keep` and set-aside change them;
+  - a flip under a renamed parent is handled, not refused;
+  - a same-name plain <-> multi toggle is a `toggles` entry decided `new_empty` (no `flips` entry, `copy` refused);
+  - the NOT NULL multi -> single refusal and the to-stem `[A-Za-z0-9_]+` refusal are not in the spec;
+- The commit trailer follows the harness attribution reminder (`Claude Sonnet 5.5`); the brief named `Claude Opus 5.5`.
+- Verify: full suite 6053 passed, 110 skipped (UTF-8 and `PYTHONUTF8=0 -X utf8=0` runs); `ruff check .` clean;
+  `test_docs_commands`, `test_rt_dvh_pin_docs` pass; edited files are LF (`git ls-files --eol`).
