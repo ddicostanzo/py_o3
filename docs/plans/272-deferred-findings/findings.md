@@ -270,3 +270,21 @@ criterion met; task-03 criteria 1-11 met, 12 (full suite in both UTF-8 modes) pa
 - Verification: full suite 6163 passed, 125 skipped (was 6120 after task-03); UTF-8-off run of
   `tests/test_migration_*.py` 600 passed, 45 skipped; `ruff check .` clean. The full suite in UTF-8-off mode stays
   with Step 2.6.
+
+## review-group-3
+
+Wave review of task-04 (`d03e5cd..f8cd866`, opus, fresh context). Verdict PASS, no BLOCKING; every task-04 criterion
+met (T3 as a removal: the `assert old.multi == col.multi` is a fixture precondition, not a filter). Before it,
+integration.yml passed on `d03e5cd` (the task-03 head; both container DDL loads), closing W2-W1.
+
+- W3-N1 (`mssql_script.py`): "kept table ... references renamed table" is now raised in `_Builder.__init__`, before
+  the `schemas_dir` and 253-limit errors `batches()` raised first. Same exception type; only which of two errors is
+  reported changes. No change (noted here).
+- W3-N2 (`mssql_script.py`, migrations README): "the renames run before anything is dropped", but the FK drops run
+  first. Fixed (trivial): "before any table is dropped".
+- W3-N3 (migrations README): the conservative-refusal sentence named only tables; value tables are refused the same
+  way. Fixed (trivial).
+- W3-N4 (`mssql_script.py` `_drift`): no unit test pins the flip exclusion `old_col.multi != col.multi` (a gap from
+  before this task). Deferred.
+- W3-N5 (`_owned_object_names`): owned FKs are compared even when the drops batch removes them; over-conservative,
+  matches the spec. No change.

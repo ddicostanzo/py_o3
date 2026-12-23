@@ -836,7 +836,7 @@ class _Builder:
             if other:
                 raise MigrationScriptError(f"{description} and {other} would have the same object name {lowered!r}: "
                                            f"SQL Server object names are schema-wide and compare ignoring case, and "
-                                           f"the renames run before anything is dropped")
+                                           f"the renames run before any table is dropped")
             claimed[lowered] = description
 
     @staticmethod

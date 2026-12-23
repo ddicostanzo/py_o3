@@ -192,16 +192,16 @@ When the script is generated (`MigrationScriptError`, no file is written):
 - A rename target (a renamed table and its history table; a renamed, kept or set-aside value table's table, history
   table and primary key) that equals, without case, an object present when the renames start (`<target> and <object>
   would have the same object name '<name>': SQL Server object names are schema-wide and compare ignoring case, and the
-  renames run before anything is dropped`; the message names both objects). The objects are every table and history
+  renames run before any table is dropped`; the message names both objects). The objects are every table and history
   table of the `from` schema (those the step later drops too), every value table with its history table and primary
   key (a renamed one under its old name), every foreign key the step does not drop first, the objects py_o3 owns
   (`StandardValuesLookup`, `DVHIngestSource`, `PatientIdentifierHash` with their history tables, `O3SchemaVersion`,
   `AriaSourceKey`, their foreign keys and `AK_NumericCode`, `UQ_AriaSourceKey_*`, whatever the build flags) and every
   other target. Only a target's own old name is not compared, so a case-only rename (`Foo` to `FOO`) is accepted. The
-  check is conservative: it does not simulate the order of the renames, so a step that renames a table to the old name
-  of another table renamed in the same step is refused (split it into two steps). A target is not compared with what
-  the step itself adds, and not with leftovers of earlier steps (a `_pre_` table or column), which still fail at run
-  time and roll the step back.
+  check is conservative: it does not simulate the order of the renames, so a step that renames a table or value table
+  to the old name of another one renamed in the same step is refused (split it into two steps). A target is not
+  compared with what the step itself adds, and not with leftovers of earlier steps (a `_pre_` table or column), which
+  still fail at run time and roll the step back.
 - A kept or set-aside value table whose name, history table name, primary key name or parent foreign key name equals an
   object the step adds (an added or renamed table or history table, a created value table, an added foreign key), compared
   without case: SQL Server object names are schema-wide. The 2025 attribute `ReirradiationEvaluation.DVHMetric` against
