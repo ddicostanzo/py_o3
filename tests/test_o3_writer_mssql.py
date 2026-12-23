@@ -2,7 +2,10 @@
 built through the same workflow helpers as the CLI DDL.
 
 The database holds StandardValuesLookup and one foreign key per coded column (#253): the coded ``...Id`` columns store
-the O3 NumericCode, so the assertions below compare codes (``coded_values.code_for``), never value names.
+the O3 NumericCode, so the assertions below compare codes (``coded_values.code_for``), never value names. A coded
+attribute that allows several values lives in a value table, not in a column of its parent (#270): the XRT Delivery
+Device is ``RTTreatedPlanDetailsXRT_DeliveryDevice``, so the writer's set replacement (INSERT the code, stamp
+``HistoryUser`` on every other code, DELETE it) is checked there, including the remover the temporal history keeps.
 
 Skipped unless PY_O3_IT_MSSQL_HOST / PY_O3_IT_MSSQL_PASSWORD are set; ``scripts/mssql_integration.sh``
 sets them for an ephemeral SQL Server container. Synthetic data only.
@@ -20,14 +23,24 @@ from pydicom import dcmread
 
 pyodbc = pytest.importorskip("pyodbc", exc_type=ImportError)  # no libodbc on the host: skip, not error
 
-from api.workflow import canonical_build_flags, coded_foreign_key_constraints, create_model, ddl_commands  # noqa: E402
+from api.workflow import (  # noqa: E402
+    canonical_build_flags,
+    coded_foreign_key_constraints,
+    create_model,
+    ddl_commands,
+    value_table_creators,
+)
 from dicom_ingest import cli as ingest_cli  # noqa: E402
 from dicom_ingest import coded_values  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from helpers.enums import SupportedSQLServers  # noqa: E402
 from sql import o3_probes  # noqa: E402
 from sql.connection.mssql import MSSQLConnection  # noqa: E402
-from sql.data_model_to_sql.foreign_keys import coded_foreign_key_name  # noqa: E402
+from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
+    coded_foreign_key_name,
+    parent_foreign_key_name,
+    value_table_name,
+)
 from tests.dicom_ingest_fixtures import DoseRef, RoiSpec, box_contours, build_plan_set, plane_centers  # noqa: E402
 from tests.mssql_logins import _drop_login  # noqa: E402
 from tests.test_dicom_ingest_cli import MRN, ROI_PTV, _dose, pydicom_state  # noqa: E402,F401
@@ -41,10 +54,19 @@ ROI_UNMATCHED = "SYNTHETIC_UNMATCHED"
 ROI_BLADDER = "Bldr"  # a Bladder-group alias, so Name (group) differs from LocInstName (ROI) without a duplicate (#22)
 WRITER_TABLES = ("Patient", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXRT", "RTPlanningStructureSet",
                  "RTPlanningStructure", "DVHCurve", "DVHMetric", "DVHIngestSource")
-# the coded columns the writer fills, each with the attribute its code comes from (coded_values)
-WRITTEN_CODED = (("RTTreatedPlan", "PatientPositionId"), ("RTTreatedPlanDetailsXRT", "DeliveryDeviceId"),
+# the XRT Delivery Device allows several values (#270): its codes are rows of a value table, whose parent id column is
+# named after the parent (names from the DDL rules, never from literals)
+XRT = coded_values.XRT_TABLE
+DEVICE_TABLE = coded_values.DELIVERY_DEVICE_VALUE_TABLE
+DEVICE_COLUMN = coded_values.DELIVERY_DEVICE_COLUMN
+XRT_ID = f"{XRT}Id"
+RACE_TABLE = o3_probes.RACE_VALUE_TABLE
+# the coded columns the writer fills, each with the table that holds them (a value table for the Delivery Device) and
+# the attribute its code comes from (coded_values)
+WRITTEN_CODED = (("RTTreatedPlan", "PatientPositionId"), (DEVICE_TABLE, DEVICE_COLUMN),
                  ("RTPlanningStructure", "TypeId"), ("DVHCurve", "DoseUnitsId"), ("DVHMetric", "ComparisonTypeId"))
 O3_CODE = re.compile(r"O3_\d{7}_\d{5}\Z")
+SEED_USER = "FAKE_seed_user"  # the HistoryUser of a seeded value row, so the remover's stamp is told apart from it
 
 
 def _code(attribute, name):
@@ -151,6 +173,39 @@ def _insert(cur, table, **values):
     return new_id
 
 
+def _insert_device(cur, xrt_id, code, user):
+    """Insert one Delivery Device row (a value table row, #270) under ``user`` and commit, so the writer can read it."""
+    cur.execute(f"INSERT INTO {DEVICE_TABLE} ({XRT_ID}, {DEVICE_COLUMN}, HistoryUser) VALUES (?, ?, ?)",
+                xrt_id, code, user)
+    cur.commit()
+
+
+def _device_codes(cur, xrt_id):
+    """The current Delivery Device set of one XRT row, sorted."""
+    return sorted(r[0] for r in cur.execute(
+        f"SELECT {DEVICE_COLUMN} FROM {DEVICE_TABLE} WHERE {XRT_ID} = ?", xrt_id).fetchall())
+
+
+def _device_history(cur, xrt_id):
+    """``(code, HistoryUser, ValidFrom, ValidTo)`` of every history row of the XRT row's Delivery Device table, oldest
+    period end first (then oldest start). Read from ``<value table>History`` directly: a stamp and DELETE in one
+    transaction share the transaction's begin time, so the stamped row has ValidFrom = ValidTo, which the
+    ``FOR SYSTEM_TIME AS OF / FROM / BETWEEN / CONTAINED IN`` forms skip (spec D5)."""
+    return [tuple(r) for r in cur.execute(
+        f"SELECT {DEVICE_COLUMN}, HistoryUser, ValidFrom, ValidTo FROM {DEVICE_TABLE}History WHERE {XRT_ID} = ? "
+        "ORDER BY ValidTo, ValidFrom", xrt_id).fetchall()]
+
+
+def _assert_removed_by(history, code, user):
+    """The last history row of ``code`` is the stamp of the writer that removed it (``user``), with a zero-length
+    period; the row before it keeps the user the code was stored under (the seed's)."""
+    rows = [row for row in history if row[0] == code]
+    assert len(rows) >= 2, f"history of the removed code has {len(rows)} row(s)"
+    _, stamped_user, valid_from, valid_to = rows[-1]
+    assert stamped_user == user and valid_from == valid_to, "the remover's HistoryUser is not in the history"
+    assert SEED_USER in {row[1] for row in rows[:-1]}, "the seeded user is not in the history"
+
+
 def _ingest(monkeypatch, tmp_path, database, folder, tag):
     monkeypatch.setattr(MSSQLConnection, "create_connection", classmethod(lambda cls, _s: cls(_config(database))))
     out = tmp_path / f"{tag}.json"
@@ -165,6 +220,56 @@ def _rows(cur, sql, *params):
 def test_tables_are_system_versioned(db):
     temporal = {r[0] for r in _rows(db, "SELECT name FROM sys.tables WHERE temporal_type = 2")}
     assert set(WRITER_TABLES) <= temporal
+    assert {DEVICE_TABLE, RACE_TABLE} <= temporal  # a value table is system-versioned like every generated table
+
+
+@pytest.fixture(scope="module")
+def value_tables():
+    """The value tables of the 2026 schema as the DDL builds them (``create_model(clean=False)``, phi_allowed), by
+    name."""
+    model = create_model(SCHEMA, clean=False)
+    return {creator.table_name: creator for creator in value_table_creators(model, SupportedSQLServers.MSSQL, True)}
+
+
+@pytest.mark.parametrize("parent, column", [(XRT, DEVICE_COLUMN),
+                                            (o3_probes.CODED_FK_PARENT_TABLE, o3_probes.RACE_COLUMN)])
+def test_a_multi_coded_attribute_is_a_value_table_with_its_two_foreign_keys(db, value_tables, parent, column):
+    """#270 D3 on SQL Server: the column left the parent; the value table is system-versioned with its history table,
+    has the parent id (INT NOT NULL) and the code (varchar(32) NOT NULL), PK_<table> over both, and exactly two NO
+    ACTION
+    foreign keys, to the parent and to StandardValuesLookup(NumericCode), named by the shared name functions."""
+    table = value_table_name(parent, column)
+    creator = value_tables[table]
+    parent_id = creator.parent_id_column
+    assert (creator.parent_table_name, creator.column_name) == (parent, column)
+    assert _rows(db, "SELECT COL_LENGTH(?, ?)", parent, column)[0][0] is None  # no parent column
+    assert [tuple(r) for r in _rows(
+        db, "SELECT t.temporal_type, h.name FROM sys.tables t JOIN sys.tables h ON h.object_id = t.history_table_id "
+            "WHERE t.name = ?", table)] == [(2, f"{table}History")]
+    assert [tuple(r) for r in _rows(
+        db, "SELECT c.name, ty.name, c.is_nullable FROM sys.columns c "
+            "JOIN sys.types ty ON ty.user_type_id = c.user_type_id "
+            "WHERE c.object_id = OBJECT_ID(?) AND c.generated_always_type = 0 ORDER BY c.column_id", table)] == [
+        (parent_id, "int", 0), (column, "varchar", 0), ("HistoryUser", "varchar", 0)]
+    assert [r[0] for r in _rows(db, "SELECT name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID(?) "
+                                    "AND type = 'PK'", table)] == [creator.primary_key_name]
+    assert [tuple(r) for r in _rows(
+        db, "SELECT i.name, c.name FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id "
+            "AND ic.index_id = i.index_id JOIN sys.columns c ON c.object_id = ic.object_id "
+            "AND c.column_id = ic.column_id WHERE i.object_id = OBJECT_ID(?) AND i.is_primary_key = 1 "
+            "ORDER BY ic.key_ordinal", table)] == [(creator.primary_key_name, parent_id), (creator.primary_key_name,
+            column)]
+    fks = {r[0]: tuple(r[1:]) for r in _rows(
+        db, "SELECT fk.name, rt.name, fk.delete_referential_action, fk.update_referential_action, pc.name, rc.name "
+            "FROM sys.foreign_keys fk JOIN sys.tables rt ON rt.object_id = fk.referenced_object_id "
+            "JOIN sys.foreign_key_columns k ON k.constraint_object_id = fk.object_id "
+            "JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id "
+            "JOIN sys.columns rc ON rc.object_id = k.referenced_object_id AND rc.column_id = k.referenced_column_id "
+            "WHERE fk.parent_object_id = OBJECT_ID(?)", table)}
+    assert fks == {
+        parent_foreign_key_name(table, parent, SupportedSQLServers.MSSQL): (parent, 0, 0, parent_id, parent_id),
+        coded_foreign_key_name(table, column, SupportedSQLServers.MSSQL): (
+            o3_probes.LOOKUP_TABLE_NAME, 0, 0, column, o3_probes.LOOKUP_KEY_COLUMN)}
 
 
 def test_schema_version_row(db):
@@ -223,7 +328,9 @@ def test_schema_refusal_is_the_coded_fk_message_without_the_coded_foreign_key(da
 def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(database):
     """#258: a SQL login that can read O3SchemaVersion and Patient but has nothing on StandardValuesLookup gets
     OBJECT_ID NULL for the lookup. The writer's probe says so, naming the table, and not that the database was built
-    before coded columns stored O3 codes; once the login is granted SELECT it passes."""
+    before coded columns stored O3 codes. Once the lookup is granted, the same holds for the Patient Race value table
+    (#270 AC15): Patient and the lookup are visible, Patient_Race is not, and the message names Patient_Race. It passes
+    once the login is granted SELECT on Patient_Race too."""
     login = f"FAKE_py_o3_it_{uuid.uuid4().hex[:8]}"
     password = f"FAKE_{uuid.uuid4().hex}Aa1!"
     master = MSSQLConnection(_config("master")).connection()
@@ -245,7 +352,13 @@ def test_a_login_with_no_permission_on_the_lookup_gets_the_not_visible_message(d
 
         assert restricted.schema_refusal() == o3_probes.MSG_NOT_VISIBLE.format(table="StandardValuesLookup")
 
-        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")  # positive control
+        admin.cursor().execute(f"GRANT SELECT ON dbo.StandardValuesLookup TO [{login}]")
+        # AC15: Patient and the lookup are granted, Patient_Race is not: the grant message, naming the value table
+        # (not the rebuild message, which a missing grant must not be mistaken for)
+        assert restricted.schema_refusal() == o3_probes.MSG_NOT_VISIBLE.format(table=o3_probes.RACE_VALUE_TABLE)
+        assert restricted.schema_refusal() != o3_probes.MSG_PRE_270
+
+        admin.cursor().execute(f"GRANT SELECT ON dbo.{o3_probes.RACE_VALUE_TABLE} TO [{login}]")  # positive control
         assert restricted.schema_refusal() is None
     finally:
         try:
@@ -302,9 +415,14 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
     course = _insert(db, "RTCourse", PatientId=patient)
     plan_ids = {n: _insert(db, "RTTreatedPlan", RTCourseId=course, DicomPlanUID=p.plan.sop_instance_uid)
                 for n, p in plans.items()}
-    # plan 2: no EBRT row. Plan 1 starts on another real device code, which the writer then replaces with Linac's
+    # plan 2: no EBRT row. Plan 1 starts on another real device code, stored in the value table under a FAKE_ user,
+    # which the writer then replaces with Linac's (INSERT, then stamp and DELETE of the other code, D5)
     other_device = _code(coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Ring Linac")
-    _insert(db, "RTTreatedPlanDetailsXRT", RTTreatedPlanId=plan_ids[1], DeliveryDeviceId=other_device)
+    linac = _code(coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Linac")
+    xrt_id = _insert(db, "RTTreatedPlanDetailsXRT", RTTreatedPlanId=plan_ids[1])
+    _insert_device(db, xrt_id, other_device, SEED_USER)
+    assert _device_codes(db, xrt_id) == [other_device] and _device_history(db, xrt_id) == []
+    history_after_first = None
 
     for run in ("first", "second"):  # the second run replaces the first: FK delete order on real tables
         caplog.clear()
@@ -314,8 +432,23 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
         # rowcount == 0 on a missing EBRT row only warns (plan 2 has none)
         assert sum("no EBRT row for plan, skipped" in m for m in messages) == 1, messages
 
-        assert _rows(db, "SELECT DeliveryDeviceId FROM RTTreatedPlanDetailsXRT")[0][0] == _code(
-            coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Linac")
+        # the set is {Linac} in the value table (the one XRT row; nothing is written to the parent for it), and the
+        # code the writer inserted carries its own HistoryUser
+        assert _device_codes(db, xrt_id) == [linac]
+        assert _rows(db, f"SELECT HistoryUser FROM {DEVICE_TABLE} WHERE {XRT_ID} = ?", xrt_id)[0][0] == \
+            coded_values.HISTORY_USER
+        assert _rows(db, f"SELECT COUNT(*) FROM {DEVICE_TABLE}")[0][0] == 1  # plan 2 has no XRT row: nothing for it
+        history = _device_history(db, xrt_id)
+        _assert_removed_by(history, other_device, coded_values.HISTORY_USER)
+        assert not [row for row in history if row[0] == linac]  # the code that stayed has no history
+        if history_after_first is None:
+            history_after_first = history
+            # the same history through FOR SYSTEM_TIME ALL: the seed's user and the remover's both appear
+            assert {r[0] for r in _rows(db, f"SELECT HistoryUser FROM {DEVICE_TABLE} FOR SYSTEM_TIME ALL "
+                                            f"WHERE {XRT_ID} = ? AND {DEVICE_COLUMN} = ?", xrt_id, other_device)
+                    } == {SEED_USER, coded_values.HISTORY_USER}
+        else:  # an equal set is left untouched: no INSERT, stamp or DELETE, so no new history row
+            assert history == history_after_first
         # both synthetic plans share geometry and dose, so their computed slots are identical
         slots, other = (p["slots"] for p in result.values())
         assert slots == other

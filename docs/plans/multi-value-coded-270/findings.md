@@ -627,3 +627,77 @@ only).
 - The commit trailer follows the harness attribution reminder (`Claude Sonnet 5.5`); the brief named `Claude Opus 5.5`.
 - Verify: full suite 6053 passed, 110 skipped (UTF-8 and `PYTHONUTF8=0 -X utf8=0` runs); `ruff check .` clean;
   `test_docs_commands`, `test_rt_dvh_pin_docs` pass; edited files are LF (`git ls-files --eol`).
+## task-10 (container tests: value tables, set round trips, migration DDL)
+
+No container test could run here (no Docker); each is built from src helpers and checked by collection, py_compile, ruff,
+`tests/test_container_test_names.py` and `tests/test_migration_coverage_local.py`. The synthetic AC18 cases were also driven
+locally as far as the SQL Server step (draft, curated decisions, `py-o3 migrate` all succeed; the generated scripts were
+read for the names the tests assert). CI is the first real execution: triage in the order below.
+
+What each module now checks:
+
+- `tests/test_o3_writer_mssql.py`: WRITTEN_CODED reads the Delivery Device from `RTTreatedPlanDetailsXRT_DeliveryDevice`;
+  `test_a_multi_coded_attribute_is_a_value_table_with_its_two_foreign_keys` (XRT DeliveryDeviceId, Patient RaceId: no parent
+  column, temporal pairing, column types, `PK_<VT>`, parent FK and lookup FK by their name functions);
+  `test_writer_end_to_end_and_rerun` seeds a Ring Linac row, asserts the set is replaced, the remover's `HistoryUser` is read
+  from `<VT>History` (zero-length period) and with `FOR SYSTEM_TIME ALL`, and that an equal set is left alone; the restricted
+  login test grants SELECT on `Patient_Race` before the `schema_refusal` positive control and adds the AC15 case (Patient and
+  lookup granted, `Patient_Race` not: `MSG_NOT_VISIBLE` for `Patient_Race`).
+- `tests/test_aria_load_mssql.py`: Technique, Race and Delivery Device read from value tables; `Patient.RaceId` does not
+  exist; every stored code joins the lookup under its own attribute (`_written_coded_columns` now yields value tables);
+  `test_a_changed_race_replaces_the_set_and_the_history_names_the_remover` (load-aria Race set round trip: unchanged load
+  leaves history alone, Asian replaces White, NA empties the set, White restores it); the ingest-dicom DeliveryDevice round
+  trip (`test_ingest_dicom_replaces_the_delivery_device_set_and_leaves_an_equal_set_alone`); the restricted login test has
+  the Patient_Race grant and the AC15 case through `preflight._o3_checks(connection, sha, "SexAtBirthId")`; the coded FK
+  probe test also checks `check_race_value_table`.
+- `tests/test_migration_mssql.py`: `_coded_attributes` (task-09: keyed (value table, column)) is consumed correctly by
+  `_assert_coded_foreign_keys` and `_assert_codes_join_their_attribute`; the real-pair seeds go into value tables
+  (`_seed_real_value_sets`: PatientTreatmentOutcome.DiseaseStatusId, RTTreatedPlan.AdaptationOrRevisionId, Patient.RaceId, and
+  DiagStaging.PathologyMolecularTestNameId, the one multi column the `keep` removal leaves behind); `_assert_same_catalog` takes
+  `value_tables` (kept and set-aside value tables as extras, each asserted whole by `_assert_value_table_whole`);
+  `_kept_columns` maps a multi `keep` removal and a multi -> single `new_empty` flip to value tables;
+  `test_ac17_real_migration_creates_24_value_tables_and_keeps_the_55_that_stay` (24 created: 6 on existing tables, 18 on added
+  ones; 55 kept; 1 gone, kept; created tables empty and temporal; two FKs each; 218 lookup FKs <= 253, so the run-time recheck
+  passed because the script exited 0); starred AC18 cases, schemas and decisions generated in `tmp_path` (`_vt_run`: draft,
+  `_curate`, `migrate`, seed, `sqlcmd -b`, fresh build): removal `drop`, removal `keep` on a touched parent, parent table
+  rename, multi column rename, multi -> single `new_empty` set-aside; plus a synthetic drift case (a stale code in a multi
+  column's value table, counted for current and history, never printed).
+- No test empties a history table, so the OFF / DELETE / ON batching rule had nothing to apply to.
+- `tests/mssql_logins.py` and `scripts/mssql_integration.sh` are unchanged: the step-2 counts (2026 mssql 157 tables / 371
+  FKs / 218 lookup refs; psql 312 tables / 155 `History (LIKE `; 2025 mssql 115 / 272 / 161) were recomputed from the generated
+  DDL and still hold.
+- The optional pre-270 rebuild container case was not written.
+
+SQL I am least sure of (check these first if CI fails):
+
+1. Zero-length history rows. The writer stamps `HistoryUser` on a code and DELETEs it in one transaction, so the history row has
+   `ValidFrom == ValidTo`. I believe SQL Server keeps such a row (the history copy is always written); every remover assertion
+   (`_assert_removed_by` in the writer and aria modules, `FOR SYSTEM_TIME ALL`) depends on it. If CI shows no history row for the
+   removed code, that is a product concern in D5 (the remover is not recoverable), not a test typo.
+2. `sp_rename '[dbo].[PK_<VT>]', ..., N'OBJECT'` on a system-versioned table (parent rename, multi column rename, set-aside).
+   It is the W5 deferred item; the scripts are generated and read, not executed.
+3. History table rename and column rename propagation to history with versioning ON (parent id column `<Parent>Id` in the
+   value table and its history; value column in both). `_catalog` equality with the fresh build is what asserts it.
+4. The multi -> single flip: `ALTER TABLE <parent> ADD <Col>` NULL followed by the lookup FK, and the parent FK re-added under
+   `fk_<aside>_<Parent>` (its name is `parent_foreign_key_name(aside, parent)`).
+5. AC15: a login with SELECT on Patient and StandardValuesLookup but not on `Patient_Race`: the probe's `COL_LENGTH('Patient',
+   'RaceId')` must be NULL and `OBJECT_ID`/visibility of `Patient_Race` must read "not visible" for it, which is what the test
+   asserts.
+6. Seeds: O3 cursors from `MSSQLConnection` are autocommit-off, so the writer and aria tests seed value rows with an
+   autocommit connection or commit; an uncommitted value row would block the writer's `UPDLOCK, HOLDLOCK` parent read and hang.
+
+The 58 -> 64 recount (W6-W2), derived and not yet read from a run:
+
+- Old total 58 = 3 (DVHCurve) + 3 (DVHMetric) + 15 (DiagStaging) + 3 (O3Relationship) + 1 (Patient) + 6 (PatientInformation)
+  + 6 (PatientTreatmentOutcome) + 3 (PerformanceScore) + 9 (ProviderReportedToxicity) + 9 (RTTreatedPlan): a seeded coded
+  column counts 1 current + 2 history lookup joins.
+- The two NOT NULL multi columns the seeds filled (PatientTreatmentOutcome.DiseaseStatusId 1+2 and
+  RTTreatedPlan.AdaptationOrRevisionId 1+2) are value tables now: 58 - 6 = 52 in the parent columns.
+- Three value tables of the 2026 schema are seeded (Patient_Race, PatientTreatmentOutcome_DiseaseStatus,
+  RTTreatedPlan_AdaptationOrRevision), each 1 current + 3 history rows after migration: +12 = 64. The kept
+  `DiagStaging_PathologyMolecularTestName` is not in the 2026 schema, so it is not counted.
+- Confirm against the `JOIN_TOTAL` line of the first integration log; if it differs, the per-table comment in the test says
+  which term to adjust.
+
+Deviations: the commit trailer is `Co-Authored-By: Claude Sonnet 5.5`, the model that ran this task (the brief named Opus 5.5).
+No `src/` change. No suspected product bug beyond the unconfirmed item 1.
