@@ -81,6 +81,16 @@ only).
   earlier versions but not the remover, and to read `<ValueTable>History` for who removed it. The plan criterion text is
   left as written.
 
+- 2026-12-23 (review round, SP-1): a value table's FKs are never dropped and re-added because its parent is touched;
+  only a rename, a `keep` or a set-aside changes them (AC17 leaves the 55 kept value tables alone). Spec D11 corrected.
+- 2026-12-23 (review round, SP-2): two refusals not in the spec, both fail closed: a multi -> single flip (or same-name
+  multi -> plain toggle) onto a NOT NULL single column (no backfill path; under `--phi-allowed` every required
+  attribute is NOT NULL), and setting a value table aside under a to-stem outside `[A-Za-z0-9_]+`. A backfill path is
+  deferred to the hardening issue.
+- 2026-12-23 (review round, SP-3): the DDL name-collision check (`_NameRegistry`) raises only when one side is a value
+  table object; a collision between two non-value-table objects still fails at DDL load (no buildable schema has one).
+  Widening it is deferred.
+
 ## task-01
 
 - The flag lives on `O3Element.more_than_one_value_allowed` (JSON `MoreThanOneValueAllowed`). `allows_multiple_values`

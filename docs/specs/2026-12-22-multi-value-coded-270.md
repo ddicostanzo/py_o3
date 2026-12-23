@@ -168,7 +168,9 @@ writers fill these columns (#159, #160, later loaders). The writers keep writing
     - Nullability changes, type changes and backfills never apply to a multi entry. The draft emits none for one.
     - Each multi entry adds two `ForeignKey`s to its parent's `TableSnapshot.foreign_keys`, both with table = the
       value table: the lookup FK (`CodedForeignKey(value table, column)`, the same pair `coded_columns` returns) and
-      the parent FK. `fk_added`, `fk_removed` and the drop-and-re-add of a touched table's FKs then cover both.
+      the parent FK. `fk_added` and `fk_removed` then cover both. A value table's FKs are not dropped and re-added
+      because its parent is touched (neither key can change); only a rename, a `keep` or a set-aside changes them
+      (as built, PR #271; AC17 leaves the 55 kept value tables alone).
   - **Decisions files** keep naming (table, column). Entries keep today's format, plus one new optional key (below).
     The script resolves an entry to the value table when the column is multi.
   - **Pre-checks on a multi column** read the value table and its history, not the parent: drift, membership, the

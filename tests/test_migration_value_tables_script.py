@@ -228,7 +228,6 @@ class TestRealStep:
         after = (before - dropped) | added
         assert len(before) <= 253 and len(after) <= fk_module.MSSQL_MAX_LOOKUP_FOREIGN_KEYS
         assert after == target and len(after) == 218  # the database holds exactly the to model's coded FKs
-        assert mssql_script._kept_lookup_fks(validated.old, set()) == 0
         last = _batches(script)[-1]
         assert "THROW 50002" in last and last.index("THROW 50002") < last.index("COMMIT TRANSACTION;")
 
