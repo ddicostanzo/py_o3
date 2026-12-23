@@ -397,8 +397,10 @@ class O3Writer:
         transaction.
 
         The plan's XRT rows are listed, then each row is locked by its identity with UPDLOCK, HOLDLOCK before its
-        set is read (D9). Per row the set is read, the code is INSERTed when missing, then every other code gets its
-        ``HistoryUser`` stamped and is DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
+        set is read (D9). Per row the set is read, every other code gets its ``HistoryUser`` stamped and is DELETEd
+        (D5), then the code is INSERTed when missing. The removals come first because the database collation usually
+        ignores case while the comparison here is byte for byte: a stored ``abc`` for the device ``ABC`` would make
+        the INSERT hit the primary key. An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
         is never updated.
         """
         cur.execute(_SELECT_XRT_ROWS, plan_id)
@@ -413,11 +415,11 @@ class O3Writer:
             stored = {row[0] for row in cur.fetchall()}
             if stored == {device}:
                 continue
-            if device not in stored:
-                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
             for other in sorted(stored - {device}):
                 cur.execute(_STAMP_DEVICE, HISTORY_USER, xrt_id, other)
                 cur.execute(_DELETE_DEVICE, xrt_id, other)
+            if device not in stored:
+                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
 
     def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult],
                           codes: _PlanCodes) -> None:

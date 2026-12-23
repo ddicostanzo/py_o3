@@ -288,7 +288,8 @@ SQLTable (base: table_name, columns, sql_server_type)
   (`workflow._check_value_table_names`) fail on a value-table or history-table name equal to another table's
   (case-insensitive) and on equal constraint names. Writers: load-aria `O3Row.sets` / `shared_sets` and
   `O3Writer._write_sets`, ingest-dicom `_replace_device_sets`: lock the parent row (`UPDLOCK, HOLDLOCK`), read the
-  set, INSERT missing codes, then stamp `HistoryUser` and DELETE the others (an equal set writes nothing); the XRT
+  set, stamp `HistoryUser` and DELETE the codes not wanted, then INSERT the missing ones (an equal set writes nothing;
+  removing first lets a collation-equal but byte-different stored code be replaced instead of tripping the PK); the XRT
   Delivery Device set is shared (`AriaSourceKey.SharedValues` is a sorted code list). The shared probe
   (`o3_probes.check_race_value_table`, after the coded FK) refuses a database where `Patient.RaceId` is still a column
   or `Patient_Race.RaceId` has no FK to the lookup (`MSG_PRE_270`: rebuild, no data migration) and names a missing

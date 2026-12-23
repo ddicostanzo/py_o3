@@ -69,3 +69,23 @@ only).
   - `real_0001.sql 402524 43d42153caed7db9c615a4209fc96f510cb3de044fe29aa55806ad94b69ba17a`
 - 2026-12-23 (Phase 2): tasks run one at a time (max 1 worktree): the machine killed a background full-suite run for
   low memory during planning, and two concurrent 8-minute suites would risk that again.
+
+## task-01
+
+- Files changed: `src/aria_load/o3_writer.py`, `src/dicom_ingest/o3_writer.py`, `tests/aria_load/test_value_sets.py`,
+  `tests/test_dicom_value_sets.py`, `README.md`, `AGENTS.md`, `docs/specs/2026-12-22-multi-value-coded-270.md`,
+  `docs/plans/multi-value-coded-270/findings.md` (two Decisions Log entries: W2 won't-fix, D4/N5 no change), and this
+  file. Same set as the task's `files`.
+- Writers: `_replace_set` and `_replace_device_sets` now run stamp + DELETE of every stored code not wanted (sorted),
+  then INSERT of each wanted code not stored (loader's order). Lock statements, the equal-set short-circuit and the D8
+  `set(stored) == set(last_written)` check are untouched.
+- W2 comment sits above the `_find_sidecar` call in `_write_row` (the sidecar row is where `SharedValues` is read,
+  before the lock `_write_sets` takes), naming both reasons.
+- Tests: RED first (9 failures against INSERT-first), then GREEN. New tests: load-aria mis-cased `SYNTHETIC_abc` ->
+  `SYNTHETIC_ABC` (UPDATE, DELETE, INSERT with params), two added + one removed (removals before both INSERTs, loader's
+  order kept); ingest-dicom `_replace_device_sets` called directly with device `SYNTHETIC_DEV` (the real device code
+  comes from the map, so the mixed-case code cannot go through `_run`). Re-pinned: 3 dicom order tests, 3 load-aria
+  `["SELECT", "INSERT", "UPDATE", "DELETE"]` pins.
+- Gotchas: `MemoryO3` compares codes byte-exactly (no collation), so the mocked tests pin the statement order, not the
+  PK failure; the collation behaviour is task-02's container test. `tests/test_o3_writer_mssql.py` (~8, ~419 comments)
+  is task-02's file, so its stale "INSERT, then stamp" comments are left to task-02.

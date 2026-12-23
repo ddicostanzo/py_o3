@@ -157,17 +157,28 @@ class TestReplaceSet:
         assert _verbs(conn) == ["SELECT", "SELECT", "SELECT"]
         assert conn.sets == {31: {LINAC}}
 
-    def test_other_code_is_replaced_insert_then_stamp_then_delete(self):
+    def test_other_code_is_replaced_stamp_then_delete_then_insert(self):
         conn = ValueSetConnection(sets={31: {RING_LINAC}})
         _run(conn)
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "UPDATE", "DELETE", "INSERT"]
         writes = _value_writes(conn)
-        assert writes[0][2] == (31, LINAC, HISTORY_USER)
-        stamp, delete = writes[1], writes[2]
+        stamp, delete = writes[0], writes[1]
         assert stamp[1].startswith(f"UPDATE {VALUE_TABLE} SET HistoryUser = ?")
         assert stamp[2] == (HISTORY_USER, 31, RING_LINAC)
         assert delete[2] == (31, RING_LINAC)
+        assert writes[2][2] == (31, LINAC, HISTORY_USER)
+
+    def test_a_mis_cased_stored_code_is_removed_before_the_device_is_inserted(self):
+        """CR-2: a case-insensitive collation would make INSERT of the device hit the primary key of the stored one."""
+        conn = ValueSetConnection(sets={31: {"SYNTHETIC_dev"}})
+        writer = O3Writer(lambda: conn, "FAKE_TEMPLATE", {})
+        writer._replace_device_sets(conn.cursor(), _facts(), PLAN_ID, "SYNTHETIC_DEV")
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "UPDATE", "DELETE", "INSERT"]
+        writes = _value_writes(conn)
+        assert [w[2] for w in writes] == [(HISTORY_USER, 31, "SYNTHETIC_dev"), (31, "SYNTHETIC_dev"),
+                                          (31, "SYNTHETIC_DEV", HISTORY_USER)]
+        assert conn.sets == {31: {"SYNTHETIC_DEV"}}
 
     def test_set_holding_the_code_and_another_only_removes_the_other(self):
         conn = ValueSetConnection(sets={31: {LINAC, RING_LINAC}})
@@ -179,11 +190,12 @@ class TestReplaceSet:
         conn = ValueSetConnection(sets={31: {RING_LINAC, MR_LINAC}})
         _run(conn)
         assert conn.sets == {31: {LINAC}}
-        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "INSERT", "UPDATE", "DELETE", "UPDATE", "DELETE"]
+        assert _verbs(conn) == ["SELECT", "SELECT", "SELECT", "UPDATE", "DELETE", "UPDATE", "DELETE", "INSERT"]
         writes = _value_writes(conn)
-        for stamp, delete in ((writes[1], writes[2]), (writes[3], writes[4])):
+        for stamp, delete in ((writes[0], writes[1]), (writes[2], writes[3])):
             assert stamp[2][1:] == delete[2]  # the same (xrt id, code)
-        assert {writes[2][2][1], writes[4][2][1]} == {RING_LINAC, MR_LINAC}
+        assert {writes[1][2][1], writes[3][2][1]} == {RING_LINAC, MR_LINAC}
+        assert writes[4][2] == (31, LINAC, HISTORY_USER)  # the INSERT comes after every removal
 
     def test_every_xrt_row_of_the_plan_is_replaced(self):
         conn = ValueSetConnection(xrt_ids=(31, 32), sets={31: {RING_LINAC}, 32: {LINAC}})
@@ -191,7 +203,7 @@ class TestReplaceSet:
         assert conn.sets == {31: {LINAC}, 32: {LINAC}}
         # row 32 was equal: untouched (the stamp binds the user first, then the row id)
         assert [(v, p[1] if v == "UPDATE" else p[0]) for v, _, p in _value_writes(conn)] == [
-            ("INSERT", 31), ("UPDATE", 31), ("DELETE", 31)]
+            ("UPDATE", 31), ("DELETE", 31), ("INSERT", 31)]
 
     def test_two_rows_each_get_their_own_set_read(self):
         conn = ValueSetConnection(xrt_ids=(31, 32), sets={})

@@ -666,8 +666,10 @@ The loader owns the sets of `Patient_Race`, `RTTreatedPlan_AdaptationOrRevision`
 today, because Aria gives one value per attribute; loading several is future work). The loader never has a value for
 `AdaptationOrRevision`, `IMRTLeafMotion` or the Brachytherapy delivery device, so an empty set is its value and a code
 stored there is removed. Per patient, in the patient's transaction, for a row with sets: lock the parent row
-(`SELECT ... WITH (UPDLOCK, HOLDLOCK)`), read the stored codes, insert the codes the table lacks, then for each stored
-code the loader no longer has update `HistoryUser`, then delete it. An equal set emits no statement and no history row; a
+(`SELECT ... WITH (UPDLOCK, HOLDLOCK)`), read the stored codes, for each stored code the loader no longer has update
+`HistoryUser`, then delete it, then insert the codes the table lacks (the removals come first, so a stored code that
+differs only in case or trailing spaces, which the database collation treats as equal, is replaced and does not trip
+the primary key). An equal set emits no statement and no history row; a
 change of a set alone counts the parent row as `updated`. `ingest-dicom` replaces the Delivery Device set whatever
 `load-aria` wrote (see [Ingest DICOM metadata and DVHs](#ingest-dicom-metadata-and-dvhs)).
 
@@ -815,8 +817,9 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
 - The Delivery Device is a set, the value table `RTTreatedPlanDetailsXRT_DeliveryDevice` (see
   [Value tables](#value-tables-for-multi-valued-attributes)). For each `RTTreatedPlanDetailsXRT` row of the plan
   (normally one), in the plan's transaction, the writer locks the row by its identity (`UPDLOCK, HOLDLOCK`), reads the
-  set, inserts the machine's code when it is missing, then updates `HistoryUser` to `py-o3 ingest-dicom` and deletes
-  every other code. An equal set is not written. It never updates the `RTTreatedPlanDetailsXRT` row itself. A machine
+  set, updates `HistoryUser` to `py-o3 ingest-dicom` and deletes every other code, then inserts the machine's code when
+  it is missing (the removals come first, so a stored code that differs only in case or trailing spaces, which the
+  database collation treats as equal, is replaced and does not trip the primary key). An equal set is not written. It never updates the `RTTreatedPlanDetailsXRT` row itself. A machine
   that is not in the map warns `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
   `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that `ingest-dicom`
   changed alone (see [Run order](#run-order)).

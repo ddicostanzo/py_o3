@@ -362,14 +362,14 @@ class TestPatientRaceSet:
         assert mem.removed == []
         assert writer.counts[PATIENT].unchanged == 1 and writer.counts[PATIENT].updated == 0
 
-    def test_a_different_value_inserts_the_new_code_then_stamps_and_deletes_the_old_one(self, env):
+    def test_a_different_value_stamps_and_deletes_the_old_code_then_inserts_the_new_one(self, env):
         mem = self.first_load(env, history_user=EARLIER_USER)
         pid = only_id(mem, PATIENT)
         white, asian = (env.codes.code_for(RACE, name) for name in ("White", "Asian"))
         mark = len(mem.statements)
         writer, result = write(mem, env, build(env, ebrt_bundle(race="Asian")), LATER)
         assert result.committed
-        assert kinds(value_statements(mem, "Patient_Race", mark)) == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert kinds(value_statements(mem, "Patient_Race", mark)) == ["SELECT", "UPDATE", "DELETE", "INSERT"]
         assert mem.codes("Patient_Race", pid) == {asian}
         assert mem.removed == [("Patient_Race", pid, white, HISTORY_USER)]  # the stamp: who removed the code
         stamp = next((s, p) for s, p in mem.statements[mark:] if s.startswith("UPDATE Patient_Race"))
@@ -386,6 +386,37 @@ class TestPatientRaceSet:
         assert kinds(value_statements(mem, "Patient_Race", mark)) == ["SELECT", "UPDATE", "DELETE"]
         assert mem.codes("Patient_Race", pid) == set()
         assert mem.removed == [("Patient_Race", pid, white, HISTORY_USER)]
+
+    def test_a_mis_cased_stored_code_is_removed_before_the_wanted_code_is_inserted(self, env):
+        """CR-2: the database collation ignores case, so INSERT 'ABC' while 'abc' is stored would hit the primary key."""
+        mem = MemoryO3(env.schema)
+        patient = by_table(build(env, ebrt_bundle()))[PATIENT]
+        write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_abc",)}),))
+        pid = only_id(mem, PATIENT)
+        assert mem.codes("Patient_Race", pid) == {"SYNTHETIC_abc"}
+        mark = len(mem.statements)
+        _, result = write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_ABC",)}),), LATER)
+        assert result.committed
+        writes = [(s.split(" ", 1)[0], p) for s, p in mem.statements[mark:]
+                  if re.search(r"(?<![\w.])Patient_Race(?!\w)", s) and not s.startswith("SELECT")]
+        assert writes == [("UPDATE", (HISTORY_USER, pid, "SYNTHETIC_abc")), ("DELETE", (pid, "SYNTHETIC_abc")),
+                          ("INSERT", (pid, "SYNTHETIC_ABC", HISTORY_USER))]
+        assert mem.codes("Patient_Race", pid) == {"SYNTHETIC_ABC"}
+        assert mem.removed == [("Patient_Race", pid, "SYNTHETIC_abc", HISTORY_USER)]
+
+    def test_every_removal_precedes_every_insert_when_two_codes_are_added_and_one_removed(self, env):
+        mem = MemoryO3(env.schema)
+        patient = by_table(build(env, ebrt_bundle()))[PATIENT]
+        write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_a", "SYNTHETIC_b")}),))
+        pid = only_id(mem, PATIENT)
+        mark = len(mem.statements)
+        write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_b", "SYNTHETIC_z", "SYNTHETIC_c")}),), LATER)
+        writes = [(s.split(" ", 1)[0], p) for s, p in mem.statements[mark:]
+                  if re.search(r"(?<![\w.])Patient_Race(?!\w)", s) and not s.startswith("SELECT")]
+        assert writes == [("UPDATE", (HISTORY_USER, pid, "SYNTHETIC_a")), ("DELETE", (pid, "SYNTHETIC_a")),
+                          ("INSERT", (pid, "SYNTHETIC_z", HISTORY_USER)),  # the loader's order, not sorted
+                          ("INSERT", (pid, "SYNTHETIC_c", HISTORY_USER))]
+        assert mem.codes("Patient_Race", pid) == {"SYNTHETIC_b", "SYNTHETIC_z", "SYNTHETIC_c"}
 
     def test_a_set_with_two_codes_replaces_only_the_difference(self, env):
         mem = MemoryO3(env.schema)
@@ -440,7 +471,7 @@ class TestOtherOwnedSets:
         assert kinds(value_statements(mem, value_table, mark)) == ["SELECT"]
         mark = len(mem.statements)
         write(mem, env, build(env, bundle_b), LATER)
-        assert kinds(value_statements(mem, value_table, mark)) == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert kinds(value_statements(mem, value_table, mark)) == ["SELECT", "UPDATE", "DELETE", "INSERT"]
         assert mem.codes(value_table, details) == {new}
         assert mem.removed == [(value_table, details, old, HISTORY_USER)]
 
@@ -529,7 +560,7 @@ class TestSharedDeliveryDeviceSet:
         mark = len(mem.statements)
         _, writer = self.load(env, machine="HA_ET_2062", start=LATER, mem=mem)
         ring, linac = self.code(env, "Ring Linac"), self.code(env, "Linac")
-        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+        assert kinds(value_statements(mem, XRT_DEV, mark)) == ["SELECT", "UPDATE", "DELETE", "INSERT"]
         assert mem.codes(XRT_DEV, details) == {ring}
         assert mem.removed == [(XRT_DEV, details, linac, HISTORY_USER)]
         assert mem.shared_values(XRT_DETAILS, details) == {"DeliveryDeviceId": [ring]}

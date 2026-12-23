@@ -14,10 +14,12 @@ on a DB-API connection in one transaction. For each row, in order:
 4. **Replace the value sets** (#270): a multi-coded column (``O3Row.sets``) is stored in its value table, not in the
    parent row. For a row with sets, in the same transaction, the writer locks the parent row
    (``SELECT ... WITH (UPDLOCK, HOLDLOCK)``, so a second writer of the same sets waits), reads the stored codes of each
-   set, INSERTs the codes the loader has and the table lacks, then stamps ``HistoryUser`` on each stored code the
-   loader no longer has and DELETEs it (the stamp is what history keeps as the remover). An unchanged set emits no
-   statement. A set-only change counts the parent row as ``updated``. ``O3Row.shared_sets`` (the XRT Delivery Device,
-   shared with ingest-dicom, D8) is read under the same lock and replaced only by the shared rule below.
+   set, stamps ``HistoryUser`` on each stored code the loader no longer has and DELETEs it (the stamp is what history
+   keeps as the remover), then INSERTs the codes the loader has and the table lacks. Removing first matters: Python
+   compares codes byte for byte but the database collation usually ignores case, so a stored ``abc`` the loader
+   wants as ``ABC`` would make the INSERT hit the primary key. An unchanged set emits no statement. A set-only
+   change counts the parent row as ``updated``. ``O3Row.shared_sets`` (the XRT Delivery Device, shared with
+   ingest-dicom, D8) is read under the same lock and replaced only by the shared rule below.
 5. **Upsert the sidecar row** (``LastSeenAt`` = the run start, ``SharedValues``, ``PatientSourceKey``,
    ``HistoryUser``).
 
@@ -414,6 +416,14 @@ class O3Writer:
         parent_ids = tuple(state.ids[parent] for _, parent in row.parents)
         parent_id = parent_ids[0] if parent_ids else None  # the first parent: the plan of a details row
 
+        # The ``SharedValues`` read below (the sidecar row, which ``previous`` comes from) runs before the parent-row
+        # lock that ``_write_sets`` takes. Two cases, both documented won't-fix (#272 W2):
+        # - A scalar pre-#270 ``SharedValues["DeliveryDeviceId"]`` cannot occur: a pre-#270 database is refused by the
+        #   probe and rebuilt (D14, no data migration).
+        # - The unlocked read is a separate race. The stored set itself is read under the lock, and only load-aria
+        #   writes ``SharedValues``; but two concurrent runs on one patient can leave a stale entry. The loader then
+        #   leaves that set alone (the stored set neither is empty nor equals the stale list): fail-safe, as on the
+        #   single-column shared path.
         sidecar = self._find_sidecar(cursor, row)
         o3_id = None
         current = None
@@ -646,9 +656,9 @@ class O3Writer:
         writers of the same sets run one after the other instead of merging. Nothing is locked or read for a row with
         no owned set and no non-empty shared set.
 
-        Owned sets (``row.sets``): read the stored codes, INSERT the missing ones (the loader's order), then, for each
-        stored code the loader no longer has, stamp ``HistoryUser`` and DELETE it (the stamp is what temporal history
-        records as the remover). An unchanged set emits no INSERT, UPDATE or DELETE.
+        Owned sets (``row.sets``): read the stored codes, for each stored code the loader no longer has stamp
+        ``HistoryUser`` and DELETE it (the stamp is what temporal history records as the remover), then INSERT the
+        missing ones (the loader's order). An unchanged set emits no INSERT, UPDATE or DELETE.
 
         Shared sets (``row.shared_sets``, D8): the single-column rule applied to the set. An empty loader set never
         changes the stored set. Otherwise the loader replaces the stored set only when that is empty or equals the
@@ -688,7 +698,12 @@ class O3Writer:
 
     def _replace_set(self, cursor: Any, row: O3Row, column: str, o3_id: int, stored: list[str],
                      wanted: tuple[str, ...]) -> bool:
-        """INSERT the codes of ``wanted`` the table lacks, then stamp and DELETE each other stored code (sorted).
+        """Stamp and DELETE each stored code not in ``wanted`` (sorted), then INSERT the codes of ``wanted`` the table
+        lacks (the loader's order).
+
+        The removals run first, every one before the first INSERT: the database collation usually ignores case (and
+        ``varchar`` ``=`` ignores trailing spaces) while ``stored`` and ``wanted`` are compared byte for byte, so a
+        stored ``abc`` the loader wants as ``ABC`` would otherwise make the INSERT hit the primary key.
 
         Returns True when a statement ran.
         """
@@ -696,16 +711,16 @@ class O3Writer:
         q = self._q
         table, parent, value = q(value_table.name), q(value_table.parent_column), q(value_table.column)
         changed = False
-        for code in wanted:
-            if code not in stored:
-                cursor.execute(f"INSERT INTO {table} ({parent}, {value}, {q(self.history_user_column)}) "
-                               f"VALUES (?, ?, ?)", o3_id, code, row.history_user)
-                changed = True
         for code in sorted(set(stored) - set(wanted)):
             cursor.execute(f"UPDATE {table} SET {q(self.history_user_column)} = ? "
                            f"WHERE {parent} = ? AND {value} = ?", row.history_user, o3_id, code)
             cursor.execute(f"DELETE FROM {table} WHERE {parent} = ? AND {value} = ?", o3_id, code)
             changed = True
+        for code in wanted:
+            if code not in stored:
+                cursor.execute(f"INSERT INTO {table} ({parent}, {value}, {q(self.history_user_column)}) "
+                               f"VALUES (?, ?, ?)", o3_id, code, row.history_user)
+                changed = True
         return changed
 
     def _stored_text(self, cursor: Any, value: Any) -> Any:

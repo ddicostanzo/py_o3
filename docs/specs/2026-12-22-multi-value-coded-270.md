@@ -111,7 +111,8 @@ writers fill these columns (#159, #160, later loaders). The writers keep writing
   - Value tables carry history like every generated table: MSSQL system versioning, and the PostgreSQL `<T>History`
     table with its triggers.
   - To remove a value, a writer first UPDATEs the row's `HistoryUser` to its own user, then DELETEs the row. History
-    then records who removed the code, at the cost of one extra history row per removed value.
+    then records who removed the code, at the cost of one extra history row per removed value. In a set replacement
+    every removal runs before the first INSERT (#272 CR-2).
   - On MSSQL every statement in a transaction gets the transaction's begin time. So the stamped history row has
     `ValidFrom = ValidTo`, and every `FOR SYSTEM_TIME` form skips it, `ALL` included (confirmed by the first
     integration run of PR #271). Only a direct read of `<ValueTable>History` shows who removed a code. The README says
@@ -133,8 +134,10 @@ writers fill these columns (#159, #160, later loaders). The writers keep writing
     one code, or none when the loader has no value.
   - Multi columns never appear in `owned` or `shared`, and never reach the parent row's SQL.
   - An empty set counts as missing for the required check.
-  - A write makes the stored set equal to the loader's set: it INSERTs the missing codes, then stamps and DELETEs the
-    codes not in the set (D5), on that value table only.
+  - A write makes the stored set equal to the loader's set: it stamps and DELETEs the codes not in the set (D5), then
+    INSERTs the missing codes, on that value table only. The removals come first because the database collation
+    usually ignores case, so a stored code that differs from the wanted one only in case would trip the primary key
+    on an INSERT-first order (#272 CR-2).
   - An unchanged set is not touched, so there is no history row.
   - In `TableCounts`, a change to a set counts the parent row as `updated` when the row is otherwise unchanged.
   - Rejected: add-only, because a corrected Aria value would leave the old code behind.
@@ -352,7 +355,7 @@ Each criterion can be checked by a test. Where a number is given, it is for `O3_
 8. For Patient Race, load-aria behaves as follows:
    - It writes the set into `Patient_Race`.
    - A re-load with the same value writes nothing and adds no history row.
-   - A re-load with a different value INSERTs the new code, then stamps `HistoryUser` on the old code and DELETEs it.
+   - A re-load with a different value stamps `HistoryUser` on the old code and DELETEs it, then INSERTs the new code.
    - A re-load with no value stamps and empties the set.
    - The container test checks the remover by reading `<ValueTable>History` directly (or `FOR SYSTEM_TIME ALL`).
 9. XRT Technique and Brachytherapy Technique behave as in 8. AdaptationOrRevision, XRT IMRTLeafMotion and
