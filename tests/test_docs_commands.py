@@ -540,3 +540,14 @@ def test_run_record_option_texts_stay_in_the_cli_module_docstring():
     assert "never from a ``finally`` block or an exit callback" in flat
     assert "``--run-record`` file that could not be written" in flat
     assert "so no run record" in flat
+
+
+def test_readme_run_record_statements_match_the_writer_and_the_collision_check():
+    """Review round of PR #276: what the README says about a failed record write and the collision check is true of
+    the code (an existing target is kept; --run-record joins the "must be different files" check)."""
+    text = _flat((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert "a failed write leaves no temporary file, and the path keeps what it held before" in text
+    assert "neither the file nor the temporary one" not in text
+    assert "`--report`, `--run-record`, `--private-report`, `--mrn-file` and the exclusions file" in text
+    collision = _load_aria_module("aria_load.cli")._first_collision.__code__.co_consts
+    assert "--run-record" in collision

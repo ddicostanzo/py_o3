@@ -510,7 +510,8 @@ There is no adopt script for rule 6 or `AriaSourceKey` (`py-o3 migrate` does not
 `--mrn-file`, `--limit` and `--since` combine as an intersection. A run with none of them is a full run. An invalid
 argument exits 2 with a fixed message that does not repeat the argument.
 
-`--report`, `--private-report`, `--mrn-file` and the exclusions file (the default one too) must name different files. Two paths are the same file when they
+`--report`, `--run-record`, `--private-report`, `--mrn-file` and the exclusions file (the default one too) must name
+different files. Two paths are the same file when they
 resolve to the same path (a different spelling, or a different case on Windows) or when both exist and are the same file
 on disk (a hard link or a symlink). On a share that reports inode 0 for every file, two existing files count as the
 same when their device, size, modification and change times all match. The loader checks this before it reads the MRN
@@ -656,7 +657,7 @@ an unattended run (`--yes`) to be sure that the environment, not a stray `.env`,
   every patient read was refused with `internal error: <ClassName>` or `database error: <ClassName>` (for example an
   O3 login that can read but not insert): the loader prints
   `Error: every patient was refused with an internal or database error` after the summary, in write and dry runs
-  alike, and still writes both reports. A run in which any patient was refused for another reason exits 0. A
+  alike, and still writes the reports. A run in which any patient was refused for another reason exits 0. A
   `--run-record` file that cannot be written also exits 1 (`Error: cannot write the --run-record file (<ClassName>)`,
   after the summary; the other reports are still written).
 - 2: usage, preflight or confirmation failure. Nothing was written, so there is no run record. Usage failures include
@@ -685,7 +686,8 @@ tool exits. The record carries counts and fixed labels only, like `--report`: no
   after a usage, preflight or confirmation failure (exit 2), or after an interrupt or unexpected error before the load
   returns (exit 1), as for `--report`; the conductor stores a non-zero exit without a record as a failure.
 - How it is written: to a temporary file in the same folder, then moved into place, so a reader never sees a half
-  file; a failed write leaves neither the file nor the temporary one.
+  file; a failed write leaves no temporary file, and the path keeps what it held before (nothing, or an earlier
+  file).
 - Order of the writes: `--report`, then `--run-record`, then `--private-report`. The record is still written when the
   `--report` write failed. If building or writing the record fails (any exception, not only an I/O error), the loader
   prints `Error: cannot write the --run-record file (<ClassName>)` and the run exits 1; `--report` and
@@ -1200,7 +1202,7 @@ gives the default `yes`. `.env` is read only when a prefix has no variable in th
 are decided separately (`O3_*` from the environment and `AURA_*` from `.env` is allowed). The prefix match is
 case-sensitive and exact (Windows upper-cases environment variable names, so there a lower-case name is the same variable as its upper-case form), and a process with both prefixes in the environment never opens a `.env`.
 
-**Environment only.** Set `PY_O3_SETTINGS=environment` (a deployment, such as the rt-warehouse load role, sets it) to
+**Environment only.** Set `PY_O3_SETTINGS=environment` (a deployment sets it; the rt-warehouse load role is to set it) to
 make the environment the only source for each connection the command opens (a dry run opens only Aura). That
 connection's prefix with no variable there is an error that names the prefix, and `.env` is never read, so a stray `.env` cannot pick a server. Any other value is an error with a fixed message that
 does not repeat the value, so the switch fails closed.

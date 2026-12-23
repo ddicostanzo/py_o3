@@ -332,7 +332,7 @@ When enabled, `O3Attribute` performs three cleaning steps:
   `SERVER`; in the environment it still starts with `O3_`, so it selects the environment as the O3 source
 - `PY_O3_SETTINGS=environment` makes the environment the only source for each connection the command opens (a dry run
   opens only Aura): that prefix with no variable raises `ConfigError`, `.env` is never read, and any other value raises
-  `ConfigError` (it fails closed). The conductor sets it for the load role, so a stray `.env` cannot pick a server
+  `ConfigError` (it fails closed). The rt-warehouse load role is to set it (rt-warehouse #95), so a stray `.env` cannot pick a server
 - Environment values are literal: no quote stripping, no comment handling, no `${VAR}` expansion. An empty required
   variable is refused; an empty optional variable counts as unset (the default applies). `.env` empty-value behaviour
   is unchanged: a bare required key is refused, `KEY=` is a value

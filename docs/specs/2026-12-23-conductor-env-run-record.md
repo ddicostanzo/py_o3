@@ -151,10 +151,11 @@ that the deployment (rt-warehouse #15) can pin. The owner chose this as the next
 - **Order of writes:** `--report`, then `--run-record`, then `--private-report`. The record is still written
   when the `--report` write failed. (owner: exit 1 already makes the conductor store a failure, and the record's
   counts stay useful)
-- **Contract copy:** `tests/contracts/__init__.py`, `tests/contracts/run_record.py` and the run-record samples
+- **Contract copy:** `tests/contracts/run_record.py` and the run-record samples
   (`samples/valid`, `samples/invalid`, `samples/invalid_expected.json`; not `samples/item_results`, which
   belong to the separate item-result contract) are copied byte for byte from rt-warehouse at a recorded commit
-  (named in a README in that folder). A test runs the vendored samples through the copy, so a bad copy fails.
+  (named in a README in that folder); `tests/contracts/__init__.py` is a new py_o3 file (docstring only). A test
+  runs the vendored samples through the copy, so a bad copy fails.
   Another test asserts `forbidden_char_count() == FORBIDDEN_CHAR_COUNT`, as the contract README requires.
 - Docs: the README load-aria usage line, the "Options" list, the "Exit codes" section, a new "Run record"
   section, and `tests/test_docs_commands.py`, all updated together.
