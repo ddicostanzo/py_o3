@@ -74,7 +74,8 @@ that the deployment (rt-warehouse #15) can pin. The owner chose this as the next
   `AUTH=SQL` they stay required. This reverses py_o3 #83 for Integrated auth only, so the Integrated
   USERID/PASSWORD cases of the #83 test (`tests/test_mssql_connection.py`, `TestNoneValueRaisesValueError`) change
   to assert acceptance; its SQL cases are unchanged. (owner, Q8, confirmed 2026-12-23)
-- **Environment-only switch.** `PY_O3_SETTINGS=environment` makes every prefix come from the environment.
+- **Environment-only switch.** `PY_O3_SETTINGS=environment` makes the environment the only source for each connection
+  the command opens.
   A prefix with no variable there raises `ConfigError`, and `.env` is never read. When unset, the behaviour is
   the per-prefix rule above. Any other value raises `ConfigError` with a fixed message naming
   `PY_O3_SETTINGS`, so it fails closed. The conductor sets it for the load role (rt-warehouse #15).
@@ -91,8 +92,10 @@ that the deployment (rt-warehouse #15) can pin. The owner chose this as the next
   messages that today say "in the .env file" name the actual source. The preflight's `_open` prints a
   `ConfigError`'s text, while every other exception still prints only its class name. Today an operator sees
   only `cannot open the DWH (Aura) connection (ValueError)`.
-- `.env` behaviour changes only for keys that don't use the exact prefix: today `PRODO3_SERVER` or
-  `O3_SERVER_OLD` would map to `SERVER`, and after this change they are ignored. The README notes it.
+- `.env` behaviour changes only for keys that don't use the exact prefix or have a second underscore: today
+  `PRODO3_SERVER` or `O3_SERVER_OLD` would map to `SERVER`; after this change `PRODO3_SERVER` is ignored and
+  `O3_SERVER_OLD` becomes `SERVER_OLD`, which nothing reads. In the environment `O3_SERVER_OLD` still selects the
+  environment as the O3 source. The README notes it.
 - Part A also applies to `ingest-dicom`, which opens O3 through the same `create_connection`
   (`dicom_ingest/cli.py`, `dicom_ingest/o3_writer.py`). The README says so.
 - Docs: README "Environment setup", the AGENTS.md "Database Connectivity" bullets and `.env.example` (a comment

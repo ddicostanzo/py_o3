@@ -324,11 +324,12 @@ When enabled, `O3Attribute` performs three cleaning steps:
   `AUTH` is `SQL`; under `INTEGRATED` they may be absent, bare or empty and are never used
 - Source, per prefix (`O3_`, `AURA_`): when any environment variable starts with the prefix, the environment wins
   entirely and the sources are never mixed (a key only `.env` has is not used); otherwise `.env` is read. The match
-  is case-sensitive (Windows upper-cases environment names) and uses the exact prefix, so `PRODO3_SERVER` and `O3_SERVER_OLD` are ignored in the environment
-  and in `.env` (the prefix is stripped by length, not `split('_')`)
-- `PY_O3_SETTINGS=environment` makes every prefix come from the environment: a prefix with no variable raises
-  `ConfigError`, `.env` is never read, and any other value raises `ConfigError` (it fails closed). The conductor sets it
-  for the load role, so a stray `.env` cannot pick a server
+  is case-sensitive (Windows upper-cases environment names) and uses the exact prefix, so `PRODO3_SERVER` is
+  ignored everywhere. The prefix is stripped by length, not `split('_')`, so `O3_SERVER_OLD` is no longer read as
+  `SERVER`; in the environment it still starts with `O3_`, so it selects the environment as the O3 source
+- `PY_O3_SETTINGS=environment` makes the environment the only source for each connection the command opens (a dry run
+  opens only Aura): that prefix with no variable raises `ConfigError`, `.env` is never read, and any other value raises
+  `ConfigError` (it fails closed). The conductor sets it for the load role, so a stray `.env` cannot pick a server
 - Environment values are literal: no quote stripping, no comment handling, no `${VAR}` expansion. An empty required
   variable is refused; an empty optional variable counts as unset (the default applies). `.env` empty-value behaviour
   is unchanged: a bare required key is refused, `KEY=` is a value

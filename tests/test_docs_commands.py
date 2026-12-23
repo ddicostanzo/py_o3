@@ -351,10 +351,51 @@ def test_documented_integrated_auth_needs_no_userid_or_password():
 
 def test_readme_documents_the_exact_prefix_change_for_dotenv_keys():
     text = _flat(_readme_section("Environment setup"))
-    assert "Only keys that start with the exact prefix `O3_` or `AURA_` are read, in the environment and in `.env`" in text
-    assert "`PRODO3_SERVER`" in text and "`O3_SERVER_OLD`" in text
-    assert "now ignored" in text
+    assert "matched by the exact prefix and the prefix is stripped by length" in text
+    assert "`PRODO3_SERVER` (which only contains `O3`) used to be taken as `SERVER` and is now ignored" in text
+    assert "it is now the key `SERVER_OLD`, which nothing reads" in text
+    assert "`O3_SERVER_OLD` included, makes the environment the source for that prefix" in text
     assert "Upgrade note (rt-warehouse #11)" in _readme_section("Environment setup")
+
+
+def test_documented_prefix_and_switch_scope_match_the_code(monkeypatch, tmp_path):
+    """README/AGENTS.md: `O3_SERVER_OLD` is not read as SERVER from .env but selects the environment as the O3
+    source; PY_O3_SETTINGS=environment applies to the connection being created (a dry run opens only Aura)."""
+    mssql = _mssql_module()
+    full = {"DRIVER": "SYNTHETIC_DRIVER", "SERVER": "localhost", "DATABASE": "SYNTHETIC_DB",
+            "SCHEMA": "SYNTHETIC_SCHEMA", "AUTH": "INTEGRATED"}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mssql, "find_dotenv", lambda *a, **k: "")
+    # .env: O3_SERVER_OLD becomes SERVER_OLD, so it never stands in for SERVER.
+    lines = [f"O3_{k}={v}" for k, v in full.items() if k != "SERVER"] + ["O3_SERVER_OLD=SYNTHETIC_OLD"]
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        mssql.MSSQLConnection.create_connection(mssql.ServerToConnect.O3)
+    except mssql.ConfigError as exc:
+        assert "SERVER" in str(exc) and "the .env file" in str(exc), exc
+    else:
+        raise AssertionError("O3_SERVER_OLD in .env must not be read as SERVER")
+    # Environment: a lone O3_SERVER_OLD still selects the environment as the O3 source.
+    monkeypatch.setenv("O3_SERVER_OLD", "SYNTHETIC_OLD")
+    try:
+        mssql.MSSQLConnection.create_connection(mssql.ServerToConnect.O3)
+    except mssql.ConfigError as exc:
+        assert "the environment" in str(exc), exc
+    else:
+        raise AssertionError("O3_SERVER_OLD in the environment must select the environment as the O3 source")
+    monkeypatch.delenv("O3_SERVER_OLD")
+    # The switch: with only AURA_* set, Aura opens and O3 is refused naming its prefix.
+    monkeypatch.setenv("PY_O3_SETTINGS", "environment")
+    for key, value in full.items():
+        monkeypatch.setenv(f"AURA_{key}", value)
+    aura = mssql.MSSQLConnection.create_connection(mssql.ServerToConnect.Aura)
+    assert aura.settings_source == mssql.SOURCE_ENVIRONMENT
+    try:
+        mssql.MSSQLConnection.create_connection(mssql.ServerToConnect.O3)
+    except mssql.ConfigError as exc:
+        assert "O3_" in str(exc), exc
+    else:
+        raise AssertionError("PY_O3_SETTINGS=environment must refuse O3 without O3_* variables")
 
 
 def test_readme_says_ingest_dicom_uses_the_same_settings():
@@ -411,6 +452,8 @@ def test_agents_database_connectivity_documents_the_connection_settings():
     assert f"`{_settings_switch_text()}`" in text
     assert "the environment wins entirely" in text and "never mixed" in text
     assert "exact prefix" in text and "`PRODO3_SERVER`" in text
+    assert "selects the environment as the O3 source" in text
+    assert "for each connection the command opens" in text
     assert "environment values are literal" in text.lower()
     assert "an empty required variable is refused" in text.lower()
     assert "an empty optional variable counts as unset" in text.lower()

@@ -1159,8 +1159,8 @@ are decided separately (`O3_*` from the environment and `AURA_*` from `.env` is 
 case-sensitive and exact (Windows upper-cases environment variable names, so there a lower-case name is the same variable as its upper-case form), and a process with both prefixes in the environment never opens a `.env`.
 
 **Environment only.** Set `PY_O3_SETTINGS=environment` (a deployment, such as the rt-warehouse load role, sets it) to
-make every prefix come from the environment. A prefix with no variable there is an error that names the prefix, and
-`.env` is never read, so a stray `.env` cannot pick a server. Any other value is an error with a fixed message that
+make the environment the only source for each connection the command opens (a dry run opens only Aura). That
+connection's prefix with no variable there is an error that names the prefix, and `.env` is never read, so a stray `.env` cannot pick a server. Any other value is an error with a fixed message that
 does not repeat the value, so the switch fails closed.
 
 `.env` is looked up in this order:
@@ -1219,10 +1219,11 @@ for example `settings: Aura from environment, O3 from .env`. It carries no value
 > example `O3_PASSWORD=${DB_PASSWORD}`), write the value itself in `.env`. A value that contains `$` is now read
 > exactly as written.
 
-> **Upgrade note (rt-warehouse #11):** `.env` keys are now matched by the exact prefix. Only keys that start with the
-> exact prefix `O3_` or `AURA_` are read, in the environment and in `.env`. A key that merely contains `O3` or `AURA`
-> used to be read: `PRODO3_SERVER` or `O3_SERVER_OLD` was taken as `SERVER`. Both are now ignored. Rename any such
-> key, or remove it.
+> **Upgrade note (rt-warehouse #11):** `.env` keys are now matched by the exact prefix and the prefix is stripped by
+> length. `PRODO3_SERVER` (which only contains `O3`) used to be taken as `SERVER` and is now ignored. `O3_SERVER_OLD`
+> used to be taken as `SERVER` too; it is now the key `SERVER_OLD`, which nothing reads. Rename any such key, or remove
+> it. In the environment, any variable that starts with `O3_` or `AURA_`, `O3_SERVER_OLD` included, makes the
+> environment the source for that prefix.
 >
 > Under `AUTH=INTEGRATED`, `USERID` and `PASSWORD` are no longer required, so a `.env` that carries them still works
 > and one that omits them now works too.
