@@ -933,8 +933,7 @@ def test_ingest_dicom_finds_the_loaded_plan_by_patient_and_plan_uid(runs, databa
 def test_ingest_dicom_replaces_the_delivery_device_set_and_leaves_an_equal_set_alone(runs, databases):
     """Spec AC11 on SQL Server: the XRT Delivery Device set of plan A is replaced with the one code ingest-dicom has
     (stamp ``HistoryUser`` on every other code and DELETE it, then INSERT it), the history names ingest-dicom as the
-    remover,
-    and an equal set is not written at all (no stamp, no history row). The set ends as it began, {Linac}."""
+    remover, and an equal set is not written at all (no stamp, no history row). The set ends as it began, {Linac}."""
     vt = _vt("RTTreatedPlanDetailsXRT", "DeliveryDeviceId")
     linac, ring = (_code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", name) for name in ("Linac", "Ring Linac"))
     with _o3_autocommit(databases) as cur:

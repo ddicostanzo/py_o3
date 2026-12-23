@@ -282,26 +282,25 @@ SQLTable (base: table_name, columns, sql_server_type)
   and the dialect's history (MSSQL system versioning; PostgreSQL `table_suffix`), PK `PK_<table>` on both ids
   (`foreign_keys.value_table_primary_key_name`, also used by the migration script). Two FKs, both NO ACTION (cascades
   fail with Msg 1785): to the parent's identity (`foreign_keys.parent_foreign_key_name` / `parent_foreign_key_text`)
-  and to `StandardValuesLookup(NumericCode)` (`coded_foreign_key_name`). `coded_columns` returns (value table, value column) in
-  the attribute's own position, so the 253 check, the PSQL FK-name checks and the migration counts stay on one list:
-  the 218 lookup FKs of 2026 _Fixed are 139 on parent columns and 79 on value tables. DDL order: key element tables,
-  value tables, lookup, relationship FKs, parent FKs of the value tables, coded FKs. A value table cannot enforce "at
-  least one": `AttributeToSQLColumn.required` (the old NOT NULL) is enforced by the writers (`required value missing`),
-  and the migration snapshot keeps the entry `nullable` with `required` set. Build-time name checks
-  (`workflow._check_value_table_names`, run on every build) fail on any table, history-table or constraint name that
-  collides with another in its namespace (case-insensitive), value table or not; on MSSQL two tables differing only in
-  case collide too. Writers: load-aria `O3Row.sets` / `shared_sets` and
-  `O3Writer._write_sets`, ingest-dicom `_replace_device_sets`: lock the parent row (`UPDLOCK, HOLDLOCK`), read the
-  set, stamp `HistoryUser` and DELETE the codes not wanted, then INSERT the missing ones (an equal set writes nothing;
-  removing first lets a collation-equal but byte-different stored code be replaced instead of tripping the PK); the XRT
-  Delivery Device set is shared (`AriaSourceKey.SharedValues` is a sorted code list). The shared probe
-  (`o3_probes.check_race_value_table`, after the coded FK) refuses a database where `Patient.RaceId` is still a column
-  or `Patient_Race.RaceId` has no FK to the lookup (`MSG_PRE_270`: rebuild, no data migration) and names a missing
-  `SELECT` on `Patient_Race` (`MSG_NOT_VISIBLE`); a test pins that Patient Race is multi-coded in the packaged schema.
-  Migrations: the optional `flips` decisions key (single <-> multi, `new_empty` or `copy`), same-name plain <-> multi
-  toggles with `new_empty`, value tables created, kept, dropped, renamed or set aside (`<VT>_pre_<to-stem>`) by the
-  script; see `src/Resources/migrations/README.md`. The ETL maps a multi attribute to its value table
-  (`Patient_Race.RaceId`)
+  and to `StandardValuesLookup(NumericCode)` (`coded_foreign_key_name`). `coded_columns` returns (value table, value
+  column) in the attribute's own position, so the 253 check, the PSQL FK-name checks and the migration counts stay on
+  one list: the 218 lookup FKs of 2026 _Fixed are 139 on parent columns and 79 on value tables. DDL order: key element
+  tables, value tables, lookup, relationship FKs, parent FKs of the value tables, coded FKs. A value table cannot
+  enforce "at least one": `AttributeToSQLColumn.required` (the old NOT NULL) is enforced by the writers
+  (`required value missing`), and the migration snapshot keeps the entry `nullable` with `required` set. Build-time name
+  checks (`workflow._check_value_table_names`, run on every build) fail on any table, history-table or constraint name
+  that collides with another in its namespace (case-insensitive), value table or not; on MSSQL two tables differing only
+  in case collide too. Writers: load-aria `O3Row.sets` / `shared_sets` and `O3Writer._write_sets`, ingest-dicom
+  `_replace_device_sets`: lock the parent row (`UPDLOCK, HOLDLOCK`), read the set, stamp `HistoryUser` and DELETE the
+  codes not wanted, then INSERT the missing ones (an equal set writes nothing; removing first lets a collation-equal but
+  byte-different stored code be replaced instead of tripping the PK); the XRT Delivery Device set is shared
+  (`AriaSourceKey.SharedValues` is a sorted code list). The shared probe (`o3_probes.check_race_value_table`, after the
+  coded FK) refuses a database where `Patient.RaceId` is still a column or `Patient_Race.RaceId` has no FK to the lookup
+  (`MSG_PRE_270`: rebuild, no data migration) and names a missing `SELECT` on `Patient_Race` (`MSG_NOT_VISIBLE`); a test
+  pins that Patient Race is multi-coded in the packaged schema. Migrations: the optional `flips` decisions key (single
+  <-> multi, `new_empty` or `copy`), same-name plain <-> multi toggles with `new_empty`, value tables created, kept,
+  dropped, renamed or set aside (`<VT>_pre_<to-stem>`) by the script; see `src/Resources/migrations/README.md`. The ETL
+  maps a multi attribute to its value table (`Patient_Race.RaceId`)
 - `PatientIdentifierHash` creates MRN→AnonPatID mapping table with FK to Patient
 
 ### Key Design Patterns

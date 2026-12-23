@@ -137,17 +137,17 @@ only).
 - Container tests (written without Docker; the first real run is CI `integration.yml`), each parametrized over
   `lower` (canonical code lower-cased) and `space` (canonical code plus one trailing space):
   - `test_a_collation_equal_stored_device_code_is_replaced` (ingest-dicom, last test of its module): a fresh Patient,
-    RTCourse, RTTreatedPlan and XRT row per case (MRN / plan UID `SYNTHETIC_*_CI_<TAG>`); the bad Linac code is seeded by
-    `_insert_device` under `SEED_USER`; `O3Writer.write_plan` runs with a `PlanFacts` (as the aria module's
+    RTCourse, RTTreatedPlan and XRT row per case (MRN / plan UID `SYNTHETIC_*_CI_<TAG>`); the bad Linac code is
+    seeded by `_insert_device` under `SEED_USER`; `O3Writer.write_plan` runs with a `PlanFacts` (as the aria module's
     `_ingest_plan` does: no DICOM files), twice. Asserts per write: outcome PARTIAL with the two fixed reasons, stored
     set `== [linac]` in Python, `DATALENGTH == len(linac)`, `_assert_removed_by(history, seeded, HISTORY_USER)`, no
     history row for the canonical code, current row's HistoryUser is the writer's; the second write leaves history and
     the current row's `ValidFrom` identical.
   - `test_a_collation_equal_stored_race_code_is_replaced` (load-aria, after the changed-Race test): patient A, whose
     set is canonical White; the test DELETEs the set and INSERTs the bad White spelling (autocommit), then
-    `--mrn-file` loads: Patient counts `updated` (not refused), set `== [white]`, DATALENGTH, HistoryUser is the loader's,
-    `_assert_removed_by(Patient_RaceHistory, seeded, ARIA_HISTORY_USER)`; a second load counts `unchanged` and the
-    history list is identical. The load leaves the canonical set, as the later sections expect.
+    `--mrn-file` loads: Patient counts `updated` (not refused), set `== [white]`, DATALENGTH, HistoryUser is the
+    loader's, `_assert_removed_by(Patient_RaceHistory, seeded, ARIA_HISTORY_USER)`; a second load counts `unchanged`
+    and the history list is identical. The load leaves the canonical set, as the later sections expect.
 - Both start with `_assert_case_insensitive`: `CONVERT(varchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))`
   contains `_CI_` (the convert avoids relying on pyodbc's sql_variant handling).
 - Stale order comments fixed: `tests/test_o3_writer_mssql.py` module docstring (~8) and ~419; also two docstrings in
@@ -201,4 +201,24 @@ only).
   - `ddl_mssql.sql 333441 13a3a1ef907c10e1d677b77811ffb1a0ef8a6795b848a3b3e9839ce5a3cf87f1`
   - `ddl_mssql_clean.sql 333447 ad04cf53e254d690126d231115135e04d396e0eda3fd5af2ca324dedab627079`
   - `real_0001.sql 402524 43d42153caed7db9c615a4209fc96f510cb3de044fe29aa55806ad94b69ba17a`
-- Verification: full suite 6120 passed, 125 skipped; UTF-8-off run of the nine DDL/migration/value-table files 559 passed (not the full suite in that mode, as briefed); `ruff check .` clean.
+- Verification: full suite 6120 passed, 125 skipped; UTF-8-off run of the nine DDL/migration/value-table files 559
+  passed (not the full suite in that mode, as briefed); `ruff check .` clean.
+
+## review-group-2
+
+Wave review of task-02 + task-03 (`c8606ea..97d5a03`, opus, fresh context). Verdict PASS, no BLOCKING. Every task-02
+criterion met; task-03 criteria 1-11 met, 12 (full suite in both UTF-8 modes) partly met, owed at Step 2.6.
+
+- W2-W1 (CI): PostgreSQL `INTEGER` value-table DDL not yet loaded in the container; push and confirm integration on a
+  head containing 3e68c25. Gate, handled before task-04 merges.
+- W2-W2: full suite in UTF-8-off mode owed at Step 2.6.
+- W2-W3 (`AGENTS.md`): an added line of 127 characters. Fixed (trivial).
+- W2-N1 (`tests/test_aria_load_mssql.py`): "remover," alone on a docstring line. Fixed (trivial).
+- W2-N2 (`findings.md`): added lines over 120. Fixed, except the generator command line in the Decisions Log, which
+  stays one line so it can be copied.
+- W2-N3 (`tests/test_value_table_names.py` ~145): `test_the_message_names_no_other_text` asserts only substrings.
+  Deferred.
+- W2-N4 (container tests): `DATALENGTH` tells only the trailing-space case apart; a part-way failure of the aria test
+  leaves the bad spelling on patient A. Deferred (optional `finally` restore).
+- W2-N5 (`tests/test_o3_writer_mssql.py` ~66): `XRT_ID = f"{XRT}Id"` built by hand on the test side. Deferred.
+- W2-N6: `_identity_column_name` one-line docstring; allowed for simple helpers. No change.
