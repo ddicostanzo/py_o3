@@ -182,3 +182,44 @@ only).
   than one lock per row.
 - The writer opens no UPDATE of `RTTreatedPlanDetailsXRT` on this path; the stamp UPDATE targets the value table.
 - Tests: `tests/test_dicom_value_sets.py` (scripted cursor that keeps the stored sets). Existing dicom tests untouched.
+## task-06
+
+- `rows.py`: `ValueTable(table, name, parent_column, column, required)` (frozen) comes from `ValueTableCreator`
+  (`table_name`, `parent_id_column`, `column_name`) and `AttributeToSQLColumn.required`; nothing rebuilds a name.
+  `RowSchema` API for task-13: `value_tables(table)`, `value_table(table, column)`, `is_multi(table, column)`,
+  `value_table_names()`, `required_multi_columns(table)`, `coded_set(table, column, value)` (None, a name or several ->
+  de-duplicated tuple of codes, first-occurrence order). Multi columns are in `column()` / `attribute_of()` but not in
+  `specs()` / `required_columns()`. `RowSchema` reads `is_multi_coded` once in `__init__` (like `specs`); no
+  module-level value, no `lru_cache`.
+- `O3Row.sets` / `O3Row.shared_sets` (dict column -> tuple of codes, default `{}`, after `skip_reason`). `_make_row`
+  is the only splitter; `TABLE_COLUMNS` and the builders are untouched. `sets` has a key for every loader-owned multi
+  column of the table, an empty tuple when the loader has no value (that is what empties a stored set). `shared_sets`
+  holds `DeliveryDeviceId` of the XRT details (empty tuple for an unmapped machine). Only columns in `TABLE_COLUMNS`
+  get a key: the plan has 11 value tables, the loader owns one.
+- `missing_required_values` appends required multi columns whose set (in `sets` or `shared_sets`) is empty or absent;
+  `required_column_gaps` checks `required_columns + required_multi_columns` against `TABLE_COLUMNS` and
+  `NON_NULL_SOURCES`. No written table has a required multi attribute today (checked, PHI on and off).
+- `o3_writer.py`: `_compare_and_update` no longer counts; it returns `(stored, updated_bool)` and `_write_row` counts
+  `updated` when the UPDATE fired or a set changed, else `unchanged`. `_write_sets(cursor, row, o3_id) -> bool` runs
+  after the parent INSERT/UPDATE and before the sidecar upsert: for a row with `sets` it issues one
+  `SELECT 1 FROM <parent> WITH (UPDLOCK, HOLDLOCK) WHERE <identity> = ?` (once per row, before the first read; also for
+  a just-inserted row, to keep one rule), then per set `SELECT <col> FROM <vt> WHERE <parent col> = ?`, INSERT of the
+  missing codes (loader order), and for each stored code not in the set (sorted) `UPDATE <vt> SET HistoryUser = ? ...`
+  then `DELETE`. Task-13 builds on `_write_sets`' lock and read, `RowSchema.value_table`, `O3Row.shared_sets` and the
+  `AriaSourceKey.SharedValues` handling in `_compare_and_update`/`_insert` (the shared set must not go through
+  `shared`).
+- `aria_fakes.MemoryO3`: `values[value table][(parent id, code)] -> {"HistoryUser"}`, `removed` (table, parent id, code,
+  HistoryUser at the DELETE: what history keeps as the remover), `seed_value(value_table, parent_id, code,
+  history_user=...)`, `codes(value_table, parent_id)`. A repeated (parent id, code) INSERT raises `IntegrityError`.
+  The `UPDLOCK` SELECT returns no rows. The new branches sit before the existing ones in `respond`.
+- Tests build the model and `RowSchema` in each test (the file of 46 tests runs in about 15 s). The required multi attribute is a synthetic schema: the Fixed one with `AllowNullValues` "No" on one
+  attribute, through `O3DataModel.from_dict(..., clean=True)`.
+- No new `REFUSAL_*` / `SKIP_*` constant: the required refusal reuses `REFUSAL_REQUIRED`, so `test_docs_commands`
+  pins are untouched.
+- For task-09: three tests in `tests/aria_load/test_value_sets.py` need the switch to exist or be off, and fail or lose
+  their meaning when it goes: `test_with_the_switch_off_there_are_no_value_tables`,
+  `test_with_the_switch_off_every_row_has_empty_sets`, `test_nothing_caches_the_multi_result_across_schemas`. Delete
+  them (or turn them into something else) there. The `env` fixture depends on `multi_value_storage`; drop that
+  parameter.
+- For task-13: with the switch on, the XRT `SharedValues` is NULL until task-13 writes the shared set (the shared
+  column left the parent row, so `_insert` / `_compare_and_update` no longer see it).

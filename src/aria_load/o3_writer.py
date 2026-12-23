@@ -11,7 +11,13 @@ on a DB-API connection in one transaction. For each row, in order:
 3. **Compare** the current values with the loader-owned columns (``Decimal`` at the column scale, dates as dates,
    strings exactly) and **UPDATE** only the columns that differ, plus ``HistoryUser``. An unchanged row is not
    touched, so it gets no history row.
-4. **Upsert the sidecar row** (``LastSeenAt`` = the run start, ``SharedValues``, ``PatientSourceKey``,
+4. **Replace the value sets** (#270): a multi-coded column (``O3Row.sets``) is stored in its value table, not in the
+   parent row. For a row with sets, in the same transaction, the writer locks the parent row
+   (``SELECT ... WITH (UPDLOCK, HOLDLOCK)``, so a second writer of the same sets waits), reads the stored codes of each
+   set, INSERTs the codes the loader has and the table lacks, then stamps ``HistoryUser`` on each stored code the
+   loader no longer has and DELETEs it (the stamp is what history keeps as the remover). An unchanged set emits no
+   statement. A set-only change counts the parent row as ``updated``. ``O3Row.shared_sets`` is not written yet.
+5. **Upsert the sidecar row** (``LastSeenAt`` = the run start, ``SharedValues``, ``PatientSourceKey``,
    ``HistoryUser``).
 
 A skip row (``O3Row.skip_reason``, a builder decision) is only counted: nothing is read or written for it, and its
@@ -41,6 +47,9 @@ Decisions the spec leaves open
   Patient's current values are read and before compare-and-update or insert, so it covers the sidecar, adopt and
   stale-sidecar paths. The comparison is exact in Python (case and trailing spaces count). A new Patient is inserted
   with the run's value and not checked.
+* An empty set is a value too: a stored code of a set the loader owns and has no value for is removed. Only the sets
+  in ``O3Row.sets`` are touched, never another value table of the parent. A required set that is empty refuses the
+  patient with ``required value missing`` before anything is written. Messages name tables and columns only.
 * A sidecar row whose O3 row no longer exists is stale: the row is re-resolved (adopt or insert) and the sidecar
   row is re-pointed at the new id.
 * The details type conflict is checked only when no row of the details table exists for the plan yet (the row would
@@ -425,9 +434,14 @@ class O3Writer:
         if o3_id is None or current is None:
             o3_id, stored = self._insert(cursor, row, parent_ids)
             counts.inserted += 1
+            self._write_sets(cursor, row, o3_id)
         else:
-            stored = self._compare_and_update(cursor, row, o3_id, current, previous, counts)
+            stored, row_changed = self._compare_and_update(cursor, row, o3_id, current, previous)
             counts.adopted += adopted
+            if self._write_sets(cursor, row, o3_id) or row_changed:  # a set-only change is an update too
+                counts.updated += 1
+            else:
+                counts.unchanged += 1
         state.ids[row.ref] = o3_id
         if row.table == PATIENT:
             state.patient_id = o3_id
@@ -590,8 +604,12 @@ class O3Writer:
         return None if found is None else dict(zip(columns, found, strict=True))
 
     def _compare_and_update(self, cursor: Any, row: O3Row, o3_id: int, current: dict[str, Any],
-                            previous: dict[str, Any], counts: TableCounts) -> dict[str, Any]:
-        """UPDATE the differing owned columns and the shared columns 7.4 allows; returns the new ``SharedValues``."""
+                            previous: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """UPDATE the differing owned columns and the shared columns 7.4 allows.
+
+        Returns the new ``SharedValues`` and whether an UPDATE was issued (the caller counts the row, because a
+        change of a value set also makes it ``updated``).
+        """
         types = self._types[row.table]
         changes = {column: value for column, value in row.owned.items()
                    if _normalise(self._stored_text(cursor, value), types[column])
@@ -611,10 +629,41 @@ class O3Writer:
                 f"UPDATE {q(row.table)} SET {', '.join(assignments)} "
                 f"WHERE {q(self._schema.identity_column(row.table))} = ?",
                 *changes.values(), row.history_user, o3_id)
-            counts.updated += 1
-        else:
-            counts.unchanged += 1
-        return stored
+        return stored, bool(changes)
+
+    def _write_sets(self, cursor: Any, row: O3Row, o3_id: int) -> bool:
+        """Make the stored value set of each ``row.sets`` column equal to the loader's; True when a statement changed one.
+
+        The parent row is locked first (``UPDLOCK, HOLDLOCK``, once per row, before the first set is read), so two
+        writers of the same sets run one after the other instead of merging. Per set: read the stored codes, INSERT
+        the missing ones (the loader's order), then, for each stored code the loader no longer has, stamp
+        ``HistoryUser`` and DELETE it (the stamp is what temporal history records as the remover). An unchanged set
+        emits no INSERT, UPDATE or DELETE. Only the columns in ``row.sets`` are touched; ``row.shared_sets`` is not
+        written here.
+        """
+        if not row.sets:
+            return False
+        q = self._q
+        identity = self._schema.identity_column(row.table)
+        cursor.execute(f"SELECT 1 FROM {q(row.table)} WITH (UPDLOCK, HOLDLOCK) WHERE {q(identity)} = ?", o3_id)
+        changed = False
+        for column, codes in row.sets.items():
+            value_table = self._schema.value_table(row.table, column)
+            table, parent, value = q(value_table.name), q(value_table.parent_column), q(value_table.column)
+            cursor.execute(f"SELECT {value} FROM {table} WHERE {parent} = ?", o3_id)
+            stored = [found[0] for found in cursor.fetchall()]
+            wanted = tuple(dict.fromkeys(codes))
+            for code in wanted:
+                if code not in stored:
+                    cursor.execute(f"INSERT INTO {table} ({parent}, {value}, {q(self.history_user_column)}) "
+                                   f"VALUES (?, ?, ?)", o3_id, code, row.history_user)
+                    changed = True
+            for code in sorted(set(stored) - set(wanted)):
+                cursor.execute(f"UPDATE {table} SET {q(self.history_user_column)} = ? "
+                               f"WHERE {parent} = ? AND {value} = ?", row.history_user, o3_id, code)
+                cursor.execute(f"DELETE FROM {table} WHERE {parent} = ? AND {value} = ?", o3_id, code)
+                changed = True
+        return changed
 
     def _stored_text(self, cursor: Any, value: Any) -> Any:
         """``value`` as a ``varchar`` column stores it, for comparing with what was read back.

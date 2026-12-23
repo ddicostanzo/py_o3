@@ -319,6 +319,13 @@ class MemoryO3(WriterFakeDb):
     It answers exactly the statements ``O3Writer`` and ``count_orphans`` issue, from in-memory tables, so a second
     run finds the sidecar rows and current values the first run left. Statements it does not know are answered with
     no rows (an adopt SELECT finds nothing).
+
+    Value tables (#270, switch on) are stored apart from ``tables``: ``values[value table][(parent id, code)]`` is the
+    row (``HistoryUser``). It answers the set SELECT by parent id, the value-table INSERT (no OUTPUT; a repeated
+    (parent id, code) raises an ``IntegrityError`` like the primary key), the ``HistoryUser`` stamp UPDATE and the
+    DELETE, which appends ``(value table, parent id, code, HistoryUser at the DELETE)`` to ``removed`` (what history
+    keeps as the remover). The parent-row ``UPDLOCK, HOLDLOCK`` SELECT returns no rows. ``seed_value`` stores a code
+    as an earlier run or a person left it; ``codes`` reads a set.
     """
 
     def __init__(self, schema: Any) -> None:
@@ -326,6 +333,43 @@ class MemoryO3(WriterFakeDb):
         self.schema = schema
         self.tables: dict[str, dict[int, dict[str, Any]]] = {}
         self.sidecar: dict[int, dict[str, Any]] = {}
+        self.values: dict[str, dict[tuple[Any, str], dict[str, Any]]] = {}
+        self.removed: list[tuple[str, Any, str, Any]] = []
+        self._value_tables = {v.name for table in WRITTEN_TABLES for v in schema.value_tables(table)}
+
+    def seed_value(self, value_table: str, parent_id: Any, code: str, history_user: str = "SYNTHETIC seed") -> None:
+        """Store ``code`` in the set of the parent row ``parent_id`` of ``value_table``."""
+        self.values.setdefault(value_table, {})[(parent_id, code)] = {"HistoryUser": history_user}
+
+    def codes(self, value_table: str, parent_id: Any) -> set[str]:
+        """The stored set of the parent row ``parent_id`` of ``value_table``."""
+        return {code for (parent, code) in self.values.get(value_table, {}) if parent == parent_id}
+
+    def _value_statement(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]] | None:
+        """The answer to a statement on a value table, or None when ``sql`` is not one."""
+        found = (re.match(r"INSERT INTO (\S+) \((.*?)\) VALUES", sql) if "OUTPUT" not in sql else None) \
+            or re.match(r"UPDATE (\S+) SET", sql) or re.match(r"DELETE FROM (\S+) WHERE", sql) \
+            or re.match(r"SELECT .* FROM (\S+) WHERE", sql)
+        if found is None or found.group(1).strip('[]"') not in self._value_tables:
+            return None
+        table = found.group(1).strip('[]"')
+        rows = self.values.setdefault(table, {})
+        if sql.startswith("INSERT"):
+            names = self._names(found.group(2))
+            parent, code = params[0], params[1]
+            if (parent, code) in rows:
+                raise pyodbc.IntegrityError("23000", "primary key violation")
+            rows[(parent, code)] = {"HistoryUser": params[names.index("HistoryUser")]}
+            return []
+        if sql.startswith("UPDATE"):
+            user, parent, code = params
+            rows[(parent, code)]["HistoryUser"] = user
+            return []
+        if sql.startswith("DELETE"):
+            parent, code = params
+            self.removed.append((table, parent, code, rows.pop((parent, code))["HistoryUser"]))
+            return []
+        return [(code,) for (parent, code) in rows if parent == params[0]]
 
     @staticmethod
     def _names(text: str) -> list[str]:
@@ -335,6 +379,11 @@ class MemoryO3(WriterFakeDb):
         for fragment, error in self.failures:
             if fragment in sql:
                 raise error
+        if "UPDLOCK" in sql:
+            return []  # the parent-row lock SELECT (D9) reads nothing the writer uses
+        answer = self._value_statement(sql, params)
+        if answer is not None:
+            return answer
         if sql.startswith("INSERT INTO AriaSourceKey"):
             names = self._names(sql[sql.index("(") + 1:sql.index(")")])
             self.next_id += 1
