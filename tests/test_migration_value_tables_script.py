@@ -1,9 +1,8 @@
 """MSSQL migration script for multi-coded attributes: create, keep and drop value tables (#270 task-04, spec D11, AC17,
 AC18 create/keep/drop half, AC20).
 
-Every test turns the temporary switch on with the ``multi_value_storage`` fixture and builds its models, snapshots and
-script inside the test (nothing is cached across tests). Renames, flips and set-aside are task-12's. SYNTHETIC data
-only.
+Every test builds its models, snapshots and script inside the test (nothing is cached across tests). Renames, flips
+and set-aside are task-12's. SYNTHETIC data only.
 """
 from __future__ import annotations
 
@@ -136,7 +135,7 @@ class TestRealStep:
         vt = lambda keys: {value_table_name(t, c) for t, c in keys}  # noqa: E731
         return old, new, vt(old.keys() & new.keys()), vt(new.keys() - old.keys()), vt(old.keys() - new.keys())
 
-    def test_creates_the_24_value_tables_with_both_foreign_keys_and_leaves_the_55_kept_alone(self, multi_value_storage):
+    def test_creates_the_24_value_tables_with_both_foreign_keys_and_leaves_the_55_kept_alone(self):
         validated, script = _real()
         old, new, kept, created, gone = self._sets(validated)
         assert (len(old), len(new), len(kept), len(created), len(gone)) == (56, 79, 55, 24, 1)
@@ -161,8 +160,7 @@ class TestRealStep:
             assert _table_actions(script, name) == [], name
             assert name not in touched_fks, name  # neither FK of a kept value table is dropped or re-added
 
-    def test_keeps_the_removed_multi_column_with_history_and_parent_fk_and_drops_only_its_lookup_fk(
-            self, multi_value_storage):
+    def test_keeps_the_removed_multi_column_with_history_and_parent_fk_and_drops_only_its_lookup_fk(self):
         validated, script = _real()
         name = "DiagStaging_PathologyMolecularTestName"
         assert _table_actions(script, name) == []
@@ -178,7 +176,7 @@ class TestRealStep:
         guard = _batches(script)[1]
         assert f"('{name}', NULL, NULL, NULL, NULL, NULL, NULL)" in guard
 
-    def test_emits_no_alter_column_for_the_five_columns_that_were_not_null_in_2025(self, multi_value_storage):
+    def test_emits_no_alter_column_for_the_five_columns_that_were_not_null_in_2025(self):
         validated, script = _real()
         old, new = _multi(validated.old), _multi(validated.new)
         changed = [key for key in old.keys() & new.keys() if old[key].required != new[key].required]
@@ -188,7 +186,7 @@ class TestRealStep:
             assert not re.search(rf"ALTER TABLE \[dbo\]\.\[({table}|{name})\] ALTER COLUMN \[{column}\]", script)
             assert _table_actions(script, name) == [], name
 
-    def test_drift_runs_against_the_value_table_and_its_history_never_the_parent(self, multi_value_storage):
+    def test_drift_runs_against_the_value_table_and_its_history_never_the_parent(self):
         validated, script = _real()
         old, new = _multi(validated.old), _multi(validated.new)
         for table, column in old.keys() & new.keys():
@@ -202,8 +200,7 @@ class TestRealStep:
         # a multi column that is no longer in the schema is not a drift target
         assert "warning drift: DiagStaging_PathologyMolecularTestName" not in script
 
-    def test_the_catalog_guard_has_a_row_for_every_from_schema_value_table_and_its_two_id_columns(
-            self, multi_value_storage):
+    def test_the_catalog_guard_has_a_row_for_every_from_schema_value_table_and_its_two_id_columns(self):
         validated, script = _real()
         guard = _batches(script)[1]
         old = _multi(validated.old)
@@ -218,8 +215,7 @@ class TestRealStep:
             # the multi column is not a column of its parent: no guard row on the parent
             assert f"('{table}', '{column}'," not in guard, (table, column)
 
-    def test_the_253_count_after_the_step_is_the_to_models_coded_foreign_keys_and_within_the_limit(
-            self, multi_value_storage):
+    def test_the_253_count_after_the_step_is_the_to_models_coded_foreign_keys_and_within_the_limit(self):
         validated, script = _real()
         before = {fk.name for t in validated.old.tables.values() for fk in t.foreign_keys
                   if fk.referenced_table == LOOKUP_TABLE_NAME}
@@ -236,7 +232,7 @@ class TestRealStep:
         last = _batches(script)[-1]
         assert "THROW 50002" in last and last.index("THROW 50002") < last.index("COMMIT TRANSACTION;")
 
-    def test_the_script_is_ddl_only_apart_from_the_lookup_merge(self, multi_value_storage):
+    def test_the_script_is_ddl_only_apart_from_the_lookup_merge(self):
         _, script = _real()
         for batch in _batches(script)[2:]:
             if "MERGE [dbo].[StandardValuesLookup]" in batch:
@@ -247,7 +243,7 @@ class TestRealStep:
             assert set(inserts) <= {"[dbo].[O3SchemaVersion]"}, inserts
 
     def test_each_created_value_table_is_rendered_by_value_table_creator_and_equals_the_ddl_block(
-            self, multi_value_storage, monkeypatch):
+            self, monkeypatch):
         validated, script = _real()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -266,7 +262,7 @@ class TestRealStep:
         assert set(re.findall(r"^-- CREATOR (\w+)$", marked, re.M)) == created
         assert not (set(_create_blocks(marked)) & created)
 
-    def test_pre_check_and_warning_texts_name_only_tables_columns_and_counts(self, multi_value_storage):
+    def test_pre_check_and_warning_texts_name_only_tables_columns_and_counts(self):
         _, script = _real()
         messages = re.findall(r"CONCAT\('((?:warning drift|pre-check)[^']*)'", script)
         assert messages
@@ -285,7 +281,7 @@ def _plan_attrs(table: str = P):
 
 class TestRemovalDrop:
     def test_dropping_a_multi_column_turns_versioning_off_then_drops_the_table_and_its_history(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         old = [_table(P, 1, *_plan_attrs())]
         new = [_table(P, 1, *_plan_attrs()[1:])]
         validated, script = _step(tmp_path, old, new, (_removal(P, "PlanId", "drop"),))
@@ -304,7 +300,7 @@ class TestRemovalDrop:
         assert f"('{name}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in guard
         assert f"('{name}', '{P}Id', 'int', NULL, NULL, NULL, 0)" in guard
 
-    def test_the_drop_leaves_the_other_value_tables_and_the_parent_alone(self, multi_value_storage, tmp_path):
+    def test_the_drop_leaves_the_other_value_tables_and_the_parent_alone(self, tmp_path):
         other = _attribute(P, "Mode", 4, LIST, multi=True)
         old = [_table(P, 1, *_plan_attrs(), other)]
         new = [_table(P, 1, *_plan_attrs()[1:], other)]
@@ -317,7 +313,7 @@ class TestRemovalDrop:
 
 class TestRemovalKeep:
     def test_keeping_a_multi_column_on_a_touched_parent_keeps_table_history_and_parent_fk(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         old = [_table(P, 1, *_plan_attrs())]
         new = [_table(P, 1, _attribute(P, "Kind", 2, LIST), _attribute(P, "Fresh", 5))]  # Plan removed, Note removed
         removals = (_removal(P, "PlanId", "keep"), _removal(P, "Note", "drop"))
@@ -334,7 +330,7 @@ class TestRemovalKeep:
         guard = _batches(script)[1]
         assert f"('{name}', NULL, NULL, NULL, NULL, NULL, NULL)" in guard
 
-    def test_keeping_a_multi_column_on_an_untouched_parent_also_keeps_the_parent_fk(self, multi_value_storage, tmp_path):
+    def test_keeping_a_multi_column_on_an_untouched_parent_also_keeps_the_parent_fk(self, tmp_path):
         old = [_table(P, 1, *_plan_attrs())]
         new = [_table(P, 1, *_plan_attrs()[1:])]
         _, script = _step(tmp_path, old, new, (_removal(P, "PlanId", "keep"),))
@@ -343,7 +339,7 @@ class TestRemovalKeep:
         assert _added_constraints(script) == []
         assert _table_actions(script, name) == [] and _table_actions(script, P) == []
 
-    def test_a_kept_value_table_has_no_lookup_fk_in_the_253_count(self, multi_value_storage, tmp_path, monkeypatch):
+    def test_a_kept_value_table_has_no_lookup_fk_in_the_253_count(self, tmp_path, monkeypatch):
         old = [_table(P, 1, *_plan_attrs())]
         new = [_table(P, 1, *_plan_attrs()[1:])]
         monkeypatch.setattr(mssql_script, "coded_columns",
@@ -352,7 +348,7 @@ class TestRemovalKeep:
         assert "MERGE [dbo].[StandardValuesLookup]" in script
 
     def test_keeping_a_whole_table_keeps_its_value_tables_with_both_fks_and_counts_their_lookup_fks(
-            self, multi_value_storage, tmp_path, monkeypatch):
+            self, tmp_path, monkeypatch):
         old = [_table(P, 1, *_plan_attrs()), _table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         validated, script = _step(tmp_path, old, new, (_removal(P, None, "keep"),))
@@ -373,7 +369,7 @@ class TestRemovalKeep:
 
 
 class TestParentTableDrop:
-    def test_dropping_a_parent_table_drops_its_value_tables_too(self, multi_value_storage, tmp_path):
+    def test_dropping_a_parent_table_drops_its_value_tables_too(self, tmp_path):
         old = [_table(P, 1, *_plan_attrs()), _table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         _, script = _step(tmp_path, old, new, (_removal(P, None, "drop"),))
@@ -392,7 +388,7 @@ class TestParentTableDrop:
 
 
 class TestCreate:
-    def test_an_added_multi_column_creates_its_value_table_not_a_parent_column(self, multi_value_storage, tmp_path):
+    def test_an_added_multi_column_creates_its_value_table_not_a_parent_column(self, tmp_path):
         old = [_table(P, 1, _attribute(P, "Note", 3))]
         new = [_table(P, 1, _attribute(P, "Note", 3), _attribute(P, "Plan", 1, LIST, multi=True, allow="No"))]
         validated, script = _step(tmp_path, old, new)
@@ -405,7 +401,7 @@ class TestCreate:
         assert _first(batches, f"CREATE TABLE {name}") < _first(batches, "ADD CONSTRAINT")  # tables before FKs
         assert f"('{name}'," not in batches[1]  # not in the from schema: no guard row
 
-    def test_an_added_table_brings_its_value_tables_and_both_fks_of_each(self, multi_value_storage, tmp_path):
+    def test_an_added_table_brings_its_value_tables_and_both_fks_of_each(self, tmp_path):
         old = [_table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST)), _table(P, 1, *_plan_attrs())]
         validated, script = _step(tmp_path, old, new)
@@ -416,7 +412,7 @@ class TestCreate:
         assert {(t, c) for t, c, _ in _added_constraints(script) if t == name} == {
             (name, parent_foreign_key_name(name, P, MSSQL)), (name, coded_foreign_key_name(name, "PlanId", MSSQL))}
 
-    def test_the_create_block_equals_the_ddl_commands_block(self, multi_value_storage, tmp_path):
+    def test_the_create_block_equals_the_ddl_commands_block(self, tmp_path):
         old = [_table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST)), _table(P, 1, *_plan_attrs())]
         _, script = _step(tmp_path, old, new)
@@ -428,7 +424,7 @@ class TestCreate:
         assert _create_blocks(script)[name] == _create_blocks(ddl)[name]
         assert _create_blocks(script)[P] == _create_blocks(ddl)[P]
 
-    def test_the_script_is_ddl_only_and_pure_ascii(self, multi_value_storage, tmp_path):
+    def test_the_script_is_ddl_only_and_pure_ascii(self, tmp_path):
         old = [_table(P, 1, *_plan_attrs()), _table(Q, 2, _attribute(Q, "Other", 9, LIST, multi=True))]
         new = [_table(P, 1, *_plan_attrs()[1:], _attribute(P, "Fresh", 6, LIST, multi=True))]
         _, script = _step(tmp_path, old, new, (_removal(P, "PlanId", "keep"), _removal(Q, None, "drop")))
@@ -486,12 +482,12 @@ class TestCatalogGuard:
         catalog[value_table_name(Q, "OtherId")]["OtherId"] = ("varchar", 32, 0)
         return script, tables, catalog
 
-    def test_a_catalog_with_every_value_table_passes(self, multi_value_storage, tmp_path):
+    def test_a_catalog_with_every_value_table_passes(self, tmp_path):
         script, tables, catalog = self._setup(tmp_path)
         assert tables == {"SYNTHETICP_Plan", "SYNTHETICQ_Other"}
         assert _refused(_guard_rows(script), catalog, tables) == []
 
-    def test_a_catalog_without_a_value_table_or_one_of_its_id_columns_is_refused(self, multi_value_storage, tmp_path):
+    def test_a_catalog_without_a_value_table_or_one_of_its_id_columns_is_refused(self, tmp_path):
         script, tables, catalog = self._setup(tmp_path)
         rows = _guard_rows(script)
         for name in tables:
@@ -503,11 +499,11 @@ class TestCatalogGuard:
         wrong = {**catalog, "SYNTHETICP_Plan": {**catalog["SYNTHETICP_Plan"], "PlanId": ("varchar", 32, 1)}}
         assert _refused(rows, wrong, tables) == ["SYNTHETICP_Plan.PlanId"]  # NOT NULL is part of the row
 
-    def test_a_pre_270_database_has_no_value_table_and_stops_at_the_guard(self, multi_value_storage, tmp_path):
+    def test_a_pre_270_database_has_no_value_table_and_stops_at_the_guard(self, tmp_path):
         script, tables, _ = self._setup(tmp_path)
         assert set(_refused(_guard_rows(script), {}, tables)) >= tables
 
-    def test_guard_text_still_ends_with_the_transaction_and_names_no_value(self, multi_value_storage, tmp_path):
+    def test_guard_text_still_ends_with_the_transaction_and_names_no_value(self, tmp_path):
         script, _, _ = self._setup(tmp_path)
         guard = _batches(script)[1]
         assert guard.rstrip().endswith("BEGIN TRANSACTION;")
@@ -533,7 +529,7 @@ class TestPreCheckRouting:
         return mssql_script._Builder(validated, canonical_build_flags(), tmp_path), validated
 
     def test_a_multi_columns_pre_check_reads_and_locks_the_value_table_and_its_history(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         builder, validated = self._builder(tmp_path)
         column = next(c for c in validated.old.tables[P].columns if c.name == "PlanId")
         assert column.multi
@@ -546,7 +542,7 @@ class TestPreCheckRouting:
         assert f"{P}." not in "".join(builder.checks)
         assert all(f"{name}.PlanId (" in line for line in builder.checks if "THROW" in line)
 
-    def test_a_single_columns_pre_check_still_reads_its_own_table(self, multi_value_storage, tmp_path):
+    def test_a_single_columns_pre_check_still_reads_its_own_table(self, tmp_path):
         builder, validated = self._builder(tmp_path)
         column = next(c for c in validated.old.tables[P].columns if c.name == "KindId")
         builder.checks.clear(), builder.locked.clear()
@@ -608,7 +604,7 @@ class TestParentRename:
                     tables=[_entry(**{"from": P, "to": R, "decision": "rename"})], **sections)
 
     def test_renames_the_value_table_its_history_pk_and_parent_id_column_with_versioning_on(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         validated, script = self._step(tmp_path)
         old, new = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
         assert _vt_renames(script, old) == [
@@ -619,7 +615,7 @@ class TestParentRename:
         batches = _batches(script)
         assert _first(batches, f"sp_rename '[dbo].[{old}]'") < _first(batches, "ADD CONSTRAINT")
 
-    def test_foreign_keys_are_dropped_and_re_added_never_renamed(self, multi_value_storage, tmp_path):
+    def test_foreign_keys_are_dropped_and_re_added_never_renamed(self, tmp_path):
         _, script = self._step(tmp_path)
         old, new = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
         dropped = set(_dropped_constraints(script))
@@ -631,7 +627,7 @@ class TestParentRename:
         assert not [r for r in _renames(script) if r[1].startswith("fk_") or r[0].startswith("fk_")]
         assert not [r for r in _renames(script) if r[2] == "OBJECT" and not r[1].startswith("PK_")]
 
-    def test_the_guard_checks_the_from_schema_names(self, multi_value_storage, tmp_path):
+    def test_the_guard_checks_the_from_schema_names(self, tmp_path):
         _, script = self._step(tmp_path)
         old = value_table_name(P, "PlanId")
         guard = _batches(script)[1]
@@ -641,7 +637,7 @@ class TestParentRename:
         assert R not in guard and value_table_name(R, "PlanId") not in guard
 
     def test_a_dropped_value_table_under_a_renamed_parent_is_dropped_under_its_old_name(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         new = [_table(R, 1, _attribute(R, "Kind", 2, LIST))]
         validated, script = _run(tmp_path, [_plan_value_table(P)], new,
                                  tables=[_entry(**{"from": P, "to": R, "decision": "rename"})],
@@ -653,7 +649,7 @@ class TestParentRename:
         assert batches[off + 1].splitlines()[:2] == [f"DROP TABLE [dbo].[{old}];", f"DROP TABLE [dbo].[{old}History];"]
         assert value_table_name(R, "PlanId") not in script
 
-    def test_a_kept_value_table_under_a_renamed_parent_follows_its_parent(self, multi_value_storage, tmp_path):
+    def test_a_kept_value_table_under_a_renamed_parent_follows_its_parent(self, tmp_path):
         new = [_table(R, 1, _attribute(R, "Kind", 2, LIST))]
         _, script = _run(tmp_path, [_plan_value_table(P)], new,
                          tables=[_entry(**{"from": P, "to": R, "decision": "rename"})],
@@ -678,7 +674,7 @@ class TestColumnRename:
         return _run(tmp_path, old, new, tables=tables,
                     columns=[_entry(table=table, **{"from": "PlanId", "to": "SchedId", "decision": "rename"})])
 
-    def test_renames_the_value_table_history_pk_and_value_column(self, multi_value_storage, tmp_path):
+    def test_renames_the_value_table_history_pk_and_value_column(self, tmp_path):
         validated, script = self._step(tmp_path)
         old, new = value_table_name(P, "PlanId"), value_table_name(P, "SchedId")
         assert _vt_renames(script, old) == [
@@ -692,7 +688,7 @@ class TestColumnRename:
         assert (old, coded_foreign_key_name(old, "PlanId", MSSQL)) in set(_dropped_constraints(script))
         assert not [r for r in _renames(script) if r[1].startswith("fk_") or r[0].startswith("fk_")]
 
-    def test_the_guard_has_no_row_for_a_parent_column_that_does_not_exist(self, multi_value_storage, tmp_path):
+    def test_the_guard_has_no_row_for_a_parent_column_that_does_not_exist(self, tmp_path):
         _, script = self._step(tmp_path)
         guard = _batches(script)[1]
         old = value_table_name(P, "PlanId")
@@ -700,13 +696,13 @@ class TestColumnRename:
         assert f"('{old}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in guard
         assert f"('{old}', '{P}Id', 'int', NULL, NULL, NULL, 0)" in guard
 
-    def test_the_parent_is_not_touched_by_a_multi_column_rename(self, multi_value_storage, tmp_path):
+    def test_the_parent_is_not_touched_by_a_multi_column_rename(self, tmp_path):
         _, script = self._step(tmp_path)
         assert _table_actions(script, P) == []
         assert (P, coded_foreign_key_name(P, "KindId", MSSQL)) not in set(_dropped_constraints(script))
 
     def test_a_parent_rename_and_a_column_rename_rename_the_value_table_once_to_its_final_name(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         _, script = self._step(tmp_path, parent_renamed=True)
         old, final = value_table_name(P, "PlanId"), value_table_name(R, "SchedId")
         assert _vt_renames(script, old) == [
@@ -732,7 +728,7 @@ def _flip_step(tmp_path, direction: str, decision: str, *, parent_renamed: bool 
 
 
 class TestFlipSingleToMulti:
-    def test_new_empty_sets_the_column_aside_nullable_and_creates_the_value_table(self, multi_value_storage, tmp_path):
+    def test_new_empty_sets_the_column_aside_nullable_and_creates_the_value_table(self, tmp_path):
         validated, script = _flip_step(tmp_path, "single_to_multi", "new_empty", allow="No")
         name = value_table_name(P, "PlanId")
         assert [f.direction for f in validated.diff.flips] == ["single_to_multi"]
@@ -745,13 +741,13 @@ class TestFlipSingleToMulti:
         assert not re.search(r"DROP COLUMN \[PlanId", script)  # nothing is destroyed
         assert f"('{P}', 'PlanId', 'varchar', 32, NULL, NULL, 0)" in _batches(script)[1]  # the old column is expected
 
-    def test_new_empty_of_a_nullable_column_needs_no_alter(self, multi_value_storage, tmp_path):
+    def test_new_empty_of_a_nullable_column_needs_no_alter(self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "new_empty")
         assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
         assert "ALTER COLUMN [PlanId_pre" not in script
 
     def test_copy_aborts_on_any_value_in_the_current_or_history_table_then_drops_the_column(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "copy")
         name = value_table_name(P, "PlanId")
         pre = _batches(script)[2]  # the first post-guard batch
@@ -764,7 +760,7 @@ class TestFlipSingleToMulti:
         assert "_pre_" not in script  # dropped, not set aside
         assert list(_create_blocks(script)) == [name]
 
-    def test_no_data_statement_and_pure_ascii(self, multi_value_storage, tmp_path):
+    def test_no_data_statement_and_pure_ascii(self, tmp_path):
         for decision in ("new_empty", "copy"):
             _, script = _flip_step(tmp_path, "single_to_multi", decision)
             assert script.isascii()
@@ -777,7 +773,7 @@ class TestFlipSingleToMulti:
 
 class TestFlipMultiToSingle:
     def test_new_empty_sets_the_table_history_and_pk_aside_and_re_adds_the_parent_fk(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         validated, script = _flip_step(tmp_path, "multi_to_single", "new_empty")
         name = value_table_name(P, "PlanId")
         aside = f"{name}_pre_{STEM}"
@@ -798,7 +794,7 @@ class TestFlipMultiToSingle:
         guard = _batches(script)[1]
         assert f"('{name}', NULL, NULL, NULL, NULL, NULL, NULL)" in guard and f"('{P}', 'PlanId'," not in guard
 
-    def test_the_rename_batch_runs_before_the_column_is_added_and_the_foreign_keys(self, multi_value_storage, tmp_path):
+    def test_the_rename_batch_runs_before_the_column_is_added_and_the_foreign_keys(self, tmp_path):
         _, script = _flip_step(tmp_path, "multi_to_single", "new_empty")
         name = value_table_name(P, "PlanId")
         batches = _batches(script)
@@ -806,7 +802,7 @@ class TestFlipMultiToSingle:
             < _first(batches, "ADD CONSTRAINT")
 
     def test_copy_aborts_on_any_value_row_in_the_current_or_history_table_then_drops_the_table(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         _, script = _flip_step(tmp_path, "multi_to_single", "copy")
         name = value_table_name(P, "PlanId")
         pre = _batches(script)[2]
@@ -823,7 +819,7 @@ class TestFlipMultiToSingle:
         assert f"ALTER TABLE [dbo].[{P}] ADD" in script
         assert not [a for a in _added_constraints(script) if a[0] == name]
 
-    def test_a_not_null_single_column_is_refused_because_nothing_can_backfill_it(self, multi_value_storage, tmp_path):
+    def test_a_not_null_single_column_is_refused_because_nothing_can_backfill_it(self, tmp_path):
         with pytest.raises(MigrationScriptError) as raised:
             _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No")
         text = str(raised.value)
@@ -832,7 +828,7 @@ class TestFlipMultiToSingle:
 
 class TestFlipUnderRenamedParent:
     def test_single_to_multi_sets_the_column_aside_in_the_renamed_table_and_creates_the_new_value_table(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "new_empty", parent_renamed=True)
         new = value_table_name(R, "PlanId")
         assert f"EXEC sp_rename '[dbo].[{P}]', '{R}';" in script
@@ -843,14 +839,14 @@ class TestFlipUnderRenamedParent:
         guard = _batches(script)[1]
         assert f"('{P}', 'PlanId'," in guard and f"('{R}'," not in guard  # the from-schema names
 
-    def test_single_to_multi_copy_reads_the_old_table_name_before_the_rename(self, multi_value_storage, tmp_path):
+    def test_single_to_multi_copy_reads_the_old_table_name_before_the_rename(self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "copy", parent_renamed=True)
         pre = _batches(script)[2]
         assert f"FROM [dbo].[{P}] WHERE [PlanId] IS NOT NULL;" in pre and f"FROM [dbo].[{P}History] WHERE" in pre
         assert f"ALTER TABLE [dbo].[{R}] DROP COLUMN [PlanId];" in script
 
     def test_multi_to_single_renames_the_value_table_straight_to_the_set_aside_name_of_the_new_parent(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         _, script = _flip_step(tmp_path, "multi_to_single", "new_empty", parent_renamed=True)
         old = value_table_name(P, "PlanId")
         aside = f"{value_table_name(R, 'PlanId')}_pre_{STEM}"
@@ -861,7 +857,7 @@ class TestFlipUnderRenamedParent:
         assert (old, parent_foreign_key_name(old, P, MSSQL)) in set(_dropped_constraints(script))
         assert (old, coded_foreign_key_name(old, "PlanId", MSSQL)) in set(_dropped_constraints(script))
 
-    def test_multi_to_single_copy_drops_the_value_table_under_its_old_name(self, multi_value_storage, tmp_path):
+    def test_multi_to_single_copy_drops_the_value_table_under_its_old_name(self, tmp_path):
         _, script = _flip_step(tmp_path, "multi_to_single", "copy", parent_renamed=True)
         old = value_table_name(P, "PlanId")
         assert _vt_renames(script, old) == []
@@ -884,7 +880,7 @@ def _toggle_step(tmp_path, direction: str, decision: str, *, allow: str = "No", 
 
 class TestSameNameToggle:
     def test_plain_to_multi_with_new_empty_sets_the_old_column_aside_as_a_flip_does(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         validated, script = _toggle_step(tmp_path, "plain_to_multi", "new_empty")
         name = value_table_name(P, "PlanId")
         assert [(t.old, t.new, t.new_multi) for t in validated.diff.toggles] == [("PlanId", "PlanId", True)]
@@ -896,7 +892,7 @@ class TestSameNameToggle:
         assert {(name, parent_foreign_key_name(name, P, MSSQL)),
                 (name, coded_foreign_key_name(name, "PlanId", MSSQL))} <= added
 
-    def test_multi_to_plain_with_new_empty_sets_the_value_table_aside(self, multi_value_storage, tmp_path):
+    def test_multi_to_plain_with_new_empty_sets_the_value_table_aside(self, tmp_path):
         validated, script = _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="Yes")
         name = value_table_name(P, "PlanId")
         aside = f"{name}_pre_{STEM}"
@@ -904,12 +900,12 @@ class TestSameNameToggle:
         assert _vt_renames(script, name)[0] == (name, aside, None)
         assert (aside, parent_foreign_key_name(aside, P, MSSQL), P) in set(_added_constraints(script))
 
-    def test_copy_with_a_multi_side_is_refused_at_validation(self, multi_value_storage, tmp_path):
+    def test_copy_with_a_multi_side_is_refused_at_validation(self, tmp_path):
         for direction in ("plain_to_multi", "multi_to_plain"):
             with pytest.raises(Exception, match=r"same-name toggle|copy toggle"):
                 _toggle_step(tmp_path, direction, "copy")
 
-    def test_multi_to_plain_onto_a_not_null_column_is_refused(self, multi_value_storage, tmp_path):
+    def test_multi_to_plain_onto_a_not_null_column_is_refused(self, tmp_path):
         with pytest.raises(MigrationScriptError, match=rf"{P}\.PlanId.*NOT NULL.*cannot backfill"):
             _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No")
 
@@ -921,29 +917,29 @@ class TestNameRefusals:
         new = [_table(P, 1, _attribute(P, "Kind", 2, LIST)), _table(added, 5, _attribute(added, "Note", 6))]
         return _run(tmp_path, old, new, removals=[_removal(P, "PlanId", "keep")])
 
-    def test_a_kept_value_table_named_like_an_added_table_is_refused(self, multi_value_storage, tmp_path):
+    def test_a_kept_value_table_named_like_an_added_table_is_refused(self, tmp_path):
         with pytest.raises(MigrationScriptError, match=rf"kept value table {value_table_name(P, 'PlanId')} .* added "
                                                        rf"table {value_table_name(P, 'PlanId')}"):
             self._kept(tmp_path, value_table_name(P, "PlanId"))
 
     def test_a_kept_value_tables_history_pk_or_parent_fk_named_like_an_added_table_is_refused(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         name = value_table_name(P, "PlanId")
         for clash in (f"{name}History", f"PK_{name}", parent_foreign_key_name(name, P, MSSQL)):
             with pytest.raises(MigrationScriptError, match=re.escape(clash.lower())):
                 self._kept(tmp_path, clash)
 
-    def test_the_comparison_ignores_case(self, multi_value_storage, tmp_path):
+    def test_the_comparison_ignores_case(self, tmp_path):
         with pytest.raises(MigrationScriptError, match="same object name"):
             self._kept(tmp_path, value_table_name(P, "PlanId").lower())
 
-    def test_a_kept_value_table_of_a_kept_whole_table_is_checked_too(self, multi_value_storage, tmp_path):
+    def test_a_kept_value_table_of_a_kept_whole_table_is_checked_too(self, tmp_path):
         old = [_plan_value_table(P), _table(Q, 2, _attribute(Q, "Other", 9, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Other", 9, LIST)), _table(value_table_name(P, "PlanId"), 5)]
         with pytest.raises(MigrationScriptError, match=r"kept value table SYNTHETICP_Plan "):
             _run(tmp_path, old, new, removals=[_removal(P, None, "keep")])
 
-    def test_a_set_aside_value_table_named_like_an_added_table_is_refused(self, multi_value_storage, tmp_path):
+    def test_a_set_aside_value_table_named_like_an_added_table_is_refused(self, tmp_path):
         aside = f"{value_table_name(P, 'PlanId')}_pre_{STEM}"
         for clash in (aside, f"{aside}History", f"PK_{aside}", parent_foreign_key_name(aside, P, MSSQL)):
             old = [_plan_value_table(P)]
@@ -954,7 +950,7 @@ class TestNameRefusals:
                 _run(tmp_path, old, new, flips=[_entry(table=P, column="PlanId", decision="new_empty")])
 
     def test_a_set_aside_value_table_name_over_128_characters_is_refused_naming_the_object(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         base = len(value_table_name(P, "PlanId")) + len("_pre_")
         # the table fits in 128 characters; its history table (7 more) does not
         fits = "S" * (128 - base)
@@ -967,7 +963,7 @@ class TestNameRefusals:
         assert "sp_rename" in _flip_step(tmp_path, "multi_to_single", "new_empty")[1]
 
     def test_a_set_aside_value_table_needs_a_to_stem_of_letters_digits_and_underscores(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         # the set-aside parent FK is written unquoted, so a space or a hyphen in the stem would break the FK batch
         for stem in ("O3 2027", "O3-2027"):
             with pytest.raises(MigrationScriptError,
@@ -975,12 +971,12 @@ class TestNameRefusals:
                 _flip_step(tmp_path, "multi_to_single", "new_empty", new_file=f"{stem}.json")
 
     def test_a_set_aside_column_name_over_128_characters_is_refused_for_a_single_to_multi_flip(
-            self, multi_value_storage, tmp_path):
+            self, tmp_path):
         stem = "S" * (129 - len("PlanId_pre_"))
         with pytest.raises(MigrationScriptError, match=r"aside column name for SYNTHETICP\.PlanId exceeds 128"):
             _flip_step(tmp_path, "single_to_multi", "new_empty", new_file=f"{stem}.json")
 
-    def test_a_table_renamed_to_the_name_of_a_kept_value_table_is_refused(self, multi_value_storage, tmp_path):
+    def test_a_table_renamed_to_the_name_of_a_kept_value_table_is_refused(self, tmp_path):
         kept = value_table_name(Q, "PlanId")
         old = [_plan_value_table(Q, 2), _table(P, 1, _attribute(P, "Mode", 7, LIST))]
         new = [_table(Q, 2, _attribute(Q, "Kind", 2, LIST)), _table(kept, 1, _attribute("X", "Mode", 7, LIST))]
@@ -988,5 +984,5 @@ class TestNameRefusals:
             _run(tmp_path, old, new, tables=[_entry(**{"from": P, "to": kept, "decision": "rename"})],
                  removals=[_removal(Q, "PlanId", "keep")])
 
-    def test_the_real_step_has_no_collision(self, multi_value_storage):
+    def test_the_real_step_has_no_collision(self):
         _real()  # raises on any kept or set-aside name that an added object shares

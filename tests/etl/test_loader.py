@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import create_tables
+from api.workflow import create_tables, create_value_tables
 from etl.mapping.mapping_store import CrosswalkEntry
 from etl.pipeline.extractor import ExtractQuery
 from etl.pipeline.loader import Loader, TargetMapping
@@ -41,11 +41,12 @@ def _make_extract_query(entries=None) -> ExtractQuery:
     )
 
 
-def _attr(value_name, string_code, standard_values=()):
+def _attr(value_name, string_code, standard_values=(), more_than_one_value_allowed="No"):
     attr = MagicMock()
     attr.value_name = value_name
     attr.string_code = string_code
     attr.standard_values_list = list(standard_values)
+    attr.more_than_one_value_allowed = more_than_one_value_allowed  # a valid flag: is_multi_coded reads it (#270)
     return attr
 
 
@@ -160,20 +161,34 @@ class TestAC18ColumnNamesMatchDDL:
     def ddl_columns(self, model):
         return _ddl_columns(create_tables(model, SupportedSQLServers.MSSQL, True))
 
-    def test_every_attribute_matches_ddl(self, model, ddl_columns):
+    @pytest.fixture(scope="class")
+    def value_ddl_columns(self, model):
+        return _ddl_columns(create_value_tables(model, SupportedSQLServers.MSSQL, True))
+
+    def test_every_attribute_matches_ddl(self, model, ddl_columns, value_ddl_columns):
         loader = Loader(model)
         checked = 0
+        multi = 0
         for ke_name, ke in model.key_elements.items():
-            # KeyElementTableCreator emits: identity, child-of FK columns, attributes in order, then history
+            # KeyElementTableCreator emits: identity, child-of FK columns, the single attributes in order, then
+            # history. A multi-coded attribute is not there: its value table holds the column (#270).
             first_attr = 1 + len(ke.child_of_relationships)
-            for i, attr in enumerate(ke.list_attributes):
+            position = 0
+            for attr in ke.list_attributes:
                 entry = _make_entry(o3_key_element=ke_name, o3_attribute=attr.value_name)
                 (mapping,) = loader.target_map(_make_extract_query([entry]))
                 (col,) = mapping.column_map
-                expected = ddl_columns[ke_name][first_attr + i]
+                if mapping.table in value_ddl_columns:
+                    # <ParentTable>Id, then the value column, then HistoryUser and the history columns
+                    expected = value_ddl_columns[mapping.table][1]
+                    multi += 1
+                else:
+                    expected = ddl_columns[ke_name][first_attr + position]
+                    position += 1
                 assert col == expected, (ke_name, attr.value_name, col, expected)
                 checked += 1
         assert checked > 100
+        assert multi == len(value_ddl_columns) == 79
 
     @pytest.mark.parametrize("value_name, expected", [
         ("Sex at Birth", "SexAtBirthId"),  # coded
@@ -191,15 +206,14 @@ class TestMultiCodedValueTables:
 
     @staticmethod
     def _model():
-        # Built inside the test, after the multi_value_storage fixture has turned the switch on.
         return O3DataModel(_FIXED_2026, clean=True)
 
-    def test_patient_race_maps_to_value_table(self, multi_value_storage):
+    def test_patient_race_maps_to_value_table(self):
         entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")
         (mapping,) = Loader(self._model()).target_map(_make_extract_query([entry]))
         assert mapping == TargetMapping("Patient", "Patient_Race", {"RaceId": "Race"})
 
-    def test_single_attributes_keep_the_key_element_table(self, multi_value_storage):
+    def test_single_attributes_keep_the_key_element_table(self):
         entries = [
             _make_entry(o3_attribute="Patient MRN", model_alias="Mrn"),
             _make_entry(o3_attribute="Sex at Birth", model_alias="Sex"),
@@ -207,7 +221,7 @@ class TestMultiCodedValueTables:
         (mapping,) = Loader(self._model()).target_map(_make_extract_query(entries))
         assert mapping == TargetMapping("Patient", "Patient", {"MRN": "Mrn", "SexAtBirthId": "Sex"})
 
-    def test_parent_and_value_table_are_separate_mappings_of_one_key_element(self, multi_value_storage):
+    def test_parent_and_value_table_are_separate_mappings_of_one_key_element(self):
         entries = [
             _make_entry(o3_attribute="Patient Reported Race", model_alias="Race"),
             _make_entry(o3_attribute="Sex at Birth", model_alias="Sex"),
@@ -218,7 +232,7 @@ class TestMultiCodedValueTables:
             TargetMapping("Patient", "Patient_Race", {"RaceId": "Race"}),
         ]
 
-    def test_duplicate_target_in_a_value_table_still_raises(self, multi_value_storage):
+    def test_duplicate_target_in_a_value_table_still_raises(self):
         entries = [
             _make_entry(o3_attribute="Patient Reported Race", model_alias="Race"),
             _make_entry(o3_attribute="Patient Reported Race", dwh_column="Other", model_alias="Other"),
@@ -226,12 +240,7 @@ class TestMultiCodedValueTables:
         with pytest.raises(ValueError, match=r"Patient_Race\.\[RaceId\].*Race.*Other"):
             Loader(self._model()).target_map(_make_extract_query(entries))
 
-    def test_switch_off_maps_race_to_the_key_element_table(self):
-        entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")
-        (mapping,) = Loader(self._model()).target_map(_make_extract_query([entry]))
-        assert mapping == TargetMapping("Patient", "Patient", {"RaceId": "Race"})
-
-    def test_every_attribute_targets_value_table_iff_multi_coded(self, multi_value_storage):
+    def test_every_attribute_targets_value_table_iff_multi_coded(self):
         from base.o3_standard_value import is_multi_coded
         from sql.data_model_to_sql.foreign_keys import value_table_name
 
@@ -252,7 +261,7 @@ class TestMultiCodedValueTables:
                 assert mapping.key_element == ke_name
         assert multi == 79
 
-    def test_runner_comment_names_the_value_table(self, multi_value_storage):
+    def test_runner_comment_names_the_value_table(self):
         from etl.pipeline.runner import ETLRunner
 
         entry = _make_entry(o3_attribute="Patient Reported Race", model_alias="Race")

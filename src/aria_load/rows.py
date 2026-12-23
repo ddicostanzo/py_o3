@@ -23,7 +23,7 @@ Row data contract for the writer (``o3_writer``)
   tuple when the loader has no value (the writer then stamps and removes a stored code); ``shared_sets`` holds the
   shared one (``RTTreatedPlanDetailsXRT.DeliveryDeviceId``): the writer replaces it only under the shared rule
   (spec D8; an empty set never changes the stored one). An empty set counts as missing for the required check. Both
-  are ``{}`` while the multi-value switch is off, and for a skip row.
+  are ``{}`` for a skip row.
 * Values are Python types: ``str`` (a coded ``...Id`` column holds the O3 ``NumericCode`` of the standard value,
   e.g. ``O3_0010100_00001``, never its name; the builders work with readable value names and ``RowSchema`` converts
   them when the row is built, #253), ``int`` (``bit`` columns hold 0 or 1), ``Decimal`` (ages at 4 places, doses as read), ``datetime.date`` (every date and datetime2 column) or
@@ -421,7 +421,7 @@ class RowSchema:
         return tuple(dict.fromkeys(code for code in codes if code is not None))
 
     def value_tables(self, table: str) -> tuple[ValueTable, ...]:
-        """Every value table of ``table`` (one per multi-coded attribute, attribute order); empty with the switch off."""
+        """Every value table of ``table`` (one per multi-coded attribute, attribute order)."""
         return self._value_tables[table]
 
     def is_multi(self, table: str, column: str) -> bool:
@@ -607,7 +607,7 @@ class O3Row:
         Set on a skip row: the builder's reason for not writing this entity (see the module docstring).
     sets : dict[str, tuple[str, ...]]
         Loader-owned multi-coded columns (value-table storage, #270): column name to a de-duplicated tuple of codes.
-        Never part of ``owned``. Empty while the multi-value switch is off.
+        Never part of ``owned``.
     shared_sets : dict[str, tuple[str, ...]]
         The shared multi-coded column, same shape as ``sets``; written under the shared rule (spec D8), see
         ``O3Writer``.

@@ -167,7 +167,7 @@ class KeyElementTableCreator(SQLTable):
         """
         The key element's multi-coded attributes (``is_multi_coded``), in attribute order, as the column objects the
         table leaves out. Each has the column name, ``column_spec`` and ``required`` the value table and the writers
-        use. Always empty while the multi-value switch is off. Computed per call, never cached.
+        use. Computed per call, never cached.
 
         Returns
         -------

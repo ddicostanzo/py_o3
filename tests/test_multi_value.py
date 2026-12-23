@@ -1,7 +1,4 @@
-"""Multi-value predicate, flag validation, value-table names and the temporary switch (#270, task-01).
-
-Tests that need the new path use the ``multi_value_storage`` fixture and run in-process only.
-"""
+"""Multi-value predicate, flag validation and value-table names (#270, task-01)."""
 from __future__ import annotations
 
 import contextlib
@@ -13,7 +10,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.data_model import O3DataModel
-from base import o3_standard_value
 from base.o3_standard_value import allows_multiple_values, is_multi_coded
 from cli import main
 from helpers.enums import SupportedSQLServers
@@ -107,15 +103,9 @@ class TestModelValidatesEveryFlag:
 
 
 class TestIsMultiCoded:
-    def test_switch_defaults_to_off(self):
-        assert o3_standard_value._MULTI_VALUE_STORAGE is False
-
-    def test_always_false_while_the_switch_is_off(self):
-        assert is_multi_coded(_make_attribute("Yes", values=("one",))) is False
-
-    def test_off_does_not_even_read_the_flag(self):
-        # a flag that would raise is not read while the switch is off
-        assert is_multi_coded(_make_attribute("SYNTHETIC_maybe", values=("one",))) is False
+    def test_a_flag_that_reads_as_neither_form_raises_on_a_coded_attribute(self):
+        with pytest.raises(ValueError, match="SYNTHETIC_maybe"):
+            is_multi_coded(_make_attribute("SYNTHETIC_maybe", values=("one",)))
 
     @pytest.mark.parametrize("flag, values, expected", [
         ("Yes", ("one",), True),
@@ -125,27 +115,17 @@ class TestIsMultiCoded:
         ("", ("one",), False),
         ("Yes, if IsPlanSum = True", ("one",), True),
     ])
-    def test_is_coded_and_multi_when_the_switch_is_on(self, multi_value_storage, flag, values, expected):
+    def test_is_multi_coded_is_coded_and_multi(self, flag, values, expected):
         attr = _make_attribute(flag, values=tuple(MagicMock(__str__=lambda s, v=v: v) for v in values))
         assert is_multi_coded(attr) is expected
 
-    def test_fixture_restores_the_switch(self):
-        assert o3_standard_value._MULTI_VALUE_STORAGE is False
-
-    def test_no_cached_result_survives_a_switch_change(self, monkeypatch):
+    def test_no_cached_result_survives_a_flag_change(self):
         attr = _make_attribute("Yes", values=("one",))
-        assert is_multi_coded(attr) is False
-        monkeypatch.setattr(o3_standard_value, "_MULTI_VALUE_STORAGE", True)
         assert is_multi_coded(attr) is True
-        monkeypatch.setattr(o3_standard_value, "_MULTI_VALUE_STORAGE", False)
+        attr.more_than_one_value_allowed = "No"
         assert is_multi_coded(attr) is False
-
-    def test_only_the_predicate_module_reads_the_switch(self):
-        from pathlib import Path
-        src = Path(__file__).resolve().parent.parent / "src"
-        readers = [p.relative_to(src).as_posix() for p in src.rglob("*.py")
-                   if "_MULTI_VALUE_STORAGE" in p.read_text(encoding="utf-8")]
-        assert readers == ["base/o3_standard_value.py"]
+        attr.more_than_one_value_allowed = "Yes"
+        assert is_multi_coded(attr) is True
 
     def test_is_multi_coded_has_no_cache(self):
         assert not hasattr(is_multi_coded, "cache_info")
@@ -153,7 +133,7 @@ class TestIsMultiCoded:
 
 
 @pytest.mark.parametrize("clean", [True, False])
-def test_packaged_schema_has_79_multi_coded_attributes_and_patient_race(multi_value_storage, clean):
+def test_packaged_schema_has_79_multi_coded_attributes_and_patient_race(clean):
     """AC1 / AC21: the count and the D10 sentinel, read through the packaged-schema constant."""
     model = _load(PACKAGED_SCHEMA_FILE, clean)
     multi = [a for ke in model.key_elements.values() for a in ke.list_attributes if is_multi_coded(a)]

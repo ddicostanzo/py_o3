@@ -1,10 +1,9 @@
 """Owned value sets of the loader (#270 D4, D5, D7, D9; spec 2026-12-22-multi-value-coded-270.md AC8, AC9, AC12-AC14).
 
-With the temporary multi-value switch on (the ``multi_value_storage`` fixture) a multi-coded attribute lives in a
-value table, not in the parent row. These tests cover ``RowSchema`` (value tables, required multi columns), the row
-builders (``O3Row.sets`` / ``shared_sets``) and ``O3Writer`` (lock, read, INSERT, stamp, DELETE, counts) on
-``MemoryO3``. Each test builds its model and ``RowSchema`` itself (function-scoped ``env`` fixture), never from a
-module-scoped fixture: the switch is read when they are built. SYNTHETIC_ / FAKE_ values only.
+A multi-coded attribute lives in a value table, not in the parent row. These tests cover ``RowSchema`` (value tables,
+required multi columns), the row builders (``O3Row.sets`` / ``shared_sets``) and ``O3Writer`` (lock, read, INSERT,
+stamp, DELETE, counts) on ``MemoryO3``. Each test builds its model and ``RowSchema`` itself (function-scoped ``env``
+fixture), never from a module-scoped fixture. SYNTHETIC_ / FAKE_ values only.
 """
 from __future__ import annotations
 
@@ -67,8 +66,8 @@ def build_env(model: O3DataModel | None = None) -> Env:
 
 
 @pytest.fixture
-def env(multi_value_storage) -> Env:
-    """The model, schema and maps, built inside each test with the switch on (function scope)."""
+def env() -> Env:
+    """The model, schema and maps, built inside each test (function scope)."""
     return build_env()
 
 
@@ -173,12 +172,6 @@ class TestRowSchemaValueTables:
         assert "RaceId" not in {spec.name for spec in env.schema.specs(PATIENT)}
         assert "RaceId" not in env.schema.required_columns(PATIENT)
 
-    def test_with_the_switch_off_there_are_no_value_tables(self):
-        schema = RowSchema(O3DataModel(str(FIXED_SCHEMA), clean=True))
-        assert all(schema.value_tables(t) == () for t in rows.WRITTEN_TABLES)
-        assert schema.value_table_names() == ()
-        assert not schema.is_multi(PATIENT, "RaceId")
-
     def test_coded_set_resolves_each_name_and_writes_a_duplicate_once(self, env):
         white, asian = (env.codes.code_for(RACE, name) for name in ("White", "Asian"))
         assert env.schema.coded_set(PATIENT, "RaceId", ["White", "Asian", "White"]) == (white, asian)
@@ -190,13 +183,17 @@ class TestRowSchemaValueTables:
         with pytest.raises(UnknownStandardValue):
             env.schema.coded_set(PATIENT, "RaceId", ["White", "SYNTHETIC_NOT_A_RACE"])
 
-    def test_nothing_caches_the_multi_result_across_schemas(self, multi_value_storage, monkeypatch):
-        from base import o3_standard_value
-
-        on = build_env()
-        monkeypatch.setattr(o3_standard_value, "_MULTI_VALUE_STORAGE", False)
-        off = build_env()
-        assert on.schema.value_tables(PATIENT) and off.schema.value_tables(PATIENT) == ()
+    def test_nothing_caches_the_multi_result_across_schemas(self):
+        """Two schemas built one after the other, one with the Race flag set to No, answer each for itself."""
+        base = O3DataModel(str(FIXED_SCHEMA), clean=True)
+        data = copy.deepcopy(base.json_obj)
+        hits = [a for ke in data for a in ke["list_attributes"] if a["StringCode"] == "Patient_Race"]
+        assert len(hits) == 1
+        hits[0]["MoreThanOneValueAllowed"] = "No"
+        single = build_env(O3DataModel.from_dict(data, clean=True))
+        multi = build_env()
+        assert multi.schema.value_tables(PATIENT) and single.schema.value_tables(PATIENT) == ()
+        assert multi.schema.is_multi(PATIENT, "RaceId") and not single.schema.is_multi(PATIENT, "RaceId")
 
 
 # ------------------------------------------------------------------ O3Row and the builders
@@ -250,12 +247,6 @@ class TestOwnedSetsInRows:
         assert len(env.schema.value_tables(PLAN)) == 11
         assert set(by_table(built)[PLAN].sets) == {"AdaptationOrRevisionId"}
 
-    def test_with_the_switch_off_every_row_has_empty_sets(self):
-        model = O3DataModel(str(FIXED_SCHEMA), clean=True)
-        built = rows.build_bundle_rows(ebrt_bundle(), load_maps(), RowSchema(model))
-        assert all(row.sets == {} and row.shared_sets == {} for row in built)
-        assert "RaceId" in by_table(built)[PATIENT].owned and "TechniqueId" in by_table(built)[XRT_DETAILS].owned
-
 
 # ------------------------------------------------------------------ required multi attributes (D4, AC12)
 
@@ -275,14 +266,14 @@ class TestRequiredMultiAttributes:
         assert all(env.schema.required_multi_columns(t) == () for t in rows.WRITTEN_TABLES)
         assert required_column_gaps(env.schema) == []
 
-    def test_required_comes_from_the_attribute_column(self, multi_value_storage):
+    def test_required_comes_from_the_attribute_column(self):
         schema = required_env(XRT_TECH).schema
         assert schema.required_multi_columns(XRT_DETAILS) == ("TechniqueId",)
         assert schema.value_table(XRT_DETAILS, "TechniqueId").required is True
         assert schema.value_table(XRT_DETAILS, "IMRTLeafMotionId").required is False
         assert "TechniqueId" not in schema.required_columns(XRT_DETAILS)  # no NOT NULL column in the parent
 
-    def test_an_empty_set_is_missing(self, multi_value_storage):
+    def test_an_empty_set_is_missing(self):
         e = required_env(XRT_TECH)
         row = by_table(build(e, ebrt_bundle(technique="MODULAT_SCANNING")))[XRT_DETAILS]  # the map gives no technique
         assert row.sets["TechniqueId"] == ()
@@ -291,14 +282,14 @@ class TestRequiredMultiAttributes:
         full = by_table(build(e, ebrt_bundle()))[XRT_DETAILS]
         assert missing_required_values(full, e.schema) == ()
 
-    def test_the_shared_set_counts_for_a_required_shared_column(self, multi_value_storage):
+    def test_the_shared_set_counts_for_a_required_shared_column(self):
         e = required_env(XRT_DEV)
         row = by_table(build(e, ebrt_bundle()))[XRT_DETAILS]
         assert missing_required_values(row, e.schema) == ()
         assert missing_required_values(replace(row, shared_sets={"DeliveryDeviceId": ()}), e.schema) == (
             "DeliveryDeviceId",)
 
-    def test_required_column_gaps_cover_a_required_multi_attribute(self, multi_value_storage):
+    def test_required_column_gaps_cover_a_required_multi_attribute(self):
         schema = required_env(XRT_TECH).schema
         assert (XRT_DETAILS, "TechniqueId") in required_column_gaps(schema)  # no non-null source is declared
         sources = {**rows.NON_NULL_SOURCES, XRT_DETAILS: (XRT_TECH,)}
@@ -308,7 +299,7 @@ class TestRequiredMultiAttributes:
         assert (PLAN, "ImageGuidanceId") in required_column_gaps(
             gap_schema, {**rows.NON_NULL_SOURCES, PLAN: (*rows.NON_NULL_SOURCES[PLAN], "RTTreatedPlan_ImageGuidance")})
 
-    def test_the_writer_refuses_an_empty_required_set_before_any_statement(self, multi_value_storage):
+    def test_the_writer_refuses_an_empty_required_set_before_any_statement(self):
         e = required_env(XRT_TECH)
         mem = MemoryO3(e.schema)
         writer, result = write(mem, e, build(e, ebrt_bundle(technique="MODULAT_SCANNING")))
@@ -316,7 +307,7 @@ class TestRequiredMultiAttributes:
         assert result.reason == REFUSAL_REQUIRED.format(table=XRT_DETAILS, column="TechniqueId")
         assert mem.statements == [] and writer.counts[XRT_DETAILS].refused == 1
 
-    def test_a_required_set_with_a_value_is_written(self, multi_value_storage):
+    def test_a_required_set_with_a_value_is_written(self):
         e = required_env(XRT_TECH)
         mem = MemoryO3(e.schema)
         _, result = write(mem, e, build(e, ebrt_bundle()))

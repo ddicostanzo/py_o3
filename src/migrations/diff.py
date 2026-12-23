@@ -98,7 +98,7 @@ class ColumnDef:
     multi : bool
         Whether the attribute is stored in a value table (``is_multi_coded``, #270) instead of in this column. The
         entry stays a column of the parent table's snapshot, at the attribute's position, so toggles, removals,
-        renames and decisions keep working per (table, column). Always ``False`` while the multi-value switch is off.
+        renames and decisions keep working per (table, column).
     required : bool
         Only for a multi entry: ``AttributeToSQLColumn.required``, whether the current nullability rule would make the
         column NOT NULL. ``False`` on every other entry. A change in ``required`` alone is not a diff item.
@@ -682,7 +682,7 @@ def _snapshot_columns(creator: KeyElementTableCreator, element) -> tuple[ColumnD
     The table's generated columns in emission order: foreign key columns, then one entry per attribute.
 
     ``creator.columns`` leaves out the multi-coded attributes (their values live in a value table), so each is merged
-    back at its attribute's position; with the switch off there is none and the columns are the creator's own.
+    back at its attribute's position.
     """
     multi = {id(c.attribute): c for c in creator.multi_coded_attributes}
     if not multi:

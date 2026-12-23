@@ -52,6 +52,8 @@ class _Tree:
     identifiers fold to lower case."""
 
     def __init__(self, ddl: str):
+        # the tables as the DDL spells them (no table name of a buildable schema is long enough to be shortened)
+        self.logical = {name.lower(): name for name in re.findall(r"^CREATE TABLE (\w+) \(", ddl, re.M)}
         self.stmts = [raw.stmt for raw in pglast.parse_sql(ddl)]  # raises pglast.parser.ParseError on bad SQL
         self.columns: dict[str, set[str]] = {}  # plain tables -> lower-case column names
         self.like: dict[str, str] = {}  # history table -> the table it copies
@@ -78,6 +80,14 @@ class _Tree:
                 table[stmt.trigname] = stmt
             elif isinstance(stmt, ast.CreateFunctionStmt):
                 self.functions[_names(stmt.funcname)[-1]] = stmt
+
+    def history_name(self, table: str) -> str:
+        """The folded name of ``table``'s history table: ``<T>History``, shortened over 63 bytes (a value table of the
+        2026 schema, #270: ``HCO_SiteImgTrtUnitQA_SiteImgTrtUnitQARegulatoryRequirement``)."""
+        plain = f"{table}history"
+        if len(plain.encode()) <= _PG_NAMEDATALEN:
+            return plain  # the literal rule, for every table whose history name fits
+        return PSQLDialect.history_table_name(self.logical[table]).lower()
 
     def history_bearing(self) -> set[str]:
         return {t for t, cols in self.columns.items() if "historydatetime" in cols}
@@ -109,7 +119,7 @@ class TestEveryBuildableSchema:
         assert set(tree.columns) >= _PLAIN and not _PLAIN & bearing
         assert {"patient", "patientidentifierhash", "standardvalueslookup", "dvhingestsource"} <= bearing
         assert bearing == set(tree.columns) - _PLAIN
-        assert tree.like == {f"{t}history": t for t in bearing}
+        assert tree.like == {tree.history_name(t): t for t in bearing}
         assert set(tree.triggers) == bearing | set(tree.like)
         assert set(tree.added) == set(tree.like)
 
@@ -138,7 +148,7 @@ class TestEveryBuildableSchema:
             assert (capture.timing, capture.events, capture.row) == (after, upd | dele, True)
             # the history table is passed as the argument, and it is the table created LIKE this one
             (argument,) = _names(capture.args)
-            assert argument.lower() == f"{table}history"  # cast to regclass, it folds like an unquoted name
+            assert argument.lower() == tree.history_name(table)  # cast to regclass, it folds like an unquoted name
             assert tree.like[argument.lower()] == table
             assert (truncate.timing, truncate.events, truncate.row, truncate.args) == (before, trunc, False, None)
 

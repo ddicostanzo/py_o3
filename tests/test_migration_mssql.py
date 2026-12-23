@@ -36,6 +36,7 @@ from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
     MSSQL_MAX_LOOKUP_FOREIGN_KEYS,
     coded_columns,
     coded_foreign_key_name,
+    value_table_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator  # noqa: E402
 
@@ -358,7 +359,8 @@ def _syn_book():
 @functools.cache
 def _coded_attributes(schema):
     """(table, column) -> the attribute string code ``StandardValuesLookup.Attribute`` holds, for every coded column
-    of a schema built the way the tests here build it (``--phi-allowed``, no ``--clean``)."""
+    of a schema built the way the tests here build it (``--phi-allowed``, no ``--clean``). A multi-coded attribute's
+    column is on its value table (#270), so its key is (value table, column)."""
     model = create_model(str(REPO / schema), clean=False)
     attributes = {}
     for element in model.key_elements.values():
@@ -366,7 +368,8 @@ def _coded_attributes(schema):
         for attribute in element.list_attributes:
             column = AttributeToSQLColumn(attribute, True, MSSQL)
             if column.is_coded:
-                attributes[(table, column.column_name)] = leave_only_letters_numbers_or_underscore(
+                stored_in = value_table_name(table, column.column_name) if column.is_multi_coded else table
+                attributes[(stored_in, column.column_name)] = leave_only_letters_numbers_or_underscore(
                     attribute.string_code)
     assert set(attributes) == set(coded_columns(model, MSSQL, True)), "the coded columns of the schema differ"
     return attributes

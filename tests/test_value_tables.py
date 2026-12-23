@@ -1,7 +1,6 @@
 """Value-table DDL for coded attributes that allow several values (#270, task-02, AC2-AC6).
 
-Every test that needs the new storage turns the temporary switch on with the ``multi_value_storage`` fixture and
-builds its model inside the test, never from a module-scoped fixture. Synthetic data uses SYNTHETIC_ names.
+Every test builds its model inside the test, never from a module-scoped fixture. Synthetic data uses SYNTHETIC_ names.
 """
 from __future__ import annotations
 
@@ -93,8 +92,8 @@ def _count_lookup_fks(ddl: str) -> int:
 
 
 @pytest.fixture
-def ddl_2026(multi_value_storage):
-    """Both dialects' 2026 _Fixed DDL with the switch on, and the model that built it."""
+def ddl_2026():
+    """Both dialects' 2026 _Fixed DDL, and the model that built it."""
     model = _load(_FIXED_2026)
     return model, {s: "".join(_ddl(model, s, phi_allowed=True)) for s in _SERVERS}
 
@@ -235,7 +234,7 @@ class TestValueTableForeignKeys:
 
 
 class TestCodedColumnsAndTheLookupLimit:
-    def test_coded_columns_returns_the_value_table_pair_in_place(self, multi_value_storage):
+    def test_coded_columns_returns_the_value_table_pair_in_place(self):
         model = _load(_FIXED_2026)
         pairs = coded_columns(model, _MSSQL, True)
         assert len(pairs) == 218
@@ -245,17 +244,11 @@ class TestCodedColumnsAndTheLookupLimit:
             assert (value_table, column) in pairs
             assert value_table == value_table_name(parent, column)
 
-    def test_218_lookup_foreign_keys_with_the_switch_on(self, ddl_2026):
+    def test_218_lookup_foreign_keys(self, ddl_2026):
         _, ddl = ddl_2026
         assert _count_lookup_fks(ddl[_MSSQL]) == 218
 
-    def test_218_lookup_foreign_keys_with_the_switch_off(self):
-        model = _load(_FIXED_2026)
-        ddl = "".join(_ddl(model, _MSSQL, phi_allowed=True))
-        assert _count_lookup_fks(ddl) == 218
-        assert "CREATE TABLE Patient_Race" not in ddl  # the switch is off: no value table
-
-    def test_a_synthetic_model_with_254_coded_columns_some_multi_is_refused_and_253_passes(self, multi_value_storage):
+    def test_a_synthetic_model_with_254_coded_columns_some_multi_is_refused_and_253_passes(self):
         def elements(count_pairs: int, extra_plain: bool) -> list[dict]:
             built = [_ke(f"SYNTHETIC_E{i}", f"O3_{9100000 + i}_00001",
                          [_coded(f"SYNTHETIC_E{i}_Multi", f"O3_{9200000 + i}_00001", multi=True),
@@ -287,7 +280,7 @@ class TestNameCollisions:
 
     @pytest.mark.parametrize("server", _SERVERS)
     @pytest.mark.parametrize("other", ["SYNTHETIC_Plan_Tag", "SYNTHETIC_PLAN_TAG"])
-    def test_a_value_table_named_like_another_table_ignoring_case(self, multi_value_storage, server, other):
+    def test_a_value_table_named_like_another_table_ignoring_case(self, server, other):
         model = _model(self._plan(), _ke(other, "O3_9500009_00001", []))
         with pytest.raises(ValueError) as err:
             _ddl(model, server)
@@ -296,7 +289,7 @@ class TestNameCollisions:
 
     @pytest.mark.parametrize("server", _SERVERS)
     @pytest.mark.parametrize("other", ["SYNTHETIC_Plan_Tag", "SYNTHETIC_PLAN_TAG"])
-    def test_a_value_table_history_named_like_a_table(self, multi_value_storage, server, other):
+    def test_a_value_table_history_named_like_a_table(self, server, other):
         # the history table of value table Plan_Tag is Plan_TagHistory
         model = _model(self._plan(), _ke(f"{other}History", "O3_9500009_00001", []))
         with pytest.raises(ValueError) as err:
@@ -306,7 +299,7 @@ class TestNameCollisions:
         assert f"table '{other}History'" in message
 
     @pytest.mark.parametrize("server", _SERVERS)
-    def test_a_table_history_named_like_a_value_table(self, multi_value_storage, server):
+    def test_a_table_history_named_like_a_value_table(self, server):
         # key element SYNTHETIC_Plan_Tag has the history table SYNTHETIC_Plan_TagHistory = the value table of
         # attribute SYNTHETIC_Plan_TagHistory of SYNTHETIC_Plan
         model = _model(self._plan(attr="SYNTHETIC_TagHistory"), _ke("SYNTHETIC_Plan_Tag", "O3_9500009_00001", []))
@@ -316,7 +309,7 @@ class TestNameCollisions:
         assert "value table 'SYNTHETIC_Plan_TagHistory'" in str(err.value)
 
     @pytest.mark.parametrize("server", _SERVERS)
-    def test_two_equal_constraint_names_on_one_value_table(self, multi_value_storage, server):
+    def test_two_equal_constraint_names_on_one_value_table(self, server):
         # parent RaceId, column RaceId: the parent FK and the lookup FK are both fk_RaceId_Race_RaceId
         model = _model(_ke("RaceId", "O3_9500001_00001", [_coded("RaceId_Race", "O3_9600001_00001", multi=True)]))
         with pytest.raises(ValueError) as err:
@@ -325,7 +318,7 @@ class TestNameCollisions:
         assert "fk_RaceId_Race_RaceId" in message
         assert "parent table" in message and "StandardValuesLookup" in message
 
-    def test_two_equal_mssql_constraint_names_on_two_tables(self, multi_value_storage):
+    def test_two_equal_mssql_constraint_names_on_two_tables(self):
         # the relationship FK of A to B_A is fk_A_B_A; the parent FK of value table A_B (parent A) is too
         parent = _ke("A", "O3_9500001_00001", [_coded("A_B", "O3_9600001_00001", multi=True)], parents=("B_A",))
         model = _model(parent, _ke("B_A", "O3_9500002_00001", []))
@@ -337,7 +330,7 @@ class TestNameCollisions:
         assert "foreign key of value table 'A_B' to its parent table" in message
         _ddl(model, _PSQL)  # the two keys are on different tables, which PostgreSQL allows
 
-    def test_psql_value_table_names_equal_after_shortening(self, multi_value_storage):
+    def test_psql_value_table_names_equal_after_shortening(self):
         long_parent = "SYNTHETIC" + "P" * 61  # 70 bytes
         first = f"{long_parent}_Tag"
         shortened = PSQLDialect().identifier(first)
@@ -355,7 +348,7 @@ class TestNameCollisions:
         assert repr(shortened) in message
         _ddl(model, _MSSQL)  # 128 characters are not reached: no collision on SQL Server
 
-    def test_the_psql_backstop_names_include_value_tables(self, multi_value_storage):
+    def test_the_psql_backstop_names_include_value_tables(self):
         long_parent = "SYNTHETIC" + "P" * 61
         first = f"{long_parent}_Tag"
         prefix, digest = PSQLDialect().identifier(first).rsplit("_", 1)
@@ -366,7 +359,7 @@ class TestNameCollisions:
             _check_psql_ddl_names(model, include_patient_hash=False)
 
     @pytest.mark.parametrize("server", _SERVERS)
-    def test_a_primary_key_name_equal_to_a_table_name_is_refused(self, multi_value_storage, server):
+    def test_a_primary_key_name_equal_to_a_table_name_is_refused(self, server):
         # PK_SYNTHETIC_Plan_Tag shares the object namespace on SQL Server and the relation namespace (its index) on
         # PostgreSQL with a key element of that name
         model = _model(self._plan(), _ke("PK_SYNTHETIC_Plan_Tag", "O3_9500009_00001", []))
@@ -375,15 +368,10 @@ class TestNameCollisions:
         assert "the primary key of value table 'SYNTHETIC_Plan_Tag'" in str(err.value)
         assert "table 'PK_SYNTHETIC_Plan_Tag'" in str(err.value)
 
-    def test_a_clean_synthetic_model_builds_on_both_dialects(self, multi_value_storage):
+    def test_a_clean_synthetic_model_builds_on_both_dialects(self):
         model = _model(self._plan(), _ke("SYNTHETIC_Other", "O3_9500009_00001", []))
         for server in _SERVERS:
             assert "SYNTHETIC_Plan_Tag" in "".join(_ddl(model, server))
-
-    def test_nothing_is_refused_while_the_switch_is_off(self):
-        model = _model(self._plan(), _ke("SYNTHETIC_Plan_Tag", "O3_9500009_00001", []))
-        for server in _SERVERS:
-            _ddl(model, server)  # no value tables, so no new check runs
 
 
 class TestPostgresDDLParses:
@@ -424,7 +412,7 @@ class TestPostgresDDLParses:
 
 
 class TestKeyElementTableCreator:
-    def test_the_creator_leaves_multi_coded_columns_out_and_exposes_them(self, multi_value_storage):
+    def test_the_creator_leaves_multi_coded_columns_out_and_exposes_them(self):
         model = _load(_FIXED_2026)
         patient = KeyElementTableCreator(_MSSQL, model.key_elements["Patient"], True)
         patient.sql_table()
@@ -434,21 +422,14 @@ class TestKeyElementTableCreator:
         assert all(isinstance(c, AttributeToSQLColumn) and c.is_multi_coded for c in exposed)
         assert [c.table_name for c in patient.value_table_creators()] == ["Patient_Race"]
 
-    def test_with_the_switch_off_the_column_stays_and_nothing_is_exposed(self):
-        model = _load(_FIXED_2026)
-        patient = KeyElementTableCreator(_MSSQL, model.key_elements["Patient"], True)
-        patient.sql_table()
-        assert "RaceId" in [c.column_spec.name for c in patient.columns if hasattr(c, "column_spec")]
-        assert patient.multi_coded_attributes == [] and patient.value_table_creators() == []
-
-    def test_a_table_whose_attributes_are_all_multi_keeps_its_identity_and_history_columns(self, multi_value_storage):
+    def test_a_table_whose_attributes_are_all_multi_keeps_its_identity_and_history_columns(self):
         model = _model(_ke("SYNTHETIC_Only", "O3_9500001_00001",
                            [_coded("SYNTHETIC_Only_Tag", "O3_9600001_00001", multi=True)]))
         text = KeyElementTableCreator(_MSSQL, model.key_elements["SYNTHETIC_Only"]).sql_table()
         assert text.startswith("CREATE TABLE SYNTHETIC_Only (\nSYNTHETIC_OnlyId INT IDENTITY(1, 1)")
         assert "TagId" not in text and "HistoryUser" in text
 
-    def test_a_placeholder_only_multi_attribute_stays_a_plain_column(self, multi_value_storage):
+    def test_a_placeholder_only_multi_attribute_stays_a_plain_column(self):
         attr = _attr("SYNTHETIC_Elem_Ref", "O3_9600001_00001", values=("Reference System(s) for Values: SYNTHETIC",))
         attr["MoreThanOneValueAllowed"] = "Yes"
         model = _model(_ke("SYNTHETIC_Elem", "O3_9500001_00001", [attr]))
@@ -456,13 +437,13 @@ class TestKeyElementTableCreator:
 
 
 class TestValueTableCreator:
-    def test_it_refuses_an_uncoded_attribute(self, multi_value_storage):
+    def test_it_refuses_an_uncoded_attribute(self):
         model = _model(_ke("SYNTHETIC_Elem", "O3_9500001_00001", [_attr("SYNTHETIC_Elem_Plain", "O3_9600001_00001")]))
         column = AttributeToSQLColumn(model.key_elements["SYNTHETIC_Elem"].list_attributes[0], False, _MSSQL)
         with pytest.raises(ValueError, match="SYNTHETIC_Elem_Plain"):
             ValueTableCreator(_MSSQL, "SYNTHETIC_Elem", column)
 
-    def test_the_psql_primary_key_name_is_shortened(self, multi_value_storage):
+    def test_the_psql_primary_key_name_is_shortened(self):
         parent = "SYNTHETIC" + "P" * 61
         model = _model(_ke(parent, "O3_9500001_00001", [_coded(f"{parent}_Tag", "O3_9600001_00001", multi=True)]))
         (creator,) = value_table_creators(model, _PSQL)
@@ -486,11 +467,10 @@ class TestRequired:
         return result
 
     @pytest.mark.parametrize("phi_allowed", [False, True])
-    def test_required_equals_not_null_for_every_attribute_and_multi_ones_keep_their_old_answer(
-            self, monkeypatch, phi_allowed):
+    def test_required_equals_not_null_for_every_attribute_and_multi_ones_keep_their_old_answer(self, phi_allowed):
         model = _load(_FIXED_2026)
-        before = self._not_null_by_name(model, phi_allowed)  # the switch is off: today's columns
-        monkeypatch.setattr("base.o3_standard_value._MULTI_VALUE_STORAGE", True)
+        # a multi column object still renders the text its parent column had (NOT NULL or not): ``required`` is that
+        before = self._not_null_by_name(model, phi_allowed)
         multi_required = set()
         for key_element in model.key_elements.values():
             creator = KeyElementTableCreator(_MSSQL, key_element, phi_allowed)
@@ -503,7 +483,7 @@ class TestRequired:
         assert ("SysTherCycleDrugsChemo", "DrugNameId") in multi_required
         assert ("HCO_SiteStaff", "SiteStaffTypeId") in multi_required
 
-    def test_the_2026_fixed_schema_has_22_required_multi_attributes(self, multi_value_storage):
+    def test_the_2026_fixed_schema_has_22_required_multi_attributes(self):
         model = _load(_FIXED_2026)
         required = [(creator.table_name, column.column_name)
                     for key_element in model.key_elements.values()

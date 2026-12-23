@@ -31,7 +31,6 @@ from dicom_ingest.coded_values import (
     XRT_TABLE,
     code_for,
     delivery_device_for,
-    delivery_device_is_multi,
     normalize_delivery_device_map,
     position_to_o3,
     structure_type_to_o3,
@@ -50,7 +49,6 @@ _SELECT_PLAN = (
     "SELECT p.RTTreatedPlanId, c.PatientId FROM RTTreatedPlan p "
     "JOIN RTCourse c ON c.RTCourseId = p.RTCourseId WHERE p.DicomPlanUID = ?"
 )
-_UPDATE_EBRT = "UPDATE RTTreatedPlanDetailsXRT SET DeliveryDeviceId = ?, HistoryUser = ? WHERE RTTreatedPlanId = ?"
 # The Delivery Device value set (#270 D5, D8, D9). Table and column names come from the DDL rules; every value is
 # a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
 # (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
@@ -391,12 +389,7 @@ class O3Writer:
         if device is None:
             self._warn(facts, "machine not in delivery device map, EBRT row skipped")
             return
-        if delivery_device_is_multi():  # asked per write, never cached (#270 temporary switch)
-            self._replace_device_sets(cur, facts, plan_id, device)
-            return
-        cur.execute(_UPDATE_EBRT, device, HISTORY_USER, plan_id)
-        if cur.rowcount == 0:
-            self._warn(facts, "no EBRT row for plan, skipped")
+        self._replace_device_sets(cur, facts, plan_id, device)
 
     def _replace_device_sets(self, cur: Any, facts: PlanFacts, plan_id: Any, device: str) -> None:
         """Make the Delivery Device set of every XRT row of the plan equal to ``{device}`` (D8), in the plan's

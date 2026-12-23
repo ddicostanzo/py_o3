@@ -321,7 +321,7 @@ class MemoryO3(WriterFakeDb):
     run finds the sidecar rows and current values the first run left. Statements it does not know are answered with
     no rows (an adopt SELECT finds nothing).
 
-    Value tables (#270, switch on) are stored apart from ``tables``: ``values[value table][(parent id, code)]`` is the
+    Value tables (#270) are stored apart from ``tables``: ``values[value table][(parent id, code)]`` is the
     row (``HistoryUser``). It answers the set SELECT by parent id, the value-table INSERT (no OUTPUT; a repeated
     (parent id, code) raises an ``IntegrityError`` like the primary key), the ``HistoryUser`` stamp UPDATE and the
     DELETE, which appends ``(value table, parent id, code, HistoryUser at the DELETE)`` to ``removed`` (what history

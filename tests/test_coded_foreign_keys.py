@@ -21,7 +21,10 @@ from api.workflow import (
     coded_foreign_key_constraints,
     ddl_commands,
     foreign_key_constraints,
+    value_table_creators,
+    value_table_parent_foreign_keys,
 )
+from base.o3_standard_value import is_multi_coded
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import column_name_for
 from sql.data_model_to_sql.foreign_keys import (
@@ -30,6 +33,7 @@ from sql.data_model_to_sql.foreign_keys import (
     check_lookup_foreign_key_limit,
     coded_columns,
     coded_foreign_key_name,
+    value_table_name,
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialects import get_dialect
@@ -67,14 +71,21 @@ def ddl_2026(model_2026) -> dict[SupportedSQLServers, list[str]]:
 
 
 def _coded_pairs_from_columns(model: O3DataModel, sql_type: SupportedSQLServers) -> list[tuple[str, str]]:
-    """The (table, column) pairs whose generated column type is the coded varchar(32): the column side of the contract."""
+    """The (table, column) pairs whose generated column type is the coded varchar(32): the column side of the contract.
+
+    A multi-coded attribute's column is on its value table (#270): the pair is (value table, column), in attribute
+    order."""
     short = get_dialect(sql_type).string_type_short(32)
     pairs = []
     for ke in model.key_elements.values():
         creator = KeyElementTableCreator(sql_type, ke)
         creator.sql_table()
-        pairs += [(creator.table_name, c.column_spec.name) for c in creator.columns
-                  if getattr(c, "is_coded", False) and c.column_spec.sql_type == short]
+        value_table_of = {id(vt.column.attribute): vt.table_name for vt in creator.value_table_creators()}
+        order = {id(attribute): i for i, attribute in enumerate(ke.list_attributes)}
+        columns = [c for c in creator.columns if getattr(c, "is_coded", False)] + creator.multi_coded_attributes
+        columns.sort(key=lambda c: order[id(c.attribute)])
+        pairs += [(value_table_of.get(id(c.attribute), creator.table_name), c.column_spec.name) for c in columns
+                  if c.column_spec.sql_type == short]
     return pairs
 
 
@@ -90,9 +101,16 @@ class TestCodedColumnSet:
 
     def test_fk_set_equals_the_standard_value_codes_predicate(self, model_2026):
         codes = StandardValueCodes(model_2026)
-        expected = [(KeyElementTableCreator(_MSSQL, ke).table_name, column_name_for(a.string_code, True))
-                    for ke in model_2026.key_elements.values() for a in ke.list_attributes
-                    if codes.is_coded(a.string_code)]
+        expected = []
+        for ke in model_2026.key_elements.values():
+            table = KeyElementTableCreator(_MSSQL, ke).table_name
+            for a in ke.list_attributes:
+                if codes.is_coded(a.string_code):
+                    column = column_name_for(a.string_code, True)
+                    # a multi-coded attribute's foreign key is on its value table (#270)
+                    expected.append((value_table_name(table, column) if is_multi_coded(a) else table, column))
+        assert len(expected) == 218
+        assert sum(1 for t, _ in expected if t not in model_2026.key_elements_by_string_code) == 79
         assert coded_columns(model_2026, _MSSQL) == expected
 
     @pytest.mark.parametrize("path, clean, expected", [(_RESOURCES / "O3_20261106.json", False, 236),
@@ -192,7 +210,9 @@ class TestNamingFunction:
 
     def test_2026_fixed_has_real_names_over_63_bytes_that_psql_shortens(self, model_2026):
         long_logical = [(t, c) for t, c in coded_columns(model_2026, _PSQL) if len(f"fk_{t}_{c}".encode()) > 63]
-        assert len(long_logical) == 9
+        # 9 on key element tables, as before, and 35 more on value tables (their names are longer: #270)
+        assert len(long_logical) == 44
+        assert sum(1 for t, _ in long_logical if t in model_2026.key_elements_by_string_code) == 9
         for t, c in long_logical:
             assert len(coded_foreign_key_name(t, c, _PSQL).encode()) <= 63
             assert coded_foreign_key_name(t, c, _MSSQL) == f"fk_{t}_{c}"
@@ -265,7 +285,12 @@ class TestDdlCommands:
         relationship = foreign_key_constraints(model_2026, sql_type)
         first_rel = commands.index(relationship[0])
         assert commands[first_rel:first_rel + len(relationship)] == relationship
-        assert first_rel + len(relationship) == coded[0]
+        # the value tables' parent foreign keys (#270) sit between the relationship FKs and the coded block
+        parent_fks = value_table_parent_foreign_keys(value_table_creators(model_2026, sql_type, True), sql_type)
+        assert len(parent_fks) == 79
+        after_rel = first_rel + len(relationship)
+        assert commands[after_rel:after_rel + len(parent_fks)] == parent_fks
+        assert after_rel + len(parent_fks) == coded[0]
         assert commands[coded[0]:coded[-1] + 1] == coded_foreign_key_constraints(model_2026, sql_type)
 
     @pytest.mark.parametrize("sql_type", _SERVERS)

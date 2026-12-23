@@ -137,21 +137,26 @@ def _plan(schema: RowSchema, position: str | None = SUPINE, uid: str | None = "S
 
 
 def _xrt(schema: RowSchema, device: str | None = LINAC) -> O3Row:
+    """An XRT details row: Energy is a column; Technique and the shared Delivery Device are value-table sets (#270)."""
     c = schema.column
     return O3Row(table=XRT_DETAILS, natural_key={}, natural_scope="parent", source_table="DimPlan",
                  source_key="7001", patient_source_key="5001",
-                 owned={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"): o3code(XRT_TECH, "IMRT")},
-                 shared={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice"): device},
-                 parent=RowRef(PLAN, "7001"), parent_column=schema.parent_column(XRT_DETAILS, PLAN))
+                 owned={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Energy"): "X06"}, shared={},
+                 parent=RowRef(PLAN, "7001"), parent_column=schema.parent_column(XRT_DETAILS, PLAN),
+                 sets={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"): (o3code(XRT_TECH, "IMRT"),)},
+                 shared_sets={c(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice"):
+                              () if device is None else (device,)})
 
 
 def _brachy(schema: RowSchema) -> O3Row:
     c = schema.column
     return O3Row(table=BRACHY_DETAILS, natural_key={}, natural_scope="parent", source_table="DimPlan",
                  source_key="7001", patient_source_key="5001",
-                 owned={c(BRACHY_DETAILS, "RTTreatedPlanDetailsBrachytherapy_Technique"): o3code(BRACHY_TECH, "INSTIT")},
+                 owned={c(BRACHY_DETAILS, "RTTreatedPlanDetailsBrachytherapy_Energy"): "Ir-192"},
                  shared={}, parent=RowRef(PLAN, "7001"),
-                 parent_column=schema.parent_column(BRACHY_DETAILS, PLAN))
+                 parent_column=schema.parent_column(BRACHY_DETAILS, PLAN),
+                 sets={c(BRACHY_DETAILS, "RTTreatedPlanDetailsBrachytherapy_Technique"):
+                       (o3code(BRACHY_TECH, "INSTIT"),)})
 
 
 def _target(schema: RowSchema) -> O3Row:
@@ -207,7 +212,11 @@ class TestInsertAndTransaction:
         assert result == PatientResult(committed=True, reason=None, refused_table=None, skips=())
         order = [re.match(r"INSERT INTO (\w+) ", s).group(1) for s, _ in db.statements
                  if s.startswith("INSERT INTO") and "AriaSourceKey" not in s]
-        assert order == [PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, TARGET_DOSE]
+        # a row's value-table sets follow the row's own INSERT, before its children (#270)
+        technique = schema.value_table(XRT_DETAILS, schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"))
+        device = schema.value_table(XRT_DETAILS, schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice"))
+        assert order == [PATIENT, PATIENT_INFORMATION, COURSE, PLAN, XRT_DETAILS, technique.name, device.name,
+                         TARGET_DOSE]
         assert conn.commits == 1 and conn.rollbacks == 0
         assert db.events[-1] == "COMMIT" and db.events.count("COMMIT") == 1
 
@@ -277,7 +286,7 @@ class TestInsertAndTransaction:
         writer.write_patient([_patient(schema), _course(schema), _plan(schema), _xrt(schema)])
         by_table = {p[2]: p for _, p in db.sql("INSERT INTO AriaSourceKey")}
         assert json.loads(by_table[PLAN][5]) == {position: SUPINE}
-        assert json.loads(by_table[XRT_DETAILS][5]) == {device: LINAC}
+        assert json.loads(by_table[XRT_DETAILS][5]) == {device: [LINAC]}  # a set (#270): a list of codes
         assert by_table[PATIENT][5] is None
 
     def test_counts_per_table(self, writer, schema):
@@ -612,27 +621,52 @@ class TestSharedColumns:
         assert sql.startswith(f"UPDATE {PLAN} SET ") and "Name = ?" in sql and f"{pos} = ?" in sql
         assert sql.count("HistoryUser") == 1
 
-    def test_xrt_delivery_device_follows_the_same_rule(self, writer, db, schema):
+    def _device_table(self, schema):
         device = schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_DeliveryDevice")
+        return device, schema.value_table(XRT_DETAILS, device).name
+
+    def test_xrt_delivery_device_follows_the_same_rule(self, writer, db, schema):
+        """The shared Delivery Device is a set in its value table (#270): a stored set that differs from the loader's
+        last one (here ``kV`` against ``Ring Linac``) is left alone, and nothing is written for it."""
+        device, table = self._device_table(schema)
         row = _xrt(schema, device=LINAC)
-        _known(db, row, 42, _current(row, **{device: KV}), shared={device: RING_LINAC})
+        _known(db, row, 42, _current(row), shared={device: [RING_LINAC]})
+        db.when(f"SELECT {device} FROM {table} WHERE", [(KV,)])
         writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
         assert not _updates(db, XRT_DETAILS)
+        assert not db.sql(f"INSERT INTO {table}") and not db.sql(f"DELETE FROM {table}")
+        assert not db.sql(f"UPDATE {table} SET")
+
+    def test_xrt_delivery_device_is_replaced_when_the_stored_set_is_the_loaders_last_one(self, writer, db, schema):
+        device, table = self._device_table(schema)
+        row = _xrt(schema, device=LINAC)
+        _known(db, row, 42, _current(row), shared={device: [RING_LINAC]})
+        db.when(f"SELECT {device} FROM {table} WHERE", [(RING_LINAC,)])
+        writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
+        assert not _updates(db, XRT_DETAILS)  # the parent row is never updated for a set
+        (_, inserted), = db.sql(f"INSERT INTO {table}")
+        assert inserted[1] == LINAC
+        (_, removed), = db.sql(f"DELETE FROM {table}")
+        assert removed[1] == RING_LINAC
 
     def test_built_shared_values_are_codes(self, schema):
-        """The rows the loader builds hold codes, so SharedValues never holds a value name (#253)."""
+        """The rows the loader builds hold codes, so SharedValues never holds a value name (#253). The Delivery Device
+        is a set (#270), so it is in ``shared_sets`` and not in ``shared``."""
         built = build(ebrt_bundle(), load_maps(), schema)
         by = {r.table: r for r in built.rows}
         shared = {**by[PLAN].shared, **by[XRT_DETAILS].shared}
-        assert set(shared) == {"PatientPositionId", "DeliveryDeviceId"}
+        assert set(shared) == {"PatientPositionId"} and by[XRT_DETAILS].shared == {}
         assert all(CODE_RE.fullmatch(v) for v in shared.values())
+        assert set(by[XRT_DETAILS].shared_sets) == {"DeliveryDeviceId"}
+        assert all(CODE_RE.fullmatch(v) for codes in by[XRT_DETAILS].shared_sets.values() for v in codes)
 
     def test_sidecar_shared_values_hold_codes_written_through_the_writer(self, writer, db, schema):
         built = build(ebrt_bundle(), load_maps(), schema)
         writer.write_patient(list(built.rows))
         stored = {p[2]: json.loads(p[5]) for _, p in db.sql("INSERT INTO AriaSourceKey") if p[5]}
-        assert stored == {PLAN: {"PatientPositionId": SUPINE}, XRT_DETAILS: {"DeliveryDeviceId": LINAC}}
-        assert all(CODE_RE.fullmatch(v) for values in stored.values() for v in values.values())
+        assert stored == {PLAN: {"PatientPositionId": SUPINE}, XRT_DETAILS: {"DeliveryDeviceId": [LINAC]}}
+        assert all(CODE_RE.fullmatch(v) for values in stored.values() for code in values.values()
+                   for v in ([code] if isinstance(code, str) else code))
 
     def test_a_code_ingest_dicom_wrote_is_compared_as_a_code(self, writer, db, schema):
         """ingest-dicom stores codes too: a held code that is not the loader's last one is left alone; the loader's
@@ -686,10 +720,14 @@ class TestDetailsTypeConflict:
     def test_a_details_row_the_loader_already_owns_is_still_updated(self, writer, db, schema):
         row = _xrt(schema)
         db.when(f"FROM {BRACHY_DETAILS} WHERE", [(1,)])
-        technique = schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique")
-        _known(db, row, 42, _current(row, **{technique: "VMAT"}))
+        energy = schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Energy")
+        _known(db, row, 42, _current(row, **{energy: "X05"}))
         result = writer.write_patient([_patient(schema), _course(schema), _plan(schema), row])
         assert result.skips == () and len(_updates(db, XRT_DETAILS)) == 1
+        # the Technique set (a value table since #270) is written too: it was empty, so its code is inserted
+        technique = schema.value_table(XRT_DETAILS, schema.column(XRT_DETAILS, "RTTreatedPlanDetailsXRT_Technique"))
+        (_, inserted), = db.sql(f"INSERT INTO {technique.name}")
+        assert inserted[1] == o3code(XRT_TECH, "IMRT")
 
 
 # ------------------------------------------------------------------ refusals and errors

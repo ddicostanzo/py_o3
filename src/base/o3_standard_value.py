@@ -21,10 +21,6 @@ _MULTI_FLAGS = frozenset({
 })
 _SINGLE_FLAGS = frozenset({'', 'no'})
 
-# Temporary switch (#270 task-01, removed by task-09): while False, ``is_multi_coded`` is always False, so no
-# consumer changes behaviour. Tests turn it on with the ``multi_value_storage`` fixture. Nothing else reads it.
-_MULTI_VALUE_STORAGE = False
-
 
 class O3StandardValue:
     """
@@ -148,8 +144,7 @@ def is_multi_coded(attribute: O3Attribute) -> bool:
     """
     Whether the attribute is stored in a value table: coded (``is_coded``) and multi (``allows_multiple_values``).
 
-    Always False while the temporary switch ``_MULTI_VALUE_STORAGE`` is off (#270 task-01). The result is never cached:
-    callers evaluate it per use.
+    The result is never cached: callers evaluate it per use.
 
     Parameters
     ----------
@@ -161,7 +156,7 @@ def is_multi_coded(attribute: O3Attribute) -> bool:
     bool
         True when the attribute gets value-table storage
     """
-    return _MULTI_VALUE_STORAGE and is_coded(attribute) and allows_multiple_values(attribute)
+    return is_coded(attribute) and allows_multiple_values(attribute)
 
 
 if __name__ == "__main__":

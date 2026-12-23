@@ -7,6 +7,7 @@ base/ functions, and one test checks that they agree on every attribute of every
 """
 from __future__ import annotations
 
+import re
 import warnings
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -19,12 +20,13 @@ from base.o3_standard_value import (
     O3StandardValue,
     has_standard_values,
     is_coded,
+    is_multi_coded,
     is_placeholder_value,
 )
 from helpers.enums import SupportedSQLServers
 from migrations.diff import snapshot_model
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
-from sql.data_model_to_sql.foreign_keys import coded_columns
+from sql.data_model_to_sql.foreign_keys import coded_columns, value_table_name
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from tests.test_attribute_to_column import _BUILDABLE, _make_attribute
 
@@ -175,12 +177,19 @@ class TestBuildableSchemas:
         assert len(coded_columns(_load(schema, clean), _MSSQL)) == expected
 
     def test_every_consumer_agrees_on_every_attribute(self, model_and_mode):
-        """AttributeToSQLColumn.is_coded, coded_columns, StandardValueCodes and the snapshot say the same."""
+        """AttributeToSQLColumn.is_coded, coded_columns, StandardValueCodes and the snapshot say the same.
+
+        A multi-coded attribute's pair is the value table's (``value_table_name``, column), not the parent's (#270),
+        and the snapshot's coded foreign keys (the lookup FKs of its tables) are that same set."""
         model, _ = model_and_mode
         in_fk_set = set(coded_columns(model, _MSSQL))
         codes = StandardValueCodes(model)
         snapshot = snapshot_model(model)
-        seen = coded = 0
+        snapshot_fk_set = {(fk.table, re.search(r"FOREIGN KEY \((\w+)\)", fk.text).group(1))
+                           for t in snapshot.tables.values() for fk in t.foreign_keys
+                           if fk.referenced_table == "StandardValuesLookup"}
+        assert snapshot_fk_set == in_fk_set
+        seen = coded = multi = 0
         for ke in model.key_elements.values():
             table = KeyElementTableCreator(_MSSQL, ke).table_name
             columns = {c.name: c for c in snapshot.tables[table].columns}
@@ -188,13 +197,19 @@ class TestBuildableSchemas:
                 col = AttributeToSQLColumn(attr, False, _MSSQL)
                 expected = is_coded(attr)
                 assert col.is_coded is expected, attr.string_code
-                assert ((table, col.column_name) in in_fk_set) is expected, attr.string_code
+                is_multi = is_multi_coded(attr)
+                pair = (value_table_name(table, col.column_name) if is_multi else table, col.column_name)
+                assert (pair in in_fk_set) is expected, attr.string_code
+                assert ((table, col.column_name) in in_fk_set) is (expected and not is_multi), attr.string_code
+                assert col.is_multi_coded is is_multi, attr.string_code
+                assert columns[col.column_name].multi is is_multi, attr.string_code
                 assert codes.is_coded(attr.string_code) is expected, attr.string_code
                 assert columns[col.column_name].coded is expected, attr.string_code
                 assert col.column_name.endswith("Id") is has_standard_values(attr), attr.string_code
                 seen += 1
                 coded += expected
-        assert seen > 300 and coded > 100
+                multi += is_multi
+        assert seen > 300 and coded > 100 and multi > 50
 
     def test_raw_releases_have_placeholder_only_attributes(self):
         counts = {}

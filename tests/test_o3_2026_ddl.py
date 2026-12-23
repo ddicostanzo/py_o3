@@ -11,10 +11,12 @@ import warnings
 import pytest
 
 from api.data_model import O3DataModel
-from base.o3_standard_value import is_coded
+from base.o3_standard_value import is_coded, is_multi_coded
 from cli import main
 from helpers.enums import SupportedSQLServers
+from migrations.diff import snapshot_model
 from sql.data_model_to_sql.attribute_to_column import column_name_for
+from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialects import get_dialect
 
@@ -137,6 +139,20 @@ def test_fixed_ddl_identical_with_and_without_clean(gen, server):  # AC5
     assert gen(_FIXED, server, False)[0] == clean[:-len("'clean,include_lookup');\n")] + "'include_lookup');\n"
 
 
+# the value tables (#270) that exist only with the raw schema: its Energy attribute of XRT, Brachytherapy,
+# Radiopharmaceutical and HCO_SiteImgTrtUnitQA is multi-coded, and the _Fixed schema makes each a plain column
+_RAW_ONLY_VALUE_TABLES = {
+    "RTTreatedPlanDetailsXRT_Energy", "RTTreatedPlanDetailsBrachytherapy_Energy",
+    "RTTreatedPlanDetailsRadiopharmaceutical_Energy", "HCO_SiteImgTrtUnitQA_SiteImgTrtUnitQAEnergy",
+}
+# the 5 rule-6 columns that are multi-coded (#270): they are no parent columns, so rule 6 shows only in the value
+# table's ``required`` flag (the snapshot's), while the value tables of the two schemas are identical
+_RULE6_MULTI = {
+    ("RTTreatedPlan", "AdaptationOrRevisionId"),
+    ("RTTreatedPlanDetailsXRT", "TechniqueId"), ("RTTreatedPlanDetailsXRT", "DeliveryDeviceId"),
+    ("RTTreatedPlanDetailsBrachytherapy", "TechniqueId"), ("RTTreatedPlanDetailsBrachytherapy", "DeliveryDeviceId"),
+}
+
 # (table, column) of the 21 columns that rule 6 (tools/fix_o3_schema.py, spec 2026-12-04 section 6.1) makes nullable;
 # a coded attribute's column carries the ``Id`` suffix
 _RULE6 = [
@@ -159,11 +175,13 @@ def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_colum
     assert len(_RULE6) == 21 and len(set(_RULE6)) == 21
     raw = _columns(gen(raw_plus_edits, server, False)[0])
     fixed = _columns(gen(_FIXED, server, False)[0])
-    assert raw.keys() == fixed.keys()
+    # the 4 Energy value tables exist only with the raw schema; the table keys are compared without them
+    assert raw.keys() - fixed.keys() == _RAW_ONLY_VALUE_TABLES and not fixed.keys() - raw.keys()
+    assert {t: cols for t, cols in raw.items() if t not in _RAW_ONLY_VALUE_TABLES}.keys() == fixed.keys()
 
     diff = {
         (t, c): (raw[t].get(c), fixed[t].get(c))
-        for t in raw
+        for t in fixed
         for c in raw[t].keys() | fixed[t].keys()
         if raw[t].get(c) != fixed[t].get(c)
     }
@@ -177,17 +195,48 @@ def test_raw_plus_edits_vs_fixed_differ_in_the_30_columns_and_the_21_rule6_colum
     coded_ids = {(KeyElementTableCreator(server_type, ke).table_name,
                   column_name_for(a.string_code, True))
                  for ke in raw_model.key_elements.values() for a in ke.list_attributes if is_coded(a)}
+    multi_ids = {(KeyElementTableCreator(server_type, ke).table_name,
+                  column_name_for(a.string_code, True))
+                 for ke in raw_model.key_elements.values() for a in ke.list_attributes if is_multi_coded(a)}
     # the former ...Id column: a coded one stores a code (#253), a placeholder-only one keeps the String type (#258)
     coded_type = dialect.string_type_short(32)
     plain_type = dialect.type_map["String"]
+    raw_snapshot = snapshot_model(raw_model, phi_allowed=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fixed_snapshot = snapshot_model(O3DataModel(_FIXED, clean=False), phi_allowed=False)
     expected = {}
+    multi_former: set[str] = set()
     for row in _CHANGED:
         table, name, typed = row[0], row[1], row[col]
         null = "NOT NULL" if typed.endswith("NOT NULL") or (table, name) in _RULE6_IN_CHANGED else "NULL"
         expected[(table, name)] = (None, typed)  # new typed/plain column
         former_type = coded_type if (table, name + "Id") in coded_ids else plain_type
+        if (table, name + "Id") in multi_ids:
+            # the former ...Id attribute is multi-coded: it is no parent column but a value table, which exists only in
+            # the raw DDL (_RAW_ONLY_VALUE_TABLES). What the former column pinned is asserted on that value table: its
+            # value column is the coded type, NOT NULL, and the snapshot's ``required`` keeps the old NOT NULL / NULL
+            vt = value_table_name(table, name + "Id")
+            multi_former.add(vt)
+            assert raw[vt][name + "Id"].strip().rstrip(",") == f"{coded_type} NOT NULL", vt
+            entry = {c.name: c for c in raw_snapshot.tables[table].columns}[name + "Id"]
+            assert (entry.multi, entry.required) == (True, null == "NOT NULL"), vt
+            continue
         expected[(table, name + "Id")] = (f"{former_type} {null}", None)  # the former ...Id column
+    assert multi_former == _RAW_ONLY_VALUE_TABLES  # by name: exactly the 4 Energy attributes
+    assert multi_ids & {(t, c) for t, c in _RULE6} == _RULE6_MULTI  # exactly the 5 multi rule-6 columns
     for table, name in _RULE6:
+        if (table, name) in _RULE6_MULTI:
+            # rule 6 made the attribute optional: the snapshot's ``required`` flag shows it (True before, False in
+            # _Fixed), the column is on no parent table, and the value tables of the two DDLs are identical
+            before = {c.name: c for c in raw_snapshot.tables[table].columns}[name]
+            after = {c.name: c for c in fixed_snapshot.tables[table].columns}[name]
+            assert (before.multi, before.required) == (True, True), (table, name)
+            assert (after.multi, after.required) == (True, False), (table, name)
+            assert name not in raw[table] and name not in fixed[table]
+            vt = value_table_name(table, name)
+            assert raw[vt] == fixed[vt] and vt in raw and vt not in _RAW_ONLY_VALUE_TABLES
+            continue
         if (table, name) in _RULE6_IN_CHANGED:
             assert expected[(table, name)][1].endswith(" NULL") and not expected[(table, name)][1].endswith("NOT NULL")
             continue

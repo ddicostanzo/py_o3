@@ -446,3 +446,123 @@ only).
   fails at run time, atomically).
 - W5-N3 (deferred): `test_copy_with_a_multi_side_is_refused_at_validation` matches `Exception` with an alternation;
   pin `DecisionsError` and the copy-toggle message per direction.
+
+## task-09
+
+- The switch is gone: `is_multi_coded` is `is_coded(a) and allows_multiple_values(a)`; `_MULTI_VALUE_STORAGE` and the
+  `multi_value_storage` fixture are removed from `src/` and `tests/` (the grep finds nothing). `tests/conftest.py`
+  keeps only the `sys.path` line.
+- Files changed outside the plan's list (each broke, or went stale, only because storage is on):
+  - `src/dicom_ingest/coded_values.py`: `delivery_device_is_multi()` and the cached `_delivery_device_attribute()` are
+    removed (the Delivery Device is always multi in the packaged schema, and `o3_writer` was their only caller). The
+    clean-model load they cost per process is gone too. `functools` and `O3DataModel` stay (`standard_value_codes`).
+  - Docstring-only edits of stale "while the switch is off" wording: `src/migrations/diff.py`,
+    `src/aria_load/rows.py`, `src/sql/data_model_to_sql/table_generator.py`.
+  - `tests/test_migration_mssql.py` (a task-10 container module): only the helper `_coded_attributes`, which
+    `tests/test_migration_coverage_local.py` calls. A multi column now keys on (value table, column). Its
+    container-only consumers (`_assert_coded_foreign_keys`, `_assert_codes_join_their_attribute`) now read value
+    tables and have not run locally: **task-10 must check them**. The module's other seeds and catalog checks are
+    untouched.
+  - `tests/test_psql_history.py`, `tests/test_coded_foreign_keys.py`, `tests/test_dicom_o3_writer.py` are in the
+    plan's list; `tests/test_value_tables.py`, `tests/test_migration_value_tables_*`, `tests/test_multi_value.py` too.
+- Listed files that needed no change: `tests/test_workflow.py`, `test_table_generator.py`,
+  `test_attribute_to_column.py`, `test_o3_attribute.py`, `test_foreign_keys.py`, `test_psql_identifier_length.py`,
+  `test_cli.py`, `test_migration_decisions.py`, `test_migration_fixtures.py`, `test_migration_cli.py`,
+  `test_migration_releases.py`, `tests/aria_load/test_runner.py`, `test_cli.py`, `test_required_columns.py`,
+  `tests/test_dicom_ingest_cli.py` (they passed unchanged with storage on; none pins a multi column).
+  `tests/test_migration_coverage_local.py` needed no edit of its own (fixed through the helper above).
+- `src/dicom_ingest/o3_writer.py`: `_UPDATE_EBRT` and its single-column branch are removed; `_update_ebrt` calls
+  `_replace_device_sets` directly. The "no EBRT row for plan, skipped" warning (an empty XRT row list) is unchanged.
+- Removed switch tests (their only subject was the switch; a part that still holds was kept as a test, noted):
+  - `tests/test_multi_value.py`: `test_switch_defaults_to_off`, `test_always_false_while_the_switch_is_off`,
+    `test_fixture_restores_the_switch`, `test_only_the_predicate_module_reads_the_switch` (the switch is gone);
+    `test_off_does_not_even_read_the_flag` (a bad flag is read now: replaced by
+    `test_a_flag_that_reads_as_neither_form_raises_on_a_coded_attribute`);
+    `test_no_cached_result_survives_a_switch_change` (kept as `test_no_cached_result_survives_a_flag_change`, flipping
+    the attribute's flag); `test_is_coded_and_multi_when_the_switch_is_on` renamed
+    `test_is_multi_coded_is_coded_and_multi`, same cases.
+  - `tests/aria_load/test_value_sets.py`: `test_with_the_switch_off_there_are_no_value_tables`,
+    `test_with_the_switch_off_every_row_has_empty_sets`. `test_nothing_caches_the_multi_result_across_schemas` is
+    kept: it now builds two schemas (Race flag `No` and `Yes`) and asserts each answers for itself.
+  - `tests/etl/test_loader.py`: `test_switch_off_maps_race_to_the_key_element_table`.
+  - `tests/test_dicom_value_sets.py`: `TestSwitch.test_switch_off_keeps_the_single_update`,
+    `test_the_switch_is_read_per_write_not_cached`,
+    `test_the_delivery_device_attribute_is_not_multi_coded_with_the_switch_off`;
+    `test_the_delivery_device_attribute_is_multi_coded_with_the_switch_on` is kept as
+    `TestPackagedSchema.test_the_delivery_device_attribute_is_multi_coded` (loads the packaged model itself, since
+    `delivery_device_is_multi` is gone).
+  - `tests/test_migration_value_tables_diff.py`:
+    `test_switch_off_leaves_a_multi_flagged_attribute_a_plain_coded_column`,
+    `test_without_the_switch_the_same_schemas_have_no_flip`;
+    `test_2025_to_2026_draft_is_byte_identical_to_the_expected_fixture` lost its `on=False` parameter (one case, same
+    byte comparison); `test_real_0001_validates_unchanged_with_the_switch_on` renamed
+    `test_real_0001_validates_unchanged`.
+  - `tests/test_value_tables.py`: `test_218_lookup_foreign_keys_with_the_switch_off`,
+    `test_nothing_is_refused_while_the_switch_is_off`,
+    `test_with_the_switch_off_the_column_stays_and_nothing_is_exposed`; `..._with_the_switch_on` renamed
+    `test_218_lookup_foreign_keys`. `TestRequired.test_required_equals_not_null_...` lost its off/on split (a multi
+    column object renders the text its parent column had, so `required` is compared with that text directly).
+- Tests moved from a parent column to the value-table path (same strength, new place):
+  - DICOM: `tests/test_dicom_o3_writer.py` (`test_update_only` is now
+    `test_the_code_is_inserted_into_the_value_table_only`; the machine-map tests read the value-table INSERT;
+    `test_each_attribute_is_the_one_of_its_column` reads `multi_coded_attributes`; the schema conformance test knows
+    the value tables and runs a second time with a stored other code, so the stamp and DELETE statements are
+    name-checked too; the fake connection lists one XRT row, `xrt_ids=()` gives the "no EBRT row" case).
+    `test_no_ebrt_row_warns_and_continues` now uses `xrt_ids=()` (it relied on `rowcount=0`).
+  - load-aria: `tests/aria_load/test_rows.py` (Race, AdaptationOrRevision, XRT/Brachy Technique, IMRTLeafMotion,
+    Delivery Device assertions read `sets` / `shared_sets`; the frozen stage-1 rows keep their `owned` / `shared`
+    without the multi columns and a new `STAGE_1_SETS` freezes the sets), `tests/aria_load/test_o3_writer.py` (the
+    `_xrt` and `_brachy` factories build `sets` / `shared_sets`; the shared Delivery Device rule is asserted on the
+    value table, with a control where the stored set is the loader's last one; the sidecar `SharedValues` is a list of
+    codes; the insert-order test lists the value-table INSERTs after their parent).
+  - ETL: `tests/etl/test_loader.py` (the MagicMock attributes carry `more_than_one_value_allowed="No"`;
+    `test_every_attribute_matches_ddl` reads each multi column from its value table, 79 of them) and
+    `tests/etl/test_etl_offline_only.py` (the table map adds `create_value_tables(...)`, so
+    `RTTreatedPlanDetailsXRT_Technique.TechniqueId` resolves; both assertions stay).
+  - DDL and snapshots: `test_coded_predicate.py` (consumers agree: the pair is the value table's, the snapshot's
+    lookup FKs equal `coded_columns`, `col.multi` and `is_multi_coded` agree on every attribute of every buildable
+    schema), `test_coded_foreign_keys.py` (column-side pairs and the StandardValueCodes pairs use value tables; real
+    names over 63 bytes are 44 = 9 key element tables + 35 value tables, was 9; the DDL block order is relationship
+    FKs, then the 79 parent FKs, then the 218 coded FKs), `test_psql_history.py` (the history table name of a value
+    table over 56 bytes is shortened: the literal `<t>history` is kept where it fits), `test_migration_diff.py`,
+    `test_migration_script.py`, `test_o3_2026_ddl.py`.
+  - `test_migration_script.py::test_every_coded_fk_of_the_real_target_is_re_added_when_its_table_is_touched`:
+    Patient's own coded FKs are asserted as before; the value-table FK of Patient (`fk_Patient_Race_RaceId`) is
+    asserted NOT in the script, because `Patient_Race` is kept by the 2025 -> 2026 step (the 55 kept value tables see
+    no DDL, task-04) and its FK name is in the old schema.
+- Golden allowance (`tests/test_ddl_golden.py`), applied in this order to the generated 2025 DDL:
+  1. `_strip_value_tables`: each of the model's value tables is found exactly once by name and its block is removed
+     (MSSQL up to the `SYSTEM_VERSIONING` tail; PostgreSQL with its `<T>History` block, before the 56 golden history
+     blocks are counted). Each stripped block must equal `create_value_tables(model, server, False)[table]`, as every
+     history block must equal `table_suffix`, so a changed value table is not accepted.
+  2. PostgreSQL only: the existing history strip (56 blocks, `_GOLDEN_TABLES`).
+  3. `_drop_multi_columns`: per table, golden columns minus generated columns must equal the model's multi-coded
+     (table, column) set (by name); the generated tables must have no column the golden lacks; each dropped golden
+     line is `varchar(max)` / `text`; the golden is then without those lines.
+  4. `_narrow_coded_columns` runs on the single-coded set only; `_strip_coded_foreign_keys` expects one FK per coded
+     column with the pair (value table, column) for a multi-coded one, none on a parent column, one contiguous block.
+  5. `_strip_parent_foreign_keys`: the statements on value tables that do not reference the lookup form one contiguous
+     block, each equal to `parent_foreign_key_text`, with the name set equal to `parent_foreign_key_name` of the 2025
+     value tables (56 in 2025 raw and clean).
+  - The comparison body is `_check_against_golden(actual, golden, flags, server, widened, build_flags)`.
+    `test_a_change_outside_the_value_tables_still_fails` runs it on the unmutated text (passes) and on six mutations
+    (extra parent column, dropped parent column, a line inside the parent FK block, a coded FK moved back to its
+    parent, an extra table, an extra column in a value table), for MSSQL and PostgreSQL; each fails at the step named
+    by its helper (checked by hand). Goldens untouched; `tests/fixtures/ddl/README.md` documents the allowance.
+- `tests/test_o3_2026_ddl.py` (criterion 6): raw+edits vs Fixed. Table keys: raw minus the 4 raw-only value tables
+  equals Fixed. The 5 multi rule-6 columns: snapshot `(multi, required)` is `(True, True)` raw and `(True, False)`
+  Fixed, no parent column in either DDL, `raw[vt] == fixed[vt]`; the other 16 rule-6 columns as before. The 4 Energy
+  attributes (XRT, Brachytherapy, Radiopharmaceutical, `HCO_SiteImgTrtUnitQA`) are exactly the 4 raw-only value
+  tables; the old assertion on their former `...Id` column moved to the value table (`varchar(32)`/`text NOT NULL`
+  value column, snapshot `required` True) and the plain `Energy` column is still compared as before. `diff` iterates
+  the tables of Fixed.
+- Real numbers: the full suite is 6053 passed, 110 skipped (before: 6054 passed, 110 skipped on the integrated branch:
+  the switch tests are gone and the golden mutation test, the second conformance case and a few controls are added).
+  79 multi-coded attributes in 2026 _Fixed, 56 in 2025 (raw and clean), 218 coded FKs, 44 PSQL FK names over 63 bytes
+  (9 + 35). Longest table name of any buildable schema is 58 bytes, so only the history names of value tables of 57 or
+  58 bytes are shortened on PostgreSQL (`HCO_SiteImgTrtUnitQA_...` ones).
+- Gotchas: a python script editing a test file on Windows must open it with `encoding="utf-8"` (the default cp1252
+  fails on some files); `tests/test_psql_history.py` derived `<table>history` literally and broke for two 2026 value
+  tables; `FakeConnection` in `test_dicom_o3_writer.py` used to answer no XRT row, so the old EBRT path looked fine
+  while the new one silently warned "no EBRT row" (the conformance test passed vacuously until the fake listed a row).
+- Not changed: decisions fixtures under `src/Resources/migrations/` (the real 0001 validates unchanged).
