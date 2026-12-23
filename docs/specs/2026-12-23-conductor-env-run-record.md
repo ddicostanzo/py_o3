@@ -3,7 +3,7 @@
 - Date: 2026-12-23
 - Branch: `feat/env-config` (py_o3)
 - Tracking issues: rt-warehouse #11 (environment variables) and #12 (`--run-id` / `--run-record`, release tag)
-- Status: APPROVED — owner decisions recorded 2026-12-23 (see "Owner decisions"); Q8 default kept after a re-ask timed out.
+- Status: APPROVED — owner decisions recorded 2026-12-23 (see "Owner decisions"); Q8 confirmed by the owner (not required under Integrated).
 
 ## Background
 
@@ -69,11 +69,11 @@ that the deployment (rt-warehouse #15) can pin. The owner chose this as the next
   only, so `.env` behaviour is unchanged. (owner, Q6)
 - An empty **optional** key in the environment (`O3_ENCRYPT=`, `O3_TRUSTSERVERCERTIFICATE=`) counts as unset,
   so the secure default (`yes` / `no`) applies. `.env` is unchanged. (owner, Q9)
-- `USERID` and `PASSWORD` stay required under `AUTH=INTEGRATED` as well, as py_o3 #83 decided and
-  `tests/test_mssql_connection.py` pins. The README tells Integrated users to set any non-empty placeholder,
-  which the connection string never uses. (Q8: the owner first chose to relax this; the conflict with #83 was
-  then raised, and the default that keeps #83 was taken while the owner was away. Revisit before the plan locks
-  if wanted.)
+- Under `AUTH=INTEGRATED`, `USERID` and `PASSWORD` are not required: they may be absent, a bare `.env` key
+  or empty, from either source. The connection string never uses them under Integrated auth (`mssql.py`). Under
+  `AUTH=SQL` they stay required. This reverses py_o3 #83 for Integrated auth only, so the Integrated
+  USERID/PASSWORD cases of the #83 test (`tests/test_mssql_connection.py`, `TestNoneValueRaisesValueError`) change
+  to assert acceptance; its SQL cases are unchanged. (owner, Q8, confirmed 2026-12-23)
 - **Environment-only switch.** `PY_O3_SETTINGS=environment` makes every prefix come from the environment.
   A prefix with no variable there raises `ConfigError`, and `.env` is never read. When unset, the behaviour is
   the per-prefix rule above. Any other value raises `ConfigError` with a fixed message naming
@@ -196,9 +196,9 @@ that the deployment (rt-warehouse #15) can pin. The owner chose this as the next
   echo the value.
 - A14. The load-aria header prints the source line for each opened connection: write run (Aura and O3) and dry
   run (Aura only), for environment and `.env` sources.
-- A15. An environment-only Integrated configuration with placeholder `USERID`/`PASSWORD` builds a
-  Trusted_Connection string without them. With an empty `USERID`/`PASSWORD` in the environment, it raises
-  (A6). The README documents the placeholders.
+- A15. Under `AUTH=INTEGRATED`, a config without `USERID`/`PASSWORD` (absent, a bare `.env` key, or empty in
+  either source) builds a Trusted_Connection string without UID/PWD. Under `AUTH=SQL`, their absence or
+  emptiness still raises.
 - A16. An empty optional key in the environment yields the default (`ENCRYPT=yes`,
   `TRUSTSERVERCERTIFICATE=no`).
 - A12. A missing or empty key reaches load-aria's stderr as the preflight line with the key name and source,
@@ -274,8 +274,8 @@ One small rt-warehouse issue (owner, Q11). It covers:
 5. The record is hand-built in py_o3; the validator is vendored into tests only.
 6. An empty required key in the environment raises; `.env` is unchanged.
 7. A source line in the header, and the `PY_O3_SETTINGS=environment` switch.
-8. `USERID`/`PASSWORD` stay required under Integrated auth, with placeholders documented (#83 kept; default
-   taken while the owner was away).
+8. `USERID`/`PASSWORD` are not required under `AUTH=INTEGRATED` (reverses #83 for Integrated only; the
+   Integrated cases of the #83 test change accordingly).
 9. An empty optional key in the environment counts as unset.
 10. Six counts only.
 11. One rt-warehouse issue for the conductor-side follow-up.

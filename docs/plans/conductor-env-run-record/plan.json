@@ -8,12 +8,14 @@
       "files": [
         "src/sql/connection/mssql.py",
         "tests/test_mssql_settings_source.py",
-        "tests/conftest.py"
+        "tests/conftest.py",
+        "tests/test_mssql_connection.py"
       ],
       "file_ops": {
         "src/sql/connection/mssql.py": "modify",
         "tests/test_mssql_settings_source.py": "create",
-        "tests/conftest.py": "modify"
+        "tests/conftest.py": "modify",
+        "tests/test_mssql_connection.py": "modify"
       },
       "test_approach": "Unit tests on MSSQLConnection.create_connection with monkeypatched os.environ and a tmp_path working directory holding (or not holding) a synthetic .env; find_dotenv is pointed at tmp_path so no real .env is reachable. A spy on the .env reader proves when no .env is opened. Values use SYNTHETIC_ sentinels.",
       "criteria": [
@@ -28,19 +30,21 @@
         "A9: when both prefixes come from the environment, the .env reader is never called",
         "A10: tests/conftest.py gains an autouse fixture that removes every O3_*, AURA_* and PY_O3_SETTINGS variable for each test, and the new test file points the .env lookup at tmp_path (vault: pydantic-settings-env-file-leaks-local-dotenv-into-tests)",
         "A13: PY_O3_SETTINGS=environment with both prefixes set equals A1; with the prefix of the server being created absent from the environment it raises ConfigError naming that prefix even when a .env supplies it, and no .env is opened. Only the exact value `environment` enables the switch, read on each create_connection call; when unset the per-prefix rule applies; any other value, including '' and `Environment`, raises ConfigError with a fixed message naming PY_O3_SETTINGS and its one accepted value, never the given value. A missing prefix is raised only for the server being created, so a dry run with PY_O3_SETTINGS=environment and only AURA_* set succeeds",
-        "A15: an environment-only Integrated configuration with placeholder USERID/PASSWORD builds a Trusted_Connection string without UID/PWD; an empty USERID or PASSWORD in the environment raises ConfigError (USERID/PASSWORD stay required, py_o3 #83)",
+        "A15: under AUTH=INTEGRATED, a config without USERID/PASSWORD (absent, None from a bare .env key, or empty in either source) builds a Trusted_Connection string without UID/PWD; under AUTH=SQL their absence, None or empty environment value still raises ConfigError naming the key (owner Q8: reverses py_o3 #83 for Integrated only)",
         "A16: an empty ENCRYPT or TRUSTSERVERCERTIFICATE in the environment yields the default (yes / no)",
         "A missing required key raises ConfigError; its message keeps `Missing required config key '<KEY>'`, `Required keys are: ...` and `O3_* or AURA_*`, and names the source (`the environment` / `the .env file`). With no O3_* variable and no .env reachable, create_connection(O3) raises it naming the .env file",
         "A bare key in .env raises ConfigError naming the key and `the .env file`; `O3_PASSWORD=` in .env still passes as ''; `O3_ENCRYPT=` in .env still reaches the config as '' (unchanged)",
         "An environment value is used exactly as set: quotes, `#` and `${VAR}` are kept. Only the exact empty string counts as empty; a value of spaces is a literal value",
         "MSSQLConnection has a `settings_source` attribute whose value is exactly `environment` or `.env` (module constants SOURCE_ENVIRONMENT, SOURCE_DOTENV); create_connection sets it; MSSQLConnection(config) built directly still works and defaults to `.env`",
-        "tests/test_mssql_connection.py is not modified and passes"
+        "tests/test_mssql_connection.py is modified only in TestNoneValueRaisesValueError: the Integrated x USERID/PASSWORD cases now assert the config is accepted (owner Q8); its SQL cases and every other test in the file are unchanged and pass"
       ]
     },
     {
       "id": "task-02",
       "title": "load-aria: print ConfigError text in the preflight and a settings source line in the header",
-      "depends_on": ["task-01"],
+      "depends_on": [
+        "task-01"
+      ],
       "files": [
         "src/aria_load/preflight.py",
         "src/aria_load/cli.py",
@@ -68,7 +72,10 @@
     {
       "id": "task-03",
       "title": "Docs for connection settings: README, AGENTS.md, .env.example, docs test",
-      "depends_on": ["task-01", "task-02"],
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
       "files": [
         "README.md",
         "AGENTS.md",
@@ -83,7 +90,7 @@
       },
       "test_approach": "Extend tests/test_docs_commands.py so it fails if README/AGENTS.md stop documenting the precedence rule, PY_O3_SETTINGS, the literal environment values, the Integrated placeholders and the ingest-dicom scope; run it red before the doc edit.",
       "criteria": [
-        "A11: README Environment setup, AGENTS.md Database Connectivity and .env.example describe per-prefix precedence (environment wins entirely, never mixed), PY_O3_SETTINGS=environment, literal environment values, empty-value rules, Integrated placeholders, the exact-prefix change for .env keys, the settings source header line, and that ingest-dicom is covered too",
+        "A11: README Environment setup, AGENTS.md Database Connectivity and .env.example describe per-prefix precedence (environment wins entirely, never mixed), PY_O3_SETTINGS=environment, literal environment values, empty-value rules, Integrated auth not needing USERID/PASSWORD (README key table and note updated), the exact-prefix change for .env keys, the settings source header line, and that ingest-dicom is covered too",
         "tests/test_docs_commands.py pins each of those statements to the code (for example the PY_O3_SETTINGS name and value) and passes; existing assertions in it are not loosened",
         "No example value in the docs looks like a real credential, host or MRN",
         "If reading or editing .env.example is denied by the permission rules, stop and report the one comment line for the owner to add; do not write it another way"
@@ -119,7 +126,9 @@
     {
       "id": "task-05",
       "title": "Run-record builder and atomic writer in src/aria_load/run_record.py",
-      "depends_on": ["task-04"],
+      "depends_on": [
+        "task-04"
+      ],
       "files": [
         "src/aria_load/run_record.py",
         "tests/aria_load/test_run_record.py"
@@ -144,7 +153,11 @@
     {
       "id": "task-06",
       "title": "load-aria --run-id / --run-record options, record writing in the CLI, and their docs",
-      "depends_on": ["task-02", "task-03", "task-05"],
+      "depends_on": [
+        "task-02",
+        "task-03",
+        "task-05"
+      ],
       "files": [
         "src/aria_load/cli.py",
         "tests/aria_load/test_cli_run_record.py",
@@ -181,7 +194,9 @@
     {
       "id": "task-07",
       "title": "Version 0.2.0 and AGENTS.md project structure",
-      "depends_on": ["task-06"],
+      "depends_on": [
+        "task-06"
+      ],
       "files": [
         "pyproject.toml",
         "uv.lock",
@@ -203,18 +218,36 @@
     }
   ],
   "groups": [
-    ["task-01", "task-04"],
-    ["task-02", "task-05"],
-    ["task-03"],
-    ["task-06"],
-    ["task-07"]
+    [
+      "task-01",
+      "task-04"
+    ],
+    [
+      "task-02",
+      "task-05"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-06"
+    ],
+    [
+      "task-07"
+    ]
   ],
   "metadata": {
     "created": "2026-12-23",
     "spec": "docs/specs/2026-12-23-conductor-env-run-record.md",
     "profile": "project-profile.yml",
-    "tracking_issues": ["ddicostanzo/rt-warehouse#11", "ddicostanzo/rt-warehouse#12"],
+    "tracking_issues": [
+      "ddicostanzo/rt-warehouse#11",
+      "ddicostanzo/rt-warehouse#12"
+    ],
     "merge": "stop before merge; the owner merges and tags v0.2.0 (owner decision Q1)",
-    "follow_up": "file one rt-warehouse issue with the PR (owner, Q11)"
+    "follow_up": "file one rt-warehouse issue with the PR (owner, Q11)",
+    "decisions_log": [
+      "2026-12-23: owner confirmed Q8 (USERID/PASSWORD not required under INTEGRATED) during Phase 2; task-01 A15 and its test-file criterion and task-03 A11 wording updated accordingly (owner-directed criterion change, not an orchestrator edit)"
+    ]
   }
 }
