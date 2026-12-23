@@ -307,3 +307,48 @@ only).
   `SharedValues`).
 - Ingest-dicom (task-07) replaces the set without reading `SharedValues`, so ingest always wins; the load-aria side
   only reads the set it last wrote.
+## task-04
+
+- Files: `src/migrations/mssql_script.py` (modify), `tests/test_migration_value_tables_script.py` (create, 26 tests, about
+  9 s). `decisions.py`, `diff.py` and every other source file are untouched.
+- `_Builder` names task-12 builds on:
+  - `_old_vts` (value table name -> (parent, multi `ColumnDef`) of the FROM snapshot), `created_vts` (value table name ->
+    (parent, `ColumnDef`) the step creates), `dropped_vts`, `kept_vts` (value tables of a column `keep` removal).
+  - `_stored(table, col)` is the one resolver of where a column's values are stored (value table and its value column for
+    a multi entry, else the pair itself). `_convert` (all four `_count` calls) and `_drift` read through it, so a
+    pre-check on a multi column reads and TABLOCKX-locks the value table and its history. No path in task-04's scope
+    sends a multi column to `_count` (a multi entry never gets a type or nullability change and a `copy` toggle with a
+    multi side is refused at validation), so the lock is pinned by calling `_convert` directly in
+    `TestPreCheckRouting`; drift is warning-only and takes no lock, as for a single column (not changed).
+  - `_identity(name)` builds the `int NOT NULL` id `ColumnDef` the snapshot does not list (used for the table-rename PK and
+    for each value table's parent id in the guard).
+  - `_value_table_fk(fk, removed, drops)` plans the FKs of an existing value table. A value table is never "touched" by a
+    changed parent (parent identity does not change), so its FKs are NOT dropped and re-added with the parent's (the
+    55 kept value tables see no DDL at all). Only a FROM FK the TO schema lacks is dropped; a kept column keeps its parent
+    FK by an explicit branch and drops its lookup FK; both FKs of a value table of a kept whole table stay.
+- Emission: created value tables go in the new-tables batch, after the added key tables, rendered by
+  `workflow.value_table_creators(...)` (model order); their two FKs are the snapshot's `fk_added` in the FK-add batch (so
+  tables exist before FKs). A dropped multi column or a dropped parent adds its value tables to the versioning-OFF and
+  DROP batches (value tables first). The parent gets no `ADD`, `DROP COLUMN` or `ALTER COLUMN` for a multi column, and is
+  not touched for it.
+- Guard: a row for every value table of the FROM snapshot (table, `<Parent>Id` `int` NOT NULL, value column
+  `varchar(32)` NOT NULL; the multi entry itself is nullable, so the guard row uses `replace(col, nullable=False)`). No
+  guard row names a multi column on its parent. AC20 is tested with a Python mirror of the guard predicate over the
+  parsed `@exp` rows (no database).
+- Real step, switch on (numbers): 56 old multi, 79 new multi, 55 kept, 24 created (6 on existing tables, 18 on added),
+  1 gone (DiagStaging_PathologyMolecularTestName, kept). 43 CREATE TABLE statements (19 added tables plus 24 value
+  tables). 161 lookup FKs before the step, 114 FK drops (the one value-table drop is the kept column's lookup FK), 125
+  lookup FK adds, 214 FK adds in all; after the step the lookup holds exactly the TO model's 218 coded FKs
+  (`_kept_lookup_fks` is 0). 11 batches; the script is about 402 KB.
+- `_kept_lookup_fks` needed no change: a value table's lookup FK lives in the parent's `foreign_keys`, so a kept whole
+  table counts it; a column `keep` drops the lookup FK, so it is not counted.
+- What the generator emits today for what is NOT done here (task-12; nothing was added to refuse it): a flip is not
+  planned at all and a decided flip yields only FK statements. Single -> multi: drops the parent's coded FK and adds the
+  value table's two FKs with no CREATE TABLE (fails at run time, atomic). Multi -> single: drops the old value table's
+  two FKs, adds the single column's FK with no `ADD COLUMN` (fails at run time, atomic). `_drift` skips a column whose
+  `multi` differs between the schemas. A multi column rename or a parent table rename is not routed to the value table.
+- Existing script tests are untouched and pass with the switch off (and `_Builder` output is byte-identical: every new
+  branch keys on `col.multi`, `created_vts`, `_old_vts`).
+- Gotchas: (1) `ALTER COLUMN [TechniqueId]` appears in the real script for `RTPhase` (a single column), so a "no ALTER for
+  the 5 columns" test must key on the table too. (2) `ddl_commands` reads the schema file it is given, so a synthetic
+  test passes the real path. (3) Real-step generation takes about 3 s, so the tests rebuild it per test.
