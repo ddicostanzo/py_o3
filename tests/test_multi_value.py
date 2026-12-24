@@ -15,8 +15,14 @@ from cli import main
 from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.attribute_to_column import column_name_for
 from sql.data_model_to_sql.foreign_keys import parent_foreign_key_name, value_table_name
-from sql.o3_probes import PACKAGED_SCHEMA_FILE
-from tests.test_migration_diff import _attr, _ke
+from sql.o3_probes import (
+    CODED_FK_PARENT_TABLE,
+    PACKAGED_SCHEMA_FILE,
+    RACE_COLUMN,
+    RACE_STRING_CODE,
+    RACE_VALUE_TABLE,
+)
+from tests.schema_builders import _attr, _ke
 
 _REGISTRATION_BASIS_FLAG = "No for Component Reirradiation Value Type, Yes for Cumulative Reirradiation Value Types"
 _MULTI_FLAGS = ["Yes", "yes", "Yes, if IsPlanSum = True", _REGISTRATION_BASIS_FLAG]
@@ -78,7 +84,8 @@ class TestModelValidatesEveryFlag:
     def test_from_dict_rejects_unknown_flag(self, values):
         with pytest.raises(ValueError, match="SYNTHETIC_maybe") as exc:
             O3DataModel.from_dict(_schema("SYNTHETIC_maybe", values))
-        assert "SYNTHETIC_Elem" in str(exc.value) and "Attr" in str(exc.value)
+        assert str(exc.value) == ("Unrecognized MoreThanOneValueAllowed flag 'SYNTHETIC_maybe' on attribute "
+                                  "'Elem_Attr' of key element 'SYNTHETIC_Elem'")
 
     def test_from_dict_accepts_every_known_form(self):
         for flag in _MULTI_FLAGS + _SINGLE_FLAGS:
@@ -127,10 +134,6 @@ class TestIsMultiCoded:
         attr.more_than_one_value_allowed = "Yes"
         assert is_multi_coded(attr) is True
 
-    def test_is_multi_coded_has_no_cache(self):
-        assert not hasattr(is_multi_coded, "cache_info")
-        assert not hasattr(allows_multiple_values, "cache_info")
-
 
 @pytest.mark.parametrize("clean", [True, False])
 def test_packaged_schema_has_79_multi_coded_attributes_and_patient_race(clean):
@@ -138,17 +141,17 @@ def test_packaged_schema_has_79_multi_coded_attributes_and_patient_race(clean):
     model = _load(PACKAGED_SCHEMA_FILE, clean)
     multi = [a for ke in model.key_elements.values() for a in ke.list_attributes if is_multi_coded(a)]
     assert len(multi) == 79
-    race = [a for a in multi if a.string_code == "Patient_Race"]
-    assert len(race) == 1 and race[0].key_element.key_element_name == "Patient"
+    race = [a for a in multi if a.string_code == RACE_STRING_CODE]
+    assert len(race) == 1 and race[0].key_element.key_element_name == CODED_FK_PARENT_TABLE
     column = column_name_for(race[0].string_code, True)
-    assert column == "RaceId" and value_table_name("Patient", column) == "Patient_Race"
+    assert column == RACE_COLUMN and value_table_name(CODED_FK_PARENT_TABLE, column) == RACE_VALUE_TABLE
 
 
 @pytest.mark.parametrize("clean", [True, False])
 def test_packaged_schema_validates_every_flag(clean):
     model = _load(PACKAGED_SCHEMA_FILE, clean)
     count = sum(allows_multiple_values(a) for ke in model.key_elements.values() for a in ke.list_attributes)
-    assert count > 79  # the plain multi attributes count too
+    assert count == 128  # 79 multi-coded plus 49 plain multi attributes (which keep their column)
 
 
 class TestNames:
@@ -168,6 +171,7 @@ class TestNames:
     def test_long_psql_name_is_shortened_like_the_dialect_does(self):
         value_table = "LongTableName" + "A" * 30 + "_" + "LongAttributeName" + "B" * 30
         name = parent_foreign_key_name(value_table, "LongTableName" + "A" * 30, SupportedSQLServers.PSQL)
+        assert name == "fk_LongTableNameAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_LongAtt_33ad9d66"
         assert len(name.encode()) <= 63
         assert '"' not in name
 

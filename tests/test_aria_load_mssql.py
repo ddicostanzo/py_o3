@@ -12,7 +12,9 @@ skip and status counts, and a prescription that left Approved after the load (sp
 A coded attribute that allows several values lives in a value table (#270): Patient Race, the XRT and Brachytherapy
 Technique and the Delivery Device are read from ``Patient_Race`` and the like, never from a column of the parent. The
 module checks the set round trips (a changed Race replaces the set and the temporal history names the remover; an
-ingest-dicom Delivery Device replaces the shared set) and the restricted-login probes, including ``Patient_Race``.
+ingest-dicom Delivery Device replaces the shared set), that a stored Race code spelled differently from the wanted one
+only in case or by a trailing space (equal under the database collation) is replaced, not a primary key violation
+(#272 CR-2), and the restricted-login probes, including ``Patient_Race``.
 
 Patient classification (#162): patients A to G carry SYNTHETIC_ placeholder names, which the classifier excludes at R10,
 so every run passes an owner-only ``--exclusions`` file whose ``include`` lists their MRNs (the override path); the
@@ -794,9 +796,9 @@ def test_a_changed_race_replaces_the_set_and_the_history_names_the_remover(runs,
 
     1. the same value: nothing is written (the HistoryUser the test stamped on the stored code is still there, and
        there is no history row), and the Patient row is ``unchanged``;
-    2. another value (Asian): the new code is INSERTed, the old one is stamped and DELETEd; the old code's history ends
-       with the stamp row (ValidFrom = ValidTo) that holds the loader's HistoryUser, after a row that holds the
-       FAKE_ user the test stamped before the load; the Patient row counts ``updated`` (D7);
+    2. another value (Asian): the old code is stamped and DELETEd, then the new one is INSERTed; the old code's
+       history ends with the stamp row (ValidFrom = ValidTo) that holds the loader's HistoryUser, after a row that
+       holds the FAKE_ user the test stamped before the load; the Patient row counts ``updated`` (D7);
     3. no value (the NA lookup row): the set is emptied and stamped the same way;
     4. the value back: White is INSERTed again (its earlier row was deleted, so the primary key is free).
     """
@@ -847,6 +849,68 @@ def test_a_changed_race_replaces_the_set_and_the_history_names_the_remover(runs,
             _set_race(dwh, RACE_WHITE)  # the later sections read the seed
 
 
+# --- a collation-equal stored Race code is replaced, not a primary key violation (#272 CR-2, AC3) ------------------
+
+# Spellings the database collation treats as the canonical code (case-insensitive; varchar '=' also ignores trailing
+# spaces), which the loader's byte-for-byte comparison tells apart from it
+COLLATION_EQUAL_SPELLINGS = {"lower": str.lower, "space": lambda code: code + " "}
+
+
+def _assert_case_insensitive(cur):
+    """The precondition: without a case-insensitive collation the seeded row would not collide with the wanted code,
+    and the test below would prove nothing."""
+    collation = _scalar(cur, "SELECT CONVERT(varchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))")
+    assert collation is not None and "_CI_" in collation, "the database collation is not case-insensitive"
+
+
+@pytest.mark.parametrize("spelling", COLLATION_EQUAL_SPELLINGS)
+def test_a_collation_equal_stored_race_code_is_replaced(runs, databases, tmp_path, spelling):
+    """#272 CR-2 on SQL Server, patient A alone (``--mrn-file``): the owned set ``Patient_Race`` holds the code the DWH
+    wants (White) spelled lower-cased (or with one trailing space), seeded by a direct INSERT under a FAKE_ user. The
+    database collation equates it with the canonical code, so an INSERT of the canonical code before the removal would
+    hit ``PK_Patient_Race`` and refuse the patient on every run. The patient loads and counts ``updated``; the stored
+    set is then the canonical code byte for byte (compared in Python and by DATALENGTH, never by a SQL ``=``); the
+    seeded spelling is in ``Patient_RaceHistory`` with the loader as its remover (ValidFrom = ValidTo, read directly:
+    ``FOR SYSTEM_TIME`` skips that row); a second run counts ``unchanged`` and writes nothing. The set is canonical
+    afterwards, as the later sections expect. It runs after the changed-Race test, which reads the history of the
+    canonical code. No cleanup: each spelling is a distinct stored value and the load itself restores the code."""
+    vt = _vt("Patient", "RaceId")
+    white = _code("Patient", "RaceId", "White")
+    seeded = COLLATION_EQUAL_SPELLINGS[spelling](white)
+    assert seeded != white and seeded.strip().lower() == white.lower()  # differs byte for byte, equal to the collation
+    mrn_file = tmp_path / "race_ci_mrns.txt"
+    mrn_file.write_text("SYNTHETIC_MRN_A\n", encoding="utf-8")
+
+    def load(tag):
+        code, report, out = _load_aria(databases, tmp_path, f"{tag}_{spelling}", "--mrn-file", str(mrn_file))
+        assert code == 0 and report["aborted"] is None and report["refusals"] == {}
+        assert report["patients"] == {"read": 1, "committed": 1, "refused": 0}  # not refused
+        assert "SYNTHETIC_" not in out and "SYNTHETIC_" not in json.dumps(report)
+        return report["tables"]["Patient"]
+
+    with _o3_autocommit(databases) as cur:
+        _assert_case_insensitive(cur)
+        patient_id = _scalar(cur, "SELECT PatientId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'")
+        cur.execute(f"DELETE FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id)  # replace the whole set
+        cur.execute(f"INSERT INTO {vt.name} ({vt.parent_column}, {vt.column}, HistoryUser) VALUES (?, ?, ?)",
+                    patient_id, seeded, SEED_USER)  # the lookup FK accepts it: equal to the code under the collation
+        assert _codes(cur, vt, patient_id) == [seeded]
+        assert not [row for row in _history_of_set(cur, vt, patient_id) if row[0] == seeded]  # no history yet
+
+        assert load("race_ci_first") == {**UNMAPPED_NOTHING, "updated": 1, "unchanged": 0}
+        assert _codes(cur, vt, patient_id) == [white]  # byte for byte, as fetched into Python
+        assert _scalar(cur, f"SELECT DATALENGTH({vt.column}) FROM {vt.name} WHERE {vt.parent_column} = ?",
+                       patient_id) == len(white)
+        assert _scalar(cur, f"SELECT HistoryUser FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id
+                       ) == ARIA_HISTORY_USER
+        history = _history_of_set(cur, vt, patient_id)
+        _assert_removed_by(history, seeded, ARIA_HISTORY_USER)
+
+        assert load("race_ci_second") == {**UNMAPPED_NOTHING, "unchanged": 1}  # the converged set is left alone
+        assert _codes(cur, vt, patient_id) == [white]
+        assert _history_of_set(cur, vt, patient_id) == history
+
+
 # --- ingest-dicom -----------------------------------------------------------------------------------------------
 
 def _ingest_plan(databases, ordinal, mrn, plan_uid, device="Linac"):
@@ -868,8 +932,8 @@ def test_ingest_dicom_finds_the_loaded_plan_by_patient_and_plan_uid(runs, databa
 
 def test_ingest_dicom_replaces_the_delivery_device_set_and_leaves_an_equal_set_alone(runs, databases):
     """Spec AC11 on SQL Server: the XRT Delivery Device set of plan A is replaced with the one code ingest-dicom has
-    (INSERT it, stamp ``HistoryUser`` on every other code, DELETE it), the history names ingest-dicom as the remover,
-    and an equal set is not written at all (no stamp, no history row). The set ends as it began, {Linac}."""
+    (stamp ``HistoryUser`` on every other code and DELETE it, then INSERT it), the history names ingest-dicom as the
+    remover, and an equal set is not written at all (no stamp, no history row). The set ends as it began, {Linac}."""
     vt = _vt("RTTreatedPlanDetailsXRT", "DeliveryDeviceId")
     linac, ring = (_code("RTTreatedPlanDetailsXRT", "DeliveryDeviceId", name) for name in ("Linac", "Ring Linac"))
     with _o3_autocommit(databases) as cur:

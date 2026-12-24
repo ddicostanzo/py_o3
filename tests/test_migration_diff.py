@@ -34,42 +34,11 @@ from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.foreign_keys import value_table_name
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
+from tests.schema_builders import _attr, _ke
 
 RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 OLD_REAL = RESOURCES / "O3_20250128_Fixed.json"
 NEW_REAL = RESOURCES / "O3_20261106_Fixed.json"
-
-
-# ---------------------------------------------------------------- synthetic schema builders
-
-
-def _attr(code: str, numeric: str, dtype: str = "String", values: tuple[str, ...] = (), allow: str = "No",
-          codes: tuple[str, ...] | None = None) -> dict:
-    """An attribute dict; value ``i`` gets the code ``<numeric>_<i>`` unless ``codes`` names one per value."""
-    codes = codes if codes is not None else tuple(f"{numeric}_{i}" for i in range(len(values)))
-    return {
-        "ValueName": code.split("_", 1)[1], "ValueType": "Attribute", "StringCode": code, "NumericCode": numeric,
-        "Definition": "", "ValuePriority": "Required", "MoreThanOneValueAllowed": "No", "ValueDataType": dtype,
-        "StandardValuesUse": "None Specified",
-        "StandardValuesList": [f"{v} {{{c}}}" for v, c in zip(values, codes, strict=True)],
-        "ReferenceSystemForValues": None, "AllowNullValues": allow, "ValueExample": "",
-        "SCTID": None, "NCITC": None, "NCIMT": None,
-    }
-
-
-def _ke(code: str, numeric: str, attrs: list[dict], parents: tuple[str, ...] = ()) -> dict:
-    header = {"SubjectElement": "Subject Element", "RelationshipCategory": "Relationship",
-              "PredicateElement": "Predicate Element", "Cardinality": "Cardinality"}
-    rels = [header] + [{"SubjectElement": code, "RelationshipCategory": "ChildElement-Of",
-                        "PredicateElement": p, "Cardinality": "ManyToOne"} for p in parents]
-    return {
-        "KeyElementName": code,
-        "keyelementdetail": {"ValueName": code, "ValueType": "Key Element", "StringCode": code,
-                             "NumericCode": numeric, "Definition": "", "ValuePriority": "Required",
-                             "MoreThanOneValueAllowed": "Yes", "IsLongitudinalKeyElement": False,
-                             "SCTID": "_", "NCITC": "_", "NCIMT": "_"},
-        "list_attributes": attrs, "list_longitudinalattributes": [], "list_relationships": rels,
-    }
 
 
 def _snap(*key_elements: dict, phi_allowed: bool = False):

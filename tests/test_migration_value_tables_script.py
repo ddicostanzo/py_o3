@@ -18,7 +18,7 @@ import sql.data_model_to_sql.foreign_keys as fk_module
 from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, ddl_commands
 from helpers.enums import SupportedSQLServers
-from migrations.decisions import ValidatedDecisions, load_decisions, sha256_of
+from migrations.decisions import DecisionsError, ValidatedDecisions, load_decisions, sha256_of
 from migrations.diff import ColumnDef
 from migrations.mssql_script import PREFIX, MigrationScriptError, migration_script
 from sql.data_model_to_sql.foreign_keys import (
@@ -27,9 +27,10 @@ from sql.data_model_to_sql.foreign_keys import (
     coded_foreign_key_name,
     parent_foreign_key_name,
     value_table_name,
+    value_table_primary_key_name,
 )
 from sql.data_model_to_sql.table_generator import ValueTableCreator
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_FILE = ROOT / "tests" / "fixtures" / "migrations" / "real" / "0001_O3_20250128_Fixed_to_O3_20261106_Fixed.json"
@@ -498,6 +499,21 @@ class TestCatalogGuard:
         wrong = {**catalog, "SYNTHETICP_Plan": {**catalog["SYNTHETICP_Plan"], "PlanId": ("varchar", 32, 1)}}
         assert _refused(rows, wrong, tables) == ["SYNTHETICP_Plan.PlanId"]  # NOT NULL is part of the row
 
+    def test_the_guard_text_checks_system_versioning_and_the_history_name_of_every_table_level_row(self, tmp_path):
+        script, tables, _ = self._setup(tmp_path)
+        guard = _batches(script)[1]
+        condition = [line for line in guard.splitlines() if line.lstrip().startswith("WHERE e.C IS NULL")]
+        assert len(condition) == 1
+        expected = ("WHERE e.C IS NULL AND (t.object_id IS NULL OR t.temporal_type <> 2 OR h.name COLLATE "
+                    "Latin1_General_BIN2 <> (e.T + N'History') COLLATE Latin1_General_BIN2);")
+        assert condition[0].strip() == expected
+        assert "LEFT JOIN sys.tables h ON h.object_id = t.history_table_id" in guard
+        # the rows the condition reads: a row with no column is a table-level row, one per value table (and per table)
+        table_rows = {table for table, column, *_ in _guard_rows(script) if column is None}
+        assert tables <= table_rows
+        for name in tables:
+            assert guard.count(f"('{name}', NULL, NULL, NULL, NULL, NULL, NULL)") == 1, name
+
     def test_a_pre_270_database_has_no_value_table_and_stops_at_the_guard(self, tmp_path):
         script, tables, _ = self._setup(tmp_path)
         assert set(_refused(_guard_rows(script), {}, tables)) >= tables
@@ -899,10 +915,12 @@ class TestSameNameToggle:
         assert _vt_renames(script, name)[0] == (name, aside, None)
         assert (aside, parent_foreign_key_name(aside, P, MSSQL), P) in set(_added_constraints(script))
 
-    def test_copy_with_a_multi_side_is_refused_at_validation(self, tmp_path):
-        for direction in ("plain_to_multi", "multi_to_plain"):
-            with pytest.raises(Exception, match=r"same-name toggle|copy toggle"):
-                _toggle_step(tmp_path, direction, "copy")
+    @pytest.mark.parametrize(("direction", "side"), [("plain_to_multi", "new"), ("multi_to_plain", "old")])
+    def test_copy_with_a_multi_side_is_refused_at_validation(self, tmp_path, direction, side):
+        with pytest.raises(DecisionsError) as raised:
+            _toggle_step(tmp_path, direction, "copy")
+        assert (f"copy toggle {P}.PlanId -> PlanId is refused: its {side} side is multi (value-table storage) and a "
+                f"copy would write data; use new_empty") in str(raised.value)
 
     def test_multi_to_plain_onto_a_not_null_column_is_refused(self, tmp_path):
         with pytest.raises(MigrationScriptError, match=rf"{P}\.PlanId.*NOT NULL.*cannot backfill"):
@@ -961,6 +979,74 @@ class TestNameRefusals:
         # the same step with a short stem is fine
         assert "sp_rename" in _flip_step(tmp_path, "multi_to_single", "new_empty")[1]
 
+    def _kept_under_renamed_parent(self, tmp_path, parent_length: int):
+        """A step that renames P to a parent of ``parent_length`` characters and keeps P's value table."""
+        renamed = R.ljust(parent_length, "X")
+        old = [_plan_value_table(P)]
+        new = [_table(renamed, 1, _attribute(renamed, "Kind", 2, LIST))]
+        result = _run(tmp_path, old, new, tables=[_entry(**{"from": P, "to": renamed, "decision": "rename"})],
+                      removals=[_removal(renamed, "PlanId", "keep")])
+        return renamed, result
+
+    @staticmethod
+    def _lengths(parent: str) -> dict[str, int]:
+        """The length of each object a kept value table gets under the renamed parent, by the kind the message names."""
+        table = value_table_name(parent, "PlanId")
+        names = {"table": table, "history table": f"{table}History",
+                 "primary key": value_table_primary_key_name(table, MSSQL),
+                 "foreign key": parent_foreign_key_name(table, parent, MSSQL)}
+        return {what: len(name) for what, name in names.items()}
+
+    def test_a_kept_value_table_under_a_renamed_parent_with_an_over_long_table_name_is_refused(self, tmp_path):
+        parent = R.ljust(124, "X")
+        lengths = self._lengths(parent)
+        assert lengths["table"] == 129 and lengths["history table"] > 128  # the table is the first over-long object
+        with pytest.raises(MigrationScriptError, match=rf"kept table name for {parent}\.PlanId exceeds 128 char"):
+            self._kept_under_renamed_parent(tmp_path, 124)
+
+    def test_a_kept_value_table_under_a_renamed_parent_with_an_over_long_history_name_is_refused(self, tmp_path):
+        parent = R.ljust(120, "X")
+        lengths = self._lengths(parent)
+        assert lengths["table"] <= 128 < lengths["history table"]  # the history table is the first over-long object
+        assert lengths["primary key"] <= 128 < lengths["foreign key"]  # later objects are over-long too
+        with pytest.raises(MigrationScriptError, match=rf"kept history table name for {parent}\.PlanId exceeds 128"):
+            self._kept_under_renamed_parent(tmp_path, 120)
+
+    def test_the_primary_key_is_never_the_first_over_long_object(self):
+        # PK_<table> is 4 characters shorter than <table>History, so the history table is over-long no later than it
+        for length in range(40, 130):
+            lengths = self._lengths(R.ljust(length, "X"))
+            assert lengths["primary key"] < lengths["history table"]
+            if lengths["primary key"] > 128:
+                assert lengths["history table"] > 128
+
+    def test_a_kept_value_table_under_a_renamed_parent_with_an_over_long_foreign_key_name_is_refused(self, tmp_path):
+        parent = R.ljust(60, "X")
+        lengths = self._lengths(parent)
+        assert max(lengths["table"], lengths["history table"], lengths["primary key"]) <= 128 < lengths["foreign key"]
+        with pytest.raises(MigrationScriptError, match=rf"kept foreign key name for {parent}\.PlanId exceeds 128"):
+            self._kept_under_renamed_parent(tmp_path, 60)
+
+    def test_the_longest_kept_value_table_names_that_fit_are_not_refused(self, tmp_path):
+        parent = R.ljust(59, "X")
+        assert max(self._lengths(parent).values()) == 127
+        renamed, (_, script) = self._kept_under_renamed_parent(tmp_path, 59)
+        assert parent_foreign_key_name(value_table_name(renamed, "PlanId"), renamed, MSSQL) in script
+
+    def test_a_non_kept_renamed_value_table_is_not_checked_for_length(self, tmp_path):
+        # it takes the names of the to-schema, as a fresh build does (spec M1): the same names, no 128 check
+        parent = R.ljust(60, "X")
+        old = [_plan_value_table(P)]
+        new = [_plan_value_table(parent)]
+        _, script = _run(tmp_path, old, new, tables=[_entry(**{"from": P, "to": parent, "decision": "rename"})])
+        assert (value_table_name(P, "PlanId"), value_table_name(parent, "PlanId"), None) in _renames(script)
+
+    def test_a_set_aside_message_still_names_the_old_parent(self, tmp_path):
+        base = len(value_table_name(P, "PlanId")) + len("_pre_")
+        over = "S" * (129 - base)
+        with pytest.raises(MigrationScriptError, match=rf"set-aside table name for {P}\.PlanId exceeds 128"):
+            _flip_step(tmp_path, "multi_to_single", "new_empty", new_file=f"{over}.json")
+
     def test_a_set_aside_value_table_needs_a_to_stem_of_letters_digits_and_underscores(
             self, tmp_path):
         # the set-aside parent FK is written unquoted, so a space or a hyphen in the stem would break the FK batch
@@ -985,3 +1071,214 @@ class TestNameRefusals:
 
     def test_the_real_step_has_no_collision(self):
         _real()  # raises on any kept or set-aside name that an added object shares
+
+
+# ---------------------------------------------------------------- rename-target collisions (#272 M2)
+
+X = "SYNTHETICX"  # a table that a step renames
+
+
+def _plain_table(table: str, n: int) -> dict:
+    """A table with one text column ``Note`` whatever the table name (a name with ``_`` would change the column)."""
+    return _table(table, n, _attribute(f"T{n}", "Note", n + 20))
+
+
+def _renamed(tmp_path: Path, old: list[dict], new: list[dict], *pairs: tuple[str, str], **sections):
+    """A step that renames each ``(from, to)`` table pair."""
+    entries = [_entry(**{"from": a, "to": b, "decision": "rename"}) for a, b in pairs]
+    return _run(tmp_path, old, new, tables=entries, **sections)
+
+
+SAME = "would have the same object name"
+GONE = "SyntheticGone"  # a table a step drops (renamed targets use its upper-case spelling)
+
+
+def _vt_p() -> dict:
+    return _table(P, 1, _attribute(P, "Plan", 1, LIST, multi=True), _attribute(P, "Kind", 2, LIST))
+
+
+def _owned_cases() -> list:
+    return [pytest.param(kind, name, id=f"{kind}-{name}") for kind, name in mssql_script._owned_object_names()]
+
+
+class TestRenameTargetCollisions:
+    """A rename target equal, ignoring case, to an object present when the renames start is refused (#272 M2)."""
+
+    def test_a_target_equal_to_a_table_the_step_later_drops_is_refused(self, tmp_path):
+        # SQL Server compares names ignoring case: SyntheticGone is still there when the rename batch runs
+        old = [_plain_table(X, 1), _plain_table(GONE, 2)]
+        new = [_plain_table(GONE.upper(), 1)]
+        pattern = rf"renamed table {GONE.upper()} and existing table {GONE} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (X, GONE.upper()), removals=[_removal(GONE, None, "drop")])
+
+    def test_the_history_table_of_a_renamed_table_is_compared_too(self, tmp_path):
+        old = [_plain_table(X, 1), _plain_table("SYNTHETICYHistory", 2)]
+        new = [_plain_table("SyntheticY", 1)]  # X -> SyntheticY: its history table SyntheticYHistory is taken
+        pattern = rf"history table of renamed table SyntheticY and existing table SYNTHETICYHistory {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (X, "SyntheticY"), removals=[_removal("SYNTHETICYHistory", None, "drop")])
+
+    @pytest.mark.parametrize("make", [
+        pytest.param(lambda name: f"{name}History", id="history table"),
+        pytest.param(lambda name: f"PK_{name}", id="primary key"),
+        pytest.param(lambda name: name, id="table"),
+        pytest.param(lambda name: f"{name}History".lower(), id="history table, case variant"),
+    ])
+    def test_a_target_equal_to_an_unchanged_value_tables_object_is_refused(self, tmp_path, make):
+        vt = value_table_name(Q, "OtherId")
+        target = make(vt)
+        old = [_plain_table(X, 1), _table(Q, 2, _attribute(Q, "Other", 9, LIST, multi=True))]
+        new = [_plain_table(target, 1), _table(Q, 2, _attribute(Q, "Other", 9, LIST, multi=True))]
+        with pytest.raises(MigrationScriptError, match=rf"renamed table {target} and existing .*{vt}.* {SAME}"):
+            _renamed(tmp_path, old, new, (X, target))
+
+    def test_a_target_equal_to_a_foreign_key_that_stays_is_refused_and_one_that_is_dropped_is_not(self, tmp_path):
+        # Q is unchanged: its coded FK stays; P is renamed: its coded FK is dropped before the renames
+        stays, dropped = coded_foreign_key_name(Q, "KindId", MSSQL), coded_foreign_key_name(P, "KindId", MSSQL)
+        old = [_vt_p(), _table(Q, 2, _attribute(Q, "Kind", 3, LIST)), _plain_table(X, 4)]
+        step = lambda target: (  # noqa: E731
+            old, [_table(R, 1, _attribute(R, "Plan", 1, LIST, multi=True), _attribute(R, "Kind", 2, LIST)),
+                  _table(Q, 2, _attribute(Q, "Kind", 3, LIST)), _plain_table(target, 4)])
+        validated, script = _renamed(tmp_path, *step(f"{X}_ok"), (P, R), (X, f"{X}_ok"))
+        assert stays in {fk.name for fk in validated.old.tables[Q].foreign_keys}
+        assert dropped in {fk.name for fk in validated.old.tables[P].foreign_keys}
+        assert (Q, stays) not in _dropped_constraints(script) and (P, dropped) in _dropped_constraints(script)
+        pattern = rf"renamed table {stays} and existing foreign key {stays} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, *step(stays), (P, R), (X, stays))
+        _, script = _renamed(tmp_path, *step(dropped), (P, R), (X, dropped))  # gone before the renames: no clash
+        assert (X, dropped, None) in [(a, b, c) for a, b, c in _renames(script)]
+
+    def test_a_target_equal_to_another_renamed_objects_old_name_is_refused(self, tmp_path):
+        # P is renamed and its value table P_Plan follows it; X is renamed to P_Plan, the value table's old name
+        old_vt = value_table_name(P, "PlanId")
+        old = [_vt_p(), _plain_table(X, 4)]
+        new = [_table(R, 1, _attribute(R, "Plan", 1, LIST, multi=True), _attribute(R, "Kind", 2, LIST)),
+               _plain_table(old_vt, 4)]
+        pattern = rf"renamed table {old_vt} and existing value table {old_vt} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (P, R), (X, old_vt))
+
+    def test_a_renamed_value_tables_target_equal_to_an_existing_table_is_refused(self, tmp_path):
+        # P is renamed to R: its value table is renamed to R_Plan, which a table the step drops spells in upper case
+        target = value_table_name(R, "PlanId")
+        old = [_vt_p(), _plain_table(target.upper(), 4)]
+        new = [_table(R, 1, _attribute(R, "Plan", 1, LIST, multi=True), _attribute(R, "Kind", 2, LIST))]
+        pattern = rf"renamed value table {target} and existing table {target.upper()} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (P, R), removals=[_removal(target.upper(), None, "drop")])
+
+    def test_a_set_aside_or_kept_value_tables_targets_are_compared_too(self, tmp_path):
+        # a flip sets P_Plan aside as P_Plan_pre_SYN_NEW; a table the step drops already spells that in upper case
+        aside = f"{value_table_name(P, 'PlanId')}_pre_{STEM}"
+        old = [_vt_p(), _plain_table(aside.upper(), 4)]
+        new = [_table(P, 1, _attribute(P, "Plan", 1, LIST), _attribute(P, "Kind", 2, LIST))]
+        pattern = rf"set-aside value table {aside} and existing table {aside.upper()} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _run(tmp_path, old, new, flips=[_entry(table=P, column="PlanId", decision="new_empty")],
+                 removals=[_removal(aside.upper(), None, "drop")])
+
+    @pytest.mark.parametrize(("kind", "name"), _owned_cases())
+    def test_a_target_equal_to_an_owned_object_is_refused_whatever_the_build_flags(self, tmp_path, kind, name):
+        target = name.upper()
+        assert target != name
+        old, new = [_plain_table(X, 1)], [_plain_table(target, 1)]
+        with pytest.raises(MigrationScriptError, match=rf"renamed table {target} and py_o3 {kind} {name} {SAME}"):
+            _renamed(tmp_path, old, new, (X, target))  # no include_patient_hash flag, yet PatientIdentifierHash counts
+
+    def test_two_targets_equal_to_each_other_are_refused(self, tmp_path):
+        old = [_plain_table(X, 1), _plain_table("SYNTHETICY", 2)]
+        new = [_plain_table("SyntheticZ", 1), _plain_table("SYNTHETICZ", 2)]
+        pattern = rf"renamed table SYNTHETICZ and renamed table SyntheticZ {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (X, "SyntheticZ"), ("SYNTHETICY", "SYNTHETICZ"))
+
+    @pytest.mark.parametrize(("kind", "make"), [
+        pytest.param("history table of ", lambda name: f"{name}History", id="history table"),
+        pytest.param("primary key of ", lambda name: f"PK_{name}", id="primary key"),
+    ])
+    def test_a_table_target_equal_to_a_renamed_value_tables_other_target_is_refused(self, tmp_path, kind, make):
+        new_vt = value_table_name(R, "PlanId")
+        target = make(new_vt)
+        old = [_vt_p(), _plain_table(X, 4)]
+        new = [_table(R, 1, _attribute(R, "Plan", 1, LIST, multi=True), _attribute(R, "Kind", 2, LIST)),
+               _plain_table(target, 4)]
+        pattern = rf"{kind}renamed value table {new_vt} and renamed table {target} {SAME}"
+        with pytest.raises(MigrationScriptError, match=pattern):
+            _renamed(tmp_path, old, new, (X, target), (P, R))
+
+    def test_the_first_collision_in_the_fixed_order_is_the_one_reported(self, tmp_path):
+        old = [_plain_table(X, 1), _plain_table("SYNTHETICY", 2), _plain_table("SyntheticA", 3),
+               _plain_table("SyntheticB", 4)]
+        new = [_plain_table("SYNTHETICA", 1), _plain_table("SYNTHETICB", 2)]
+        drops = [_removal("SyntheticA", None, "drop"), _removal("SyntheticB", None, "drop")]
+        for pairs, first in (([(X, "SYNTHETICA"), ("SYNTHETICY", "SYNTHETICB")], "SYNTHETICA"),
+                             ([("SYNTHETICY", "SYNTHETICB"), (X, "SYNTHETICA")], "SYNTHETICB")):
+            messages = set()
+            for _ in range(2):
+                with pytest.raises(MigrationScriptError) as raised:
+                    _renamed(tmp_path, old, new, *pairs, removals=drops)
+                messages.add(str(raised.value))
+            assert len(messages) == 1 and f"renamed table {first} and" in messages.pop()
+
+
+class TestRenameTargetsThatAreNotCollisions:
+    """The steps a conservative check must not refuse (#272 AC6)."""
+
+    def test_a_case_only_table_rename_that_carries_a_value_table(self, tmp_path):
+        old = [_table("SyntheticFoo", 1, _attribute("SyntheticFoo", "Plan", 1, LIST, multi=True))]
+        new = [_table("SYNTHETICFOO", 1, _attribute("SYNTHETICFOO", "Plan", 1, LIST, multi=True))]
+        _, script = _renamed(tmp_path, old, new, ("SyntheticFoo", "SYNTHETICFOO"))
+        renames = _renames(script)
+        assert ("SyntheticFoo", "SYNTHETICFOO", None) in renames
+        assert ("SyntheticFoo_Plan", "SYNTHETICFOO_Plan", None) in renames
+        assert ("PK_SyntheticFoo_Plan", "PK_SYNTHETICFOO_Plan", "OBJECT") in renames
+
+    def test_a_parent_rename_whose_value_table_follows_it(self, tmp_path):
+        new = [_table(R, 1, _attribute(R, "Plan", 1, LIST, multi=True), _attribute(R, "Kind", 2, LIST))]
+        _, script = _renamed(tmp_path, [_vt_p()], new, (P, R))
+        old_vt, new_vt = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
+        assert (old_vt, new_vt, None) in _vt_renames(script, old_vt)
+
+    def test_a_kept_value_table_under_a_renamed_parent(self, tmp_path):
+        new = [_table(R, 1, _attribute(R, "Kind", 2, LIST))]
+        _, script = _renamed(tmp_path, [_vt_p()], new, (P, R), removals=[_removal(R, "PlanId", "keep")])
+        old_vt, new_vt = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
+        assert (old_vt, new_vt, None) in _vt_renames(script, old_vt)
+
+    def test_a_table_renamed_to_a_name_no_object_has(self, tmp_path):
+        _, script = _renamed(tmp_path, [_plain_table(X, 1)], [_plain_table("SYNTHETICNEW", 1)], (X, "SYNTHETICNEW"))
+        assert (X, "SYNTHETICNEW", None) in _renames(script)
+
+
+class TestOwnedNames:
+    """The literals and constructors behind the owned-object set equal what the generated DDL emits."""
+
+    def test_each_owned_name_is_in_the_generated_ddl(self):
+        schema = REAL_DIR / "O3_20261106_Fixed.json"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ddl = "\n".join(ddl_commands(O3DataModel(str(schema)), MSSQL, str(schema), include_patient_hash=True))
+        patterns = {
+            "table": r"^CREATE TABLE {name} \(",
+            "history table": r"HISTORY_TABLE = dbo\.{name}\)",
+            "foreign key": r"^ALTER TABLE \w+ ADD CONSTRAINT {name} FOREIGN KEY",
+            "constraint": r"CONSTRAINT {name} unique",
+        }
+        owned = mssql_script._owned_object_names()
+        assert len(owned) == len(set(owned)) == 13
+        for kind, name in owned:
+            assert re.search(patterns[kind].format(name=name), ddl, re.M | re.I), (kind, name)
+
+    def test_the_owned_set_covers_the_three_literals_and_the_patient_hash_objects(self):
+        owned = set(mssql_script._owned_object_names())
+        assert {("table", "O3SchemaVersion"), ("table", "AriaSourceKey"), ("constraint", "AK_NumericCode")} <= owned
+        assert {("table", "PatientIdentifierHash"), ("history table", "PatientIdentifierHashHistory"),
+                ("foreign key", "fk_PatientIdentifierHash_Patient")} <= owned
+        assert {("table", LOOKUP_TABLE_NAME), ("constraint", "UQ_AriaSourceKey_Source"),
+                ("constraint", "UQ_AriaSourceKey_O3Row"), ("foreign key", "fk_DVHIngestSource_DVHCurve")} <= owned
+
+    def test_the_script_module_does_not_import_aria_load(self):
+        source = Path(mssql_script.__file__).read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(?:from|import)\s+aria_load\b", source, re.M)

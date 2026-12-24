@@ -37,7 +37,7 @@ from sql.data_model_to_sql.foreign_keys import (
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator
 from sql.dialects import get_dialect
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _MSSQL, _PSQL = SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL

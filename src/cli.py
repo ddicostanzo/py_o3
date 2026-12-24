@@ -95,7 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     except (json.JSONDecodeError, KeyError) as e:
         print(f"Error: Failed to parse input schema: {e}", file=sys.stderr)
         return 1
-    except ValueError as e:  # an unrecognized MoreThanOneValueAllowed flag (#270 D2)
+    except ValueError as e:  # an unrecognized MoreThanOneValueAllowed flag (#270 D2); also a UnicodeDecodeError
+        # (a ValueError subclass) from reading the schema file
         print(f"Error: Invalid input schema: {e}", file=sys.stderr)
         return 1
 

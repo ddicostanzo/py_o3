@@ -4,8 +4,11 @@ built through the same workflow helpers as the CLI DDL.
 The database holds StandardValuesLookup and one foreign key per coded column (#253): the coded ``...Id`` columns store
 the O3 NumericCode, so the assertions below compare codes (``coded_values.code_for``), never value names. A coded
 attribute that allows several values lives in a value table, not in a column of its parent (#270): the XRT Delivery
-Device is ``RTTreatedPlanDetailsXRT_DeliveryDevice``, so the writer's set replacement (INSERT the code, stamp
-``HistoryUser`` on every other code, DELETE it) is checked there, including the remover the temporal history keeps.
+Device is ``RTTreatedPlanDetailsXRT_DeliveryDevice``, so the writer's set replacement (stamp ``HistoryUser`` on every
+other code and DELETE it, then INSERT the code) is checked there, including the remover the temporal history keeps.
+The removals come first because the database collation ignores case and trailing spaces while the writer compares codes
+byte for byte: a stored code that differs from the wanted one only in case or by a trailing space is replaced, not a
+primary key violation (#272 CR-2, the last tests of the module).
 
 Skipped unless PY_O3_IT_MSSQL_HOST / PY_O3_IT_MSSQL_PASSWORD are set; ``scripts/mssql_integration.sh``
 sets them for an ephemeral SQL Server container. Synthetic data only.
@@ -32,6 +35,7 @@ from api.workflow import (  # noqa: E402
 )
 from dicom_ingest import cli as ingest_cli  # noqa: E402
 from dicom_ingest import coded_values  # noqa: E402
+from dicom_ingest.models import PlanFacts, PlanStatus  # noqa: E402
 from dicom_ingest.o3_writer import O3Writer  # noqa: E402
 from helpers.enums import SupportedSQLServers  # noqa: E402
 from sql import o3_probes  # noqa: E402
@@ -416,7 +420,7 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
     plan_ids = {n: _insert(db, "RTTreatedPlan", RTCourseId=course, DicomPlanUID=p.plan.sop_instance_uid)
                 for n, p in plans.items()}
     # plan 2: no EBRT row. Plan 1 starts on another real device code, stored in the value table under a FAKE_ user,
-    # which the writer then replaces with Linac's (INSERT, then stamp and DELETE of the other code, D5)
+    # which the writer then replaces with Linac's (stamp and DELETE of the other code, then INSERT, D5 and #272 CR-2)
     other_device = _code(coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Ring Linac")
     linac = _code(coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Linac")
     xrt_id = _insert(db, "RTTreatedPlanDetailsXRT", RTTreatedPlanId=plan_ids[1])
@@ -510,3 +514,62 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
         for table, column in WRITTEN_CODED:  # every coded value the writer stored is an O3 code, never a value name
             stored = [r[0] for r in _rows(db, f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")]
             assert stored and all(O3_CODE.match(value) for value in stored), (table, column)
+
+
+# --- a collation-equal stored code is replaced, not a primary key violation (#272 CR-2, AC3) ------------------------
+
+# Spellings the database collation treats as the canonical code (case-insensitive; varchar '=' also ignores trailing
+# spaces), which the writer's byte-for-byte comparison tells apart from it
+COLLATION_EQUAL_SPELLINGS = {"lower": str.lower, "space": lambda code: code + " "}
+CI_MACHINE = "SYNTHETIC_CI_LINAC"  # the machine name of the synthetic plans below (mapped to the Linac device)
+
+
+def _assert_case_insensitive(cur):
+    """The precondition: without a case-insensitive collation the seeded row would not collide with the wanted code,
+    and the test below would prove nothing."""
+    collation = _rows(cur, "SELECT CONVERT(varchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))")[0][0]
+    assert collation is not None and "_CI_" in collation, "the database collation is not case-insensitive"
+
+
+@pytest.mark.parametrize("spelling", COLLATION_EQUAL_SPELLINGS)
+def test_a_collation_equal_stored_device_code_is_replaced(db, database, spelling):
+    """#272 CR-2 on SQL Server: the XRT row's Delivery Device value table holds the Linac code spelled lower-cased (or
+    with one trailing space), seeded by a direct INSERT under a FAKE_ user. The database collation equates it with the
+    canonical code, so an INSERT of the canonical code before the removal would hit ``PK_<value table>``. The write
+    succeeds: the stored set is then the canonical code byte for byte (compared in Python and by DATALENGTH, never by a
+    SQL ``=``), the seeded spelling is in ``<value table>History`` with the writer as its remover (ValidFrom =
+    ValidTo), and a second write changes nothing in the value table. A fresh Patient, course, plan and XRT row per
+    spelling, so nothing is cleaned up (the end-to-end test above counts the table's rows: these run after it)."""
+    _assert_case_insensitive(db)
+    linac = _code(coded_values.DELIVERY_DEVICE_ATTRIBUTE, "Linac")
+    assert O3_CODE.match(linac)
+    seeded = COLLATION_EQUAL_SPELLINGS[spelling](linac)
+    assert seeded != linac and seeded.strip().lower() == linac.lower()  # differs byte for byte, equal to the collation
+
+    tag = spelling.upper()
+    mrn, plan_uid = f"SYNTHETIC_MRN_CI_{tag}", f"SYNTHETIC_UID_CI_{tag}"
+    patient = _insert(db, "Patient", MRN=mrn)
+    course = _insert(db, "RTCourse", PatientId=patient)
+    plan = _insert(db, "RTTreatedPlan", RTCourseId=course, DicomPlanUID=plan_uid)
+    xrt_id = _insert(db, "RTTreatedPlanDetailsXRT", RTTreatedPlanId=plan)
+    _insert_device(db, xrt_id, seeded, SEED_USER)  # the lookup FK accepts it: equal to the code under the collation
+    assert _device_codes(db, xrt_id) == [seeded] and _device_history(db, xrt_id) == []
+
+    writer = O3Writer(lambda: MSSQLConnection(_config(database)).connection(), TEMPLATE, {CI_MACHINE: "Linac"})
+    facts = PlanFacts(1, mrn, plan_uid, patient_position="HFS", machine_name=CI_MACHINE, dvh_status="skipped")
+    for write in ("first", "second"):
+        outcome = writer.write_plan(facts, [])
+        assert (outcome.status, outcome.reasons) == (PlanStatus.PARTIAL, ["no structure set read", "dvh not written"])
+        assert _device_codes(db, xrt_id) == [linac]  # byte for byte, as fetched into Python
+        assert _rows(db, f"SELECT DATALENGTH({DEVICE_COLUMN}) FROM {DEVICE_TABLE} WHERE {XRT_ID} = ?",
+                     xrt_id)[0][0] == len(linac)
+        history = _device_history(db, xrt_id)
+        _assert_removed_by(history, seeded, coded_values.HISTORY_USER)
+        assert not [row for row in history if row[0] == linac]  # the code the writer inserted has no history
+        current = [tuple(r) for r in _rows(
+            db, f"SELECT HistoryUser, ValidFrom FROM {DEVICE_TABLE} WHERE {XRT_ID} = ?", xrt_id)]
+        assert [user for user, _ in current] == [coded_values.HISTORY_USER]
+        if write == "first":
+            after_first = (history, current)
+        else:  # an equal set is not written: no stamp, DELETE or INSERT, so no new history row and the same version
+            assert (history, current) == after_first

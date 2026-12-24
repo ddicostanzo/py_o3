@@ -90,6 +90,15 @@ only).
 - 2026-12-23 (review round, SP-3): the DDL name-collision check (`_NameRegistry`) raises only when one side is a value
   table object; a collision between two non-value-table objects still fails at DDL load (no buildable schema has one).
   Widening it is deferred.
+- 2026-12-23 (#272 W2, W4-N6): documented won't-fix, with a code comment at the SharedValues read in
+  `src/aria_load/o3_writer.py`. Two reasons. (1) A scalar pre-#270 `SharedValues["DeliveryDeviceId"]` cannot occur: a
+  pre-#270 database is refused by the probe and rebuilt (D14). (2) The read of `SharedValues` before the parent-row lock
+  is a separate race: the stored set is read under the lock and only load-aria writes `SharedValues`, but two concurrent
+  runs on one patient can leave a stale entry, and the loader then leaves that set alone (fail-safe, as on the
+  single-column shared path).
+- 2026-12-23 (#272 D4, N5): no change needed. Every `<T>History` name `_check_value_table_names` reserves belongs to a
+  table that gets a history table; `O3SchemaVersion` and `AriaSourceKey` get none, so no name is reserved for them.
+  Pinned by a test in a later task of #272.
 
 ## task-01
 

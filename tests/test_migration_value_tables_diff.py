@@ -36,7 +36,7 @@ from sql.data_model_to_sql.foreign_keys import (
     parent_foreign_key_text,
     value_table_name,
 )
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 OLD_REAL = RESOURCES / "O3_20250128_Fixed.json"

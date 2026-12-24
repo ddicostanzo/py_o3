@@ -268,9 +268,11 @@ class ValueTableCreator(CustomTable):
     """
     The value table of one multi-coded attribute (#270 D3): one row per (parent row, code).
 
-    The table is named by ``foreign_keys.value_table_name`` and holds ``<Parent>Id INT NOT NULL``, the attribute's
-    own column (``varchar(32)`` / ``text``, NOT NULL, the same name the column had in the parent), ``HistoryUser``
-    and the dialect's history columns, with a primary key ``PK_<table>`` on the two id columns. It has no identity
+    The table is named by ``foreign_keys.value_table_name`` and holds ``<Parent>Id INT NOT NULL`` (``INTEGER`` on
+    PostgreSQL: the dialect's integer type, as for relationship columns; the name comes from
+    ``foreign_keys.value_table_parent_column``), the attribute's own column (``varchar(32)`` / ``text``, NOT NULL, the
+    same name the column had in the parent), ``HistoryUser`` and the dialect's history columns, with a primary key
+    ``PK_<table>`` (``foreign_keys.value_table_primary_key_name``) on the two id columns. It has no identity
     column. History comes from ``table_suffix`` (MSSQL system versioning, the PostgreSQL ``<T>History`` block), as for
     every generated table. Its two foreign keys (to the parent and to ``StandardValuesLookup``) are separate
     statements: ``foreign_keys.parent_foreign_key_text`` and ``CodedForeignKey``.
@@ -293,18 +295,22 @@ class ValueTableCreator(CustomTable):
             if the attribute is not coded, or its column has the name of the parent id column
         """
         # imported here: foreign_keys imports this module (KeyElementTableCreator)
-        from sql.data_model_to_sql.foreign_keys import value_table_name
+        from sql.data_model_to_sql.foreign_keys import (
+            value_table_name,
+            value_table_parent_column,
+            value_table_primary_key_name,
+        )
 
         if not column.is_coded:
             raise ValueError(f"Attribute '{column.attribute.string_code}' is not coded and has no value table")
-        parent_id = f"{parent_table_name}Id"
+        parent_id = value_table_parent_column(parent_table_name)
         value_column = column.column_name
         if value_column.lower() == parent_id.lower():
             raise ValueError(f"The value table of attribute '{column.attribute.string_code}' would have two columns "
                              f"named {parent_id}")
         dialect = get_dialect(sql_server_type)
         static_columns = {
-            "parent_id": render_column(ColumnSpec(parent_id, "INT", nullable=False), dialect),
+            "parent_id": render_column(ColumnSpec(parent_id, dialect.integer_type.upper(), nullable=False), dialect),
             "value": render_column(ColumnSpec(value_column, column.column_spec.sql_type, nullable=False), dialect),
         }
         super().__init__(sql_server_type, value_table_name(parent_table_name, value_column), static_columns)
@@ -313,7 +319,7 @@ class ValueTableCreator(CustomTable):
         self.column = column
         self.column_name = value_column
         self.parent_id_column = parent_id
-        self.primary_key_name = dialect.identifier(f"PK_{self.table_name}").strip('"[]')
+        self.primary_key_name = value_table_primary_key_name(self.table_name, sql_server_type)
         _id = dialect.identifier
         self.static_columns["primary_key"] = (f"CONSTRAINT {_id(self.primary_key_name)} "
                                               f"PRIMARY KEY ({_id(parent_id)}, {_id(value_column)})")

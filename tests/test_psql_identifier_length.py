@@ -22,7 +22,7 @@ from helpers.enums import SupportedSQLServers
 from sql.data_model_to_sql.table_generator import StandardListTableCreator
 from sql.dialects.mssql_dialect import MSSQLDialect
 from sql.dialects.psql_dialect import PSQLDialect
-from tests.test_migration_diff import _attr, _ke
+from tests.schema_builders import _attr, _ke
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _PG_NAMEDATALEN = 63
@@ -175,10 +175,14 @@ class TestCheckUniqueIdentifiers:
         with pytest.raises(ValueError, match="(?i)" + name):
             ddl_commands(model, SupportedSQLServers.PSQL, _schema_file(tmp_path))
 
-    def test_ddl_commands_on_mssql_is_not_checked(self, tmp_path):
+    def test_ddl_commands_on_mssql_refuses_tables_differing_only_in_case(self, tmp_path):
+        # SQL Server compares names ignoring case, so the build refuses what a default collation would refuse at
+        # load (#272 SP-3: any collision fails the build); before #272 only a value-table collision did
         model = _from_dict([_ke("SYNTHETIC_Plan", "1", [_attr("SYNTHETIC_PlanNote", "2")]),
                             _ke("synthetic_plan", "3", [_attr("synthetic_planNote", "4")])])
-        ddl_commands(model, SupportedSQLServers.MSSQL, _schema_file(tmp_path))
+        with pytest.raises(ValueError) as err:
+            ddl_commands(model, SupportedSQLServers.MSSQL, _schema_file(tmp_path))
+        assert "table 'SYNTHETIC_Plan'" in str(err.value) and "table 'synthetic_plan'" in str(err.value)
 
     def test_individual_tables_fail_on_a_relation_postgresql_would_merge(self):
         model = _from_dict([_ke("SYNTHETIC_KE", "1", [_attr("SYNTHETIC_Color", "2", values=("Red",)),

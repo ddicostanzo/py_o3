@@ -369,8 +369,9 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     ------
     ValueError
         on SQL Server, when more than 253 foreign keys would reference StandardValuesLookup (SQL Server cannot MERGE
-        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes; on either, when a value
-        table, its history table or one of its constraints would share a name with another object (#270 D6)
+        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes; on either, when any two
+        objects (tables, history tables, constraints, value tables or not) would share a name, compared ignoring
+        case (#270 D6, #272 SP-3)
     """
     if include_lookup is not None:
         warnings.warn("ddl_commands(include_lookup=...) is deprecated and ignored: StandardValuesLookup is always "
@@ -478,18 +479,16 @@ def value_table_parent_foreign_keys(value_tables: list[ValueTableCreator], sql_t
 
 class _NameRegistry:
     """
-    The names that share one namespace; it refuses a collision that involves a value table (#270 D6).
-
-    A collision between two objects that are not value tables is not this check's business (it is as it was before
-    value tables), so it is skipped and the build behaves as it did.
+    The names that share one namespace; it refuses every collision in it (#270 D6, widened by #272 SP-3: any
+    collision fails the build, whether or not a value table is involved).
     """
 
     def __init__(self, namespace: str, note: str):
         self._namespace = namespace
         self._note = note
-        self._seen: dict[str, tuple[str, bool]] = {}
+        self._seen: dict[str, str] = {}
 
-    def add(self, description: str, name: str, *, value_table: bool = False) -> None:
+    def add(self, description: str, name: str) -> None:
         """
         Parameters
         ----------
@@ -497,34 +496,31 @@ class _NameRegistry:
             what the name belongs to, for the message (table and column names only)
         name: str
             the name as emitted, unquoted
-        value_table: bool
-            the object is a value table or belongs to one
 
         Raises
         ------
         ValueError
-            if an object already holds the name (compared ignoring case) and one of the two is a value table's
+            if an object already holds the name (compared ignoring case)
         """
         first = self._seen.get(name.lower())
         if first is None:
-            self._seen[name.lower()] = (description, value_table)
+            self._seen[name.lower()] = description
             return
-        if value_table or first[1]:
-            raise ValueError(f"{first[0]} and {description} would have the same {self._namespace} name {name!r} "
-                             f"({self._note})")
+        raise ValueError(f"{first} and {description} would have the same {self._namespace} name {name!r} "
+                         f"({self._note})")
 
 
 def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed: bool,
                              value_tables: list[ValueTableCreator], *, include_patient_hash: bool) -> None:
     """
-    Refuse a build in which a value table, its history table or one of its constraints would share a name with
-    another object (#270 D6, AC5). Nothing runs while no attribute is multi-coded.
+    Refuse a build in which two objects would share a name: any two, a value table's or not (#270 D6, AC5; widened
+    by #272 SP-3, which also removed the early return for a build with no value table).
 
-    - A value table or history table named like another table or history table, ignoring case, fails on both
-      dialects. SQL Server also shares the one object namespace between tables and constraints.
+    - A table or history table (a value table's or not) named like another table or history table, ignoring case,
+      fails on both dialects. SQL Server also shares the one object namespace between tables and constraints.
     - Two equal constraint names fail on SQL Server, where constraint names are schema-wide (PK and FK alike).
     - On PostgreSQL, relation names (tables, history tables, primary key indexes) are compared after the 63-byte
-      shortening, and a value table's own constraint names per table.
+      shortening, and a value table's own constraint names per table (a build with no value table has none).
 
     Parameters
     ----------
@@ -544,8 +540,6 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
     ValueError
         naming both objects (table and column names only) and the shared name
     """
-    if not value_tables:
-        return
     psql = sql_type is SupportedSQLServers.PSQL
     dialect = get_dialect(sql_type)
     note = ("PostgreSQL folds names to lower case and shortens one over 63 bytes" if psql
@@ -558,7 +552,6 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
     def history(name: str) -> str:
         return PSQLDialect.history_table_name(name) if psql else f"{name}History"
 
-    value_names = {creator.table_name for creator in value_tables}
     key_tables = [KeyElementTableCreator(sql_type, ke, phi_allowed).table_name for ke in model.key_elements.values()]
     lookup = LookupTableCreator(sql_type, [])
     owned = [DVHIngestSource(sql_type)]
@@ -572,12 +565,10 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
         objects.add(f"the history table of table '{name}'", history(name))
     for creator in value_tables:
         objects.add(f"value table '{creator.table_name}' (attribute column {creator.column_name} of "
-                    f"'{creator.parent_table_name}')", emitted(creator.table_name), value_table=True)
+                    f"'{creator.parent_table_name}')", emitted(creator.table_name))
     for creator in value_tables:
-        objects.add(f"the history table of value table '{creator.table_name}'", history(creator.table_name),
-                    value_table=True)
-        objects.add(f"the primary key of value table '{creator.table_name}'", emitted(creator.primary_key_name),
-                    value_table=True)
+        objects.add(f"the history table of value table '{creator.table_name}'", history(creator.table_name))
+        objects.add(f"the primary key of value table '{creator.table_name}'", emitted(creator.primary_key_name))
 
     if psql:
         # the lookup's and AriaSourceKey's index relations share the pg_class namespace
@@ -587,13 +578,11 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
         # constraint names are per table: a value table has a primary key and two foreign keys
         for creator in value_tables:
             constraints = _NameRegistry(f"constraint on '{creator.table_name}'", note)
-            constraints.add("the primary key", emitted(creator.primary_key_name), value_table=True)
+            constraints.add("the primary key", emitted(creator.primary_key_name))
             constraints.add("the foreign key to the parent table",
-                            parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type),
-                            value_table=True)
+                            parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type))
             constraints.add(f"the foreign key of column {creator.column_name} to {LOOKUP_TABLE_NAME}",
-                            coded_foreign_key_name(creator.table_name, creator.column_name, sql_type),
-                            value_table=True)
+                            coded_foreign_key_name(creator.table_name, creator.column_name, sql_type))
         return
 
     # SQL Server: constraint names are schema-wide, and share the object namespace with the tables
@@ -603,11 +592,10 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
             objects.add(f"foreign key '{fk.fk_name}' on table '{fk.subject_table_name}'", emitted(fk.fk_name))
     for table, column in coded_columns(model, sql_type, phi_allowed):
         objects.add(f"the foreign key of column {column} on '{table}' to {LOOKUP_TABLE_NAME}",
-                    coded_foreign_key_name(table, column, sql_type), value_table=table in value_names)
+                    coded_foreign_key_name(table, column, sql_type))
     for creator in value_tables:
         objects.add(f"the foreign key of value table '{creator.table_name}' to its parent table",
-                    parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type),
-                    value_table=True)
+                    parent_foreign_key_name(creator.table_name, creator.parent_table_name, sql_type))
     for table in owned:
         objects.add(f"foreign key '{table.foreign_key_name}' on table '{table.table_name}'",
                     emitted(table.foreign_key_name))
