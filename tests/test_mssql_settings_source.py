@@ -401,3 +401,37 @@ class TestSettingsSwitch:
         _set_env(monkeypatch, 'O3_', 'O3')
         assert MSSQLConnection.create_connection(AURA).settings_source == '.env'
         assert MSSQLConnection.create_connection(O3).settings_source == 'environment'
+
+
+@pytest.mark.parametrize('prefix,server', [('AURA_', AURA), ('O3_', O3)])
+@pytest.mark.parametrize('source', ['environment', '.env'])
+@pytest.mark.parametrize('credentials', ['missing', 'empty'])
+@pytest.mark.parametrize('auth', ['INTEGRATED ', 'SYNTHETIC_INVALID', 'sQl', 'iNtEgRaTeD'])
+def test_auth_before_credentials(monkeypatch, isolated_dotenv, prefix, server, source, credentials, auth):
+    values = _values('TEST', AUTH=auth)
+    for key in ('USERID', 'PASSWORD'):
+        if credentials == 'missing':
+            del values[key]
+        else:
+            values[key] = ''
+    if source == 'environment':
+        for key, value in values.items():
+            monkeypatch.setenv(prefix + key, value)
+        where = 'the environment'
+    else:
+        # Quote the trailing space and use bare keys for missing values in the file.
+        lines = [f'{prefix}{k}="{v}"\n' if v else f'{prefix}{k}\n' for k, v in values.items()]
+        (isolated_dotenv / '.env').write_text(''.join(lines), encoding='utf-8')
+        where = 'the .env file'
+
+    if auth == 'iNtEgRaTeD':
+        assert MSSQLConnection.create_connection(server).authentication == SQLAuthentication.Integrated
+        return
+    exc = _config_error(server)
+    assert 'SYNTHETIC_' not in ''.join(_flat_exception_texts(exc))
+    if auth == 'sQl':
+        primary = "Missing required config key 'USERID'" if credentials == 'missing' else 'Config key(s) USERID, PASSWORD'
+        assert str(exc).startswith(primary)
+        assert where in str(exc)
+    else:
+        assert str(exc) == f'Config key AUTH must be one of SQL, INTEGRATED (in {where}).'

@@ -272,10 +272,11 @@ uv run py-o3 load-aria [--dry-run] [--mrn-file PATH] [--exclusions PATH] [--limi
 
 Reads patients, courses, treated plans and prescriptions from the Varian Aria data warehouse (the Aura database, schema `DWH`) and
 writes them into the O3 database, so that `ingest-dicom` has `Patient` and `RTTreatedPlan` rows to match. The DWH
-connection is the `AURA_*` settings (environment or `.env`), the O3 connection the `O3_*` settings (environment or `.env`) (see
-[Environment setup](#environment-setup)). All SQL is parameterized. The loader is idempotent and deletes no entity row (patient, course, plan, ...); the only rows
-it deletes are value table rows, to make a stored set equal to Aria's value (see
-[Value tables](#value-tables-for-multi-valued-attributes) and [Run order](#run-order)).
+connection uses the `AURA_*` settings (environment or `.env`) and the O3 connection uses the `O3_*` settings
+(environment or `.env`) (see [Environment setup](#environment-setup)). All SQL is parameterized. The loader is
+idempotent and deletes no entity row (patient, course, plan, ...). It deletes only obsolete value table rows to make
+a stored set equal to Aria's value (see [Value tables](#value-tables-for-multi-valued-attributes) and
+[Run order](#run-order)).
 
 Data flow:
 

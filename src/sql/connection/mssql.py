@@ -11,7 +11,7 @@ from helpers.enums import ServerToConnect, SQLAuthentication
 _REQUIRED_KEYS = ['DRIVER', 'SERVER', 'DATABASE', 'SCHEMA', 'AUTH', 'USERID', 'PASSWORD']
 # USERID and PASSWORD are used only for SQL authentication; under AUTH=INTEGRATED they are not required (owner Q8).
 _SQL_ONLY_KEYS = ('USERID', 'PASSWORD')
-_INTEGRATED_REQUIRED_KEYS = [k for k in _REQUIRED_KEYS if k not in _SQL_ONLY_KEYS]
+_COMMON_REQUIRED_KEYS = [k for k in _REQUIRED_KEYS if k not in _SQL_ONLY_KEYS]
 _REQUIRED_KEYS_TEXT = f"{', '.join(_REQUIRED_KEYS)} ({' and '.join(_SQL_ONLY_KEYS)} only when AUTH is SQL)"
 _NEEDS_BRACES = frozenset(';{}')
 
@@ -153,11 +153,11 @@ class MSSQLConnection:
         self.settings_source = settings_source
         from_environment = settings_source == SOURCE_ENVIRONMENT
         where = 'the environment' if from_environment else 'the .env file'
-        # USERID and PASSWORD are required only for SQL auth (owner Q8, reverses #83 for Integrated). An AUTH that is
-        # absent, empty or invalid keeps the full list; the AUTH checks below then name that key.
+        # Only a recognized SQL mode can make credentials required. Otherwise a missing or empty
+        # credential could mask the AUTH diagnostic. Preserve whitespace in literal settings.
         auth_value = config.get('AUTH')
-        integrated = isinstance(auth_value, str) and auth_value.upper() == SQLAuthentication.Integrated.value
-        required = _INTEGRATED_REQUIRED_KEYS if integrated else _REQUIRED_KEYS
+        auth = auth_value.upper() if isinstance(auth_value, str) else None
+        required = _REQUIRED_KEYS if auth == SQLAuthentication.SQL.value else _COMMON_REQUIRED_KEYS
         # A bare key line in .env ("O3_PASSWORD") gives None; in the environment only the empty string can mean "no
         # value". Name the keys, never the values (#83). An empty string from .env ("O3_PASSWORD=") is still a value.
         empty = [k for k in required if k in config
@@ -176,7 +176,6 @@ class MSSQLConnection:
                 f"(e.g., O3_DRIVER, AURA_SERVER)."
             )
         # Check AUTH here, not through SQLAuthentication(...): that ValueError quotes the value.
-        auth = config['AUTH'].upper()
         allowed = [a.value for a in SQLAuthentication]
         if auth not in allowed:
             raise ConfigError(f"Config key AUTH must be one of {', '.join(allowed)} (in {where}).")
