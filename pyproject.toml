@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "py-o3"
-version = "0.1.0"
+version = "0.2.0"
 description = "A simple library with limited dependencies to instantiate the O3 data model from the JSON schema."
 readme = "README.md"
 license = "MIT"

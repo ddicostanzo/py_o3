@@ -87,11 +87,13 @@ class FakeConnection:
 
 
 class FakeConfig:
-    """Stands in for ``MSSQLConnection``: host, database and ``connection()``."""
+    """Stands in for ``MSSQLConnection``: host, database, ``settings_source`` and ``connection()``."""
 
-    def __init__(self, host: str, database: str, connection: FakeConnection | Exception) -> None:
+    def __init__(self, host: str, database: str, connection: FakeConnection | Exception, *,
+                 settings_source: str = ".env") -> None:
         self.host = host
         self.database = database
+        self.settings_source = settings_source
         self._connection = connection
         self.opened = 0
 

@@ -37,7 +37,9 @@ caught; and ``INFORMATION_SCHEMA`` lists only the columns the DWH login may read
 reported as missing.
 
 Every message is fixed text. It may name a file, a table or the exception *class* of a failed connection, never a
-value: a driver message can quote a bound value or a connection string.
+value: a driver message can quote a bound value or a connection string. The one exception is a ``ConfigError`` from
+``MSSQLConnection.create_connection``: its text names the missing or invalid key and the source, never a value, and
+the preflight prints it in place of the class name.
 """
 from __future__ import annotations
 
@@ -56,7 +58,7 @@ from aria_load.queries import DWH_COLUMNS
 from aria_load.rows import RowSchema
 from helpers.enums import ServerToConnect
 from sql import o3_probes
-from sql.connection.mssql import MSSQLConnection
+from sql.connection.mssql import ConfigError, MSSQLConnection
 
 SCHEMA_FILE = o3_probes.PACKAGED_SCHEMA_FILE
 PHI_FLAG = o3_probes.PHI_FLAG
@@ -112,6 +114,9 @@ class Preflight:
     patient_class_rules : PatientClassRules | None
         The validated rules of the patient classifier (``patient_class_rules.json``); ``run_preflight`` always sets it.
         The default None keeps a positional construction without it working.
+    aura_settings_source, o3_settings_source : str | None
+        Where each connection's settings came from, ``environment`` or ``.env`` (the config's ``settings_source``);
+        ``o3_settings_source`` is None in a dry run. The ``load-aria`` header prints them.
     """
 
     maps: AriaMaps
@@ -122,6 +127,8 @@ class Preflight:
     o3_database: str | None
     run_start: datetime
     patient_class_rules: PatientClassRules | None = None
+    aura_settings_source: str | None = None
+    o3_settings_source: str | None = None
 
     def close(self) -> None:
         """Close both connections, ignoring errors."""
@@ -132,11 +139,18 @@ class Preflight:
 
 
 def _open(create_connection: Callable[[ServerToConnect], Any], server: ServerToConnect, message: str) -> tuple[Any, Any]:
-    """Create the config object and open the connection; any failure becomes ``message`` with the class name."""
+    """Create the config object and open the connection; any failure becomes ``message``.
+
+    A ``ConfigError`` (missing or invalid setting) fills ``{error_class}`` with its text: it names keys and fixed
+    wording, never a value. Any other exception fills it with the class name only, because a driver message can quote
+    the connection string.
+    """
     label = None
     try:
         config = create_connection(server)
         return config, config.connection()
+    except ConfigError as exc:  # fixed text that names keys, never a value
+        label = str(exc)
     except Exception as exc:  # noqa: BLE001 - the driver message can quote the connection string
         label = type(exc).__name__
     # raised outside the except block: neither __cause__ nor __context__ holds the driver error
@@ -282,17 +296,19 @@ def run_preflight(
 
     opened: list[Any] = []
     try:
-        _, aura = _open(create, ServerToConnect.Aura, MSG_AURA)
+        aura_config, aura = _open(create, ServerToConnect.Aura, MSG_AURA)
         opened.append(aura)
         _dwh_checks(aura)
         if dry_run:
             return Preflight(maps, schema, aura, None, None, None,
-                             datetime.now(UTC).replace(tzinfo=None), patient_class_rules)
+                             datetime.now(UTC).replace(tzinfo=None), patient_class_rules,
+                             getattr(aura_config, "settings_source", None))
         o3_config, o3 = _open(create, ServerToConnect.O3, MSG_O3)
         opened.append(o3)
         run_start = _o3_checks(o3, expected, schema.column(CODED_FK_PARENT_TABLE, CODED_FK_ATTRIBUTE))
         return Preflight(maps, schema, aura, o3, str(o3_config.host), str(o3_config.database), run_start,
-                         patient_class_rules)
+                         patient_class_rules, getattr(aura_config, "settings_source", None),
+                         getattr(o3_config, "settings_source", None))
     except BaseException:
         for connection in opened:
             with contextlib.suppress(Exception):

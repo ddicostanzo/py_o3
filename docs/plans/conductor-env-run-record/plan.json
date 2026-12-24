@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "task-01",
+      "title": "Connection settings: per-prefix environment or .env source, ConfigError, PY_O3_SETTINGS switch",
+      "depends_on": [],
+      "files": [
+        "src/sql/connection/mssql.py",
+        "tests/test_mssql_settings_source.py",
+        "tests/conftest.py",
+        "tests/test_mssql_connection.py"
+      ],
+      "file_ops": {
+        "src/sql/connection/mssql.py": "modify",
+        "tests/test_mssql_settings_source.py": "create",
+        "tests/conftest.py": "modify",
+        "tests/test_mssql_connection.py": "modify"
+      },
+      "test_approach": "Unit tests on MSSQLConnection.create_connection with monkeypatched os.environ and a tmp_path working directory holding (or not holding) a synthetic .env; find_dotenv is pointed at tmp_path so no real .env is reachable. A spy on the .env reader proves when no .env is opened. Values use SYNTHETIC_ sentinels.",
+      "criteria": [
+        "A1: with no .env reachable and every O3_* and AURA_* key in the environment, both prefixes are configured from the environment",
+        "A2: with no O3_*/AURA_* in the environment, a .env whose keys use the exact prefixes gives the same config as before the change, including the cwd-first lookup",
+        "A3: when one prefix has any variable in the environment and also keys in .env, every key for that prefix comes from the environment and a key only .env has is not used (O3_ENCRYPT only in .env yields the default yes)",
+        "A4: O3_* from the environment and AURA_* from .env in one process each configure from their own source",
+        "A5: a variable or .env key containing O3 or AURA without the exact prefix (SYNTHETIC_O3_X, MYAURA_DB) is ignored and does not switch the prefix to the environment",
+        "A6: a required key that is the empty string in the environment raises ConfigError (a ValueError subclass) naming the key and the source environment; the message holds no value",
+        "A7: the prefix is stripped by length: O3_TRUSTSERVERCERTIFICATE reaches the config as TRUSTSERVERCERTIFICATE",
+        "A8: every settings error from create_connection or MSSQLConnection(config) is a ConfigError, including an AUTH that is not SQL or INTEGRATED (its message names AUTH, the allowed values and the source); no SYNTHETIC_ sentinel value appears in str() of the exception or of any chained exception",
+        "A9: when both prefixes come from the environment, the .env reader is never called",
+        "A10: tests/conftest.py gains an autouse fixture that removes every O3_*, AURA_* and PY_O3_SETTINGS variable for each test, and the new test file points the .env lookup at tmp_path (vault: pydantic-settings-env-file-leaks-local-dotenv-into-tests)",
+        "A13: PY_O3_SETTINGS=environment with both prefixes set equals A1; with the prefix of the server being created absent from the environment it raises ConfigError naming that prefix even when a .env supplies it, and no .env is opened. Only the exact value `environment` enables the switch, read on each create_connection call; when unset the per-prefix rule applies; any other value, including '' and `Environment`, raises ConfigError with a fixed message naming PY_O3_SETTINGS and its one accepted value, never the given value. A missing prefix is raised only for the server being created, so a dry run with PY_O3_SETTINGS=environment and only AURA_* set succeeds",
+        "A15: under AUTH=INTEGRATED, a config without USERID/PASSWORD (absent, None from a bare .env key, or empty in either source) builds a Trusted_Connection string without UID/PWD; under AUTH=SQL their absence, None or empty environment value still raises ConfigError naming the key (owner Q8: reverses py_o3 #83 for Integrated only)",
+        "A16: an empty ENCRYPT or TRUSTSERVERCERTIFICATE in the environment yields the default (yes / no)",
+        "A missing required key raises ConfigError; its message keeps `Missing required config key '<KEY>'`, `Required keys are: ...` and `O3_* or AURA_*`, and names the source (`the environment` / `the .env file`). With no O3_* variable and no .env reachable, create_connection(O3) raises it naming the .env file",
+        "A bare key in .env raises ConfigError naming the key and `the .env file`; `O3_PASSWORD=` in .env still passes as ''; `O3_ENCRYPT=` in .env still reaches the config as '' (unchanged)",
+        "An environment value is used exactly as set: quotes, `#` and `${VAR}` are kept. Only the exact empty string counts as empty; a value of spaces is a literal value",
+        "MSSQLConnection has a `settings_source` attribute whose value is exactly `environment` or `.env` (module constants SOURCE_ENVIRONMENT, SOURCE_DOTENV); create_connection sets it; MSSQLConnection(config) built directly still works and defaults to `.env`",
+        "tests/test_mssql_connection.py is modified only in TestNoneValueRaisesValueError: the Integrated x USERID/PASSWORD cases now assert the config is accepted (owner Q8); its SQL cases and every other test in the file are unchanged and pass"
+      ]
+    },
+    {
+      "id": "task-02",
+      "title": "load-aria: print ConfigError text in the preflight and a settings source line in the header",
+      "depends_on": [
+        "task-01"
+      ],
+      "files": [
+        "src/aria_load/preflight.py",
+        "src/aria_load/cli.py",
+        "tests/aria_load/test_preflight.py",
+        "tests/aria_load/test_cli.py",
+        "tests/aria_load/aria_fakes.py"
+      ],
+      "file_ops": {
+        "src/aria_load/preflight.py": "modify",
+        "src/aria_load/cli.py": "modify",
+        "tests/aria_load/test_preflight.py": "modify",
+        "tests/aria_load/test_cli.py": "modify",
+        "tests/aria_load/aria_fakes.py": "modify"
+      },
+      "test_approach": "New test functions only. Preflight tests with a create_connection stub that raises ConfigError, and one that raises another exception carrying a SYNTHETIC_ value; CLI tests with the existing aria_fakes capture the header for a write run and a dry run with each source.",
+      "criteria": [
+        "A12: when create_connection raises ConfigError, the preflight prints `Error: preflight failed: ` + MSG_AURA / MSG_O3 with `{error_class}` filled by str(exc), e.g. `cannot open the DWH (Aura) connection (<ConfigError text>)`; any other exception still fills it with the class name. No MSG_* constant is added, sql/o3_probes.py is not modified, and the PreflightError is still raised outside the except block (no chained driver error)",
+        "A8 (preflight): no SYNTHETIC_ sentinel value appears on stdout or stderr for either kind of connection failure",
+        "Preflight gains trailing fields `aura_settings_source: str | None = None` and `o3_settings_source: str | None = None` after patient_class_rules, so positional construction still works; run_preflight fills them from the configs _open returns; a dry run leaves o3_settings_source None",
+        "FakeConfig in tests/aria_load/aria_fakes.py takes a keyword `settings_source` (default `.env`)",
+        "A14: the header line right after `target O3 (server / database): ...` is exactly `settings: Aura from <s>, O3 from <s>` (write run) or `settings: Aura from <s>` (dry run), where <s> is `environment` or `.env`; tested for both values in both modes",
+        "Existing test functions in tests/aria_load/test_preflight.py and tests/aria_load/test_cli.py are not modified and pass"
+      ]
+    },
+    {
+      "id": "task-03",
+      "title": "Docs for connection settings: README, AGENTS.md, .env.example, docs test",
+      "depends_on": [
+        "task-01",
+        "task-02"
+      ],
+      "files": [
+        "README.md",
+        "AGENTS.md",
+        ".env.example",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "README.md": "modify",
+        "AGENTS.md": "modify",
+        ".env.example": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "Extend tests/test_docs_commands.py so it fails if README/AGENTS.md stop documenting the precedence rule, PY_O3_SETTINGS, the literal environment values, the Integrated placeholders and the ingest-dicom scope; run it red before the doc edit.",
+      "criteria": [
+        "A11: README Environment setup, AGENTS.md Database Connectivity and .env.example describe per-prefix precedence (environment wins entirely, never mixed), PY_O3_SETTINGS=environment, literal environment values, empty-value rules, Integrated auth not needing USERID/PASSWORD (README key table and note updated), the exact-prefix change for .env keys, the settings source header line, and that ingest-dicom is covered too",
+        "tests/test_docs_commands.py pins each of those statements to the code (for example the PY_O3_SETTINGS name and value) and passes; existing assertions in it are not loosened",
+        "No example value in the docs looks like a real credential, host or MRN",
+        "If reading or editing .env.example is denied by the permission rules, stop and report the one comment line for the owner to add; do not write it another way"
+      ]
+    },
+    {
+      "id": "task-04",
+      "title": "Vendor the rt-warehouse run-record contract into tests/contracts",
+      "depends_on": [],
+      "files": [
+        "tests/contracts/__init__.py",
+        "tests/contracts/README.md",
+        "tests/contracts/run_record.py",
+        "tests/contracts/samples",
+        "tests/contracts/test_vendored_contract.py"
+      ],
+      "file_ops": {
+        "tests/contracts/__init__.py": "create",
+        "tests/contracts/README.md": "create",
+        "tests/contracts/run_record.py": "create",
+        "tests/contracts/samples": "create",
+        "tests/contracts/test_vendored_contract.py": "create"
+      },
+      "test_approach": "Copy byte for byte from rt-warehouse commit b93842f2047d864a8b43498fa70bc178de1994dd: packages/contracts/src/rtw_contracts/run_record.py and packages/contracts/samples/valid, samples/invalid and samples/invalid_expected.json (not samples/item_results). A test runs every sample through the copy, checks the forbidden-character count and recomputes the README's sha256 list.",
+      "criteria": [
+        "tests/contracts/run_record.py and the run-record samples are byte-identical to rt-warehouse commit b93842f2047d864a8b43498fa70bc178de1994dd (checked once at implementation by a byte compare); tests/contracts/README.md names the commit and lists each vendored file's sha256, and a test recomputes the sha256 of each vendored file and compares it with the list",
+        "tests/contracts/__init__.py is a new py_o3 file (a docstring naming the source, no imports), not rt-warehouse's __init__.py; item_results.py and samples/item_results are not copied (owner decision 5); the README records that the validator is vendored into tests only, a deliberate deviation from the contract README",
+        "B11: every valid sample loads with the vendored load_run_record; each invalid sample raises RunRecordError whose errors include its invalid_expected.json string, and the invalid/ file set equals the map's keys; forbidden_char_count() == FORBIDDEN_CHAR_COUNT",
+        "tests/contracts/run_record.py passes `ruff check` with the repo config; pyproject.toml is not changed by this task",
+        "Nothing under src/ imports tests/contracts (the validator is test-only)"
+      ]
+    },
+    {
+      "id": "task-05",
+      "title": "Run-record builder and atomic writer in src/aria_load/run_record.py",
+      "depends_on": [
+        "task-04"
+      ],
+      "files": [
+        "src/aria_load/run_record.py",
+        "tests/aria_load/test_run_record.py"
+      ],
+      "file_ops": {
+        "src/aria_load/run_record.py": "create",
+        "tests/aria_load/test_run_record.py": "create"
+      },
+      "test_approach": "Unit tests build records from synthetic LoadReport objects (completed write, completed dry run, aborted) and validate the written file with tests/contracts/run_record.py load_run_record; injected wall and monotonic clocks test the timestamp rules; os.replace and write failures are injected to test atomicity.",
+      "criteria": [
+        "Builds run_record_version 1 with run_id, tool {name py-o3, version passed in, commit null}, components [], command load-aria, mode write|dry-run, status completed|aborted, aborted_reason = LoadReport.aborted or null, counts, reasons and report = LoadReport.to_dict() unchanged; status is `completed` only when LoadReport.aborted is None",
+        "counts has exactly cohort_size, patients_read, patients_committed, patients_refused, internal_errors, database_errors, matching the LoadReport",
+        "reasons has one (refused, reason, count) per LoadReport.refusals entry and one (skipped, reason, count) per LoadReport.skips entry with count >= 1, sorted by (outcome, code); exclusions, no-longer-approved prescriptions and orphans are not reasons",
+        "The file content is json.dumps(record, ensure_ascii=True, sort_keys=True, indent=2, allow_nan=False) + '\\n' (the layout of the contract samples)",
+        "B4 (unit): records for a completed write run, a completed dry run and an aborted run each validate with the vendored load_run_record",
+        "B10: started_at and finished_at match YYYY-MM-DDTHH:MM:SS.ffffffZ; finished_at = started_at + monotonic elapsed, so finished_at >= started_at even when the wall clock steps backwards (tested with a stepped clock)",
+        "The wall and monotonic clocks are module-level seams in aria_load.run_record that tests can replace",
+        "B9: the file is written to a mkstemp file in the target folder and os.replace'd into place; on any BaseException before the replace, or a failing os.replace, the temp file is removed, no file exists at the target path (unless one existed before) and the exception propagates",
+        "The module has NumPy-style docstrings on its public functions and imports nothing from tests/"
+      ]
+    },
+    {
+      "id": "task-06",
+      "title": "load-aria --run-id / --run-record options, record writing in the CLI, and their docs",
+      "depends_on": [
+        "task-02",
+        "task-03",
+        "task-05"
+      ],
+      "files": [
+        "src/aria_load/cli.py",
+        "tests/aria_load/test_cli_run_record.py",
+        "README.md",
+        "tests/test_docs_commands.py"
+      ],
+      "file_ops": {
+        "src/aria_load/cli.py": "modify",
+        "tests/aria_load/test_cli_run_record.py": "create",
+        "README.md": "modify",
+        "tests/test_docs_commands.py": "modify"
+      },
+      "test_approach": "CLI tests through main() with the existing aria_fakes (fake preflight, reader and writer), synthetic MRN and exclusions files with SYNTHETIC_ values, and tmp_path outputs; each written record is validated with the vendored load_run_record. Extend tests/test_docs_commands.py and the README in the same task so parser_flags == documented stays green.",
+      "criteria": [
+        "B1: --run-id without --run-record, or the reverse, exits 2 with a fixed message, writes nothing and does not run the preflight",
+        "B2: a --run-id failing the contract rule (pattern, trailing '.', Windows device name) exits 2 with `Error: --run-id must be 1 to 64 letters, digits, '.', '_' or '-', start with a letter or digit, not end with '.' and not be a Windows device name`, which does not contain the value",
+        "B3: --run-record naming the same file as --report, --private-report, --mrn-file or the exclusions file exits 2 with the 'must be different files' message; --run-record is inserted right after --report in _first_collision's list and every existing pair order is unchanged",
+        "Check order: B1 pairing, B2 run-id, the existing empty and NUL checks extended to --run-record with the same templates (`Error: --run-record needs a file path`, `Error: --run-record is not a valid file path`), collisions, MRN file, exclusions, the --report then --run-record folder check (`Error: the --run-record folder does not exist or the path is a folder`), B14, private-report claim, preflight",
+        "B14: only when --run-id/--run-record are given, the version is resolved with importlib.metadata.version('py-o3') and checked against the contract version rule; PackageNotFoundError or an invalid version exits 2 with a fixed message before the private-report claim and the preflight; without the flags the version is never read",
+        "A parametrised test feeds run ids and versions (valid, trailing '.', 'COM1.x', 'nul', 65 chars, non-ASCII digit, trailing newline) to the CLI check and to the vendored validator and asserts they agree",
+        "started_at is read (through the aria_load.run_record clock seams) at the start of _run; a test records call order and shows both clocks were read before the first option check",
+        "B4 (CLI): a completed write run, a completed dry run and an aborted run each write a record that validates with the vendored load_run_record",
+        "B5: the record's counts and reasons match the --report file of the same run",
+        "B6: the record bytes contain none of the SYNTHETIC_ MRNs from --mrn-file, --exclusions or the --private-report rows",
+        "B7: an OSError or any other Exception while building or writing the record prints 'Error: cannot write the --run-record file (<ClassName>)' and exits 1; --report and --private-report are still written",
+        "Writes happen in the order --report, --run-record, --private-report; the record is still written when the --report write failed with an OSError. --report failure handling is unchanged (OSError only): a non-OSError from the --report write propagates as today (exit 1, no record, no private report)",
+        "An interrupt inside run_load (the fake reader raises KeyboardInterrupt mid-cohort) writes a record with status `aborted` and aborted_reason equal to the runner's interrupt abort text, and exits 1. The record is written inline after run_load returns, never from a finally block or an ExitStack callback, so a KeyboardInterrupt in the preflight, the cohort selection or the --report write leaves no record (vault: status-file-finally-reports-interrupted-run-as-ok)",
+        "No record is written on a usage, preflight or confirmation failure",
+        "B8: without the two flags, output files, exit codes and console output equal those after task-02 (the settings line and ConfigError text are the only Part A changes); existing test functions in tests/aria_load/test_cli.py are not modified and pass",
+        "B12: the README load-aria usage line, Options list, Exit codes section and a new Run record section document --run-id, --run-record, the record contents, when it is and is not written, and the write order; tests/test_docs_commands.py pins them and passes at the end of this task (parser_flags == documented)",
+        "The cli.py module docstring's flow and exit-code text mention --run-record"
+      ]
+    },
+    {
+      "id": "task-07",
+      "title": "Version 0.2.0 and AGENTS.md project structure",
+      "depends_on": [
+        "task-06"
+      ],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "AGENTS.md",
+        "tests/aria_load/test_cli_run_record.py"
+      ],
+      "file_ops": {
+        "pyproject.toml": "modify",
+        "uv.lock": "modify",
+        "AGENTS.md": "modify",
+        "tests/aria_load/test_cli_run_record.py": "modify"
+      },
+      "test_approach": "Bump the version and regenerate uv.lock with uv lock; add a test that the record's tool.version equals the installed package version and one that pyproject's version is 0.2.0.",
+      "criteria": [
+        "B13: pyproject.toml and uv.lock give py-o3 version 0.2.0; a test asserts a CLI-written record's tool.version == importlib.metadata.version('py-o3'), and one assertion that pyproject's version is 0.2.0",
+        "uv lock --check passes and no dependency is added or changed",
+        "AGENTS.md Project Structure lists src/aria_load/run_record.py and tests/contracts/"
+      ]
+    }
+  ],
+  "groups": [
+    [
+      "task-01",
+      "task-04"
+    ],
+    [
+      "task-02",
+      "task-05"
+    ],
+    [
+      "task-03"
+    ],
+    [
+      "task-06"
+    ],
+    [
+      "task-07"
+    ]
+  ],
+  "metadata": {
+    "created": "2026-12-23",
+    "spec": "docs/specs/2026-12-23-conductor-env-run-record.md",
+    "profile": "project-profile.yml",
+    "tracking_issues": [
+      "ddicostanzo/rt-warehouse#11",
+      "ddicostanzo/rt-warehouse#12"
+    ],
+    "merge": "stop before merge; the owner merges and tags v0.2.0 (owner decision Q1)",
+    "follow_up": "file one rt-warehouse issue with the PR (owner, Q11)",
+    "decisions_log": [
+      "2026-12-23: owner confirmed Q8 (USERID/PASSWORD not required under INTEGRATED) during Phase 2; task-01 A15 and its test-file criterion and task-03 A11 wording updated accordingly (owner-directed criterion change, not an orchestrator edit)"
+    ]
+  }
+}

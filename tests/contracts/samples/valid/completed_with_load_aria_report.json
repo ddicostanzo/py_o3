@@ -1,0 +1,132 @@
+{
+  "aborted_reason": null,
+  "command": "load-aria",
+  "components": [
+    {
+      "commit": "abc1234",
+      "name": "rt_dvh",
+      "version": "SYNTHETIC_2.0.1"
+    }
+  ],
+  "counts": {
+    "patients_committed": 3,
+    "patients_read": 4,
+    "patients_refused": 1
+  },
+  "finished_at": "2026-01-02T03:09:10.654321Z",
+  "mode": "write",
+  "reasons": [
+    {
+      "code": "SYNTHETIC_refusal_label_a",
+      "count": 1,
+      "outcome": "refused"
+    },
+    {
+      "code": "SYNTHETIC_skip_label_a",
+      "count": 1,
+      "outcome": "skipped"
+    }
+  ],
+  "report": {
+    "SYNTHETIC_aborted": null,
+    "SYNTHETIC_cohort_size": 4,
+    "SYNTHETIC_database_errors": 0,
+    "SYNTHETIC_dose_category_paths": {
+      "SYNTHETIC_path_a": 2
+    },
+    "SYNTHETIC_exclusions": {
+      "SYNTHETIC_already_in_o3": null,
+      "SYNTHETIC_by_group": {
+        "SYNTHETIC_archived": 0,
+        "SYNTHETIC_qa": 1,
+        "SYNTHETIC_unsure": 0
+      },
+      "SYNTHETIC_by_rule": {
+        "SYNTHETIC_rule_a": 1
+      },
+      "SYNTHETIC_excluded_valid_mrn": {
+        "SYNTHETIC_rule_a": 0
+      },
+      "SYNTHETIC_loaded_by_rule": {
+        "SYNTHETIC_rule_b": 3
+      },
+      "SYNTHETIC_override_file": false,
+      "SYNTHETIC_overrides": {
+        "SYNTHETIC_exclude": 0,
+        "SYNTHETIC_include": 0,
+        "SYNTHETIC_include_unneeded": 0,
+        "SYNTHETIC_not_in_cohort": 0
+      },
+      "SYNTHETIC_rules_version": "SYNTHETIC_rules_1"
+    },
+    "SYNTHETIC_facility_sources": {
+      "SYNTHETIC_source_a": 3
+    },
+    "SYNTHETIC_full_run": true,
+    "SYNTHETIC_internal_errors": 0,
+    "SYNTHETIC_loaded_prescriptions_no_longer_approved": {},
+    "SYNTHETIC_mode": "SYNTHETIC_write",
+    "SYNTHETIC_objectives": {
+      "SYNTHETIC_intent": 1,
+      "SYNTHETIC_none": 1,
+      "SYNTHETIC_schedule": 1
+    },
+    "SYNTHETIC_orphans": null,
+    "SYNTHETIC_patients": {
+      "SYNTHETIC_committed": 3,
+      "SYNTHETIC_read": 4,
+      "SYNTHETIC_refused": 1
+    },
+    "SYNTHETIC_plan_classes": {
+      "SYNTHETIC_class_a": 2,
+      "SYNTHETIC_class_b": 1
+    },
+    "SYNTHETIC_prescriptions_linked_from_several_courses": 0,
+    "SYNTHETIC_prescriptions_not_loaded_by_status": {
+      "SYNTHETIC_status_draft": 1
+    },
+    "SYNTHETIC_refusals": {
+      "SYNTHETIC_refusal_label_a": 1
+    },
+    "SYNTHETIC_schema_version": 1,
+    "SYNTHETIC_skips": {
+      "SYNTHETIC_skip_label_a": 1
+    },
+    "SYNTHETIC_stereotactic_unknown_site": 0,
+    "SYNTHETIC_tables": {
+      "SYNTHETIC_table_alpha": {
+        "SYNTHETIC_adopted": 0,
+        "SYNTHETIC_inserted": 3,
+        "SYNTHETIC_refused": 0,
+        "SYNTHETIC_skipped": 0,
+        "SYNTHETIC_unchanged": 0,
+        "SYNTHETIC_updated": 0
+      },
+      "SYNTHETIC_table_beta": {
+        "SYNTHETIC_adopted": 0,
+        "SYNTHETIC_inserted": 2,
+        "SYNTHETIC_refused": 1,
+        "SYNTHETIC_skipped": 1,
+        "SYNTHETIC_unchanged": 0,
+        "SYNTHETIC_updated": 1
+      }
+    },
+    "SYNTHETIC_unknown_mrns": 1,
+    "SYNTHETIC_unmapped": [
+      {
+        "SYNTHETIC_count": 2,
+        "SYNTHETIC_label": "SYNTHETIC_label_alpha",
+        "SYNTHETIC_map": "SYNTHETIC_map_alpha"
+      }
+    ]
+  },
+  "run_id": "SYNTHETIC_run_load_aria",
+  "run_record_version": 1,
+  "started_at": "2026-01-02T03:04:05.123456Z",
+  "status": "completed",
+  "tool": {
+    "commit": "def5678",
+    "name": "synthetic_loader",
+    "version": "SYNTHETIC_3.2.1"
+  }
+}
