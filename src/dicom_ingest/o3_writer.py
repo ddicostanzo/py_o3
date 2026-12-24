@@ -38,6 +38,7 @@ from dicom_ingest.coded_values import (
 from dicom_ingest.models import PlanFacts, PlanOutcome, PlanStatus, SlotResult
 from dicom_ingest.slots import RX_TYPES
 from sql import o3_probes
+from sql.data_model_to_sql.foreign_keys import value_table_parent_column
 
 logger = logging.getLogger(__name__)
 
@@ -53,22 +54,27 @@ _SELECT_PLAN = (
 # a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
 # (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
 # ``RTTreatedPlanId``, which has no index, would take range locks on the whole XRT table until the plan commits.
-_XRT_ID_COLUMN = f"{XRT_TABLE}Id"
-_SELECT_XRT_ROWS = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
-_LOCK_XRT_ROW = f"SELECT {_XRT_ID_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_ID_COLUMN} = ?"
+# Two concepts, equal by design (the value table's foreign key references the identity): the XRT table's own identity
+# column, and the parent-id column of its value table.
+_XRT_IDENTITY_COLUMN = f"{XRT_TABLE}Id"
+_XRT_PARENT_COLUMN = value_table_parent_column(XRT_TABLE)
+_SELECT_XRT_ROWS = f"SELECT {_XRT_IDENTITY_COLUMN} FROM {XRT_TABLE} WHERE RTTreatedPlanId = ?"
+_LOCK_XRT_ROW = (
+    f"SELECT {_XRT_IDENTITY_COLUMN} FROM {XRT_TABLE} WITH (UPDLOCK, HOLDLOCK) WHERE {_XRT_IDENTITY_COLUMN} = ?"
+)
 _SELECT_DEVICE_SET = (
-    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ?"
+    f"SELECT {DELIVERY_DEVICE_COLUMN} FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_PARENT_COLUMN} = ?"
 )
 _INSERT_DEVICE = (
-    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_ID_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
+    f"INSERT INTO {DELIVERY_DEVICE_VALUE_TABLE} ({_XRT_PARENT_COLUMN}, {DELIVERY_DEVICE_COLUMN}, HistoryUser) "
     "VALUES (?, ?, ?)"
 )
 _STAMP_DEVICE = (
     f"UPDATE {DELIVERY_DEVICE_VALUE_TABLE} SET HistoryUser = ? "
-    f"WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+    f"WHERE {_XRT_PARENT_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
 )
 _DELETE_DEVICE = (
-    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_ID_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
+    f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_PARENT_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
 )
 _DELETE_STRUCTURES = (
     "DELETE FROM RTPlanningStructure WHERE RTPlanningStructureSetId IN "
@@ -222,7 +228,8 @@ class O3Writer:
         in order and returns the first failure: the newest ``O3SchemaVersion`` row has that SHA (``phi_allowed`` is
         not required), ``Patient`` and ``StandardValuesLookup`` are visible to the login, and
         ``Patient.SexAtBirthId`` is a foreign key to ``StandardValuesLookup.NumericCode``, and ``Patient`` Race has its
-        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a value) is never kept.
+        value table ``Patient_Race`` (#270). Each step catches its own SQL error, so a driver message (it can quote a
+        value) is never kept.
 
         Returns
         -------
@@ -397,8 +404,10 @@ class O3Writer:
         transaction.
 
         The plan's XRT rows are listed, then each row is locked by its identity with UPDLOCK, HOLDLOCK before its
-        set is read (D9). Per row the set is read, the code is INSERTed when missing, then every other code gets its
-        ``HistoryUser`` stamped and is DELETEd (D5). An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
+        set is read (D9). Per row the set is read, every other code gets its ``HistoryUser`` stamped and is DELETEd
+        (D5), then the code is INSERTed when missing. The removals come first because the database collation usually
+        ignores case while the comparison here is byte for byte: a stored ``abc`` for the device ``ABC`` would make
+        the INSERT hit the primary key. An equal set is not written. ``RTTreatedPlanDetailsXRT`` itself
         is never updated.
         """
         cur.execute(_SELECT_XRT_ROWS, plan_id)
@@ -413,11 +422,11 @@ class O3Writer:
             stored = {row[0] for row in cur.fetchall()}
             if stored == {device}:
                 continue
-            if device not in stored:
-                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
             for other in sorted(stored - {device}):
                 cur.execute(_STAMP_DEVICE, HISTORY_USER, xrt_id, other)
                 cur.execute(_DELETE_DEVICE, xrt_id, other)
+            if device not in stored:
+                cur.execute(_INSERT_DEVICE, xrt_id, device, HISTORY_USER)
 
     def _write_structures(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult],
                           codes: _PlanCodes) -> None:

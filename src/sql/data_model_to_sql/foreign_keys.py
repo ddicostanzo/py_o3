@@ -182,15 +182,68 @@ def value_table_name(parent_table: str, column: str) -> str:
     parent_table: str
         the unquoted parent table name
     column: str
-        the unquoted coded column name of the attribute (it ends with ``Id``)
+        the unquoted coded column name of the attribute; it must end with ``Id`` (a coded attribute has standard
+        values, which give the ``Id`` suffix)
 
     Returns
     -------
     str
         the unquoted value table name
+
+    Raises
+    ------
+    ValueError
+        if the column does not end with ``Id`` (the message names the column)
     """
-    stem = column[:-2] if column.endswith("Id") else column
-    return f"{parent_table}_{stem}"
+    if not column.endswith("Id"):
+        raise ValueError(f"The column '{column}' of table '{parent_table}' does not end with 'Id', so it has no "
+                         f"value table name")
+    return f"{parent_table}_{column[:-2]}"
+
+
+def value_table_parent_column(parent_table: str) -> str:
+    """
+    The name of a value table's parent-id column: ``<ParentTable>Id``.
+
+    The value table's foreign key references the parent's identity column, so the two names are equal by design
+    (``SQLDialect.identity_column`` names the identity). They are still two concepts: callers that mean the value
+    table's own column use this function, and callers that mean the parent's identity use the identity rule. This is
+    the one place the parent-id column name is built (#272 W3).
+
+    Parameters
+    ----------
+    parent_table: str
+        the unquoted parent table name
+
+    Returns
+    -------
+    str
+        the unquoted parent-id column name
+    """
+    return f"{parent_table}Id"
+
+
+def value_table_primary_key_name(table_name: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The name of a value table's primary key: ``PK_<table>``, through the dialect's identifier rule.
+
+    On PostgreSQL a name over 63 bytes is shortened by the dialect (#80); on SQL Server the name is as written. The
+    one place the name is built; the DDL (``ValueTableCreator``) and the migration script both call it (#272 M3).
+
+    Parameters
+    ----------
+    table_name: str
+        the unquoted value table name (see ``value_table_name``)
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the unquoted constraint name as emitted
+    """
+    check_sql_server_type(sql_server_type)
+    return get_dialect(sql_server_type).identifier(f"PK_{table_name}").strip('"[]')
 
 
 def parent_foreign_key_name(value_table: str, parent_table: str, sql_server_type: SupportedSQLServers) -> str:
@@ -218,6 +271,11 @@ def parent_foreign_key_name(value_table: str, parent_table: str, sql_server_type
     return get_dialect(sql_server_type).identifier(f"fk_{value_table}_{parent_table}").strip('"[]')
 
 
+def _identity_column_name(table_name: str, sql_server_type: SupportedSQLServers) -> str:
+    """The unquoted identity column of a key element table, read from the dialect's identity rule."""
+    return get_dialect(sql_server_type).identity_column(table_name).split()[0].strip('"[]')
+
+
 def parent_foreign_key_text(value_table: str, parent_table: str, sql_server_type: SupportedSQLServers) -> str:
     """
     The ALTER TABLE statement that adds a value table's foreign key to its parent table's identity column.
@@ -241,9 +299,11 @@ def parent_foreign_key_text(value_table: str, parent_table: str, sql_server_type
     """
     q = get_dialect(sql_server_type).identifier
     name = parent_foreign_key_name(value_table, parent_table, sql_server_type)
-    parent_id = q(f"{parent_table}Id")
-    return (f"ALTER TABLE {q(value_table)} ADD CONSTRAINT {q(name)} FOREIGN KEY ({parent_id}) "
-            f"REFERENCES {q(parent_table)} ({parent_id}) ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
+    # the FK column is the value table's own parent-id column; the referenced column is the parent's identity
+    column = q(value_table_parent_column(parent_table))
+    identity = q(_identity_column_name(parent_table, sql_server_type))
+    return (f"ALTER TABLE {q(value_table)} ADD CONSTRAINT {q(name)} FOREIGN KEY ({column}) "
+            f"REFERENCES {q(parent_table)} ({identity}) ON DELETE NO ACTION ON UPDATE NO ACTION;\n")
 
 
 def check_lookup_foreign_key_limit(count: int, sql_server_type: SupportedSQLServers) -> None:
