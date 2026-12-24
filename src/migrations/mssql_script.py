@@ -690,12 +690,12 @@ class _Builder:
         return table, f"{table}History", value_table_primary_key_name(table, _MSSQL)
 
     @classmethod
-    def _over_long(cls, table: str, parent: str, fk_name: str) -> str | None:
+    def _over_long(cls, table: str, fk_name: str) -> str | None:
         """
         The first object of a value table over 128 characters, as the message names it, or ``None``.
 
         The order is the table, its history table, its primary key, then its parent foreign key ``fk_name`` (of
-        ``table`` to ``parent``); the primary key is shorter than the history table, so it is never first.
+        ``table`` to its parent); the primary key is shorter than the history table, so it is never first.
         """
         objects = zip(("table", "history table", "primary key", "foreign key"), (*cls._object_names(table), fk_name),
                       strict=True)
@@ -737,14 +737,14 @@ class _Builder:
                     # the set-aside parent FK is written unquoted, like every FK the DDL renders
                     raise MigrationScriptError(f"cannot set aside the value table of {parent}.{col.name}: the to-schema "
                                                f"file name stem must hold only letters, digits and underscores")
-                too_long = self._over_long(target, new_parent, fk_name)
+                too_long = self._over_long(target, fk_name)
                 if too_long:
                     raise MigrationScriptError(f"the set-aside {too_long} name for {parent}.{col.name} exceeds 128 "
                                                f"characters")
             elif name in self.kept_vts and new_parent != parent:
                 # a kept table follows its parent under names a fresh build would give it (and a fresh build has no 128
                 # check), so refuse here what SQL Server would reject at run time
-                too_long = self._over_long(target, new_parent, fk_name)
+                too_long = self._over_long(target, fk_name)
                 if too_long:
                     raise MigrationScriptError(f"the kept {too_long} name for {new_parent}.{new_col} exceeds 128 "
                                                f"characters (its parent {parent} is renamed)")

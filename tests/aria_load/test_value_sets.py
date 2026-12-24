@@ -1,8 +1,8 @@
 """Owned value sets of the loader (#270 D4, D5, D7, D9; spec 2026-12-22-multi-value-coded-270.md AC8, AC9, AC12-AC14).
 
 A multi-coded attribute lives in a value table, not in the parent row. These tests cover ``RowSchema`` (value tables,
-required multi columns), the row builders (``O3Row.sets`` / ``shared_sets``) and ``O3Writer`` (lock, read, INSERT,
-stamp, DELETE, counts) on ``MemoryO3``. Each test builds its model and ``RowSchema`` itself (function-scoped ``env``
+required multi columns), the row builders (``O3Row.sets`` / ``shared_sets``) and ``O3Writer`` (lock, read, stamp,
+DELETE, INSERT, counts) on ``MemoryO3``. Each test builds its model and ``RowSchema`` itself (function-scoped ``env``
 fixture), never from a module-scoped fixture. SYNTHETIC_ / FAKE_ values only.
 """
 from __future__ import annotations

@@ -339,3 +339,22 @@ Wave review of task-06 (`45a2b55..a6064d4`, opus, static only while the final su
 - `ruff check .` clean. `gen_byte_identity.py` on `dd8360f` printed exactly the three baseline lines (ddl_mssql.sql
   333441, ddl_mssql_clean.sql 333447, real_0001.sql 402524, same sha256).
 - Pushed with `CLAUDE_SKIP_TESTS=1`: the suite ran in both modes on this tree (a findings.md entry is the only change).
+
+## review-loop-pass-1
+
+One review round on PR #274 (head `081373f`): `/code-review high 274` (opus): no important findings. Spec axis plus
+integration seams (opus, fresh context): PASS, no BLOCKING. No BLOCKING fix, so no verification pass.
+
+- S-W1 (merge gate): the SP-2 issue and the deferred-findings issue are not open yet. Done before the merge (below).
+- S-W2: the PR body is stale. Rewritten before the merge.
+- S-N1: AC16/T8 exempts only table rows, but the verbatim `MSG_PRE_270` bullet (README ~842) stays one line
+  (W4-W1). Decision: verbatim message bullets are exempt from T8 as table rows are, because
+  `tests/test_dicom_ingest_cli.py` matches each message as a raw substring of README; their siblings are already
+  one line each.
+- S-N2 (`tests/aria_load/test_value_sets.py:4`): module docstring listed the old order. Fixed (trivial).
+- S-N3 (`mssql_script.py` `_over_long`): unused `parent` parameter. Fixed (trivial).
+- S-N4 (README): the README does not say that an MSSQL build with two tables differing only in case, or any other
+  name collision, now fails. Deferred.
+- I-N1 (`tests/test_ddl_name_collisions.py`, `tests/test_value_table_names.py`): private copies of `_attr`/`_ke`
+  after T5, and `test_the_module_reads_no_other_test_module` forbids `tests.schema_builders`. Deferred.
+- I-N2: name functions, owned sets, message templates and the writer order agree across tasks and docs. No change.
