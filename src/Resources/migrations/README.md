@@ -21,8 +21,8 @@ scripts can leave the earlier ones behind.
    column's value list, written as the human-readable value name; the script stores the value's NumericCode, because
    a coded column holds the code (#253). A name the list gives two codes is refused. Re-run `migrate` (step 4) as
    often as you like: it names each remaining problem and the entry to add. The draft's `relabels` section needs no
-   curation (see "Relabels" below). A column that is single in one schema and multi-valued in the other needs a
-   `flips` entry (see "Value tables" below).
+   curation (see "Relabels" below). For storage changes, see "Flips", "Same-name toggles" and
+   "Required scalar destinations" below.
 3. **Commit** the decisions file here, next to the other steps. A step's `from` must be the previous step's `to`.
 4. **Migrate.** `py-o3 migrate --from <basename of the schema the database was built from> -o <dir> [--server mssql]
    [--migrations-dir D] [--schemas-dir S] [--phi-allowed] [--include-patient-hash] [--clean]`.
@@ -158,6 +158,50 @@ A column that changes between plain and coded-and-multi keeps its name, so it is
 sets the old storage aside exactly as a flip does. A same-name toggle with no multi side is refused (`change kind
 'same-name toggle' has no DDL mapping`), and so is a `copy`.
 
+### Required scalar destinations (#278)
+
+A multi -> single coded flip or multi -> plain toggle with a NOT NULL target needs an explicit strategy in
+`backfills` in addition to its storage decision. Drafts show `"require_empty": "TODO"`. After accepting a table
+rename, use the new parent name and add any entries validation requests. Use the actual target under the original
+build flags. A multi source marked required by the writer does not prove that the value table has rows.
+
+For example, this version-1 fragment requests a coded flip that must find no parent or value rows.
+
+```json
+{
+  "flips": [{"table": "T", "column": "CId", "decision": "copy", "reason": "Retire empty storage"}],
+  "backfills": [{"table": "T", "column": "CId", "require_empty": true, "reason": "Unused table pair"}]
+}
+```
+
+- **Empty proof.** Set `require_empty` to JSON `true`. Both temporal pairs must be empty, including physical history.
+  The script adds the column NULL and tightens it in the next batch of the same transaction without a filler.
+  Only a fresh-schema default, if any, is installed for future writes. A coded flip permits `copy` (drop the empty
+  pair) or `new_empty` (set it aside). A plain toggle permits only `new_empty`.
+- **Reviewed absence marker.** For a coded `new_empty` flip only, replace `"require_empty": true` with
+  `"missing_value": "<exact target label>"`. The old value table and its history must both be empty. The label
+  must map to exactly one target NumericCode. `MISSING_APPROVALS` in `migrations/decisions.py` ships empty.
+  Independent review must establish that absence across all versions, including any retention gaps, supports
+  that meaning. Pin both schema hashes, canonical flags, target table, column, label and code to the review
+  reference. No label qualifies automatically. The temporary default fills every existing parent version with
+  that code and leaves only the fresh default. Retain the decisions, mapping, script digest and printed counts
+  with the migration record so analysis can distinguish assigned markers from observations.
+- **Compatibility change.** A differently named multi -> required plain toggle, including one exposed by
+  `--clean`, also requires an empty proof for its destination and a `keep` removal for the old column. Review
+  such steps before upgrading. Ordinary text backfills and `drop` are refused here. Same-name toggles still
+  use the set-aside path. No multi toggle permits `copy`.
+
+Use one strategy with nonblank reasons. Neither `value` nor `nullable` applies here. A nullable target keeps
+the earlier behavior and needs no backfill. The script locks the parent and value table before checks and reads
+both history tables directly, including zero-duration versions. These checks require database VIEW DEFINITION
+and reject security predicates on the pairs. Any stored value, even a singleton or a historical row, blocks
+both required strategies. No representative code is selected and no label is inferred.
+
+Use a reviewed rebuild for populated sets or a separately versioned nullable schema with `new_empty`.
+Tightening later requires zero NULLs in current and history. Updating current rows alone can leave NULLs in
+history. Preserve the old tables and codebook. On error, verify rollback of the failed step from a new session.
+Earlier committed steps remain committed. After commit, use verified restore or a reviewed forward repair.
+
 ### Refused combinations
 
 At validation (`migrate` exits 1 and writes no file); each message names the entry:
@@ -166,18 +210,12 @@ At validation (`migrate` exits 1 and writes no file); each message names the ent
   `TODO` or invalid decision on one, or a `flips` entry for a column that is not a flip (stale);
 - a `copy` toggle whose old or new side is multi (`copy toggle T.a -> b is refused: its old|new side is multi
   (value-table storage) and a copy would write data; use new_empty`): a copy would write data, which migrations never do;
-- a `backfills` entry for a multi column (stale, above), and therefore for a flip column;
+- a backfill on a multi or nullable target, or a missing or invalid required scalar strategy (above);
 - a rename of a column between single and multi storage (`rename T.a -> b is refused: it changes the column between
   single and multi storage, a rename and a flip in one step; decide not_rename, or curate it as two steps`).
 
 When the script is generated (`MigrationScriptError`, no file is written):
 
-- **A multi -> single flip, or a same-name multi -> plain toggle, onto a single column that is NOT NULL in the `to`
-  schema** (`... changes from multi to single storage and is NOT NULL in the 'to' schema: the step cannot backfill it`).
-  The old rows would have no value, and validation treats a backfill entry on a flip column as stale, so such a step
-  cannot be migrated. Under `phi_allowed` every required attribute is NOT NULL, so check the flags too. Curate it
-  another way: split the change across steps through an intermediate schema file in which the column is nullable, or
-  rebuild the database from the new schema.
 - **A value table cannot be set aside unless the `to` schema file name stem holds only letters, digits and underscores**
   (`cannot set aside the value table of <Parent>.<Column>: the to-schema file name stem must hold only letters, digits
   and underscores`), because the set-aside parent foreign key is written unquoted. Every stem under `src/Resources`
@@ -313,7 +351,8 @@ Decision values:
   conversion to text stores SQL Server's `CONVERT(varchar, x)` form; `note` shows it.
 - **removals**: `drop`, or `keep` (the column stays and becomes nullable; a multi column's value table stays). A table
   removal has `"column": null`.
-- **backfills**: the value for existing rows of a new NOT NULL column. When a coded column's value list has no
+- **backfills**: for a required scalar after multi storage, use the strategies above. For ordinary new NOT NULL
+  columns give the value for existing rows. When a coded column's value list has no
   Unknown, Not documented, Not specified or Other member, do not invent a value: use `"nullable": true` instead of
   `value` (never both). The column is added NULL, existing rows stay NULL, and the migrated database differs from the
   fresh build on that column's nullability. New writes still supply a value. A coded backfill names the value; the

@@ -1950,3 +1950,179 @@ def test_ac17_a_multi_columns_drift_check_reads_the_value_table_and_its_history(
     _assert_whole_migration(run)
     assert _value_rows(run.database, name, f"{P}Id", PLAN, run.parents[P])[0] == [stale]  # kept as stored
     _assert_periods(run.before_periods, _periods(run.database))
+
+
+# --- #278: exercise generated batches on real temporal tables in the disposable container -----------------------------
+
+def _scalar_script(folder, monkeypatch, *, marker=False, clean=False, **options):
+    from tests.test_migration_required_scalars import approve_marker, generate, scalar_case
+
+    flags = dict(phi_allowed=True, clean=clean)
+    step = scalar_case(folder, flags=flags, **options)
+    if marker:
+        approve_marker(monkeypatch, step, flags)
+    else:
+        step["backfills"][0].update(require_empty=True, reason="test all four stores")
+    path = folder / "step.sql"
+    path.write_text(generate(folder, step, **flags), encoding="ascii")
+    return path
+
+
+def _unchanged_on_failure(db, script, expected):
+    before = _catalog(db), _data(db), _periods(db)
+    code, output = _sqlcmd(db, script)
+    assert code != 0 and expected in output, output[-1800:]
+    assert (_catalog(db), _data(db), _periods(db)) == before
+
+
+@pytest.mark.parametrize("mode", ["copy", "rename", "plain", "clean"])
+def test_required_scalar_empty_pair_and_replay(work, tmp_path, monkeypatch, mode):
+    clean = mode == "clean"
+    flags = [*VT_FLAGS, "--clean"] if clean else VT_FLAGS
+    script = _scalar_script(tmp_path, monkeypatch, clean=clean, plain=mode in ("plain", "clean"),
+                            rename=mode == "rename", storage="copy" if mode == "copy" else "new_empty")
+    source = _build(work, "empty", str(tmp_path / "Old.json"), flags)
+    fresh = _build(work, "fresh", str(tmp_path / "New.json"), flags)
+    code, output = _sqlcmd(source, script)
+    assert code == 0, output[-1800:]
+    parent = R if mode == "rename" else P
+    vt = value_table_name(parent, PLAN) + ("" if clean else "_pre_New")
+    extras = {} if mode == "copy" else {vt: (parent, PLAN)}
+    _assert_same_catalog(_catalog(source), _catalog(fresh), set(), value_tables=extras)
+    _unchanged_on_failure(source, script, "SHA-256 differs")
+    with closing(_connect(source)) as conn, pytest.raises(pyodbc.IntegrityError):
+        conn.cursor().execute(f"INSERT INTO [{parent}] (HistoryUser) VALUES ('SYNTHETIC')")
+
+
+@pytest.mark.parametrize("shape", ["current", "history", "mixed"])
+def test_required_scalar_existing_versions_need_test_approved_marker(work, tmp_path, monkeypatch, shape):
+    from tests.test_migration_required_scalars import CODE
+
+    script = _scalar_script(tmp_path, monkeypatch)
+    db = _build(work, "marker", str(tmp_path / "Old.json"), VT_FLAGS)
+    with closing(_connect(db)) as conn:
+        cur = conn.cursor()
+        cur.execute(f"INSERT INTO [{P}] (HistoryUser) VALUES ('SYNTHETIC')")
+        if shape == "history":
+            cur.execute(f"DELETE FROM [{P}]")
+        else:
+            cur.execute(f"INSERT INTO [{P}] (HistoryUser) VALUES ('SYNTHETIC2')")
+            if shape == "mixed":
+                cur.execute(f"UPDATE [{P}] SET HistoryUser = 'SYNTHETIC3'")
+                cur.execute(f"UPDATE [{P}] SET HistoryUser = 'SYNTHETIC4' WHERE [{P}Id] = 1")
+    counts = {"current": (2, 0), "history": (0, 1), "mixed": (2, 3)}[shape]
+    before = _periods(db)
+    assert tuple(map(len, before[P])) == counts
+    scope = "history" if shape == "history" else "current"
+    _unchanged_on_failure(db, script, f"multi-parent failed: {P}.{PLAN} ({scope})")
+    script = _scalar_script(tmp_path, monkeypatch, marker=True)
+    code, output = _sqlcmd(db, script)
+    assert code == 0, output[-1800:]
+    for history, count in zip((False, True), counts, strict=True):
+        assert _values(db, P, PLAN, history=history) == [CODE] * count
+    vt = value_table_name(P, PLAN)
+    _assert_periods(before, _periods(db), renamed={vt: vt + "_pre_New"})
+    fresh = _build(work, "markerfresh", str(tmp_path / "New.json"), VT_FLAGS)
+    _assert_same_catalog(_catalog(db), _catalog(fresh), set(), value_tables={vt + "_pre_New": (P, PLAN)})
+
+
+@pytest.mark.parametrize("shape", ["one", "two", "history", "zero"])
+def test_required_scalar_any_value_blocks_both_strategies(work, tmp_path, monkeypatch, shape):
+    script = _scalar_script(tmp_path, monkeypatch)
+    db = _build(work, "values", str(tmp_path / "Old.json"), VT_FLAGS)
+    parent = _seed_parent(db, P)
+    vt = value_table_name(P, PLAN)
+    with closing(_connect(db)) as conn:
+        cur = conn.cursor()
+        if shape == "zero":
+            cur.execute("BEGIN TRANSACTION")
+        for code in PLAN_CODES[:2 if shape == "two" else 1]:
+            cur.execute(f"INSERT INTO [{vt}] ([{P}Id], [PlanId], HistoryUser) VALUES (?, ?, 'SYNTHETIC')", parent, code)
+        if shape in ("history", "zero"):
+            cur.execute(f"DELETE FROM [{vt}]")
+        if shape == "zero":
+            cur.execute("COMMIT TRANSACTION")
+            assert _scalar_in(db, f"SELECT COUNT(*) FROM [{vt}History] WHERE ValidFrom = ValidTo") == 1
+    scope = "history" if shape in ("history", "zero") else "current"
+    for options in ({}, {"marker": True}, {"storage": "copy"}):
+        script = _scalar_script(tmp_path, monkeypatch, **options)
+        check = "flip-copy" if "storage" in options else "multi-values"
+        _unchanged_on_failure(db, script, f"{check} failed: {vt}.{PLAN} ({scope})")
+
+
+@pytest.mark.parametrize("storage", ["new_empty", "copy"])
+def test_required_scalar_rollback_after_ddl(work, tmp_path, monkeypatch, storage):
+    script = _scalar_script(tmp_path, monkeypatch, storage=storage, plain=storage == "new_empty")
+    db = _build(work, "rollback", str(tmp_path / "Old.json"), VT_FLAGS)
+    batches = script.read_text(encoding="ascii").split("\nGO\n")
+    for match in ("MERGE [dbo]", "DROP TABLE" if storage == "copy" else "sp_rename", "ADD [PlanId]"):
+        index = next(i for i, batch in enumerate(batches) if match in batch)
+        broken = batches.copy()
+        broken[index] += "\nTHROW 50003, 'synthetic rollback', 1;"
+        script.write_text("\nGO\n".join(broken), encoding="ascii")
+        _unchanged_on_failure(db, script, "synthetic rollback")
+    original = "\nGO\n".join(batches)
+    script.write_text(original.replace("INSERT INTO [dbo].[O3SchemaVersion]",
+                                       "THROW 50003, 'synthetic rollback', 1;\nINSERT INTO [dbo].[O3SchemaVersion]"),
+                      encoding="ascii")
+    _unchanged_on_failure(db, script, "synthetic rollback")
+
+
+def test_required_scalar_checks_hold_both_tables_until_transaction_end(work, tmp_path, monkeypatch):
+    script = _scalar_script(tmp_path, monkeypatch, marker=True)
+    db = _build(work, "lock", str(tmp_path / "Old.json"), VT_FLAGS)
+    parent = _seed_parent(db, P)
+    vt = value_table_name(P, PLAN)
+    # Drive the actual guard and checks on session A. Session B must time out on either insert.
+    batches = script.read_text(encoding="ascii").split("\nGO\n")
+    with closing(_connect(db)) as first, closing(_connect(db)) as second:
+        cur = first.cursor()
+        for batch in batches[1:3]:
+            cur.execute(batch)
+            while cur.nextset():
+                pass
+        writer = second.cursor()
+        writer.execute("SET LOCK_TIMEOUT 500")
+        for sql in (f"INSERT INTO [{P}] (HistoryUser) VALUES ('SYNTHETIC')",
+                    f"INSERT INTO [{vt}] ([{P}Id], [PlanId], HistoryUser) "
+                    f"VALUES ({parent}, '{PLAN_CODES[0]}', 'SYNTHETIC')"):
+            with pytest.raises(pyodbc.Error, match="1222"):
+                writer.execute(sql)
+        cur.execute("ROLLBACK TRANSACTION")
+        writer.execute(f"INSERT INTO [{vt}] ([{P}Id], [PlanId], HistoryUser) VALUES (?, ?, 'SYNTHETIC')",
+                       parent, PLAN_CODES[0])
+    _unchanged_on_failure(db, script, "multi-values failed")
+
+
+@pytest.mark.parametrize("prior_parent", [True, False])
+def test_nullable_intermediate_cannot_hide_historical_nulls(work, tmp_path, prior_parent):
+    from migrations.decisions import draft_decisions
+    from tests.test_migration_required_scalars import generate, scalar_case
+
+    flags = dict(phi_allowed=True)
+    step = scalar_case(tmp_path, allow="Yes", flags=flags)
+    intermediate = tmp_path / "New.json"
+    script = tmp_path / "transition.sql"
+    script.write_text(generate(tmp_path, step, **flags), encoding="ascii")
+    db = _build(work, "staged", str(tmp_path / "Old.json"), VT_FLAGS)
+    if prior_parent:
+        _seed_parent(db, P)
+    code, output = _sqlcmd(db, script)
+    assert code == 0, output[-1800:]
+    with closing(_connect(db)) as conn:
+        if prior_parent:
+            conn.cursor().execute(f"UPDATE [{P}] SET [PlanId] = ?", PLAN_CODES[0])
+        else:
+            conn.cursor().execute(f"INSERT INTO [{P}] (PlanId, HistoryUser) VALUES (?, 'SYNTHETIC')", PLAN_CODES[0])
+    data = json.loads(intermediate.read_text(encoding="utf-8"))
+    data[0]["list_attributes"][0]["AllowNullValues"] = "No"
+    final = _write(tmp_path / "Final.json", *data)
+    step = draft_decisions(intermediate, final, **flags)
+    script.write_text(generate(tmp_path, step, **flags), encoding="ascii")
+    if prior_parent:
+        _unchanged_on_failure(db, script, f"not-null failed: {P}.{PLAN} (history)")
+        assert _schema_versions(db)[-1][0] == intermediate.name
+    else:
+        code, output = _sqlcmd(db, script)
+        assert code == 0, output[-1800:]
+        assert _schema_versions(db)[-1][0] == final.name
