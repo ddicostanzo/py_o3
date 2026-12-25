@@ -34,8 +34,8 @@ a pre-check aborts on any stored value, and then the old storage is dropped inst
 set-aside value table whose name or constraint name equals an object the step adds, a set-aside name over 128
 characters, a kept value table that follows a renamed parent with a name over 128 characters, a rename target (a
 renamed table, a renamed, kept or set-aside value table and their history tables and PKs) that equals, ignoring case,
-any object present when the renames start (``_check_rename_targets``), a multi -> single flip onto a NOT NULL column
-(the step cannot backfill it), and every message names only tables, columns and counts.
+any object present when the renames start (``_check_rename_targets``). A required scalar after multi storage needs
+an empty proof or an independently approved absence marker, and both source value stores must be empty (#278).
 """
 from __future__ import annotations
 
@@ -48,7 +48,15 @@ from api.data_model import O3DataModel
 from api.workflow import create_standard_value_lookup_table, value_table_creators
 from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
-from migrations.decisions import ValidatedDecisions, implied_fk_renames, line_ending_hint
+from migrations.decisions import (
+    DecisionsError,
+    RequiredScalar,
+    ValidatedDecisions,
+    implied_fk_renames,
+    line_ending_hint,
+    load_decisions,
+    required_destinations,
+)
 from migrations.diff import (
     CROSS_FAMILY,
     NARROWING,
@@ -442,6 +450,24 @@ class _Builder:
                              f"({','.join(validated.new.build_flags)!r})")
         self.v = validated
         self.old, self.new, self.diff = validated.old, validated.new, validated.diff
+        # Decisions are mutable dicts. Revalidate the policy, including its independent approval,
+        # before any use in SQL. Never fall through to the ordinary ADD path on a stale plan.
+        if validated.required_scalars or required_destinations(self.diff, self.new):
+            try:
+                if schemas_dir is None:
+                    raise MigrationScriptError("required scalar decisions need both pinned schemas in schemas_dir")
+                flags = build_flags.split(",")
+                checked = load_decisions(validated.decisions, schemas_dir, clean="clean" in flags,
+                                         phi_allowed="phi_allowed" in flags,
+                                         include_patient_hash="include_patient_hash" in flags)
+            except DecisionsError as exc:
+                raise MigrationScriptError("invalid required scalar decisions") from exc
+            if checked != validated:
+                raise MigrationScriptError("required scalar decisions differ from the validated plan")
+        self.scalars = {(r.table, r.column): r for r in validated.required_scalars}
+        self.tighten: list[str] = []
+        self.verify: list[str] = []
+        self.scalar_rows: list[str] = []
         self.flags = build_flags
         self.flag_set = {n for n in build_flags.split(",") if n}
         self.schemas_dir = schemas_dir
@@ -537,9 +563,10 @@ class _Builder:
     def _count(self, table: str, column: str, check: str, cond: str) -> None:
         if table not in self.locked:
             self.locked.append(table)
+        count = "COUNT_BIG" if self.scalars else "COUNT"
         for scope, name in (("current", table), ("history", f"{table}History")):
             message = _lit(f"pre-check {check} failed: {table}.{column} ({scope}): ")
-            self.checks.append(f"SELECT @n = COUNT(*) FROM {_t(name)} WHERE {cond};")
+            self.checks.append(f"SELECT @n = {count}(*) FROM {_t(name)} WHERE {cond};")
             self.checks.append(f"IF @n > 0 BEGIN SET @msg = CONCAT({message}, @n, N' row(s)'); "
                                f"THROW {_CHECK_ERROR}, @msg, 1; END;")
 
@@ -583,7 +610,7 @@ class _Builder:
                 self._rename(toggle.table, old_col, toggle.new)
                 self._convert(toggle.table, old_col, new_col, copy=True)
             else:  # new_empty: the old column follows its removals entry
-                self._add(toggle.table, new_col)
+                self._add_stored(toggle.table, self._oc(toggle.table, toggle.old), new_col)
         flat = dict.fromkeys([(c.table, c.column) for c in self.diff.type_changes]
                              + [(c.table, c.column) for c in self.diff.nullability_changes])
         for table, column in flat:
@@ -677,12 +704,95 @@ class _Builder:
             self._aside(table, old_col)
 
     def _add_stored(self, table: str, old_col: ColumnDef, new_col: ColumnDef) -> None:
-        """Add the new storage after ``_retire``; a single column that follows a value table must be nullable."""
-        if old_col.multi and not new_col.multi and not new_col.nullable:
-            raise MigrationScriptError(f"{table}.{new_col.name} changes from multi to single storage and is NOT NULL "
-                                       f"in the 'to' schema: the step cannot backfill it (the table's rows would have "
-                                       f"no value)")
-        self._add(table, new_col)
+        """Enforce source and parent preconditions before the lookup MERGE or any storage changes."""
+        if not old_col.multi or new_col.multi or new_col.nullable:
+            self._add(table, new_col)
+            return
+        plan = self.scalars.get((table, new_col.name))
+        if plan is None or plan.source != old_col.name:
+            raise MigrationScriptError(f"{table}.{new_col.name} has no validated required scalar strategy")
+        parent = self._old_name(table)
+        vt = value_table_name(parent, old_col.name)
+        self.guard_tables.add(parent)
+        # _retire already emits the flip-copy check. Every other strategy also requires zero value rows.
+        if vt not in self.dropped_vts:
+            self._count(vt, old_col.name, "multi-values", "1 = 1")
+        if plan.marker is None:
+            self._count(parent, new_col.name, "multi-parent", "1 = 1")
+            self._touch(table)
+            self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(new_col.name)} {new_col.sql_type} NULL;")
+            # SQL Server must see the ADD in a previous GO batch. No dummy DEFAULT at any point.
+            self.tighten.append(self._alter(table, new_col.name, new_col.sql_type, False))
+            if new_col.default:
+                self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD CONSTRAINT {self._df()} DEFAULT "
+                                         f"{new_col.default} FOR {_q(new_col.name)};")
+        else:
+            if parent not in self.locked:
+                self.locked.append(parent)
+            for scope, name in (("current", parent), ("history", parent + "History")):
+                message = _lit(f"migration marker {plan.approval} {parent}.{new_col.name} ({scope}): ")
+                self.checks.extend([f"SELECT @n = COUNT_BIG(*) FROM {_t(name)};", f"PRINT CONCAT({message}, @n);"])
+            self.backfill[(table, new_col.name)] = plan.marker
+            self._add(table, new_col)
+        self._verify_scalar(plan, new_col, vt)
+
+    def _verify_scalar(self, plan: RequiredScalar, col: ColumnDef, old_vt: str) -> None:
+        """Verify temporal layout, constraints and the exact marker bytes before the version INSERT."""
+        table = plan.table
+        failure = _lit(f"post-check required scalar failed: {table}.{col.name}")
+        abort = f"    THROW {_CHECK_ERROR}, {failure}, 1;"
+        self.scalar_rows.append(_guard_row(table, None))
+        for name in (table, table + "History"):
+            self.scalar_rows.append(_guard_row(name, col))
+            default = " <> 0" if name == table and col.default else " = 0"
+            self.verify += [
+                f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID({_lit(_t(name))}) "
+                f"AND name = {_lit(col.name)} AND is_nullable = 0 AND default_object_id{default})", abort]
+            if plan.marker is not None:
+                value = _backfill_literal(col, plan.marker)
+                ident = _q(col.name)
+                self.verify += [
+                    f"IF EXISTS (SELECT 1 FROM {_t(name)} WHERE {ident} IS NULL OR "
+                    f"CONVERT(varbinary(max), {ident}) <> CONVERT(varbinary(max), {value}))", abort]
+        if col.coded:
+            fk = fk_module.coded_foreign_key_name(table, col.name, _MSSQL)
+            self.verify += [f"IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = {_lit(fk)} "
+                            f"AND parent_object_id = OBJECT_ID({_lit(_t(table))}) AND is_disabled = 0 "
+                            f"AND is_not_trusted = 0)", abort]
+        if old_vt in self.dropped_vts:
+            self.verify += [f"IF OBJECT_ID({_lit(_t(old_vt))}) IS NOT NULL OR "
+                            f"OBJECT_ID({_lit(_t(old_vt + 'History'))}) IS NOT NULL", abort]
+        else:
+            vt = value_table_name(table, plan.source)
+            if old_vt in self.aside_vts:
+                vt += f"_pre_{self.stem}"
+            self.verify += [
+                "IF NOT EXISTS (SELECT 1 FROM sys.tables t JOIN sys.foreign_keys f ON f.parent_object_id = t.object_id "
+                f"WHERE t.object_id = OBJECT_ID({_lit(_t(vt))}) AND t.temporal_type = 2 "
+                f"AND t.history_table_id = OBJECT_ID({_lit(_t(vt + 'History'))}) "
+                f"AND f.referenced_object_id = OBJECT_ID({_lit(_t(table))}) AND f.is_disabled = 0 "
+                f"AND f.is_not_trusted = 0)", abort]
+
+    def _scalar_visibility(self) -> list[str]:
+        """Reject filtered reads or an unexpected history binding, even if a same-named dbo table exists."""
+        pairs = set()
+        for plan in self.scalars.values():
+            parent = self._old_name(plan.table)
+            pairs.update((parent, value_table_name(parent, plan.source)))
+        if not pairs:
+            return []
+        lines = ["IF ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION'), 0) <> 1",
+                 f"    THROW {_CHECK_ERROR}, N'required scalar checks require database VIEW DEFINITION', 1;"]
+        for table in sorted(pairs):
+            current = f"OBJECT_ID({_lit(_t(table))})"
+            history = f"OBJECT_ID({_lit(_t(table + 'History'))})"
+            message = _lit(f"required scalar checks need unfiltered temporal pair {table}")
+            lines += [
+                f"IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE object_id = {current} AND temporal_type = 2 "
+                f"AND history_table_id = {history}) OR EXISTS (SELECT 1 FROM sys.security_predicates "
+                f"WHERE target_object_id IN ({current}, {history}))",
+                f"    THROW {_CHECK_ERROR}, {message}, 1;"]
+        return lines
 
     @staticmethod
     def _object_names(table: str) -> tuple[str, str, str]:
@@ -1087,8 +1197,11 @@ class _Builder:
         if self.checks or self.warnings:
             # exclusive table locks held to COMMIT: no other session can write a value between a pre-check and
             # the ALTER that converts it (history rows only change through the current table)
-            locks = [f"SELECT @n = COUNT(*) FROM {_t(t)} WITH (TABLOCKX, HOLDLOCK);" for t in self.locked]
-            out.append(["DECLARE @n int, @msg nvarchar(2048);", *locks, *self.checks, *self.warnings])
+            count, size = ("COUNT_BIG", "bigint") if self.scalars else ("COUNT", "int")
+            tables = sorted(set(self.locked)) if self.scalars else self.locked
+            locks = [f"SELECT @n = {count}(*) FROM {_t(t)} WITH (TABLOCKX, HOLDLOCK);" for t in tables]
+            out.append([f"DECLARE @n {size}, @msg nvarchar(2048);", *locks, *self._scalar_visibility(),
+                        *self.checks, *self.warnings])
         # the lookup rows come first: a coded column's FK (added below) needs them, and the MERGE never deletes a row
         out.append(self.lookup_merge())
         drops, adds = self.foreign_keys()
@@ -1100,14 +1213,18 @@ class _Builder:
         if dropped:
             out.append([f"ALTER TABLE {_t(t)} SET (SYSTEM_VERSIONING = OFF);" for t in dropped])
             out.append([f"DROP TABLE {_t(name)};" for t in dropped for name in (t, f"{t}History")])
-        for statements in (self.rename_columns, self.ddl_alter + self.ddl_drop + self.ddl_add, self.ddl_defaults,
+        for statements in (self.rename_columns, self.ddl_alter + self.ddl_drop + self.ddl_add, self.tighten,
+                           self.ddl_defaults,
                            self.new_tables()):
             if statements:
                 out.append(statements)
         if adds:
             out.append([fk.text.rstrip("\n") for fk in adds])
+        if self.scalar_rows:
+            out.append(["DECLARE @bad nvarchar(max), @msg nvarchar(2048);", *_catalog_guard(self.scalar_rows)])
         d = self.v.decisions
         out.append([
+            *self.verify,
             *_lookup_fk_recheck(),  # the FK adds are done: stop here, not at the next refresh or migration
             f"INSERT INTO {_t('O3SchemaVersion')} (SchemaFile, SchemaSha256, BuildFlags) VALUES "
             f"({_lit(d['to']['file'])}, {_lit(d['to']['sha256'])}, {_lit(self.flags)});",
@@ -1181,6 +1298,8 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
         f"-- py-o3 migration step: {d['from']['file']} -> {d['to']['file']}",
         f"-- build flags: {build_flags or '(none)'}",
         "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+        *(f"-- WARNING: approved migration marker {plan.approval} applies to every current and historical "
+          f"version of {plan.table}.{plan.column}." for plan in validated.required_scalars if plan.marker is not None),
         *_relabel_lines(validated),
     ]
     parts = [_batch_text(header), "GO", _batch_text(builder.guard()), "GO"]

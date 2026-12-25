@@ -834,11 +834,11 @@ class TestFlipMultiToSingle:
         assert f"ALTER TABLE [dbo].[{P}] ADD" in script
         assert not [a for a in _added_constraints(script) if a[0] == name]
 
-    def test_a_not_null_single_column_is_refused_because_nothing_can_backfill_it(self, tmp_path):
-        with pytest.raises(MigrationScriptError) as raised:
+    def test_a_required_destination_without_a_strategy_is_refused_at_validation(self, tmp_path):
+        with pytest.raises(DecisionsError) as raised:
             _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No")
         text = str(raised.value)
-        assert f"{P}.PlanId" in text and "NOT NULL" in text and "cannot backfill" in text
+        assert f"missing decision: add a backfills entry for {P}.PlanId" in text and "require_empty" in text
 
 
 class TestFlipUnderRenamedParent:
@@ -923,7 +923,8 @@ class TestSameNameToggle:
                 f"copy would write data; use new_empty") in str(raised.value)
 
     def test_multi_to_plain_onto_a_not_null_column_is_refused(self, tmp_path):
-        with pytest.raises(MigrationScriptError, match=rf"{P}\.PlanId.*NOT NULL.*cannot backfill"):
+        missing = rf"missing decision: add a backfills entry for {P}\.PlanId.*require_empty"
+        with pytest.raises(DecisionsError, match=missing):
             _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No")
 
 

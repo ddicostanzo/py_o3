@@ -21,10 +21,12 @@ import json
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
+from base.o3_standard_value import is_placeholder_value
 from migrations.diff import (
     CROSS_FAMILY,
     NARROWING,
     WIDENING,
+    ColumnDef,
     ColumnDiff,
     ColumnRef,
     MigrationDiff,
@@ -71,6 +73,23 @@ class DecisionsError(ValueError):
         super().__init__(f"{len(self.problems)} problem(s) in decisions file:\n- " + "\n- ".join(self.problems))
 
 
+# Reviewed independently of the decisions file. Each approval must document absence across ALL
+# retained parent versions. Key: from/to SHA-256, canonical flags, target table, column, label, code.
+# Values are non-sensitive review references, never free-form SQL or curator-provided reasons.
+MISSING_APPROVALS: dict[tuple[str, str, str, str, str, str, str], str] = {}
+
+
+@dataclass(frozen=True)
+class RequiredScalar:
+    """A checked multi-to-required transition. No marker means that both temporal pairs must be empty."""
+
+    table: str
+    source: str
+    column: str
+    marker: str | None = None
+    approval: str | None = None
+
+
 @dataclass(frozen=True)
 class ValidatedDecisions:
     """
@@ -91,6 +110,7 @@ class ValidatedDecisions:
     old: SchemaSnapshot
     new: SchemaSnapshot
     diff: MigrationDiff
+    required_scalars: tuple[RequiredScalar, ...] = ()
 
 
 # ---------------------------------------------------------------- draft
@@ -160,6 +180,21 @@ def _column(snapshot: SchemaSnapshot, table: str, column: str):
     return next((c for c in snapshot.tables[table].columns if c.name == column), None)
 
 
+def required_destinations(diff: MigrationDiff, new: SchemaSnapshot) -> dict[tuple[str, str], str]:
+    """Destination -> source. A multi comparison deliberately suppresses nullability, so read the target."""
+    pairs = [(f.table, f.column, f.column) for f in diff.flips if f.direction == "multi_to_single"]
+    pairs.extend((t.table, t.old, t.new) for t in diff.toggles if t.old_multi and not t.new_multi)
+    result = {}
+    for table, src, dst in pairs:
+        col = _column(new, table, dst)
+        if col is not None and not col.multi and not col.nullable:
+            key = table, dst
+            if key in result:
+                raise DecisionsError([f"ambiguous multi sources for required target {table}.{dst}"])
+            result[key] = src
+    return result
+
+
 def _sentinel(values: tuple[str, ...]) -> str:
     """First list member equal (case-insensitively, whole string) to Unknown, Not documented, Not specified, Other."""
     for sentinel in _SENTINELS:
@@ -193,7 +228,7 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     optional ``flips`` key, after ``backfills`` and before ``relabels``, only when the diff has one: ``table``,
     ``column``, ``decision`` and ``reason`` (``"TODO"``), then ``direction`` and the old and new value lists by
     NumericCode (``from_codes`` / ``to_codes``, information only). A multi entry never gets a type change, nullability
-    or backfill entry.
+    or backfill entry. Required scalar destinations of multi transitions get a separate empty-proof TODO.
 
     Parameters
     ----------
@@ -242,6 +277,9 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
             continue
         value = _sentinel(col.values) if col.coded else TODO
         backfills.append({"table": ref.table, "column": ref.column, "value": value, "reason": TODO})
+
+    for table, column in required_destinations(diff, new):
+        backfills.append({"table": table, "column": column, "require_empty": TODO, "reason": TODO})
 
     draft = {
         "version": VERSION,
@@ -442,6 +480,50 @@ def _conflicts(problems: _Problems, accepted: list[tuple[str, tuple, tuple]]) ->
                 seen[key] = label
 
 
+def _reason(entry: dict) -> bool:
+    reason = entry.get("reason")
+    return isinstance(reason, str) and bool(reason.strip()) and not _is_todo(reason)
+
+
+def _required_scalar(decisions: dict, new: SchemaSnapshot, table: str, src: str, col: ColumnDef,
+                     entry: dict, storage: dict, removal: dict) -> RequiredScalar:
+    """Validate the two disjoint shapes without passing either through generic addition backfills."""
+    dst = col.name
+    prefix = f"backfills entry {table}.{dst}: "
+    if col.source != "attribute" or col.multi or col.nullable:
+        raise DecisionsError([prefix + "expected a required scalar attribute"])
+    if not _reason(storage) or not _reason(entry):
+        raise DecisionsError([prefix + "both the storage decision and backfill need a nonblank reason"])
+    if src != dst and (removal.get("decision") != "keep" or not _reason(removal)):
+        raise DecisionsError([prefix + f"retain {table}.{src} with a keep removal and reason"])
+    allowed = ("new_empty", "copy") if col.coded else ("new_empty",)
+    if storage.get("decision") not in allowed:
+        raise DecisionsError([prefix + "invalid storage decision for a required scalar"])
+    fields = {"table", "column", "reason"}
+    if set(entry) == fields | {"require_empty"} and entry["require_empty"] is True:
+        return RequiredScalar(table, src, dst)
+    if set(entry) != fields | {"missing_value"} or not col.coded or storage["decision"] != "new_empty":
+        raise DecisionsError([prefix + "use require_empty: true or an approved missing_value on a coded flip "
+                              "with new_empty"])
+    name = entry["missing_value"]
+    if (not isinstance(name, str) or not name.strip() or _is_todo(name) or name in col.codes
+            or is_placeholder_value(name)):
+        raise DecisionsError([prefix + "expected a target missingness label"])
+    try:
+        codes = value_codes(col, name)
+    except SnapshotError as exc:
+        raise DecisionsError([prefix + "invalid target code mapping"]) from exc
+    if len(codes) != 1 or not codes[0]:
+        raise DecisionsError([prefix + "missing_value must resolve to exactly one target code"])
+    hashes = tuple((decisions.get(side) or {}).get("sha256") for side in ("from", "to"))
+    if not all(isinstance(h, str) and len(h) == 64 for h in hashes):
+        raise DecisionsError([prefix + "missing_value requires pinned schemas"])
+    approval = MISSING_APPROVALS.get((hashes[0], hashes[1], ",".join(new.build_flags), table, dst, name, codes[0]))
+    if not approval or not approval.isascii() or not approval.replace("-", "").isalnum():
+        raise DecisionsError([prefix + "missing_value has no matching reviewed approval"])
+    return RequiredScalar(table, src, dst, name, approval)
+
+
 def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -> ValidatedDecisions:
     """
     Validate decisions against two snapshots (no file I/O; SHA-256 is checked by ``load_decisions``).
@@ -623,13 +705,23 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         return "it is not a removed column or table in the diff"
 
     found = problems.entries("removals", decisions.get("removals"), lambda e: (e["table"], e["column"]))
-    problems.audit("removals", found, required, maybe, removal_stale, REMOVAL_DECISIONS)
+    removals_kept = problems.audit("removals", found, required, maybe, removal_stale, REMOVAL_DECISIONS)
     for (table, column), entry in found.items():
         if column is None and table in PROTECTED_TABLES and entry.get("decision") == "drop":
             problems.add(f"table drop of {table} is refused: py_o3-owned tables reference it (removals entry "
                          f"{_name((table, column))})")
 
+    # ---- flips (validate before checking the storage-specific backfills)
+    found = problems.entries("flips", decisions.get("flips"), lambda e: (e["table"], e["column"]))
+    required = {(f.table, f.column): f"add a flips entry for {f.table}.{f.column} "
+                f"({f.direction.replace('_to_', ' -> ')}; new_empty or copy)"
+                for f in diff.flips}
+    flips_kept = problems.audit("flips", found, required, decisions=FLIP_DECISIONS,
+                                stale_why=lambda k: "it is not a single/multi flip of a surviving column in the diff")
+
     # ---- backfills
+    destinations = required_destinations(diff, new)
+    scalars = []
     required, maybe = {}, set()
     for ref in diff.added_columns:
         key = (ref.table, ref.column)
@@ -652,6 +744,10 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
             required[key] = (f"add a backfills entry for {key[0]}.{key[1]} (NOT NULL; the new_empty type change "
                              f"adds the column empty)")
 
+    for key in destinations:
+        required[key] = (f"add a backfills entry for {_name(key)} (required after multi storage, "
+                         f"use require_empty: true or an approved coded new_empty missing_value and a reason)")
+
     def backfill_stale(key):
         if key in produced:
             return "its values carry over through the accepted rename or copy, so it needs no backfill"
@@ -667,6 +763,19 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     for key, entry in backfills_kept.items():
         value = entry.get("value")
         col = new_column(*key)
+        if key in destinations:
+            table, dst = key
+            src = destinations[key]
+            storage = flips_kept.get(key) if col.coded else toggles_kept.get((table, src, dst))
+            try:
+                scalars.append(_required_scalar(decisions, new, table, src, col, entry, storage or {},
+                                                removals_kept.get((table, src), {})))
+            except DecisionsError as exc:
+                problems.items.extend(exc.problems)
+            continue
+        if "require_empty" in entry or "missing_value" in entry:
+            problems.add(f"backfills entry {_name(key)}: multi transition strategy on an ordinary addition")
+            continue
         if "nullable" in entry:
             if entry["nullable"] is not True:
                 problems.add(f"backfills entry {_name(key)}: nullable must be true, got {entry['nullable']!r}")
@@ -695,17 +804,9 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
                 problems.add(f"backfills entry {_name(key)}: value {value!r} is ambiguous: the target value list "
                              f"gives it more than one code")
 
-    # ---- flips: the same column single in one schema and multi in the other
-    found = problems.entries("flips", decisions.get("flips"), lambda e: (e["table"], e["column"]))
-    required = {(f.table, f.column): f"add a flips entry for {f.table}.{f.column} "
-                                     f"({f.direction.replace('_to_', ' -> ')}; new_empty or copy)"
-                for f in diff.flips}
-    problems.audit("flips", found, required, decisions=FLIP_DECISIONS,
-                   stale_why=lambda k: "it is not a single/multi flip of a surviving column in the diff")
-
     if problems.items:
         raise DecisionsError(problems.items)
-    return ValidatedDecisions(decisions, old, new, diff)
+    return ValidatedDecisions(decisions, old, new, diff, tuple(scalars))
 
 
 def load_decisions(source: dict | str | Path, schemas_dir: str | Path, *, phi_allowed: bool = False,
