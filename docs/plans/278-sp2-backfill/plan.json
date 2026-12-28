@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "tasks": [
+  {
+   "id": "task-01",
+   "title": "Draft and validation: backfills entry for a NOT NULL multi -> single flip or multi -> plain toggle",
+   "depends_on": [],
+   "files": [
+    "src/migrations/decisions.py",
+    "tests/test_migration_value_tables_diff.py",
+    "tests/test_migration_decisions.py",
+    "tests/test_migration_value_tables_script.py"
+   ],
+   "file_ops": {
+    "src/migrations/decisions.py": "modify",
+    "tests/test_migration_value_tables_diff.py": "modify",
+    "tests/test_migration_decisions.py": "modify",
+    "tests/test_migration_value_tables_script.py": "modify"
+   },
+   "test_approach": "TDD with synthetic schema pairs through the existing helpers of tests/test_migration_value_tables_diff.py (tests.schema_builders, flip/toggle fixtures); SYNTHETIC_ names only. Spec D4, D5; AC1 (draft fixture), AC2, AC3.",
+   "criteria": [
+    "draft_decisions lists a backfills entry for each NOT NULL single target of a multi -> single flip (diff.flips order) and then of a same-name multi -> plain toggle (a separate loop over diff.toggles; a same-name target is never in added_columns), after the added-column entries; value: the first Unknown / Not documented / Not specified / Other member for a coded target, else TODO; reason TODO; tests cover flip entries before toggle entries, a coded target with no Unknown-like member (value TODO), and that a nullable target, a single -> multi flip and a same-name plain -> multi toggle get none",
+    "check_decisions requires the entry for a NOT NULL multi -> single flip target whatever the flip decision, with 'add a backfills entry for T.C (NOT NULL; the multi -> single flip adds the column empty)'; for a same-name multi -> plain toggle with a NOT NULL target the entry is in maybe (never required, never stale) when its toggles entry is undecided (TODO or invalid) or copy, and otherwise required (new_empty, or no toggles entry at all, as the added-column loop treats a missing toggle), with 'add a backfills entry for T.C (NOT NULL; the multi -> plain toggle adds the column empty)'; the added-column loop's produced skip is not applied to these; tests pin each missing-decision message in full, including the missing-toggle-entry case",
+    "Such an entry is never stale whatever the flip or toggle decision, and every existing backfill check applies to it (TODO value, non-text value, coded value outside the list, ambiguous value, nullable rules: nullable true only for a coded target with no Unknown-like member, not with value); tests cover a valid value, a valid nullable true, and each refusal with its existing message",
+    "An entry on a nullable target or a multi target stays stale with its existing message; the catch-all stale reason reads 'it is not a new NOT NULL column (or a new_empty type change, or the NOT NULL target of a multi -> single flip or multi -> plain toggle) in the diff'; a same-name toggle decided copy or TODO gets no backfill message",
+    "The draft_decisions and check_decisions docstrings describe the new entries (the 'never as a removal or backfill' sentence is corrected for same-name toggles); the committed 2025 -> 2026 expected draft fixture and the real-pair draft tests are unchanged and pass",
+    "The existing tests at tests/test_migration_value_tables_script.py ~837 (flip) and ~938 (toggle), which expected the 'cannot backfill' MigrationScriptError, are re-pinned (not deleted) to the validation refusal: DecisionsError carrying the full new missing-decision message",
+    "uv run --extra dev pytest tests/test_migration_*.py passes in UTF-8 and UTF-8-off modes; ruff check . clean; changed lines <= 120, LF"
+   ]
+  },
+  {
+   "id": "task-02",
+   "title": "Script: drop the refusal, add the column from the backfill; docs",
+   "depends_on": [
+    "task-01"
+   ],
+   "files": [
+    "src/migrations/mssql_script.py",
+    "tests/test_migration_value_tables_script.py",
+    "src/Resources/migrations/README.md"
+   ],
+   "file_ops": {
+    "src/migrations/mssql_script.py": "modify",
+    "tests/test_migration_value_tables_script.py": "modify",
+    "src/Resources/migrations/README.md": "modify"
+   },
+   "test_approach": "TDD in tests/test_migration_value_tables_script.py with _flip_step / _toggle_step (extended to pass a backfills entry) and _run; full statement assertions. Spec D1, D2, D3, D6, D7; AC1, AC3a, AC4-AC9.",
+   "criteria": [
+    "_add_stored no longer refuses a NOT NULL single target that follows a value table; generation from a ValidatedDecisions whose backfills entry was removed (built as ValidatedDecisions(patched, v.old, v.new, v.diff), as tests/test_migration_script.py ~932 does) raises 'NOT NULL column T.C is added without a backfill value' for both a flip and a same-name toggle",
+    "new_empty multi -> single flip with a coded backfill: the value table is set aside as today and the script holds ALTER TABLE [dbo].[<P>] ADD [PlanId] <type> NOT NULL CONSTRAINT DF_mig_<n> DEFAULT '<code of the named value>' WITH VALUES; (n derived, not assumed), with the default then dropped or kept as _add does for an added column",
+    "copy multi -> single flip with a backfill: the flip-copy pre-check is emitted as today and the column is added as in the new_empty case; same-name multi -> plain toggle (new_empty) with a plain value: added the same way with the plain literal",
+    "nullable true on a coded target with no Unknown-like member: the column is added NULL (no WITH VALUES) and DF_mig_<n> with the fresh build's DEFAULT only when the target has one",
+    "Renamed parent: with _flip_step(parent_renamed=True) and allow No, validation requires the entry keyed by the new table name and the script adds the column on the renamed table after the rename batch",
+    "Docs: the mssql_script.py module docstring and _add_stored docstring no longer name the refusal; src/Resources/migrations/README.md removes the 'cannot backfill' refused-combination bullet (~176-181, incl. 'validation treats a backfill entry on a flip column as stale') and the 'and therefore for a flip column' clause (~169); it describes the backfill for these steps (new_empty and copy, the nullable true rule, the old codes in <VT>_pre_<stem>, O3 readers see the backfill value until the writers reload) and quotes both new missing-decision messages verbatim, one line each; the backfills line (~321) no longer says only 'a new NOT NULL column' (~312 only if it names the case); AGENTS.md: no change",
+    "docs/plans/272-deferred-findings/gen_byte_identity.py prints the three baseline lines recorded in findings.md",
+    "uv run --extra dev pytest tests/test_migration_*.py tests/test_value_table_names.py passes in UTF-8 and UTF-8-off modes; ruff check . clean; changed lines <= 120, LF"
+   ]
+  },
+  {
+   "id": "task-03",
+   "title": "Container test: NOT NULL multi -> single flip with a backfill on SQL Server",
+   "depends_on": [
+    "task-02"
+   ],
+   "files": [
+    "tests/test_migration_mssql.py"
+   ],
+   "file_ops": {
+    "tests/test_migration_mssql.py": "modify"
+   },
+   "test_approach": "Container test, runnable only in CI integration.yml (no local Docker): locally verified by collection, tests/test_container_test_names.py and ruff; the orchestrator gates merge on a green integration run. Spec AC10.",
+   "criteria": [
+    "A NOT NULL variant of the vt_flip fixture (allow No) seeds parent rows and value rows, drafts, curates and runs a new_empty multi -> single flip on SQL Server; every parent row, current and history, then holds the backfill code (_assert_filled), and the <VT>_pre_<stem> table keeps the seeded codes; _assert_whole_migration(run, {aside: (P, PLAN)}) and _assert_periods(before, after, renamed={name: aside}) pass: PlanId is NOT NULL with no surviving DF_mig default, like the fresh build, and ValidFrom/ValidTo stay byte-identical (follow [[temporal-history-table-test-and-teardown-traps]], 'Schema DDL works with versioning ON'); the expected code is derived with value_codes from the drafted value; the fixture uses its own run name",
+    "_curate sets the reason on every drafted backfills entry (no choices key), asserts its value or nullable is not TODO, and its leftover-TODO check uses e.get('decision'); choices and used are unchanged; the existing vt_flip tests are unchanged and still pass in CI",
+    "tests/test_container_test_names.py passes; the module collects; ruff check . clean; changed lines <= 120, LF; SYNTHETIC_ values only"
+   ]
+  }
+ ],
+ "groups": [
+  [
+   "task-01"
+  ],
+  [
+   "task-02"
+  ],
+  [
+   "task-03"
+  ]
+ ],
+ "metadata": {
+  "created": "2026-12-28",
+  "spec": "docs/specs/2026-12-28-278-sp2-backfill.md",
+  "profile": "project-profile.yml",
+  "issue": 278,
+  "findings": "docs/plans/278-sp2-backfill/findings.md",
+  "out_of_scope": [
+   "#284",
+   "#34",
+   "plain multi attributes"
+  ],
+  "orchestrator_steps": [
+   "findings.md is written by the orchestrator only; implementers return findings in the hand-back",
+   "One implementer at a time (tasks are sequential); venv per task D:/DevCache/venvs/py_o3-278-<task-id>",
+   "Step 2.6: full suite in three foreground runs (tests/aria_load tests/etl tests/test_[a-l]*.py; tests/test_[m-p]*.py; tests/test_[q-z]*.py tests/contracts) in UTF-8 and UTF-8-off modes; ruff; byte identity",
+   "PR labelled integration, body 'Closes #278'; merge only when gh pr checks --required all pass and integration.yml shows a completed success for the head SHA and its log shows the new container test passed",
+   "Comment on #284 that the #278 path can also leave a surviving DF_mig_<n>",
+   "Every git commit runs with the task venv's Scripts dir on PATH in the same shell call (follow [[pre-commit-pytest-picks-system-pytest-without-venv-on-path]]); CLAUDE_SKIP_TESTS=1 push only after the suite passed on that tree",
+   "After merge: remove worktrees, branches, venvs D:/DevCache/venvs/py_o3-278*"
+  ]
+ }
+}
