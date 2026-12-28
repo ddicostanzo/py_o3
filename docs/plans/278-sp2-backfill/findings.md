@@ -99,3 +99,14 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
 - W2-N4 (no change): `_add_stored`'s unused `old_col`.
 - W2-N5 (deferred): the multi -> plain toggle's `varchar(max) NOT NULL ... WITH VALUES` on SQL Server is not exercised
   in the container tests (task-03 covers the coded flip).
+
+## task-03
+
+- File: `tests/test_migration_mssql.py`: `_curate` curates drafted `backfills` (asserts value/nullable not TODO, sets
+  the reason; leftover check uses `e.get("decision")`); module fixture `vt_flip_not_null` (run `flipnn`, `allow="No"`,
+  `--phi-allowed`); test `test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_parent_row_and_keeps_
+  the_old_codes` (whole-migration catalog equality, `_pre_` objects, `PlanId` NOT NULL in parent and history, no
+  `DF_mig_` left, `_assert_filled`, `_assert_periods`, old codes in `_pre_`).
+- Local: collects, 46 passed / 46 skipped with `tests/test_container_test_names.py`; ruff clean; LF. Pure-Python sanity
+  run (draft, `_curate`, `migrate`): `ADD [PlanId] varchar(32) NOT NULL CONSTRAINT DF_mig_1 DEFAULT 'O3_1_1_2' WITH
+  VALUES;` then `DROP CONSTRAINT DF_mig_1`. SQL Server behaviour is unverified until CI integration.yml.

@@ -1699,21 +1699,27 @@ def _curate(path, choices):
 
     ``choices`` maps ``(section, key)`` to the decision: ``removals`` by ``(table, column)``, ``tables`` by
     ``(from, to)``, ``columns`` by ``(table, from, to)`` and ``flips`` by ``(table, column)``. Every key must name an
-    entry of the draft, and no TODO may remain.
+    entry of the draft, and no TODO may remain. A drafted ``backfills`` entry (#278: the NOT NULL target of a multi ->
+    single flip) has no choice: its pre-filled value or nullable stays and only its reason is filled in.
     """
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     entries = [("removals", e, (e["table"], e["column"])) for e in data["removals"]]
     entries += [("flips", e, (e["table"], e["column"])) for e in data.get("flips") or []]
+    entries += [("backfills", e, (e["table"], e["column"])) for e in data.get("backfills") or []]
     entries += [("tables", e, (e["from"], e["to"])) for e in data["renames"]["tables"]]
     entries += [("columns", e, (e["table"], e["from"], e["to"])) for e in data["renames"]["columns"]]
     used = set()
     for section, entry, key in entries:
+        if section == "backfills":  # no choice: the draft's value (or nullable) is kept, the reason is filled in
+            assert "TODO" not in (entry.get("value"), entry.get("nullable")), f"TODO backfills entry {key}"
+            entry["reason"] = "SYNTHETIC backfill curated for the container test"
+            continue
         decision = choices.get((section, key))
         if decision is not None:
             entry["decision"], entry["reason"] = decision, "SYNTHETIC decision curated for the container test"
             used.add((section, key))
     assert used == set(choices), f"decisions the draft does not list: {sorted(set(choices) - used)}"
-    assert not [e for _, e, _ in entries if "TODO" in (e["decision"], e["reason"])], "a TODO decision is left"
+    assert not [e for _, e, _ in entries if "TODO" in (e.get("decision"), e["reason"])], "a TODO decision is left"
     Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -1818,6 +1824,16 @@ def vt_flip(work):
     old = [_table(P, 1, _col(P, "Plan", 1, multi=True), _col(P, "Kind", 2))]
     new = [_table(P, 1, _col(P, "Plan", 1), _col(P, "Kind", 2))]
     return _vt_run(work, "flip", old, new, {("flips", (P, PLAN)): "new_empty"}, [(P, [(PLAN, *PLAN_CODES)])])
+
+
+@pytest.fixture(scope="module")
+def vt_flip_not_null(work):
+    """The NOT NULL variant of ``vt_flip`` (#278): the required column Plan goes from multi to single with the decision
+    `new_empty`, so the single column is NOT NULL under ``--phi-allowed`` and the draft lists a ``backfills`` entry for
+    it (pre-filled with the list's ``Not Specified``, which `_curate` keeps)."""
+    old = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST, multi=True, allow="No"), _col(P, "Kind", 2))]
+    new = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST, allow="No"), _col(P, "Kind", 2))]
+    return _vt_run(work, "flipnn", old, new, {("flips", (P, PLAN)): "new_empty"}, [(P, [(PLAN, *PLAN_CODES)])])
 
 
 @pytest.fixture(scope="module")
@@ -1935,6 +1951,48 @@ def test_ac18_multi_to_single_flip_with_new_empty_sets_the_value_table_aside_and
     history_rows = len(run.before_periods[P][1])
     assert _values(run.database, P, PLAN) == [None]
     assert _values(run.database, P, PLAN, history=True) == [None] * history_rows
+    _assert_periods(run.before_periods, _periods(run.database), renamed={name: aside})
+    _assert_value_set(run.database, aside, f"{P}Id", PLAN, run.parents[P], *PLAN_CODES)
+
+
+def _drafted_backfill(run, table, column):
+    """``(value, code)`` of the drafted ``backfills`` entry of a column: the value the draft named and the code the
+    migrated column stores for it, derived from the to schema's value list (``value_codes``), never assumed."""
+    decisions = json.loads(run.decisions.read_text(encoding="utf-8"))
+    (entry,) = [b for b in decisions["backfills"] if (b["table"], b["column"]) == (table, column)]
+    target_schema = run.old_schema.with_name(f"{run.stem}.json")
+    target = next(c for c in snapshot_schema(target_schema, phi_allowed=True).tables[table].columns
+                  if c.name == column)
+    (code,) = value_codes(target, entry["value"])
+    return entry["value"], code
+
+
+def test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_parent_row_and_keeps_the_old_codes(
+        vt_flip_not_null):
+    """#278: the NOT NULL single column is added with ``ADD ... NOT NULL DEFAULT '<code>' WITH VALUES`` on a
+    system-versioned parent: every parent row, current and history, holds the backfill code; the temporary default is
+    dropped, so the column is NOT NULL with no default like the fresh build's (the catalog equals it); every period is
+    byte-identical; and the set-aside value table keeps the seeded codes, with its history."""
+    run = vt_flip_not_null
+    name = value_table_name(P, PLAN)
+    aside = f"{name}_pre_{run.stem}"
+    value, code = _drafted_backfill(run, P, PLAN)
+    assert value == "Not Specified"  # what the draft pre-filled and `_curate` kept
+    assert code != value and code not in PLAN_CODES  # a code, and none of the seeded ones: the checks tell them apart
+    _assert_whole_migration(run, {aside: (P, PLAN)})  # PlanId NOT NULL with no default, as in the fresh build
+    tables = _tables(run.database)
+    assert name not in tables and f"{name}History" not in tables
+    assert {aside, f"{aside}History"} <= set(tables)
+    assert _primary_key_names(run.database, aside) == [f"PK_{aside}"]
+    assert _foreign_key_names(run.database, aside) == [parent_foreign_key_name(aside, P, MSSQL)]
+    assert _lookup_foreign_keys(run.database) == sorted([(P, "KindId", coded_foreign_key_name(P, "KindId", MSSQL)),
+                                                         (P, PLAN, coded_foreign_key_name(P, PLAN, MSSQL))])
+    for table in (P, f"{P}History"):  # the column is NOT NULL in the history table too, and no temporary default stays
+        assert _scalar_in(run.database, "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(?) "
+                          "AND name = ?", f"dbo.{table}", PLAN) == 0, table
+    assert _scalar_in(run.database, "SELECT COUNT(*) FROM sys.default_constraints WHERE name LIKE 'DF[_]mig[_]%'") == 0
+    assert all(run.before_periods[P])  # the parent was seeded with a current and a history row
+    _assert_filled(run.database, P, PLAN, code, run.before_periods)
     _assert_periods(run.before_periods, _periods(run.database), renamed={name: aside})
     _assert_value_set(run.database, aside, f"{P}Id", PLAN, run.parents[P], *PLAN_CODES)
 
