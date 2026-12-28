@@ -92,7 +92,8 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
 - `tests/test_migration_*.py tests/test_value_table_names.py`: 664 passed, 45 skipped in both UTF-8 modes; ruff clean;
   LF.
 - Gotchas: the to-schema build name check runs neither in the snapshot nor in `load_decisions`, so colliding to-schemas
-  reach the generator. `_run` returns nothing when it raises, so `diff.fk_added` is read from a passing variant (`X_ok`).
+  reach the generator. `_run` returns nothing when it raises, so `diff.fk_added` is read from a passing variant
+  (`X_ok`).
 
 ## task-04
 
@@ -102,3 +103,19 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
   schema-wide namespace for tables, history tables and constraints; PostgreSQL relations after lower-casing and
   shortening, FK names per table). Claims checked against `src/api/workflow.py`.
 - Docs/README tests 118 passed in both UTF-8 modes; other README readers 398 passed; LF; lines <= 120.
+
+## review-group-1 (wave review of task-01..04, b8a50a8..0467587, opus): PASS, no BLOCKING
+
+- Mutants on a scratch copy: the added check removed -> 9 of 11 new tests fail; DF registry -> the DF test; `fk_adds`
+  replaced by `diff.fk_added` -> the kept re-add test; created VTs -> 2; `_drift` exclusion -> both W3-N4 ids.
+- W1-W1 (WARNING, deferred): precedence within one target (present before added) is not pinned by a test.
+- W1-W2 (WARNING, deferred): "own old name excluded only against present" is not pinned (`Foo` -> `FOO` while the
+  to-schema adds `foo`).
+- W1-W3 (WARNING, fixed by the orchestrator): README claimed PostgreSQL checks every index behind primary and unique
+  keys; key-element `SERIAL PRIMARY KEY` indexes are not checked. Now "the primary keys of value tables and the named
+  unique-key indexes" (task-04 criterion: claim nothing the code does not check).
+- W1-N1 (NOTE): the restore's `finally` raises first if the connection itself died; acceptable.
+- W1-N2 (NOTE, deferred): the import guard ignores relative imports (`from . import test_x`).
+- W1-N3 (NOTE, fixed): a 121-character line in this file.
+- W1-N4 (NOTE): the migrations README message quotes wrap, matching the bullet's existing style; no test needs one line.
+- Full suite (UTF-8): 4479 passed, 55 skipped + 2101 passed, 70 skipped (6580 passed, 125 skipped).

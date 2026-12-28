@@ -1138,8 +1138,8 @@ Every build, on both servers, checks the names it emits and raises `ValueError` 
 objects) when two share one namespace, whether or not a value table is involved. On SQL Server, tables, history
 tables and constraint names (foreign keys, the primary keys of value tables and the named unique constraints) share
 one namespace for the whole schema, compared ignoring case, so two tables whose names differ only in case collide.
-On PostgreSQL, relation names (tables, history tables and the indexes behind primary and unique keys) are compared
-after lower-casing and the 63-byte shortening, and foreign key names are compared per table.
+On PostgreSQL, relation names (tables, history tables, the primary keys of value tables and the named unique-key
+indexes) are compared after lower-casing and the 63-byte shortening, and foreign key names are compared per table.
 
 The read-only guard lets an INSERT through only when it comes from inside another trigger (`pg_trigger_depth() > 1`),
 which is how `o3_history_capture` writes; a client statement is refused. It guards against mistakes, not against a
