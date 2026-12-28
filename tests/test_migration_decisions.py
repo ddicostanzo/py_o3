@@ -475,6 +475,13 @@ class TestRefusals:
         _refused(_dec(toggles=[_tog("LevelId", "Level")], backfills=[_bf("Level")]), old, new, "stale decision",
                  f"backfills entry {T}.Level")
 
+    def test_backfill_entry_on_an_unchanged_column_is_stale_with_the_catch_all_reason(self):
+        old, new = _pair([_a("K", 1)], [_a("K", 1)])
+        error = _refused(_dec(backfills=[_bf("K")]), old, new)
+        assert error.problems == [
+            f"stale decision: backfills entry {T}.K: it is not a new NOT NULL column (or a new_empty type change, or "
+            f"the NOT NULL target of a multi -> single flip or multi -> plain toggle) in the diff"]
+
     # --- rename / copy with a definition change
 
     def test_rename_with_cross_family_change_needs_type_changes_entry(self):

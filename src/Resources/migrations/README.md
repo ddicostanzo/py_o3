@@ -148,6 +148,25 @@ only, validation ignores them). `table` is the table's name in the `to` schema.
   does except that the old storage is dropped instead of set aside.
 - **`TODO`** is refused.
 
+**A multi -> single flip onto a NOT NULL column** (under `phi_allowed` every required attribute is NOT NULL, so check
+the flags too) needs a `backfills` entry for the new column, whichever the decision, because the old rows have no value
+for it:
+
+- `missing decision: add a backfills entry for T.C (NOT NULL; the multi -> single flip adds the column empty)`
+
+The entry is keyed by the table's name in the `to` schema, so a flip under a renamed parent names the new table. The
+draft lists it after the entries for added columns, pre-filled with the first Unknown, Not documented, Not specified or
+Other member of a coded column's value list (else `TODO`); the entry is never stale for a flip. Validation applies
+every backfill check to it, and the script adds the column as it does a new NOT NULL column, for `new_empty` and `copy`
+alike: `ALTER TABLE T ADD C <type> NOT NULL CONSTRAINT DF_mig_<n> DEFAULT '<code>' WITH VALUES` (the code of the named
+value; the plain value for a plain column) writes the value into every current and history row of the parent, then the
+temporary default is dropped, or kept when the fresh build has the same default. Under `copy` the pre-check still aborts
+on any stored value row, so every parent row is value-less and takes the backfill. `"nullable": true` instead of
+`value` follows the rule for added columns (only a coded column whose value list has none of those members): the column
+is added NULL, existing rows stay NULL, and the fresh build's DEFAULT is added only when the column has one. With a
+`value`, O3 readers see the backfill value in every existing row until the writers reload; under `new_empty` the old
+codes stay in `<ValueTable>_pre_<to-stem>`.
+
 A flip under a renamed parent table is handled (the value table is renamed straight to its set-aside name). A flip is
 not a rename: see the refusals below.
 
@@ -158,6 +177,15 @@ A column that changes between plain and coded-and-multi keeps its name, so it is
 sets the old storage aside exactly as a flip does. A same-name toggle with no multi side is refused (`change kind
 'same-name toggle' has no DDL mapping`), and so is a `copy`.
 
+**A same-name multi -> plain toggle onto a NOT NULL column** (a placeholder-only list, so a `varchar(max)` column that
+takes the value as written) needs a `backfills` entry for the column in the same way as a flip does, and the script adds
+it as described under "Flips" (`ALTER TABLE T ADD C varchar(max) NOT NULL CONSTRAINT DF_mig_<n> DEFAULT '<value>' WITH
+VALUES`; the value table is set aside, its old codes stay in `<ValueTable>_pre_<to-stem>`). The entry is required when
+the toggle is decided `new_empty` or has no `toggles` entry at all, and optional (never stale) while the decision is
+`TODO` or invalid or `copy`, which has its own message:
+
+- `missing decision: add a backfills entry for T.C (NOT NULL; the multi -> plain toggle adds the column empty)`
+
 ### Refused combinations
 
 At validation (`migrate` exits 1 and writes no file); each message names the entry:
@@ -166,18 +194,12 @@ At validation (`migrate` exits 1 and writes no file); each message names the ent
   `TODO` or invalid decision on one, or a `flips` entry for a column that is not a flip (stale);
 - a `copy` toggle whose old or new side is multi (`copy toggle T.a -> b is refused: its old|new side is multi
   (value-table storage) and a copy would write data; use new_empty`): a copy would write data, which migrations never do;
-- a `backfills` entry for a multi column (stale, above), and therefore for a flip column;
+- a `backfills` entry for a multi column (stale, above);
 - a rename of a column between single and multi storage (`rename T.a -> b is refused: it changes the column between
   single and multi storage, a rename and a flip in one step; decide not_rename, or curate it as two steps`).
 
 When the script is generated (`MigrationScriptError`, no file is written):
 
-- **A multi -> single flip, or a same-name multi -> plain toggle, onto a single column that is NOT NULL in the `to`
-  schema** (`... changes from multi to single storage and is NOT NULL in the 'to' schema: the step cannot backfill it`).
-  The old rows would have no value, and validation treats a backfill entry on a flip column as stale, so such a step
-  cannot be migrated. Under `phi_allowed` every required attribute is NOT NULL, so check the flags too. Curate it
-  another way: split the change across steps through an intermediate schema file in which the column is nullable, or
-  rebuild the database from the new schema.
 - **A value table cannot be set aside unless the `to` schema file name stem holds only letters, digits and underscores**
   (`cannot set aside the value table of <Parent>.<Column>: the to-schema file name stem must hold only letters, digits
   and underscores`), because the set-aside parent foreign key is written unquoted. Every stem under `src/Resources`
@@ -318,7 +340,8 @@ Decision values:
   conversion to text stores SQL Server's `CONVERT(varchar, x)` form; `note` shows it.
 - **removals**: `drop`, or `keep` (the column stays and becomes nullable; a multi column's value table stays). A table
   removal has `"column": null`.
-- **backfills**: the value for existing rows of a new NOT NULL column. When a coded column's value list has no
+- **backfills**: the value for existing rows of a new NOT NULL column, or of the NOT NULL single column a multi ->
+  single flip or a same-name multi -> plain toggle adds (see "Flips"). When a coded column's value list has no
   Unknown, Not documented, Not specified or Other member, do not invent a value: use `"nullable": true` instead of
   `value` (never both). The column is added NULL, existing rows stay NULL, and the migrated database differs from the
   fresh build on that column's nullability. New writes still supply a value. A coded backfill names the value; the
