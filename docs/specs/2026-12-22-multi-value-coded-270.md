@@ -126,6 +126,8 @@ writers fill these columns (#159, #160, later loaders). The writers keep writing
     build (key-element, owned, lookup or another value table), compared case-insensitively.
   - The build fails when two constraint names (PK or FK) collide on MSSQL, where the names are schema-wide.
   - PostgreSQL names go through the existing 63-byte identifier shortening and the relation and FK-name checks (#80).
+  - Later widening: #272 / PR #274 widened the build-time collision check. Any table, history-table or constraint name
+    collision now fails every build, whether or not a value table is involved.
   - At script time, the build fails when a kept or set-aside value table's name, or one of its constraint names,
     equals a table or constraint name the step adds. There is a precedent: the 2025 attribute `ReirradiationEvaluation.DVHMetric` against the 2026 table
     `ReirradiationEvaluation_DVHMetric`.

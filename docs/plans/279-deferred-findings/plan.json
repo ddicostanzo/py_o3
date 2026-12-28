@@ -1,0 +1,129 @@
+{
+ "version": 1,
+ "tasks": [
+  {
+   "id": "task-01",
+   "title": "M2: rename targets vs added objects; W3-N4 drift flip-exclusion test",
+   "depends_on": [],
+   "files": [
+    "src/migrations/mssql_script.py",
+    "tests/test_migration_value_tables_script.py",
+    "tests/test_migration_script.py",
+    "src/Resources/migrations/README.md"
+   ],
+   "file_ops": {
+    "src/migrations/mssql_script.py": "modify",
+    "tests/test_migration_value_tables_script.py": "modify",
+    "tests/test_migration_script.py": "modify",
+    "src/Resources/migrations/README.md": "modify"
+   },
+   "test_approach": "TDD in tests/test_migration_value_tables_script.py (and tests/test_migration_script.py only if the kept-table FK fixture lives better next to TestKeptTableForeignKeys), using the existing _renamed/_run/_flip_step helpers and tests.schema_builders; SYNTHETIC_ names only. Write the collision tests first (RED: no refusal today), then extend _check_rename_targets. Spec: Approaches (M2), Decisions M2 and W3-N4; AC1, AC2, AC3, AC9, AC12.",
+   "criteria": [
+    "_check_rename_targets compares every rename target, ignoring case, with each added object: each diff.added_tables table and its <T>History, each created value table's table, history table and PK, every FK name in self.foreign_keys()[1], and DF_mig_1 .. DF_mig_<self._defaults>; precedence present, then another target, then added; a target's own old name is excluded only against the present set; checked in the one existing loop over _rename_targets() order: for each target, present, then claimed, then added, and the first target with any match raises; the added registry is filled in the order listed (added tables with history, created value tables with history and PK, foreign_keys()[1] FKs, DF_mig_ defaults) with first-wins setdefault; _plan_value_tables' added_names is not reused (it holds renamed objects)",
+    "An added-object collision raises MigrationScriptError '<target description> and <added description> would have the same object name '<lower>': SQL Server object names are schema-wide and compare ignoring case, and the step adds that object after the renames', with added descriptions 'added table <T>', 'history table of added table <T>', 'added value table <VT>', 'history table of added value table <VT>', 'primary key of added value table <VT>', 'added foreign key <FK>', 'added default constraint <DF>'",
+    "Tests (each RED before the change) refuse, each asserting the full message: a renamed table vs an added table (case variant); a renamed table's history table vs an added table; a renamed value table vs a created value table's history table (P renamed to R, P with multi XHistoryId, R adding multi XId); a rename target equal to the PK of a created value table (PK_<created VT>); a rename target vs an FK in diff.fk_added; a rename target vs the re-added FK of a touched kept table: kept whole table K (_ke(..., parents=(P,)), removal keep) whose FK fk_K_P is re-added because P gains a nullable column, and X renamed to FK_K_P, the test asserting fk_K_P is not in validated.diff.fk_added; a table renamed to DF_MIG_1 in a step with one NOT NULL backfilled add; and a step where the first target hits an added object and a later target hits a present object reports the first",
+    "Non-collision steps still generate: a case-only table rename whose table has coded FKs, and a rename next to an unrelated added table; every existing TestRenameTargetCollisions / TestRenameTargetsThatAreNotCollisions / TestNameRefusals test passes unchanged",
+    "The module docstring of mssql_script.py, the _check_rename_targets and _plan_value_tables docstrings and the src/Resources/migrations/README.md refusal bullet name the added objects; none says targets are not compared with them; the README quotes the new tail 'and the step adds that object after the renames' and gives the fix (rename the target differently or split the step); the clause about leftovers of earlier steps (_pre_) stays",
+    "W3-N4: a test parametrized over both flip directions of _flip_step asserts no 'warning drift' line for the flipped PlanId (decision new_empty) under either spelling (SYNTHETICP.PlanId, SYNTHETICP_Plan.PlanId) and a drift warning for the non-flipped coded KindId; with the `old_col.multi != col.multi` exclusion removed from _drift that test fails (checked by hand against its test ids, per [[mutation-harness-must-check-which-test-failed-not-exit-code]], reported in the task hand-back, which the orchestrator appends to findings.md), then reverted",
+    "docs/plans/272-deferred-findings/gen_byte_identity.py prints the three baseline lines recorded in findings.md (ddl_mssql.sql, ddl_mssql_clean.sql, real_0001.sql unchanged)",
+    "uv run --extra dev pytest tests/test_migration_*.py tests/test_value_table_names.py passes in UTF-8 and UTF-8-off modes; no new string constant in mssql_script.py contains PK_; ruff check . clean; changed lines <= 120 characters, LF"
+   ]
+  },
+  {
+   "id": "task-02",
+   "title": "W1-N3 load-aria two-removal test; W2-N4 finally restore; W2-N5 XRT_ID from the name function",
+   "depends_on": [],
+   "files": [
+    "tests/aria_load/test_value_sets.py",
+    "tests/test_aria_load_mssql.py",
+    "tests/test_o3_writer_mssql.py"
+   ],
+   "file_ops": {
+    "tests/aria_load/test_value_sets.py": "modify",
+    "tests/test_aria_load_mssql.py": "modify",
+    "tests/test_o3_writer_mssql.py": "modify"
+   },
+   "test_approach": "Unit test with the existing MemoryO3 / kinds() helpers in tests/aria_load/test_value_sets.py, SYNTHETIC_ codes. Container tests cannot run locally (no Docker): keep their edits minimal, verified by import/collection, tests/test_container_test_names.py and ruff, and by CI integration.yml later. Spec: Decisions W1-N3, W2-N4, W2-N5; AC4, AC7, AC8, AC12.",
+   "criteria": [
+    "W1-N3: a new load-aria test in tests/aria_load/test_value_sets.py with a stored set of two codes the load removes and one code it inserts asserts the set's statement kinds SELECT, UPDATE, DELETE, UPDATE, DELETE, INSERT (both removals, each stamp then DELETE, before the INSERT) and passes",
+    "With O3Writer._replace_set changed by hand to interleave (one removal, the INSERT, then the other removal) the new test fails (checked against that test id, not the exit code: follow [[mutation-harness-must-check-which-test-failed-not-exit-code]]), then reverted; reported in the task hand-back, which the orchestrator appends to findings.md",
+    "W2-N4: test_a_collation_equal_stored_race_code_is_replaced wraps everything from the seeding DELETE on in try/finally; the finally restores patient A's Patient_Race set (DELETE, then INSERT of the canonical White code under SEED_USER) only when _codes(...) != [white] compared in Python byte for byte; the docstring no longer says 'No cleanup'",
+    "W2-N5: tests/test_o3_writer_mssql.py has no hand-built f\"{XRT}Id\"; XRT_ID = value_table_parent_column(XRT), imported from sql.data_model_to_sql.foreign_keys",
+    "tests/test_container_test_names.py and tests/aria_load pass; both container modules import and collect (their tests skip without a server); ruff check . clean; changed lines <= 120 characters, LF",
+    "W2-N4 restore makes no direct DML on Patient_RaceHistory and no SYSTEM_VERSIONING change (system versioning records the restore's DELETE, as any write does; follow [[temporal-history-table-test-and-teardown-traps]])"
+   ]
+  },
+  {
+   "id": "task-03",
+   "title": "W2-N3 exact message; I-N1 shared schema builders and the narrowed guard",
+   "depends_on": [],
+   "files": [
+    "tests/test_value_table_names.py",
+    "tests/test_ddl_name_collisions.py"
+   ],
+   "file_ops": {
+    "tests/test_value_table_names.py": "modify",
+    "tests/test_ddl_name_collisions.py": "modify"
+   },
+   "test_approach": "Refactor under green tests: record the collected test ids of both modules before (pytest --collect-only -q), change, compare after. Spec: Decisions W2-N3, I-N1; AC6, AC11, AC12.",
+   "criteria": [
+    "W2-N3: test_the_message_names_no_other_text asserts str(exc) == the full value_table_name message for its input",
+    "I-N1: tests/test_ddl_name_collisions.py and tests/test_value_table_names.py import _attr/_ke from tests.schema_builders; neither defines a full attribute or key-element dict of its own; a variant (multi flag, the LIST value list, AllowNullValues Yes) is a small local wrapper that calls the shared builder and sets the field; tests/schema_builders.py is unchanged",
+    "test_the_module_reads_no_other_test_module fails on any import from or of a tests module other than exactly tests.schema_builders: 'from tests.test_x import ...', 'from tests import test_x', 'import tests.test_x' are all rejected, 'from tests.schema_builders import _attr, _ke' is allowed",
+    "The collected test ids of both modules are identical before and after; both modules pass in UTF-8 and UTF-8-off modes; ruff check . clean; changed lines <= 120 characters, LF"
+   ]
+  },
+  {
+   "id": "task-04",
+   "title": "W1-N5 pointers to #272; S-N4 README names the widened build name check",
+   "depends_on": [],
+   "files": [
+    "docs/specs/2026-12-22-multi-value-coded-270.md",
+    "docs/plans/multi-value-coded-270/findings.md",
+    "README.md"
+   ],
+   "file_ops": {
+    "docs/specs/2026-12-22-multi-value-coded-270.md": "modify",
+    "docs/plans/multi-value-coded-270/findings.md": "modify",
+    "README.md": "modify"
+   },
+   "test_approach": "Docs only; verified by the README/doc tests (tests/test_docs_commands.py and any README pins), ruff and a line length check. Spec: Decisions W1-N5, S-N4; AC5, AC10, AC12.",
+   "criteria": [
+    "W1-N5: spec #270 D6 and the #270 findings entry ending 'Widening it is deferred' each gain a pointer to #272 / PR #274 (text added, nothing rewritten)",
+    "S-N4: README.md, at or next to the PostgreSQL naming paragraph (~1127-1135), states that every build raises ValueError naming both objects on a name collision: on SQL Server tables, history tables and constraints share one schema-wide namespace, compared ignoring case (two tables whose names differ only in case collide); on PostgreSQL relation names are compared after lower-casing and the 63-byte shortening and constraint names per table, as the _check_value_table_names docstring says (read src/api/workflow.py before writing; claim nothing it does not check)",
+    "tests/test_docs_commands.py and every test that reads README.md pass; changed lines <= 120 characters, LF; verbatim message bullets stay one line"
+   ]
+  }
+ ],
+ "groups": [
+  [
+   "task-01",
+   "task-02",
+   "task-03",
+   "task-04"
+  ]
+ ],
+ "metadata": {
+  "created": "2026-12-28",
+  "spec": "docs/specs/2026-12-28-279-deferred-findings.md",
+  "profile": "project-profile.yml",
+  "issue": 279,
+  "findings": "docs/plans/279-deferred-findings/findings.md",
+  "out_of_scope": [
+   "#278 SP-2 backfill (next /dev run)",
+   "#34",
+   "plain multi attributes"
+  ],
+  "orchestrator_steps": [
+   "findings.md is written by the orchestrator only: each implementer returns its findings (files changed, decisions, gotchas, mutation checks) in its hand-back, and the orchestrator appends them under ## <task-id> when it merges the task, so no task declares findings.md",
+   "Parallelism: memory is tight; run at most 2 implementers at once (task-01 with task-03, then task-02 with task-04); each runs pytest in the foreground, one invocation at a time, never the full suite",
+   "Venvs per task under D:/DevCache/venvs/py_o3-279-<task-id> (UV_PROJECT_ENVIRONMENT); deleted after merge",
+   "Step 2.6: full suite split (tests/aria_load tests/etl tests/test_[a-l]*.py, then tests/test_[m-z]*.py) in UTF-8 and UTF-8-off modes; ruff check .; gen_byte_identity.py equals the baseline in findings.md",
+   "PR labelled integration, body 'Closes #279'; before auto-merge, on the PR head SHA: gh pr checks <n> --required all pass, and integration.yml shows a completed success for that SHA; a red integration run is a failing test (three failed attempts = Step 2.11); merge with gh pr merge <n> --squash",
+   "Push with CLAUDE_SKIP_TESTS=1 only after the suite passed on that tree; commit with git commit -F; stage files by name; leave the main tree's untracked files alone",
+   "After merge: remove the session and task worktrees, branches, venvs D:/DevCache/venvs/py_o3-279*; then start #278 as a separate /dev run (its design interview needs the user)",
+   "Every git commit runs in the same shell call that puts the task venv's Scripts dir on PATH (follow [[pre-commit-pytest-picks-system-pytest-without-venv-on-path]])",
+   "Step 2.9: file the plan-review NOTE 'DF_mig_<n> survives a step when col.default == value (_add); a later step adds DF_mig_1 again and fails at run time (Msg 2714); predates #279' in this PR's deferred-findings issue"
+  ]
+ }
+}

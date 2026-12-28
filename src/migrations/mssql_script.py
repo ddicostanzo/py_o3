@@ -34,8 +34,10 @@ a pre-check aborts on any stored value, and then the old storage is dropped inst
 set-aside value table whose name or constraint name equals an object the step adds, a set-aside name over 128
 characters, a kept value table that follows a renamed parent with a name over 128 characters, a rename target (a
 renamed table, a renamed, kept or set-aside value table and their history tables and PKs) that equals, ignoring case,
-any object present when the renames start (``_check_rename_targets``), a multi -> single flip onto a NOT NULL column
-(the step cannot backfill it), and every message names only tables, columns and counts.
+any object present when the renames start, another target, or any object the step adds after the renames (an added
+table and its history table, a created value table with its history table and PK, every FK the script adds, a
+``DF_mig_<n>`` default; ``_check_rename_targets``), a multi -> single flip onto a NOT NULL column (the step cannot
+backfill it), and every message names only tables, columns and counts.
 """
 from __future__ import annotations
 
@@ -713,7 +715,9 @@ class _Builder:
         column does. Foreign keys are never renamed: the old ones are dropped (``foreign_keys``) and a parent FK is
         re-added under the final names here. Refuses a set-aside name, or a kept value table's name under a renamed
         parent, over 128 characters; then a kept or set-aside name equal to one the step adds; then, once every rename
-        is planned, a rename target equal to any object present when the renames start (``_check_rename_targets``).
+        is planned, a rename target equal to an object present when the renames start, to another target or to an
+        object the step adds after the renames: an added table or created value table with its history table (and
+        the value table's PK), an added foreign key, a ``DF_mig_<n>`` default (``_check_rename_targets``).
         """
         kept_names: dict[str, str] = {}  # lower-cased name -> description, of objects that stay or are set aside
         added_names: dict[str, str] = {}  # lower-cased name -> description, of objects the step adds or renames to
@@ -795,15 +799,20 @@ class _Builder:
 
     def _check_rename_targets(self) -> None:
         """
-        Refuse a rename target that equals, ignoring case, an object present when the rename batch starts.
+        Refuse a rename target that equals, ignoring case, an object present when the rename batch starts, another
+        target, or an object the step adds after the renames.
 
         The batch runs after the FK drops and before the DROP batch, and its order is not simulated (conservative): a
         target is compared with every table and history table of the ``from`` schema (the ones the step later drops
         too), every value table of it with its history table and PK (a renamed one under its old name), every FK the
-        drops batch leaves, the py_o3-owned objects (``_owned_object_names``, whatever the build flags) and every other
-        target. Only a target's own old name is not compared, so a case-only rename is fine. ``diff.py`` pairs removed
-        and added names exactly, so these collisions come by case or across kinds. Targets are not compared with what
-        the step adds (an added table, a created value table). Raises ``MigrationScriptError`` naming both objects.
+        drops batch leaves, the py_o3-owned objects (``_owned_object_names``, whatever the build flags), every other
+        target, and every object the step adds: each added table and its history table, each created value table with
+        its history table and PK, every FK the script adds (``foreign_keys()[1]``: the re-adds of a touched or kept
+        table too, which ``diff.fk_added`` lacks) and the ``DF_mig_<n>`` defaults. Only a target's own old name is not
+        compared with the present objects, so a case-only rename is fine. ``diff.py`` pairs removed and added names
+        exactly, so these collisions come by case or across kinds. Each target is checked in the order of
+        ``_rename_targets``: present, then another target, then an added object; the first target with a match
+        raises ``MigrationScriptError`` naming both objects.
         """
         targets = self._rename_targets()
         if not targets:
@@ -821,13 +830,26 @@ class _Builder:
             have(f"existing value table {table}", table)
             have(f"existing history table of value table {name}", history)
             have(f"existing primary key of value table {name}", pk)
-        dropped = set(self.foreign_keys()[0])
+        drops, fk_adds = self.foreign_keys()
+        dropped = set(drops)
         for table in self.old.tables.values():
             for fk in table.foreign_keys:
                 if fk not in dropped:
                     have(f"existing foreign key {fk.name}", fk.name)
         for kind, name in _owned_object_names():
             have(f"py_o3 {kind} {name}", name)
+        added: dict[str, str] = {}  # lower-cased name -> description, the first object the step adds with it
+        for table in self.diff.added_tables:
+            self._note(added, f"added table {table}", (table,))
+            self._note(added, f"history table of added table {table}", (f"{table}History",))
+        for name in self.created_vts:
+            for kind, obj in zip(("added value table ", "history table of added value table ",
+                                  "primary key of added value table "), self._object_names(name), strict=True):
+                self._note(added, f"{kind}{name}", (obj,))
+        for fk in fk_adds:
+            self._note(added, f"added foreign key {fk.name}", (fk.name,))
+        for n in range(1, self._defaults + 1):
+            self._note(added, f"added default constraint DF_mig_{n}", (f"DF_mig_{n}",))
         claimed: dict[str, str] = {}
         for description, name, own_old in targets:
             lowered = name.lower()
@@ -837,6 +859,10 @@ class _Builder:
                 raise MigrationScriptError(f"{description} and {other} would have the same object name {lowered!r}: "
                                            f"SQL Server object names are schema-wide and compare ignoring case, and "
                                            f"the renames run before any table is dropped")
+            if lowered in added:
+                raise MigrationScriptError(f"{description} and {added[lowered]} would have the same object name "
+                                           f"{lowered!r}: SQL Server object names are schema-wide and compare "
+                                           f"ignoring case, and the step adds that object after the renames")
             claimed[lowered] = description
 
     @staticmethod

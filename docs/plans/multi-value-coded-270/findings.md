@@ -89,7 +89,8 @@ only).
   deferred to the hardening issue.
 - 2026-12-23 (review round, SP-3): the DDL name-collision check (`_NameRegistry`) raises only when one side is a value
   table object; a collision between two non-value-table objects still fails at DDL load (no buildable schema has one).
-  Widening it is deferred.
+  Widening it is deferred. (Later: #272 / PR #274 widened the check; any table, history-table or constraint name
+  collision now fails every build.)
 - 2026-12-23 (#272 W2, W4-N6): documented won't-fix, with a code comment at the SharedValues read in
   `src/aria_load/o3_writer.py`. Two reasons. (1) A scalar pre-#270 `SharedValues["DeliveryDeviceId"]` cannot occur: a
   pre-#270 database is refused by the probe and rebuilt (D14). (2) The read of `SharedValues` before the parent-row lock

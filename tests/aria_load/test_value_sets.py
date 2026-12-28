@@ -404,6 +404,24 @@ class TestPatientRaceSet:
         assert mem.codes("Patient_Race", pid) == {"SYNTHETIC_ABC"}
         assert mem.removed == [("Patient_Race", pid, "SYNTHETIC_abc", HISTORY_USER)]
 
+    def test_both_removals_precede_the_insert_when_two_stored_codes_go_and_one_arrives(self, env):
+        """W1-N3: each removal is a stamp then a DELETE; an interleaved remove, INSERT, remove would fail."""
+        mem = MemoryO3(env.schema)
+        patient = by_table(build(env, ebrt_bundle()))[PATIENT]
+        write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_a", "SYNTHETIC_b")}),))
+        pid = only_id(mem, PATIENT)
+        mark = len(mem.statements)
+        _, result = write(mem, env, (replace(patient, sets={"RaceId": ("SYNTHETIC_c",)}),), LATER)
+        assert result.committed
+        assert kinds(value_statements(mem, "Patient_Race", mark)) == [
+            "SELECT", "UPDATE", "DELETE", "UPDATE", "DELETE", "INSERT"]
+        writes = [(s.split(" ", 1)[0], p) for s, p in mem.statements[mark:]
+                  if re.search(r"(?<![\w.])Patient_Race(?!\w)", s) and not s.startswith("SELECT")]
+        assert writes == [("UPDATE", (HISTORY_USER, pid, "SYNTHETIC_a")), ("DELETE", (pid, "SYNTHETIC_a")),
+                          ("UPDATE", (HISTORY_USER, pid, "SYNTHETIC_b")), ("DELETE", (pid, "SYNTHETIC_b")),
+                          ("INSERT", (pid, "SYNTHETIC_c", HISTORY_USER))]
+        assert mem.codes("Patient_Race", pid) == {"SYNTHETIC_c"}
+
     def test_every_removal_precedes_every_insert_when_two_codes_are_added_and_one_removed(self, env):
         mem = MemoryO3(env.schema)
         patient = by_table(build(env, ebrt_bundle()))[PATIENT]

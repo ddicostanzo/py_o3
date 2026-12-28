@@ -880,6 +880,19 @@ class TestFlipUnderRenamedParent:
         assert f"ALTER TABLE [dbo].[{R}] ADD" in script
 
 
+class TestFlipDriftExclusion:
+    """A flip is not a drift (#279 W3-N4): the ``old_col.multi != col.multi`` exclusion of ``_drift`` is pinned."""
+
+    @pytest.mark.parametrize("direction", ["single_to_multi", "multi_to_single"])
+    def test_the_flipped_column_gets_no_drift_warning_and_the_other_coded_column_does(self, tmp_path, direction):
+        _, script = _flip_step(tmp_path, direction, "new_empty")
+        # _stored reads the old location: the column of the parent, or the value table of the multi column
+        for spelling in (f"{P}.PlanId", f"{value_table_name(P, 'PlanId')}.PlanId"):
+            assert f"warning drift: {spelling} " not in script, spelling
+        for scope in ("current", "history"):
+            assert f"warning drift: {P}.KindId ({scope}): " in script
+
+
 # a placeholder-only list is plain text with an Id suffix; the same attribute with real values and the flag is multi
 PLACEHOLDER = ("Reference System(s) for Values: SYNTHETIC_ICD",)
 
@@ -1250,6 +1263,126 @@ class TestRenameTargetsThatAreNotCollisions:
     def test_a_table_renamed_to_a_name_no_object_has(self, tmp_path):
         _, script = _renamed(tmp_path, [_plain_table(X, 1)], [_plain_table("SYNTHETICNEW", 1)], (X, "SYNTHETICNEW"))
         assert (X, "SYNTHETICNEW", None) in _renames(script)
+
+
+TAIL = ("SQL Server object names are schema-wide and compare ignoring case, and the step adds that object after "
+        "the renames")
+
+
+def _added_message(target: str, added: str, name: str) -> str:
+    return f"{target} and {added} would have the same object name {name.lower()!r}: {TAIL}"
+
+
+def _added_refusal(tmp_path: Path, old: list[dict], new: list[dict], *pairs: tuple[str, str], **sections) -> str:
+    """The message of the refusal a step raises (the step must raise)."""
+    with pytest.raises(MigrationScriptError) as raised:
+        _renamed(tmp_path, old, new, *pairs, **sections)
+    return str(raised.value)
+
+
+class TestRenameTargetsVersusAddedObjects:
+    """A rename target equal, ignoring case, to an object the step adds after the renames is refused (#279 M2)."""
+
+    def test_a_renamed_table_and_an_added_table_in_another_case(self, tmp_path):
+        old = [_plain_table(X, 1)]
+        new = [_plain_table("SYNTHETICNEW", 1), _plain_table("SyntheticNew", 2)]
+        message = _added_refusal(tmp_path, old, new, (X, "SYNTHETICNEW"))
+        assert message == _added_message("renamed table SYNTHETICNEW", "added table SyntheticNew", "syntheticnew")
+
+    def test_the_history_table_of_a_renamed_table_and_an_added_table(self, tmp_path):
+        old = [_plain_table(X, 1)]
+        new = [_plain_table("SyntheticZ", 1), _plain_table("SYNTHETICZHISTORY", 2)]
+        message = _added_refusal(tmp_path, old, new, (X, "SyntheticZ"))
+        assert message == _added_message("history table of renamed table SyntheticZ",
+                                         "added table SYNTHETICZHISTORY", "syntheticzhistory")
+
+    def test_a_renamed_table_and_the_history_table_of_an_added_table(self, tmp_path):
+        old = [_plain_table(X, 1)]
+        new = [_plain_table("SYNTHETICNEWHISTORY", 1), _plain_table("SyntheticNew", 2)]
+        message = _added_refusal(tmp_path, old, new, (X, "SYNTHETICNEWHISTORY"))
+        assert message == _added_message("renamed table SYNTHETICNEWHISTORY",
+                                         "history table of added table SyntheticNew", "syntheticnewhistory")
+
+    def test_a_renamed_value_table_and_the_history_table_of_a_created_value_table(self, tmp_path):
+        # P is renamed to R: its value table P_XHistory becomes R_XHistory, which is the history table of R_X (new)
+        old = [_table(P, 1, _attribute(P, "XHistory", 1, LIST, multi=True))]
+        new = [_table(R, 1, _attribute(R, "XHistory", 1, LIST, multi=True), _attribute(R, "X", 2, LIST, multi=True))]
+        message = _added_refusal(tmp_path, old, new, (P, R))
+        assert message == _added_message(f"renamed value table {R}_XHistory",
+                                         f"history table of added value table {R}_X", f"{R}_XHistory")
+
+    def test_a_target_equal_to_the_primary_key_of_a_created_value_table(self, tmp_path):
+        created = value_table_name(P, "PlanId")
+        target = value_table_primary_key_name(created, MSSQL).lower()
+        old = [_table(P, 1, _attribute(P, "Kind", 2, LIST)), _plain_table(X, 3)]
+        new = [_table(P, 1, _attribute(P, "Kind", 2, LIST), _attribute(P, "Plan", 1, LIST, multi=True)),
+               _plain_table(target, 3)]
+        message = _added_refusal(tmp_path, old, new, (X, target))
+        assert message == _added_message(f"renamed table {target}", f"primary key of added value table {created}",
+                                         target)
+
+    def test_a_target_equal_to_an_added_foreign_key(self, tmp_path):
+        fk = coded_foreign_key_name(P, "KindId", MSSQL)
+        old = [_table(P, 1, _attribute(P, "Note", 9)), _plain_table(X, 3)]
+        grown = _table(P, 1, _attribute(P, "Note", 9), _attribute(P, "Kind", 2, LIST))
+        step = lambda target: (old, [grown, _plain_table(target, 3)])  # noqa: E731
+        validated, _ = _renamed(tmp_path, *step(f"{X}_ok"), (X, f"{X}_ok"))
+        assert fk in {added.name for added in validated.diff.fk_added}
+        message = _added_refusal(tmp_path, *step(fk.upper()), (X, fk.upper()))
+        assert message == _added_message(f"renamed table {fk.upper()}", f"added foreign key {fk}", fk)
+
+    def test_a_target_equal_to_the_re_added_foreign_key_of_a_touched_kept_table(self, tmp_path):
+        # K is kept and references P; P gains a nullable column, so K's FK is dropped and re-added under its old name
+        kept = "SYNTHETICK"
+        old = [_table(P, 1, _attribute(P, "Note", 9)),
+               _ke(kept, "O3_3", [_attribute(kept, "Note", 4)], parents=(P,)), _plain_table(X, 5)]
+        step = lambda target: (old, [_table(P, 1, _attribute(P, "Note", 9), _attribute(P, "Extra", 8)),  # noqa: E731
+                                     _plain_table(target, 5)])
+        removals = [_removal(kept, None, "keep")]
+        validated, script = _renamed(tmp_path, *step(f"{X}_ok"), (X, f"{X}_ok"), removals=removals)
+        [fk] = [f.name for f in validated.old.tables[kept].foreign_keys]
+        assert fk not in {added.name for added in validated.diff.fk_added}  # the diff does not know it
+        assert (kept, fk) in _dropped_constraints(script) and fk in {c for _, c, _ in _added_constraints(script)}
+        message = _added_refusal(tmp_path, *step(fk.upper()), (X, fk.upper()), removals=removals)
+        assert message == _added_message(f"renamed table {fk.upper()}", f"added foreign key {fk}", fk)
+
+    def test_a_table_renamed_to_a_default_constraint_the_step_adds(self, tmp_path):
+        extra = _attribute(Q, "Extra", 8, allow="No")
+        backfills = [_entry(table=Q, column="Extra", value="SYNTHETIC_x")]
+        old = [_plain_table(X, 1), _table(Q, 2, _attribute(Q, "Note", 9))]
+        grown = _table(Q, 2, _attribute(Q, "Note", 9), extra)
+        step = lambda target: (old, [_plain_table(target, 1), grown])  # noqa: E731
+        _, script = _renamed(tmp_path, *step(f"{X}_ok"), (X, f"{X}_ok"), backfills=backfills)
+        assert "CONSTRAINT DF_mig_1 DEFAULT" in script
+        message = _added_refusal(tmp_path, *step("DF_MIG_1"), (X, "DF_MIG_1"), backfills=backfills)
+        assert message == _added_message("renamed table DF_MIG_1", "added default constraint DF_mig_1", "DF_mig_1")
+
+    def test_the_first_target_in_the_fixed_order_is_reported_whatever_it_hits(self, tmp_path):
+        old = [_plain_table(X, 1), _plain_table("SYNTHETICY", 2), _plain_table(GONE, 3)]
+        new = [_plain_table("SYNTHETICNEW", 1), _plain_table(GONE.upper(), 2), _plain_table("SyntheticNew", 4)]
+        drops = [_removal(GONE, None, "drop")]
+        added = _added_message("renamed table SYNTHETICNEW", "added table SyntheticNew", "syntheticnew")
+        present = (f"renamed table {GONE.upper()} and existing table {GONE} {SAME} {GONE.lower()!r}: "
+                   f"SQL Server object names are schema-wide and compare ignoring case, and the renames run "
+                   f"before any table is dropped")
+        both = ((X, "SYNTHETICNEW"), ("SYNTHETICY", GONE.upper()))
+        assert _added_refusal(tmp_path, old, new, *both, removals=drops) == added  # the added one comes first
+        assert _added_refusal(tmp_path, old, new, *both[::-1], removals=drops) == present
+
+    def test_a_case_only_rename_of_a_table_with_coded_foreign_keys_still_generates(self, tmp_path):
+        old = [_table("SyntheticFoo", 1, _attribute("SyntheticFoo", "Kind", 2, LIST))]
+        new = [_table("SYNTHETICFOO", 1, _attribute("SYNTHETICFOO", "Kind", 2, LIST))]
+        _, script = _renamed(tmp_path, old, new, ("SyntheticFoo", "SYNTHETICFOO"))
+        assert ("SyntheticFoo", "SYNTHETICFOO", None) in _renames(script)
+        assert ("SyntheticFoo", coded_foreign_key_name("SyntheticFoo", "KindId", MSSQL)) in _dropped_constraints(script)
+        assert coded_foreign_key_name("SYNTHETICFOO", "KindId", MSSQL) in {c for _, c, _ in _added_constraints(script)}
+
+    def test_a_rename_next_to_an_unrelated_added_table_still_generates(self, tmp_path):
+        old = [_plain_table(X, 1)]
+        new = [_plain_table("SYNTHETICNEW", 1), _plain_table("SYNTHETICOTHER", 2)]
+        _, script = _renamed(tmp_path, old, new, (X, "SYNTHETICNEW"))
+        assert (X, "SYNTHETICNEW", None) in _renames(script)
+        assert "CREATE TABLE SYNTHETICOTHER (" in script
 
 
 class TestOwnedNames:
