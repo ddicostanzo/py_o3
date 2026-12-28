@@ -69,3 +69,18 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
   stale with the catch-all (as an added column in a renamed table today); optional `maybe` for those flips.
 - W1-N2/N3 (NOTE): undecided-toggle tests assert only the absence of a backfill message; spec D5 wording mentions
   `produced` where the plan says the skip is not applied (same behaviour).
+
+## task-02
+
+- Files: `src/migrations/mssql_script.py` (`_add_stored` now only calls `_add`; module and `_add_stored` docstrings),
+  `tests/test_migration_value_tables_script.py` (`TestBackfillOfANotNullFlip`, `TestBackfillOfANotNullToggle`,
+  `TestBackfillOfANotNullFlipUnderARenamedParent`; helpers `_flip_step(backfills=, values=)`,
+  `_toggle_step(backfills=)`, `_without_backfills`, `_with_target_default`, ...), `src/Resources/migrations/README.md`
+  (refusal bullet and 'and therefore for a flip column' removed; Flips and Same-name toggles paragraphs quote both
+  missing-decision messages; backfills line widened). AGENTS.md unchanged.
+- 13 of 15 new tests RED on the old refusal, all green after; full-statement assertions, `DF_mig_<n>` derived.
+- No synthetic attribute has a fresh-build DEFAULT: the default tests patch `ColumnDef.default` on the validated
+  snapshot (`dataclasses.replace`).
+- Byte identity: the three baseline lines. `tests/test_migration_*.py tests/test_value_table_names.py`: 718 passed,
+  45 skipped in both UTF-8 modes; ruff clean; LF.
+- Note: `_add_stored`'s `old_col` argument is now unused (kept; the plan names its docstring).

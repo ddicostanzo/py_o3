@@ -6,6 +6,8 @@ and set-aside are task-12's. SYNTHETIC data only.
 """
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import re
 import warnings
@@ -19,7 +21,7 @@ from api.data_model import O3DataModel
 from api.workflow import canonical_build_flags, ddl_commands
 from helpers.enums import SupportedSQLServers
 from migrations.decisions import DecisionsError, ValidatedDecisions, load_decisions, sha256_of
-from migrations.diff import ColumnDef
+from migrations.diff import ColumnDef, value_codes
 from migrations.mssql_script import PREFIX, MigrationScriptError, migration_script
 from sql.data_model_to_sql.foreign_keys import (
     LOOKUP_TABLE_NAME,
@@ -728,18 +730,23 @@ class TestColumnRename:
 
 
 def _flip_step(tmp_path, direction: str, decision: str, *, parent_renamed: bool = False, allow: str = "Yes",
-               new_file: str = "SYN_NEW.json"):
-    """A one-column flip (``PlanId``), optionally under a renamed parent; ``direction``: single_to_multi or reverse."""
+               new_file: str = "SYN_NEW.json", backfills: list[dict] | None = None, values: tuple[str, ...] = LIST):
+    """
+    A one-column flip (``PlanId``), optionally under a renamed parent; ``direction``: single_to_multi or reverse.
+
+    ``backfills`` are the entries of a NOT NULL multi -> single flip (``allow="No"``); ``values`` is the list of the
+    flipped attribute.
+    """
     to_multi = direction == "single_to_multi"
     table = R if parent_renamed else P
 
     def make(name: str, multi: bool) -> dict:
-        return _table(name, 1, _attribute(name, "Plan", 1, LIST, multi=multi, allow=allow),
+        return _table(name, 1, _attribute(name, "Plan", 1, values, multi=multi, allow=allow),
                       _attribute(name, "Kind", 2, LIST))
 
     tables = [_entry(**{"from": P, "to": R, "decision": "rename"})] if parent_renamed else []
     return _run(tmp_path, [make(P, not to_multi)], [make(table, to_multi)], tables=tables, new_file=new_file,
-                flips=[_entry(table=table, column="PlanId", decision=decision)])
+                flips=[_entry(table=table, column="PlanId", decision=decision)], backfills=backfills or [])
 
 
 class TestFlipSingleToMulti:
@@ -897,13 +904,19 @@ class TestFlipDriftExclusion:
 PLACEHOLDER = ("Reference System(s) for Values: SYNTHETIC_ICD",)
 
 
-def _toggle_step(tmp_path, direction: str, decision: str, *, allow: str = "No", new_file: str = "SYN_NEW.json"):
-    """A same-name toggle of ``PlanId``: ``plain_to_multi`` or ``multi_to_plain`` (``allow``: the plain nulls)."""
+def _toggle_step(tmp_path, direction: str, decision: str, *, allow: str = "No", new_file: str = "SYN_NEW.json",
+                 backfills: list[dict] | None = None):
+    """
+    A same-name toggle of ``PlanId``: ``plain_to_multi`` or ``multi_to_plain`` (``allow``: the plain nulls).
+
+    ``backfills`` are the entries of a NOT NULL multi -> plain toggle (``allow="No"``).
+    """
     plain = _table(P, 1, _attribute(P, "Plan", 1, PLACEHOLDER, allow=allow), _attribute(P, "Kind", 2, LIST))
     multi = _table(P, 1, _attribute(P, "Plan", 1, LIST, multi=True), _attribute(P, "Kind", 2, LIST))
     old, new = ([plain], [multi]) if direction == "plain_to_multi" else ([multi], [plain])
     return _run(tmp_path, old, new, new_file=new_file,
-                toggles=[_entry(table=P, **{"from": "PlanId", "to": "PlanId", "decision": decision})])
+                toggles=[_entry(table=P, **{"from": "PlanId", "to": "PlanId", "decision": decision})],
+                backfills=backfills or [])
 
 
 class TestSameNameToggle:
@@ -940,6 +953,175 @@ class TestSameNameToggle:
             _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No")
         assert (f"missing decision: add a backfills entry for {P}.PlanId "
                 f"(NOT NULL; the multi -> plain toggle adds the column empty)") in raised.value.problems
+
+
+# ---------------------------------------------------------------- a NOT NULL single target backfilled (#278)
+
+
+def _target(validated: ValidatedDecisions, table: str, column: str = "PlanId") -> ColumnDef:
+    return next(c for c in validated.new.tables[table].columns if c.name == column)
+
+
+def _backfill_code(validated: ValidatedDecisions, table: str, value: str) -> str:
+    """The code the script stores for the named value of ``table.PlanId``, from the target's own value list."""
+    (code,) = value_codes(_target(validated, table), value)
+    return code
+
+
+def _default_names(script: str, table: str, column: str = "PlanId") -> list[str]:
+    """The ``DF_mig_<n>`` names the script gives ``table.column``: the ADD ... WITH VALUES or an ADD CONSTRAINT."""
+    pattern = (rf"^ALTER TABLE \[dbo\]\.\[{table}\] (?:ADD \[{column}\] \S+ NOT NULL CONSTRAINT|ADD CONSTRAINT) "
+               rf"(DF_mig_\d+) DEFAULT")
+    return re.findall(pattern, script, re.M)
+
+
+def _with_target_default(validated: ValidatedDecisions, table: str, default: str) -> ValidatedDecisions:
+    """The same validated step with a fresh-build DEFAULT on ``table.PlanId`` (no synthetic attribute has one)."""
+    columns = tuple(dataclasses.replace(c, default=default) if c.name == "PlanId" else c
+                    for c in validated.new.tables[table].columns)
+    tables = {**validated.new.tables, table: dataclasses.replace(validated.new.tables[table], columns=columns)}
+    return ValidatedDecisions(validated.decisions, validated.old, dataclasses.replace(validated.new, tables=tables),
+                              validated.diff)
+
+
+def _script_of(tmp_path: Path, validated: ValidatedDecisions) -> str:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return migration_script(validated, canonical_build_flags(), schemas_dir=tmp_path)
+
+
+def _without_backfills(validated: ValidatedDecisions) -> ValidatedDecisions:
+    """As ``tests/test_migration_script.py`` rebuilds one: the entries gone, validation bypassed."""
+    patched = copy.deepcopy(validated.decisions)
+    patched["backfills"] = []
+    return ValidatedDecisions(patched, validated.old, validated.new, validated.diff)
+
+
+class TestBackfillOfANotNullFlip:
+    def test_new_empty_sets_the_value_table_aside_and_adds_the_column_with_the_code_of_the_named_value(
+            self, tmp_path):
+        value = "Not Specified"
+        validated, script = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
+                                       backfills=[_entry(table=P, column="PlanId", value=value)])
+        name = value_table_name(P, "PlanId")
+        aside = f"{name}_pre_{STEM}"
+        code = _backfill_code(validated, P, value)
+        assert code != value  # the code is stored, not the name
+        (df,) = _default_names(script, P)
+        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
+                f"WITH VALUES;") in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] DROP CONSTRAINT {df};" in script.splitlines()  # the fresh build has none
+        assert _vt_renames(script, name)[0] == (name, aside, None)  # the old codes stay in <VT>_pre_<stem>
+        assert "DROP TABLE" not in script and script.isascii()
+
+    def test_the_column_is_added_after_the_value_table_is_set_aside(self, tmp_path):
+        _, script = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
+                               backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
+        batches = _batches(script)
+        name = value_table_name(P, "PlanId")
+        assert _first(batches, f"sp_rename '[dbo].[{name}]'") < _first(batches, f"ALTER TABLE [dbo].[{P}] ADD") \
+            < _first(batches, "ADD CONSTRAINT")
+
+    def test_copy_keeps_its_pre_check_and_adds_the_column_the_same_way(self, tmp_path):
+        value = "Other"
+        validated, script = _flip_step(tmp_path, "multi_to_single", "copy", allow="No",
+                                       backfills=[_entry(table=P, column="PlanId", value=value)])
+        name = value_table_name(P, "PlanId")
+        code = _backfill_code(validated, P, value)
+        pre = _batches(script)[2]
+        for scope, table in (("current", name), ("history", f"{name}History")):
+            assert f"SELECT @n = COUNT(*) FROM [dbo].[{table}] WHERE 1 = 1;" in pre
+            assert f"pre-check flip-copy failed: {name}.PlanId ({scope}): " in pre
+        (df,) = _default_names(script, P)
+        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
+                f"WITH VALUES;") in script.splitlines()
+        assert f"DROP TABLE [dbo].[{name}];" in script and "_pre_" not in script
+
+    def test_a_fresh_build_default_equal_to_the_backfill_is_kept(self, tmp_path):
+        value = "Not Specified"
+        validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
+                                  backfills=[_entry(table=P, column="PlanId", value=value)])
+        code = _backfill_code(validated, P, value)
+        script = _script_of(tmp_path, _with_target_default(validated, P, f"'{code}'"))
+        (df,) = _default_names(script, P)
+        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
+                f"WITH VALUES;") in script.splitlines()
+        assert f"DROP CONSTRAINT {df}" not in script
+
+    def test_a_different_fresh_build_default_replaces_the_temporary_one(self, tmp_path):
+        validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
+                                  backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
+        script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
+        temporary, fresh = _default_names(script, P)
+        assert temporary != fresh
+        assert f"ALTER TABLE [dbo].[{P}] DROP CONSTRAINT {temporary};" in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {fresh} DEFAULT 'FAKE_default' FOR [PlanId];" \
+            in script.splitlines()
+
+    @pytest.mark.parametrize("decision", ["new_empty", "copy"])
+    def test_nullable_true_adds_the_column_null_without_values_and_without_a_default(self, tmp_path, decision):
+        validated, script = _flip_step(tmp_path, "multi_to_single", decision, allow="No", values=("Yes", "No"),
+                                       backfills=[_entry(table=P, column="PlanId", nullable=True)])
+        assert not _target(validated, P).nullable  # the target is NOT NULL in the schema; the entry relaxes the add
+        assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NULL;" in script.splitlines()
+        assert "WITH VALUES" not in script and "DF_mig_" not in script
+
+    def test_nullable_true_restores_the_fresh_build_default_when_the_target_has_one(self, tmp_path):
+        validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No", values=("Yes", "No"),
+                                  backfills=[_entry(table=P, column="PlanId", nullable=True)])
+        script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
+        (df,) = _default_names(script, P)
+        assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NULL;" in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {df} DEFAULT 'FAKE_default' FOR [PlanId];" \
+            in script.splitlines()
+        assert "WITH VALUES" not in script
+
+    @pytest.mark.parametrize("decision", ["new_empty", "copy"])
+    def test_generation_without_the_entry_fails_closed(self, tmp_path, decision):
+        validated, _ = _flip_step(tmp_path, "multi_to_single", decision, allow="No",
+                                  backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
+        with pytest.raises(MigrationScriptError) as raised:
+            _script_of(tmp_path, _without_backfills(validated))
+        assert str(raised.value) == f"NOT NULL column {P}.PlanId is added without a backfill value"
+
+
+class TestBackfillOfANotNullFlipUnderARenamedParent:
+    def test_the_entry_is_keyed_by_the_new_table_name_and_the_column_is_added_after_the_rename(self, tmp_path):
+        value = "Not Specified"
+        with pytest.raises(DecisionsError) as raised:  # keyed by the old name: not the new table's column
+            _flip_step(tmp_path, "multi_to_single", "new_empty", parent_renamed=True, allow="No",
+                       backfills=[_entry(table=P, column="PlanId", value=value)])
+        assert (f"missing decision: add a backfills entry for {R}.PlanId "
+                f"(NOT NULL; the multi -> single flip adds the column empty)") in raised.value.problems
+        validated, script = _flip_step(tmp_path, "multi_to_single", "new_empty", parent_renamed=True, allow="No",
+                                       backfills=[_entry(table=R, column="PlanId", value=value)])
+        code = _backfill_code(validated, R, value)
+        (df,) = _default_names(script, R)
+        add = (f"ALTER TABLE [dbo].[{R}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
+               f"WITH VALUES;")
+        assert add in script.splitlines()
+        batches = _batches(script)
+        assert _first(batches, f"EXEC sp_rename '[dbo].[{P}]', '{R}';") < _first(batches, add)
+
+
+class TestBackfillOfANotNullToggle:
+    def test_multi_to_plain_adds_the_column_with_the_plain_value_literal(self, tmp_path):
+        validated, script = _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No",
+                                         backfills=[_entry(table=P, column="PlanId", value="SYNTHETIC_filler")])
+        name = value_table_name(P, "PlanId")
+        assert not _target(validated, P).coded
+        (df,) = _default_names(script, P)
+        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(max) NOT NULL CONSTRAINT {df} DEFAULT "
+                f"'SYNTHETIC_filler' WITH VALUES;") in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] DROP CONSTRAINT {df};" in script.splitlines()
+        assert _vt_renames(script, name)[0] == (name, f"{name}_pre_{STEM}", None)
+
+    def test_generation_without_the_entry_fails_closed(self, tmp_path):
+        validated, _ = _toggle_step(tmp_path, "multi_to_plain", "new_empty", allow="No",
+                                    backfills=[_entry(table=P, column="PlanId", value="SYNTHETIC_filler")])
+        with pytest.raises(MigrationScriptError) as raised:
+            _script_of(tmp_path, _without_backfills(validated))
+        assert str(raised.value) == f"NOT NULL column {P}.PlanId is added without a backfill value"
 
 
 class TestNameRefusals:

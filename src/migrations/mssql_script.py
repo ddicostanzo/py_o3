@@ -36,8 +36,13 @@ characters, a kept value table that follows a renamed parent with a name over 12
 renamed table, a renamed, kept or set-aside value table and their history tables and PKs) that equals, ignoring case,
 any object present when the renames start, another target, or any object the step adds after the renames (an added
 table and its history table, a created value table with its history table and PK, every FK the script adds, a
-``DF_mig_<n>`` default; ``_check_rename_targets``), a multi -> single flip onto a NOT NULL column (the step cannot
-backfill it), and every message names only tables, columns and counts.
+``DF_mig_<n>`` default; ``_check_rename_targets``), and every message names only tables, columns and counts.
+
+A NOT NULL single column that follows a value table (a multi -> single flip, decided ``new_empty`` or ``copy``, or a
+same-name multi -> plain toggle) is added from its ``backfills`` entry as an added NOT NULL column is: ``ADD ... NOT
+NULL CONSTRAINT DF_mig_<n> DEFAULT <value> WITH VALUES`` fills every current and history row of the parent, then the
+default is dropped or kept (``_add``); a ``nullable`` entry adds it NULL. Without the entry (validation bypassed)
+generation raises ``NOT NULL column T.C is added without a backfill value``.
 """
 from __future__ import annotations
 
@@ -679,11 +684,15 @@ class _Builder:
             self._aside(table, old_col)
 
     def _add_stored(self, table: str, old_col: ColumnDef, new_col: ColumnDef) -> None:
-        """Add the new storage after ``_retire``; a single column that follows a value table must be nullable."""
-        if old_col.multi and not new_col.multi and not new_col.nullable:
-            raise MigrationScriptError(f"{table}.{new_col.name} changes from multi to single storage and is NOT NULL "
-                                       f"in the 'to' schema: the step cannot backfill it (the table's rows would have "
-                                       f"no value)")
+        """
+        Add the new storage after ``_retire``.
+
+        A single column that follows a value table (a multi -> single flip or a same-name multi -> plain toggle) is
+        added as any added column is: a NOT NULL target takes its ``backfills`` value (``WITH VALUES``, current and
+        history rows) and a ``nullable`` entry adds it NULL (``_add``); validation requires the entry, and without one
+        ``_add`` raises, so the script fails closed. The old codes stay in the set-aside value table (``copy`` proved
+        there are none).
+        """
         self._add(table, new_col)
 
     @staticmethod
