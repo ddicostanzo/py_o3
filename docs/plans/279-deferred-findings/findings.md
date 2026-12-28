@@ -119,3 +119,11 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
 - W1-N3 (NOTE, fixed): a 121-character line in this file.
 - W1-N4 (NOTE): the migrations README message quotes wrap, matching the bullet's existing style; no test needs one line.
 - Full suite (UTF-8): 4479 passed, 55 skipped + 2101 passed, 70 skipped (6580 passed, 125 skipped).
+
+## final-verification
+
+- UTF-8 suite (on 0467587; d443a32 changed only README wording and this file): 6580 passed, 125 skipped.
+- UTF-8-off suite on d443a32 (`tests/aria_load tests/etl tests/test_[a-l]*.py`, `tests/test_[m-p]*.py`,
+  `tests/test_[q-z]*.py tests/contracts`, foreground; a background run was killed for low memory): 4479 + 1159 + 942
+  passed, 55 + 70 skipped (6580 passed, 125 skipped).
+- `ruff check .` clean; every changed file LF; byte identity: the three baseline lines, unchanged.
