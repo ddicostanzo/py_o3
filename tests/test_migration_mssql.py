@@ -1985,6 +1985,8 @@ def test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_paren
     assert {aside, f"{aside}History"} <= set(tables)
     assert _primary_key_names(run.database, aside) == [f"PK_{aside}"]
     assert _foreign_key_names(run.database, aside) == [parent_foreign_key_name(aside, P, MSSQL)]
+    assert _objects_named(run.database, f"PK_{name}", parent_foreign_key_name(name, P, MSSQL),
+                          coded_foreign_key_name(name, PLAN, MSSQL)) == []
     assert _lookup_foreign_keys(run.database) == sorted([(P, "KindId", coded_foreign_key_name(P, "KindId", MSSQL)),
                                                          (P, PLAN, coded_foreign_key_name(P, PLAN, MSSQL))])
     for table in (P, f"{P}History"):  # the column is NOT NULL in the history table too, and no temporary default stays

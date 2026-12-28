@@ -110,3 +110,12 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
 - Local: collects, 46 passed / 46 skipped with `tests/test_container_test_names.py`; ruff clean; LF. Pure-Python sanity
   run (draft, `_curate`, `migrate`): `ADD [PlanId] varchar(32) NOT NULL CONSTRAINT DF_mig_1 DEFAULT 'O3_1_1_2' WITH
   VALUES;` then `DROP CONSTRAINT DF_mig_1`. SQL Server behaviour is unverified until CI integration.yml.
+
+## review-group-3 (task-03, 48b566b..0e98973, opus, read-only): PASS, no BLOCKING
+
+- Read for SQL Server 2022: escaping, `?` binding, helper signatures, run-name uniqueness, `_curate` safe for the other
+  vt_* fixtures (all nullable targets, no drafted backfills), no skip path.
+- W3-W1 (fixed by the orchestrator): the old value table's `PK_`/parent FK/coded FK names were not asserted gone, as
+  vt_flip does; `_objects_named(...) == []` added.
+- W3-N1 (deferred): `test_ac10_` prefix is shared with the older spec's AC10 tests. W3-N2: specific checks after
+  `_assert_whole_migration` give a less specific first failure. W3-N3: `code != value` cannot fail.
