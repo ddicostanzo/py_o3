@@ -84,3 +84,18 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
 - Byte identity: the three baseline lines. `tests/test_migration_*.py tests/test_value_table_names.py`: 718 passed,
   45 skipped in both UTF-8 modes; ruff clean; LF.
 - Note: `_add_stored`'s `old_col` argument is now unused (kept; the plan names its docstring).
+
+## review-group-2 (task-02, 99929c4..a07742a, opus): PASS, no BLOCKING, no WARNING
+
+- Rendered flip new_empty / copy, multi -> plain toggle and a flip under a renamed parent: batch order correct (pre-
+  checks, MERGE with the backfill code, FK drops, renames, ADD ... WITH VALUES, DROP CONSTRAINT, FK adds). Byte identity
+  re-run: unchanged. Six mutants killed (refusal back for copy / toggle, no WITH VALUES, name instead of code, default
+  always kept, nullable default skipped).
+- W2-N3 (fixed by the orchestrator): migrations README wording ("only value-less rows are filled"; the readers sentence
+  now says "With a `value`").
+- W2-N1 (deferred): the order test matches any `ADD CONSTRAINT`, not the lookup FK `fk_<P>_PlanId` specifically.
+- W2-N2 (deferred): no flip-specific rename-collision test against a flip's `DF_mig_` (added-column test covers the
+  counter).
+- W2-N4 (no change): `_add_stored`'s unused `old_col`.
+- W2-N5 (deferred): the multi -> plain toggle's `varchar(max) NOT NULL ... WITH VALUES` on SQL Server is not exercised
+  in the container tests (task-03 covers the coded flip).

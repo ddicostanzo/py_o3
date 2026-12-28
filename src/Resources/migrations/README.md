@@ -161,10 +161,11 @@ every backfill check to it, and the script adds the column as it does a new NOT 
 alike: `ALTER TABLE T ADD C <type> NOT NULL CONSTRAINT DF_mig_<n> DEFAULT '<code>' WITH VALUES` (the code of the named
 value; the plain value for a plain column) writes the value into every current and history row of the parent, then the
 temporary default is dropped, or kept when the fresh build has the same default. Under `copy` the pre-check still aborts
-on any stored value row, so only value-less rows are filled. `"nullable": true` instead of `value` follows the rule for
-added columns (only a coded column whose value list has none of those members): the column is added NULL, existing rows
-stay NULL, and the fresh build's DEFAULT is added only when the column has one. Until the writers reload, O3 readers see
-the backfill value in every existing row; under `new_empty` the old codes stay in `<ValueTable>_pre_<to-stem>`.
+on any stored value row, so every parent row is value-less and takes the backfill. `"nullable": true` instead of
+`value` follows the rule for added columns (only a coded column whose value list has none of those members): the column
+is added NULL, existing rows stay NULL, and the fresh build's DEFAULT is added only when the column has one. With a
+`value`, O3 readers see the backfill value in every existing row until the writers reload; under `new_empty` the old
+codes stay in `<ValueTable>_pre_<to-stem>`.
 
 A flip under a renamed parent table is handled (the value table is renamed straight to its set-aside name). A flip is
 not a rename: see the refusals below.
