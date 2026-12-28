@@ -93,3 +93,12 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
   LF.
 - Gotchas: the to-schema build name check runs neither in the snapshot nor in `load_decisions`, so colliding to-schemas
   reach the generator. `_run` returns nothing when it raises, so `diff.fk_added` is read from a passing variant (`X_ok`).
+
+## task-04
+
+- Files: `docs/specs/2026-12-22-multi-value-coded-270.md` (D6: a "Later widening" bullet naming #272 / PR #274),
+  `docs/plans/multi-value-coded-270/findings.md` (SP-3 entry: parenthetical pointer), `README.md` (a paragraph after
+  the PostgreSQL 63-byte paragraph: every build raises `ValueError` on a collision; SQL Server one case-insensitive
+  schema-wide namespace for tables, history tables and constraints; PostgreSQL relations after lower-casing and
+  shortening, FK names per table). Claims checked against `src/api/workflow.py`.
+- Docs/README tests 118 passed in both UTF-8 modes; other README readers 398 passed; LF; lines <= 120.
