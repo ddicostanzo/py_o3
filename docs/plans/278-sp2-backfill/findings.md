@@ -59,3 +59,13 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
 - Same-name plain target built with a placeholder-only list (`Reference System(s) for Values: SYNTHETIC_ICD`).
 - `tests/test_migration_*.py`: 654 passed, 45 skipped in both UTF-8 modes; ruff clean; LF; 2025 -> 2026 draft
   fixture unchanged.
+
+## review-group-1 (task-01, a7abb8c..82a631e, opus): PASS, no BLOCKING
+
+- W1-W1 (no action): read "changed lines <= 120" as a line-count budget; it is the 120-character line-length limit.
+- W1-W2 (WARNING, deferred): a mutant dropping `t.old != t.new` in the toggle loops survives; no test pins the
+  added-column message `(NOT NULL; value and reason)` or a renamed NOT NULL multi -> plain toggle's draft entry.
+- W1-N1 (NOTE, deferred): under an undecided or not_rename table rename, an entry on the new table's flip column is
+  stale with the catch-all (as an added column in a renamed table today); optional `maybe` for those flips.
+- W1-N2/N3 (NOTE): undecided-toggle tests assert only the absence of a backfill message; spec D5 wording mentions
+  `produced` where the plan says the skip is not applied (same behaviour).
