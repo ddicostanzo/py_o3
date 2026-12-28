@@ -73,3 +73,23 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
 - W2-N5: `XRT_ID = value_table_parent_column(XRT)`.
 - `tests/aria_load` + `tests/test_container_test_names.py`: 3039 passed, 2 skipped; `test_value_sets.py` UTF-8-off 62
   passed; ruff clean; LF. Over-120 lines in these files are pre-existing (same counts as master), none added.
+
+## task-01
+
+- Files: `src/migrations/mssql_script.py` (module docstring, `_check_rename_targets` docstring and body,
+  `_plan_value_tables` docstring), `src/Resources/migrations/README.md`, `tests/test_migration_value_tables_script.py`
+  (`TestRenameTargetsVersusAddedObjects`, `TestFlipDriftExclusion`). `tests/test_migration_script.py` untouched.
+- M2: an `added` registry (first-wins `_note`): added tables and `<T>History`, created value tables (table, history,
+  PK), every FK in `foreign_keys()[1]` (called once, unpacked), `DF_mig_1 .. DF_mig_<_defaults>`. Per target: present
+  (own old excluded), then claimed, then added; first target with a match raises. New tail "..., and the step adds
+  that object after the renames".
+- Tests: 11 collision/non-collision tests (one beyond the plan: renamed table vs the history table of an added table,
+  added because dropping added-table histories survived the first 10). 8 collision tests RED before the change.
+- Mutations (each on the specific ids, reverted): `_drift` exclusion removed -> both W3-N4 ids fail; added tables
+  dropped -> 3 fail; created VTs -> 2; `foreign_keys()[1]` FKs -> 2; `DF_mig_` -> 1; added-table histories -> the
+  extra test fails.
+- Byte identity: the three baseline lines, unchanged.
+- `tests/test_migration_*.py tests/test_value_table_names.py`: 664 passed, 45 skipped in both UTF-8 modes; ruff clean;
+  LF.
+- Gotchas: the to-schema build name check runs neither in the snapshot nor in `load_decisions`, so colliding to-schemas
+  reach the generator. `_run` returns nothing when it raises, so `diff.fk_added` is read from a passing variant (`X_ok`).
