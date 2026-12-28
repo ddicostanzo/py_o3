@@ -716,7 +716,8 @@ class _Builder:
         re-added under the final names here. Refuses a set-aside name, or a kept value table's name under a renamed
         parent, over 128 characters; then a kept or set-aside name equal to one the step adds; then, once every rename
         is planned, a rename target equal to an object present when the renames start, to another target or to an
-        object the step adds after the renames (``_check_rename_targets``).
+        object the step adds after the renames: an added table or created value table with its history table (and
+        the value table's PK), an added foreign key, a ``DF_mig_<n>`` default (``_check_rename_targets``).
         """
         kept_names: dict[str, str] = {}  # lower-cased name -> description, of objects that stay or are set aside
         added_names: dict[str, str] = {}  # lower-cased name -> description, of objects the step adds or renames to

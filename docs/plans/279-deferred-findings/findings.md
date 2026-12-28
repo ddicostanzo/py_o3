@@ -127,3 +127,16 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
   `tests/test_[q-z]*.py tests/contracts`, foreground; a background run was killed for low memory): 4479 + 1159 + 942
   passed, 55 + 70 skipped (6580 passed, 125 skipped).
 - `ruff check .` clean; every changed file LF; byte identity: the three baseline lines, unchanged.
+
+## review-integration
+
+- One group: the wave review covered the seams. Aggregate posted on PR #283.
+
+## review-loop-pass-1
+
+One review round on PR #283 (head fbeede0): `/code-review high 283` (opus): no important findings. Spec axis (opus,
+fresh context): PASS, no BLOCKING; AC1 re-run byte-identical. CI: every required check and integration.yml (103 passed,
+0 skipped) green on fbeede0. No BLOCKING fix, so no verification pass.
+
+- S-W1 (trivial, fixed): the `_plan_value_tables` docstring now lists the added objects (task-01 criterion 5).
+- Deferred, filed as #284 (hardening): W1-W1, W1-W2, W1-N2, and the pre-existing `DF_mig_<n>` reuse across steps.
