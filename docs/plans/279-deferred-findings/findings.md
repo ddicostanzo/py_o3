@@ -47,3 +47,14 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
   (kept-FK fixture, DF_ and PK tests, test_value_table_names source pins in task-01's run, docstring/README wording,
   guard forms, README namespace wording, history-write wording). NOTE filed for Step 2.9: `DF_mig_<n>` reused by a
   later step (predates #279).
+
+## task-03
+
+- Files: `tests/test_value_table_names.py`, `tests/test_ddl_name_collisions.py`; `tests/schema_builders.py` unchanged.
+- W2-N3: full-message equality for `value_table_name("SYNTHETIC_Parent", "Note")`.
+- I-N1: local `_attr`/`_ke` removed from both; `test_value_table_names` wraps the shared `_attr` as `_coded(code,
+  numeric, *, multi=False)` (values `LIST`, `allow="Yes"`, flag set after).
+- Guard: helper `_forbidden_test_imports(source)`; the one guard test proves six rejected forms and four allowed ones,
+  then checks the module's own source (kept inside the one test so the collected ids stay equal). Temporary
+  `from tests import test_value_tables` made it fail; reverted.
+- Collected ids identical before/after (62); 62 passed in both UTF-8 modes; ruff clean; LF.

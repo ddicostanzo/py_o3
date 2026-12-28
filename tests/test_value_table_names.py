@@ -3,7 +3,7 @@
 ``foreign_keys`` owns the value table's parent-id column (``value_table_parent_column``), its primary key name
 (``value_table_primary_key_name``) and the ``Id`` suffix rule of ``value_table_name``. Every place that needs one of
 them calls the function; each site is pinned twice, by its output and by a source check of the named function.
-Synthetic names only; the builders are local (nothing is imported from another test module).
+Synthetic names only; the builders are the shared ones of ``tests.schema_builders``.
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from sql.data_model_to_sql.foreign_keys import (
 )
 from sql.data_model_to_sql.table_generator import ValueTableCreator
 from sql.dialects import get_dialect
+from tests.schema_builders import _attr, _ke
 
 _MSSQL, _PSQL = SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL
 _SERVERS = [_MSSQL, _PSQL]
@@ -48,28 +49,11 @@ LONG_PARENT = "SYNTHETIC" + "L" * 60  # 69 bytes: its history and constraint nam
 # ---------------------------------------------------------------- builders
 
 
-def _attr(code: str, numeric: str, *, multi: bool = False) -> dict:
-    values = [f"{v} {{{numeric}_{i}}}" for i, v in enumerate(LIST)]
-    return {
-        "ValueName": code.split("_", 1)[1], "ValueType": "Attribute", "StringCode": code, "NumericCode": numeric,
-        "Definition": "", "ValuePriority": "Required", "MoreThanOneValueAllowed": "Yes" if multi else "No",
-        "ValueDataType": "String", "StandardValuesUse": "None Specified", "StandardValuesList": values,
-        "ReferenceSystemForValues": None, "AllowNullValues": "Yes", "ValueExample": "",
-        "SCTID": None, "NCITC": None, "NCIMT": None,
-    }
-
-
-def _ke(code: str, numeric: str, attrs: list[dict]) -> dict:
-    header = {"SubjectElement": "Subject Element", "RelationshipCategory": "Relationship",
-              "PredicateElement": "Predicate Element", "Cardinality": "Cardinality"}
-    return {
-        "KeyElementName": code,
-        "keyelementdetail": {"ValueName": code, "ValueType": "Key Element", "StringCode": code,
-                             "NumericCode": numeric, "Definition": "", "ValuePriority": "Required",
-                             "MoreThanOneValueAllowed": "Yes", "IsLongitudinalKeyElement": False,
-                             "SCTID": "_", "NCITC": "_", "NCIMT": "_"},
-        "list_attributes": attrs, "list_longitudinalattributes": [], "list_relationships": [header],
-    }
+def _coded(code: str, numeric: str, *, multi: bool = False) -> dict:
+    """A coded synthetic attribute with the LIST values and AllowNullValues Yes; ``multi`` sets the flag."""
+    attr = _attr(code, numeric, values=LIST, allow="Yes")
+    attr["MoreThanOneValueAllowed"] = "Yes" if multi else "No"
+    return attr
 
 
 def _model(*elements: dict) -> O3DataModel:
@@ -79,7 +63,7 @@ def _model(*elements: dict) -> O3DataModel:
 
 
 def _creator(server: SupportedSQLServers, parent: str, attribute: str = "Tag") -> ValueTableCreator:
-    model = _model(_ke(parent, "O3_9500001_00001", [_attr(f"{parent}_{attribute}", "O3_9600001_00001", multi=True)]))
+    model = _model(_ke(parent, "O3_9500001_00001", [_coded(f"{parent}_{attribute}", "O3_9600001_00001", multi=True)]))
     (creator,) = value_table_creators(model, server)
     return creator
 
@@ -145,7 +129,8 @@ class TestIdSuffix:
     def test_the_message_names_no_other_text(self):
         with pytest.raises(ValueError) as caught:
             value_table_name("SYNTHETIC_Parent", "Note")
-        assert "Note" in str(caught.value) and "Id" in str(caught.value)
+        assert str(caught.value) == ("The column 'Note' of table 'SYNTHETIC_Parent' does not end with 'Id', so it has "
+                                     "no value table name")
 
     @pytest.mark.parametrize(("parent", "column", "expected"), [
         ("Patient", "RaceId", "Patient_Race"),
@@ -161,14 +146,14 @@ class TestValueColumnNamedLikeTheParentId:
     @pytest.mark.parametrize("server", _SERVERS)
     def test_the_creator_refuses_a_value_column_named_parent_id(self, server):
         # key element "Tag": its parent id column is TagId; attribute Tag_Tag has the coded column TagId
-        model = _model(_ke("Tag", "O3_9500001_00001", [_attr("Tag_Tag", "O3_9600001_00001", multi=True)]))
+        model = _model(_ke("Tag", "O3_9500001_00001", [_coded("Tag_Tag", "O3_9600001_00001", multi=True)]))
         column = AttributeToSQLColumn(model.key_elements["Tag"].list_attributes[0], False, server)
         assert column.column_name == "TagId" and column.is_coded
         with pytest.raises(ValueError, match="two columns named TagId"):
             ValueTableCreator(server, "Tag", column)
 
     def test_the_refusal_is_case_insensitive(self):
-        model = _model(_ke("Tag", "O3_9500001_00001", [_attr("Tag_Tag", "O3_9600001_00001", multi=True)]))
+        model = _model(_ke("Tag", "O3_9500001_00001", [_coded("Tag_Tag", "O3_9600001_00001", multi=True)]))
         column = AttributeToSQLColumn(model.key_elements["Tag"].list_attributes[0], False, _MSSQL)
         with pytest.raises(ValueError, match="two columns"):
             ValueTableCreator(_MSSQL, "TAG", column)
@@ -297,7 +282,7 @@ def _write(path: Path, *elements: dict) -> Path:
 def _rename_step(tmp_path: Path) -> str:
     """A synthetic step that renames table P to R; P has the multi-coded Plan attribute (a value table)."""
     def table(name: str) -> dict:
-        return _ke(name, "O3_1", [_attr(f"{name}_Plan", "O3_1_1", multi=True), _attr(f"{name}_Kind", "O3_1_2")])
+        return _ke(name, "O3_1", [_coded(f"{name}_Plan", "O3_1_1", multi=True), _coded(f"{name}_Kind", "O3_1_2")])
 
     old_path, new_path = _write(tmp_path / "SYN_OLD.json", table(P)), _write(tmp_path / "SYN_NEW.json", table(R))
     decisions = {"version": 1, "from": {"file": old_path.name, "sha256": sha256_of(old_path)},
@@ -368,7 +353,29 @@ class TestIdentitySplit:
         assert ingest_writer._XRT_IDENTITY_COLUMN == ingest_writer._XRT_PARENT_COLUMN
 
 
+def _forbidden_test_imports(source: str) -> list[str]:
+    """The imports of a ``tests`` module other than exactly ``tests.schema_builders`` (the shared builders)."""
+    shared, found = "tests.schema_builders", []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names if a.name.split(".")[0] == "tests" and a.name != shared]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").split(".")[0] == "tests":
+            if node.module == "tests":
+                found += [f"tests.{a.name}" for a in node.names if f"tests.{a.name}" != shared]
+            elif node.module != shared:
+                found.append(node.module)
+    return found
+
+
 def test_the_module_reads_no_other_test_module():
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    imported = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
-    assert not [m for m in imported if m.startswith("tests")]
+    # the detection first, on small sources: every other tests module is found, the shared builders are not
+    for rejected in ("from tests.test_x import _attr", "from tests import test_x", "import tests.test_x",
+                     "import tests.test_x as other", "from tests import schema_builders, test_x",
+                     "from tests.helpers import _attr"):
+        assert _forbidden_test_imports(rejected), rejected
+    for allowed in ("from tests.schema_builders import _attr, _ke", "from tests import schema_builders",
+                    "import tests.schema_builders", "import json\nfrom pathlib import Path"):
+        assert _forbidden_test_imports(allowed) == [], allowed
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert _forbidden_test_imports(source) == []
+    assert "from tests.schema_builders import _attr, _ke" in source

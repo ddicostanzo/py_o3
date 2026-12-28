@@ -15,6 +15,7 @@ import api.workflow as workflow
 from api.data_model import O3DataModel
 from api.workflow import ddl_commands, value_table_creators
 from helpers.enums import SupportedSQLServers
+from tests.schema_builders import _attr, _ke
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _MSSQL, _PSQL = SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL
@@ -22,30 +23,6 @@ _SERVERS = [_MSSQL, _PSQL]
 # every packaged schema that builds on master (O3_20240918 fails on its `Decimial` type before the check)
 _PACKAGED = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106", "O3_20261106_Fixed"]
 _HISTORY_PREFIX = "the history table of "
-
-
-def _attr(code: str, numeric: str) -> dict:
-    return {
-        "ValueName": code.split("_", 1)[1], "ValueType": "Attribute", "StringCode": code, "NumericCode": numeric,
-        "Definition": "", "ValuePriority": "Required", "MoreThanOneValueAllowed": "No", "ValueDataType": "String",
-        "StandardValuesUse": "None Specified", "StandardValuesList": [], "ReferenceSystemForValues": None,
-        "AllowNullValues": "No", "ValueExample": "", "SCTID": None, "NCITC": None, "NCIMT": None,
-    }
-
-
-def _ke(code: str, numeric: str, attrs: list[dict], parents: tuple[str, ...] = ()) -> dict:
-    header = {"SubjectElement": "Subject Element", "RelationshipCategory": "Relationship",
-              "PredicateElement": "Predicate Element", "Cardinality": "Cardinality"}
-    rels = [header] + [{"SubjectElement": code, "RelationshipCategory": "ChildElement-Of",
-                        "PredicateElement": p, "Cardinality": "ManyToOne"} for p in parents]
-    return {
-        "KeyElementName": code,
-        "keyelementdetail": {"ValueName": code, "ValueType": "Key Element", "StringCode": code,
-                             "NumericCode": numeric, "Definition": "", "ValuePriority": "Required",
-                             "MoreThanOneValueAllowed": "Yes", "IsLongitudinalKeyElement": False,
-                             "SCTID": "_", "NCITC": "_", "NCIMT": "_"},
-        "list_attributes": attrs, "list_longitudinalattributes": [], "list_relationships": rels,
-    }
 
 
 def _from_dict(*elements: dict) -> O3DataModel:
