@@ -44,3 +44,18 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
   are re-pinned to DecisionsError; a same-name toggle with no toggles entry requires the backfill, undecided/copy is
   maybe) and the WARNINGs applied (_curate details, period/catalog checks per the temporal vault note, draft order and
   TODO-value tests, README line targets).
+
+## task-01
+
+- Files: `src/migrations/decisions.py`, `tests/test_migration_value_tables_diff.py` (TestDraft additions,
+  `TestBackfillForANotNullMultiToSingleFlip`, `TestBackfillForANotNullMultiToPlainToggle`),
+  `tests/test_migration_decisions.py` (catch-all stale test), `tests/test_migration_value_tables_script.py` (the two
+  'cannot backfill' tests re-pinned to DecisionsError).
+- Messages: `missing decision: add a backfills entry for T.C (NOT NULL; the multi -> single flip adds the column
+  empty)`, `... (NOT NULL; the multi -> plain toggle adds the column empty)`; catch-all stale reason as in the plan.
+- Draft lists a toggle only when `old == new and old_multi and not new_multi`; validation runs on the effective diff,
+  keys by the new table name; toggle required when its entry is new_empty or missing, maybe otherwise; `produced` never
+  consulted for these keys. A missing toggles entry reports both its own message and the backfill one.
+- Same-name plain target built with a placeholder-only list (`Reference System(s) for Values: SYNTHETIC_ICD`).
+- `tests/test_migration_*.py`: 654 passed, 45 skipped in both UTF-8 modes; ruff clean; LF; 2025 -> 2026 draft
+  fixture unchanged.

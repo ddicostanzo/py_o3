@@ -48,7 +48,8 @@ REAL_FLAGS = dict(phi_allowed=True, include_patient_hash=True)
 
 T = "SYNTHETICT"
 LIST = ("Yes", "No", "Not Specified", "unknown", "Other")
-OTHER_LIST = ("Yes", "No", "Maybe")
+OTHER_LIST = ("Yes", "No", "Maybe")  # no Unknown-like member
+PLACEHOLDER = ("Reference System(s) for Values: SYNTHETIC_ICD",)  # a placeholder-only list: plain text, `Id` suffix
 MSSQL = SupportedSQLServers.MSSQL
 
 
@@ -299,6 +300,41 @@ class TestDraft:
                             [_a("Keep", "1"), _a("Plan", "2", LIST, multi=True, allow="No")])
         assert draft["backfills"] == [] and draft["type_changes"] == []
 
+    def test_a_not_null_multi_to_single_flip_and_multi_to_plain_toggle_are_listed_after_the_added_columns(
+            self, tmp_path):
+        # table order: the toggle column, the flip column, then the added column; the draft order is added, flip, toggle
+        old = [_a("Keep", "1"), _a("Tog", "2", LIST, multi=True, allow="No"),
+               _a("Flip", "3", LIST, multi=True, allow="No")]
+        new = [_a("Keep", "1"), _a("Tog", "2", PLACEHOLDER, allow="No"), _a("Flip", "3", LIST, allow="No"),
+               _a("Added", "4", allow="No")]
+        draft = self._draft(tmp_path, old, new)
+        assert draft["backfills"] == [
+            {"table": T, "column": "Added", "value": "TODO", "reason": "TODO"},
+            {"table": T, "column": "FlipId", "value": "unknown", "reason": "TODO"},  # the first Unknown-like member
+            {"table": T, "column": "TogId", "value": "TODO", "reason": "TODO"},  # a plain target: no list to pick from
+        ]
+        assert [(f["table"], f["column"]) for f in draft["flips"]] == [(T, "FlipId")]
+        assert [(t["from"], t["to"]) for t in draft["toggles"]] == [("TogId", "TogId")]
+
+    def test_a_coded_flip_target_with_no_unknown_like_member_is_drafted_with_todo(self, tmp_path):
+        draft = self._draft(tmp_path, [_a("Plan", "1", LIST, multi=True, allow="No")],
+                            [_a("Plan", "1", OTHER_LIST, allow="No")])
+        assert draft["backfills"] == [{"table": T, "column": "PlanId", "value": "TODO", "reason": "TODO"}]
+
+    @pytest.mark.parametrize(("old_attrs", "new_attrs"), [
+        pytest.param([_a("Plan", "1", LIST, multi=True)], [_a("Plan", "1", LIST)], id="nullable flip target"),
+        pytest.param([_a("Plan", "1", LIST, multi=True)], [_a("Plan", "1", PLACEHOLDER)], id="nullable toggle target"),
+        pytest.param([_a("Plan", "1", LIST, allow="No")], [_a("Plan", "1", LIST, multi=True, allow="No")],
+                     id="single to multi flip"),
+        pytest.param([_a("Plan", "1", PLACEHOLDER, allow="No")], [_a("Plan", "1", LIST, multi=True, allow="No")],
+                     id="plain to multi same-name toggle"),
+    ])
+    def test_no_backfill_entry_for_a_nullable_target_a_multi_target_or_a_plain_to_multi_step(
+            self, tmp_path, old_attrs, new_attrs):
+        draft = self._draft(tmp_path, old_attrs, new_attrs)
+        assert draft.get("flips") or draft["toggles"]  # the step is in the draft
+        assert draft["backfills"] == []
+
     def test_2025_to_2026_draft_is_byte_identical_to_the_expected_fixture(self):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -366,6 +402,198 @@ class TestValidationFlips:
         assert "missing decision" in message and "SYNTHETICU.PlanId" in message
         checked = check_decisions(_dec(tables=[table_rename], flips=[_flip("PlanId", table="SYNTHETICU")]), old, new)
         assert [(f.table, f.column) for f in checked.diff.flips] == [("SYNTHETICU", "PlanId")]
+
+
+def _problems(decisions: dict, old, new) -> list[str]:
+    """Every problem of a refused decisions file, one message per element."""
+    with pytest.raises(DecisionsError) as caught:
+        check_decisions(decisions, old, new)
+    return list(caught.value.problems)
+
+
+def _same_name_toggle(decision: str = "new_empty", reason: str = "r") -> dict:
+    return {"table": T, "from": "PlanId", "to": "PlanId", "decision": decision, "reason": reason}
+
+
+def _backfill(value="Not Specified", reason: str = "r") -> dict:
+    return {"table": T, "column": "PlanId", "value": value, "reason": reason}
+
+
+def _nullable_backfill() -> dict:
+    return {"table": T, "column": "PlanId", "nullable": True, "reason": "r"}
+
+
+FLIP_MISSING = (f"missing decision: add a backfills entry for {T}.PlanId "
+                f"(NOT NULL; the multi -> single flip adds the column empty)")
+TOGGLE_MISSING = (f"missing decision: add a backfills entry for {T}.PlanId "
+                  f"(NOT NULL; the multi -> plain toggle adds the column empty)")
+TOGGLE_ENTRY_MISSING = f"missing decision: add a toggles entry for {T}.PlanId -> PlanId (copy or new_empty)"
+NULLABLE_TARGET = f"stale decision: backfills entry {T}.PlanId: the target is nullable and needs no backfill"
+MULTI_TARGET = (f"stale decision: backfills entry {T}.PlanId: it is a multi column (value-table storage): a backfill "
+                f"cannot apply to it")
+
+
+class TestBackfillForANotNullMultiToSingleFlip:
+    """A multi -> single flip onto a NOT NULL column needs a backfill entry, whatever the flip decision (#278)."""
+
+    def _pair(self, values=LIST, *, allow: str = "No"):
+        return _pair([_a("Plan", "1", LIST, multi=True, allow=allow)], [_a("Plan", "1", values, allow=allow)])
+
+    @pytest.mark.parametrize("decision", ["new_empty", "copy", "TODO", "convert"])
+    def test_the_entry_is_required_whatever_the_flip_decision(self, decision):
+        old, new = self._pair()
+        assert FLIP_MISSING in _problems(_dec(flips=[_flip("PlanId", decision)]), old, new)
+
+    def test_the_entry_is_required_when_the_flip_has_no_entry_either(self):
+        old, new = self._pair()
+        problems = _problems(_dec(), old, new)
+        assert FLIP_MISSING in problems
+        assert f"missing decision: add a flips entry for {T}.PlanId (multi -> single; new_empty or copy)" in problems
+
+    @pytest.mark.parametrize("decision", ["new_empty", "copy"])
+    def test_a_valid_entry_validates(self, decision):
+        old, new = self._pair()
+        checked = check_decisions(_dec(flips=[_flip("PlanId", decision)], backfills=[_backfill()]), old, new)
+        assert [(f.table, f.column) for f in checked.diff.flips] == [(T, "PlanId")]
+
+    def test_a_valid_nullable_entry_validates_for_a_coded_target_with_no_unknown_like_member(self):
+        old, new = self._pair(OTHER_LIST)
+        check_decisions(_dec(flips=[_flip("PlanId")], backfills=[_nullable_backfill()]), old, new)
+
+    @pytest.mark.parametrize("decision", ["TODO", "convert"])
+    def test_the_entry_is_never_stale_whatever_the_flip_decision(self, decision):
+        old, new = self._pair()
+        problems = _problems(_dec(flips=[_flip("PlanId", decision)], backfills=[_backfill()]), old, new)
+        assert not [p for p in problems if "stale" in p or "backfills" in p], problems
+
+    def test_a_todo_value_is_refused(self):
+        old, new = self._pair()
+        assert f"TODO value in backfills entry {T}.PlanId" in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_backfill("TODO")]), old, new)
+
+    def test_a_todo_value_on_a_list_with_no_unknown_like_member_points_to_nullable(self):
+        old, new = self._pair(OTHER_LIST)
+        hint = ' (the list has no Unknown-like member: pick a value or set "nullable": true)'
+        assert f"TODO value in backfills entry {T}.PlanId{hint}" in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_backfill("TODO")]), old, new)
+
+    def test_a_todo_reason_is_refused(self):
+        old, new = self._pair()
+        assert f"TODO reason in backfills entry {T}.PlanId" in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_backfill(reason="TODO")]), old, new)
+
+    def test_a_value_that_is_not_text_is_refused(self):
+        old, new = self._pair()
+        assert f"backfills entry {T}.PlanId needs a text value, got 5" in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_backfill(5)]), old, new)
+
+    def test_a_value_outside_the_target_list_is_refused(self):
+        old, new = self._pair()
+        assert f"backfills entry {T}.PlanId: value 'Maybe' is not in the target value list" in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_backfill("Maybe")]), old, new)
+
+    def test_a_value_the_list_gives_two_codes_is_refused(self):
+        old = _snap([_a("Plan", "1", ("Low", "High"), multi=True, allow="No", codes=("c1", "c3"))])
+        new = _snap([_a("Plan", "1", ("Low", "Low", "High"), allow="No", codes=("c1", "c2", "c3"))])
+        assert (f"backfills entry {T}.PlanId: value 'Low' is ambiguous: the target value list gives it more than "
+                f"one code") in _problems(_dec(flips=[_flip("PlanId")], backfills=[_backfill("Low")]), old, new)
+
+    def test_nullable_is_refused_for_a_list_with_an_unknown_like_member(self):
+        old, new = self._pair()
+        assert (f"backfills entry {T}.PlanId: nullable is only for a coded column whose value list has no Unknown, "
+                f"Not documented, Not specified or Other member") in _problems(
+            _dec(flips=[_flip("PlanId")], backfills=[_nullable_backfill()]), old, new)
+
+    def test_nullable_together_with_a_value_and_a_nullable_that_is_not_true_are_refused(self):
+        old, new = self._pair(OTHER_LIST)
+        both = _problems(_dec(flips=[_flip("PlanId")], backfills=[{**_nullable_backfill(), "value": "Yes"}]), old, new)
+        assert f"backfills entry {T}.PlanId: set value or nullable, not both" in both
+        text = _problems(_dec(flips=[_flip("PlanId")], backfills=[{**_nullable_backfill(), "nullable": "true"}]),
+                         old, new)
+        assert f"backfills entry {T}.PlanId: nullable must be true, got 'true'" in text
+
+    def test_a_nullable_target_needs_no_entry_and_an_entry_on_it_is_stale(self):
+        old, new = self._pair(allow="Yes")
+        check_decisions(_dec(flips=[_flip("PlanId")]), old, new)
+        assert NULLABLE_TARGET in _problems(_dec(flips=[_flip("PlanId")], backfills=[_backfill()]), old, new)
+
+    def test_a_single_to_multi_flip_needs_no_entry_and_an_entry_on_it_is_stale(self):
+        old, new = _pair([_a("Plan", "1", LIST, allow="No")], [_a("Plan", "1", LIST, multi=True, allow="No")])
+        check_decisions(_dec(flips=[_flip("PlanId")]), old, new)
+        assert MULTI_TARGET in _problems(_dec(flips=[_flip("PlanId")], backfills=[_backfill()]), old, new)
+
+    def test_a_flip_in_a_renamed_table_is_keyed_by_the_new_table_name(self):
+        old = _snap([_a("Plan", "1", LIST, multi=True, allow="No")])
+        single = _attr("SYNTHETICU_Plan", "O3_1_1", "String", LIST, "No")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            new = snapshot_model(O3DataModel.from_dict([_ke("SYNTHETICU", "O3_1", [single])]))
+        rename = {"from": T, "to": "SYNTHETICU", "decision": "rename", "reason": "r"}
+        flip = _flip("PlanId", table="SYNTHETICU")
+        assert ("missing decision: add a backfills entry for SYNTHETICU.PlanId "
+                "(NOT NULL; the multi -> single flip adds the column empty)") in _problems(
+            _dec(tables=[rename], flips=[flip]), old, new)
+        entry = {"table": "SYNTHETICU", "column": "PlanId", "value": "Not Specified", "reason": "r"}
+        check_decisions(_dec(tables=[rename], flips=[flip], backfills=[entry]), old, new)
+
+
+class TestBackfillForANotNullMultiToPlainToggle:
+    """A same-name multi -> plain toggle onto a NOT NULL column: required once new_empty, optional before (#278)."""
+
+    def _pair(self, *, allow: str = "No"):
+        return _pair([_a("Plan", "1", LIST, multi=True, allow=allow)], [_a("Plan", "1", PLACEHOLDER, allow=allow)])
+
+    def test_the_entry_is_required_for_a_new_empty_toggle(self):
+        old, new = self._pair()
+        assert TOGGLE_MISSING in _problems(_dec(toggles=[_same_name_toggle()]), old, new)
+
+    def test_the_entry_is_required_when_there_is_no_toggles_entry_at_all(self):
+        old, new = self._pair()
+        problems = _problems(_dec(), old, new)
+        assert TOGGLE_MISSING in problems and TOGGLE_ENTRY_MISSING in problems
+
+    @pytest.mark.parametrize("decision", ["TODO", "convert", "copy"])
+    def test_an_undecided_or_copy_toggle_gets_no_backfill_message(self, decision):
+        old, new = self._pair()
+        problems = _problems(_dec(toggles=[_same_name_toggle(decision)]), old, new)
+        assert not [p for p in problems if "backfills" in p], problems
+        assert problems  # the toggle's own problem is still reported
+
+    @pytest.mark.parametrize("decision", ["TODO", "convert", "copy"])
+    def test_an_entry_on_an_undecided_or_copy_toggle_is_not_stale(self, decision):
+        old, new = self._pair()
+        problems = _problems(_dec(toggles=[_same_name_toggle(decision)], backfills=[_backfill()]), old, new)
+        assert not [p for p in problems if "stale" in p or "backfills" in p], problems
+
+    def test_a_valid_entry_validates_with_a_plain_value_as_written(self):
+        old, new = self._pair()
+        checked = check_decisions(_dec(toggles=[_same_name_toggle()], backfills=[_backfill("SYNTHETIC_none")]), old,
+                                  new)
+        assert [(t.old, t.new, t.old_multi, t.new_multi) for t in checked.diff.toggles] == [
+            ("PlanId", "PlanId", True, False)]
+
+    def test_a_todo_value_and_a_value_that_is_not_text_are_refused(self):
+        old, new = self._pair()
+        todo = _problems(_dec(toggles=[_same_name_toggle()], backfills=[_backfill("TODO")]), old, new)
+        assert f"TODO value in backfills entry {T}.PlanId" in todo  # a plain target: no nullable hint
+        text = _problems(_dec(toggles=[_same_name_toggle()], backfills=[_backfill(["x"])]), old, new)
+        assert f"backfills entry {T}.PlanId needs a text value, got ['x']" in text
+
+    def test_nullable_is_refused_for_a_plain_target(self):
+        old, new = self._pair()
+        assert (f"backfills entry {T}.PlanId: nullable is only for a coded column whose value list has no Unknown, "
+                f"Not documented, Not specified or Other member") in _problems(
+            _dec(toggles=[_same_name_toggle()], backfills=[_nullable_backfill()]), old, new)
+
+    def test_a_nullable_target_needs_no_entry_and_an_entry_on_it_is_stale(self):
+        old, new = self._pair(allow="Yes")
+        check_decisions(_dec(toggles=[_same_name_toggle()]), old, new)
+        assert NULLABLE_TARGET in _problems(_dec(toggles=[_same_name_toggle()], backfills=[_backfill()]), old, new)
+
+    def test_a_plain_to_multi_toggle_needs_no_entry_and_an_entry_on_it_is_stale(self):
+        old, new = _pair([_a("Plan", "1", PLACEHOLDER, allow="No")], [_a("Plan", "1", LIST, multi=True, allow="No")])
+        check_decisions(_dec(toggles=[_same_name_toggle()]), old, new)
+        assert MULTI_TARGET in _problems(_dec(toggles=[_same_name_toggle()], backfills=[_backfill()]), old, new)
 
 
 class TestValidationRefusals:
