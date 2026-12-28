@@ -119,3 +119,10 @@ Branch `feat/278-sp2-backfill` from `master` 11f01b1. Append only, under `## <ta
   vt_flip does; `_objects_named(...) == []` added.
 - W3-N1 (deferred): `test_ac10_` prefix is shared with the older spec's AC10 tests. W3-N2: specific checks after
   `_assert_whole_migration` give a less specific first failure. W3-N3: `code != value` cannot fail.
+
+## final-verification
+
+- UTF-8: 4479 + 1213 + 942 passed, 55 + 71 skipped (6634 passed, 126 skipped); chunk 1 on 0e98973, chunks 2-3 on the
+  tree of 9a30534 (the only change between them is the container test assertion, in chunk 2).
+- UTF-8-off on 9a30534: the same counts. `ruff check .` clean; every changed file LF; byte identity: the three baseline
+  lines, unchanged.
