@@ -44,6 +44,7 @@ from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
     coded_foreign_key_name,
     parent_foreign_key_name,
     value_table_name,
+    value_table_parent_column,
 )
 from tests.dicom_ingest_fixtures import DoseRef, RoiSpec, box_contours, build_plan_set, plane_centers  # noqa: E402
 from tests.mssql_logins import _drop_login  # noqa: E402
@@ -63,7 +64,7 @@ WRITER_TABLES = ("Patient", "RTCourse", "RTTreatedPlan", "RTTreatedPlanDetailsXR
 XRT = coded_values.XRT_TABLE
 DEVICE_TABLE = coded_values.DELIVERY_DEVICE_VALUE_TABLE
 DEVICE_COLUMN = coded_values.DELIVERY_DEVICE_COLUMN
-XRT_ID = f"{XRT}Id"
+XRT_ID = value_table_parent_column(XRT)
 RACE_TABLE = o3_probes.RACE_VALUE_TABLE
 # the coded columns the writer fills, each with the table that holds them (a value table for the Delivery Device) and
 # the attribute its code comes from (coded_values)

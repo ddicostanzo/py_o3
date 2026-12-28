@@ -873,7 +873,9 @@ def test_a_collation_equal_stored_race_code_is_replaced(runs, databases, tmp_pat
     seeded spelling is in ``Patient_RaceHistory`` with the loader as its remover (ValidFrom = ValidTo, read directly:
     ``FOR SYSTEM_TIME`` skips that row); a second run counts ``unchanged`` and writes nothing. The set is canonical
     afterwards, as the later sections expect. It runs after the changed-Race test, which reads the history of the
-    canonical code. No cleanup: each spelling is a distinct stored value and the load itself restores the code."""
+    canonical code. A ``finally`` from the seeding DELETE on restores the canonical code (DELETE, then INSERT under
+    SEED_USER) when the stored set is not exactly it, so a failed run leaves the set as the later sections expect; a
+    passing run writes nothing extra."""
     vt = _vt("Patient", "RaceId")
     white = _code("Patient", "RaceId", "White")
     seeded = COLLATION_EQUAL_SPELLINGS[spelling](white)
@@ -891,24 +893,30 @@ def test_a_collation_equal_stored_race_code_is_replaced(runs, databases, tmp_pat
     with _o3_autocommit(databases) as cur:
         _assert_case_insensitive(cur)
         patient_id = _scalar(cur, "SELECT PatientId FROM Patient WHERE MRN = 'SYNTHETIC_MRN_A'")
-        cur.execute(f"DELETE FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id)  # replace the whole set
-        cur.execute(f"INSERT INTO {vt.name} ({vt.parent_column}, {vt.column}, HistoryUser) VALUES (?, ?, ?)",
-                    patient_id, seeded, SEED_USER)  # the lookup FK accepts it: equal to the code under the collation
-        assert _codes(cur, vt, patient_id) == [seeded]
-        assert not [row for row in _history_of_set(cur, vt, patient_id) if row[0] == seeded]  # no history yet
+        try:
+            cur.execute(f"DELETE FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id)  # replace the whole set
+            cur.execute(f"INSERT INTO {vt.name} ({vt.parent_column}, {vt.column}, HistoryUser) VALUES (?, ?, ?)",
+                        patient_id, seeded, SEED_USER)  # the lookup FK accepts it: collation-equal to the code
+            assert _codes(cur, vt, patient_id) == [seeded]
+            assert not [row for row in _history_of_set(cur, vt, patient_id) if row[0] == seeded]  # no history yet
 
-        assert load("race_ci_first") == {**UNMAPPED_NOTHING, "updated": 1, "unchanged": 0}
-        assert _codes(cur, vt, patient_id) == [white]  # byte for byte, as fetched into Python
-        assert _scalar(cur, f"SELECT DATALENGTH({vt.column}) FROM {vt.name} WHERE {vt.parent_column} = ?",
-                       patient_id) == len(white)
-        assert _scalar(cur, f"SELECT HistoryUser FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id
-                       ) == ARIA_HISTORY_USER
-        history = _history_of_set(cur, vt, patient_id)
-        _assert_removed_by(history, seeded, ARIA_HISTORY_USER)
+            assert load("race_ci_first") == {**UNMAPPED_NOTHING, "updated": 1, "unchanged": 0}
+            assert _codes(cur, vt, patient_id) == [white]  # byte for byte, as fetched into Python
+            assert _scalar(cur, f"SELECT DATALENGTH({vt.column}) FROM {vt.name} WHERE {vt.parent_column} = ?",
+                           patient_id) == len(white)
+            assert _scalar(cur, f"SELECT HistoryUser FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id
+                           ) == ARIA_HISTORY_USER
+            history = _history_of_set(cur, vt, patient_id)
+            _assert_removed_by(history, seeded, ARIA_HISTORY_USER)
 
-        assert load("race_ci_second") == {**UNMAPPED_NOTHING, "unchanged": 1}  # the converged set is left alone
-        assert _codes(cur, vt, patient_id) == [white]
-        assert _history_of_set(cur, vt, patient_id) == history
+            assert load("race_ci_second") == {**UNMAPPED_NOTHING, "unchanged": 1}  # the converged set is left alone
+            assert _codes(cur, vt, patient_id) == [white]
+            assert _history_of_set(cur, vt, patient_id) == history
+        finally:  # a failed assertion must not leave patient A with a non-canonical race for the later sections
+            if _codes(cur, vt, patient_id) != [white]:  # Python, byte for byte: a SQL = would equate the spellings
+                cur.execute(f"DELETE FROM {vt.name} WHERE {vt.parent_column} = ?", patient_id)
+                cur.execute(f"INSERT INTO {vt.name} ({vt.parent_column}, {vt.column}, HistoryUser) VALUES (?, ?, ?)",
+                            patient_id, white, SEED_USER)
 
 
 # --- ingest-dicom -----------------------------------------------------------------------------------------------

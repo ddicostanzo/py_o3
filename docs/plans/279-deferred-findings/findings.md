@@ -58,3 +58,18 @@ Branch `feat/279-deferred-findings` from `master` 303f0c5. Append only, under `#
   then checks the module's own source (kept inside the one test so the collected ids stay equal). Temporary
   `from tests import test_value_tables` made it fail; reverted.
 - Collected ids identical before/after (62); 62 passed in both UTF-8 modes; ruff clean; LF.
+
+## task-02
+
+- Files: `tests/aria_load/test_value_sets.py`, `tests/test_aria_load_mssql.py`, `tests/test_o3_writer_mssql.py`; no
+  change under `src/`.
+- W1-N3: `TestPatientRaceSet::test_both_removals_precede_the_insert_when_two_stored_codes_go_and_one_arrives`
+  (stored {a, b}, wanted {c}): kinds SELECT, UPDATE, DELETE, UPDATE, DELETE, INSERT plus the write parameters.
+  Mutation (remove one, INSERT, remove the rest in `_replace_set`): `TestPatientRaceSet` 1 failed (that test id, index
+  3 'INSERT' != 'UPDATE'), 9 passed; reverted, `git diff src/` empty.
+- W2-N4: try/finally inside the `_o3_autocommit` block from the seeding DELETE on; restore (DELETE, INSERT White under
+  `SEED_USER`) only when `_codes(...) != [white]`; docstring updated. Not runnable locally: collected only; CI
+  integration runs it.
+- W2-N5: `XRT_ID = value_table_parent_column(XRT)`.
+- `tests/aria_load` + `tests/test_container_test_names.py`: 3039 passed, 2 skipped; `test_value_sets.py` UTF-8-off 62
+  passed; ruff clean; LF. Over-120 lines in these files are pre-existing (same counts as master), none added.
