@@ -1037,26 +1037,23 @@ class TestBackfillOfANotNullFlip:
                 f"WITH VALUES;") in script.splitlines()
         assert f"DROP TABLE [dbo].[{name}];" in script and "_pre_" not in script
 
-    def test_a_fresh_build_default_equal_to_the_backfill_is_kept(self, tmp_path):
+    def test_a_fresh_build_default_equal_to_the_backfill_is_added_unnamed(self, tmp_path):
         value = "Not Specified"
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
                                   backfills=[_entry(table=P, column="PlanId", value=value)])
         code = _backfill_code(validated, P, value)
         script = _script_of(tmp_path, _with_target_default(validated, P, f"'{code}'"))
-        (df,) = _default_names(script, P)
-        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
-                f"WITH VALUES;") in script.splitlines()
-        assert f"DROP CONSTRAINT {df}" not in script
+        assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL DEFAULT '{code}' WITH VALUES;" \
+            in script.splitlines()
+        assert _default_names(script, P) == [] and "DF_mig_" not in script  # #284: no DF_mig_ outlives the step
 
     def test_a_different_fresh_build_default_replaces_the_temporary_one(self, tmp_path):
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
                                   backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
         script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
-        temporary, fresh = _default_names(script, P)
-        assert temporary != fresh
+        (temporary,) = _default_names(script, P)
         assert f"ALTER TABLE [dbo].[{P}] DROP CONSTRAINT {temporary};" in script.splitlines()
-        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {fresh} DEFAULT 'FAKE_default' FOR [PlanId];" \
-            in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] ADD DEFAULT 'FAKE_default' FOR [PlanId];" in script.splitlines()
 
     @pytest.mark.parametrize("decision", ["new_empty", "copy"])
     def test_nullable_true_adds_the_column_null_without_values_and_without_a_default(self, tmp_path, decision):
@@ -1070,11 +1067,9 @@ class TestBackfillOfANotNullFlip:
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No", values=("Yes", "No"),
                                   backfills=[_entry(table=P, column="PlanId", nullable=True)])
         script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
-        (df,) = _default_names(script, P)
         assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NULL;" in script.splitlines()
-        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {df} DEFAULT 'FAKE_default' FOR [PlanId];" \
-            in script.splitlines()
-        assert "WITH VALUES" not in script
+        assert f"ALTER TABLE [dbo].[{P}] ADD DEFAULT 'FAKE_default' FOR [PlanId];" in script.splitlines()
+        assert "WITH VALUES" not in script and "DF_mig_" not in script
 
     @pytest.mark.parametrize("decision", ["new_empty", "copy"])
     def test_generation_without_the_entry_fails_closed(self, tmp_path, decision):

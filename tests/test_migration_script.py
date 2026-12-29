@@ -74,6 +74,12 @@ def _first(batches: list[str], needle: str, start: int = 0) -> int:
     return next(i for i, b in enumerate(batches) if i >= start and needle in b)
 
 
+def _kept_temp_defaults(text: str) -> set[str]:
+    """The ``DF_mig_<n>`` names a script adds and does not drop again: a later step would add them again (#284)."""
+    return set(re.findall(r"CONSTRAINT (DF_mig_\d+) DEFAULT", text)) - set(re.findall(r"DROP CONSTRAINT (DF_mig_\d+);",
+                                                                                     text))
+
+
 def _body(batch: str) -> str:
     """A post-guard batch without its NOEXEC prefix line."""
     assert batch.startswith(PREFIX + "\n")
@@ -637,20 +643,22 @@ class TestDdlMapping:
         drop = _first(b, "ALTER TABLE [dbo].[SYNTHETIC_Plan] DROP CONSTRAINT DF_mig_2;")
         assert add < drop
         assert real[1].count("WITH VALUES;") == 8 and real[1].count("DROP CONSTRAINT DF_mig_") == 8
+        assert _kept_temp_defaults("\n".join(b)) == set() and _kept_temp_defaults(real[1]) == set()
 
-    def test_backfill_equal_to_the_fresh_build_default_keeps_the_constraint(self):
+    def test_backfill_equal_to_the_fresh_build_default_adds_it_unnamed(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Site", 2)])
         new = _retype(new, T, "Site", "varchar(max)", default="'Unknown'")
         text = "\n".join(_small(old, new, backfills=[_bf("Site", "Unknown")]))
-        assert "ADD [Site] varchar(max) NOT NULL CONSTRAINT DF_mig_1 DEFAULT 'Unknown' WITH VALUES;" in text
-        assert "DROP CONSTRAINT DF_mig_1" not in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD [Site] varchar(max) NOT NULL DEFAULT 'Unknown' WITH VALUES;" in text
+        assert "DF_mig_" not in text and "DROP CONSTRAINT" not in text  # #284: a kept DF_mig_1 broke a later step
 
     def test_backfill_differing_from_the_fresh_default_drops_the_temp_and_restores_the_default(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Site", 2)])
         new = _retype(new, T, "Site", "varchar(max)", default="'='")
         text = "\n".join(_small(old, new, backfills=[_bf("Site", "x")]))
         assert "DROP CONSTRAINT DF_mig_1;" in text
-        assert f"ALTER TABLE [dbo].[{T}] ADD CONSTRAINT DF_mig_2 DEFAULT '=' FOR [Site];" in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD DEFAULT '=' FOR [Site];" in text
+        assert "DF_mig_2" not in text and _kept_temp_defaults(text) == set()
 
     def test_nullable_backfill_adds_the_column_null_without_values_or_temp_default(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Margin", 2, values=("Negative", "Positive"))])
@@ -663,8 +671,8 @@ class TestDdlMapping:
         new = _retype(new, T, "MarginId", "varchar(32)", default="'Negative'")
         text = "\n".join(_small(old, new, backfills=[_nb("MarginId")]))
         assert f"ALTER TABLE [dbo].[{T}] ADD [MarginId] varchar(32) NULL;" in text
-        assert f"ALTER TABLE [dbo].[{T}] ADD CONSTRAINT DF_mig_1 DEFAULT 'Negative' FOR [MarginId];" in text
-        assert "WITH VALUES" not in text
+        assert f"ALTER TABLE [dbo].[{T}] ADD DEFAULT 'Negative' FOR [MarginId];" in text
+        assert "WITH VALUES" not in text and "DF_mig_" not in text
 
     def test_nullable_addition_uses_the_generator_column_text(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Extra", 2, allow="Yes")])
@@ -1395,12 +1403,12 @@ class TestCodedColumns:
         assert "Known" not in text
         assert "DROP CONSTRAINT DF_mig_1;" in text  # the fresh build has no default on this column
 
-    def test_a_backfill_equal_to_the_fresh_default_code_keeps_the_constraint(self):
+    def test_a_backfill_equal_to_the_fresh_default_code_adds_it_unnamed(self):
         old, new = _pair([_a("Note", 1)], [_a("Note", 1), _a("Level", 2, values=("=", "Known"), codes=("c1", "c2"))])
         new = _retype(new, T, "LevelId", "varchar(32)", default="'c1'")  # the fresh build's DEFAULT is the code of '='
         text = "\n".join(_small(old, new, backfills=[_bf("LevelId", "=")]))
-        assert "DEFAULT 'c1' WITH VALUES;" in text and "'='" not in text
-        assert "DROP CONSTRAINT DF_mig_1" not in text
+        assert "ADD [LevelId] varchar(32) NOT NULL DEFAULT 'c1' WITH VALUES;" in text and "'='" not in text
+        assert "DF_mig_" not in text
 
     def test_the_real_comparison_type_backfill_stores_the_equal_to_code_not_the_name(self, real):
         script = real[1]

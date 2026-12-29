@@ -160,7 +160,9 @@ Other member of a coded column's value list (else `TODO`); the entry is never st
 every backfill check to it, and the script adds the column as it does a new NOT NULL column, for `new_empty` and `copy`
 alike: `ALTER TABLE T ADD C <type> NOT NULL CONSTRAINT DF_mig_<n> DEFAULT '<code>' WITH VALUES` (the code of the named
 value; the plain value for a plain column) writes the value into every current and history row of the parent, then the
-temporary default is dropped, or kept when the fresh build has the same default. Under `copy` the pre-check still aborts
+temporary default is dropped. When the fresh build has the same default, the column is added with an unnamed `DEFAULT`
+instead and nothing is dropped; a fresh-build default is always added unnamed, as a fresh build does, so no
+`DF_mig_<n>` outlives its step and a later step can use the name again (#284). Under `copy` the pre-check still aborts
 on any stored value row, so every parent row is value-less and takes the backfill. `"nullable": true` instead of
 `value` follows the rule for added columns (only a coded column whose value list has none of those members): the column
 is added NULL, existing rows stay NULL, and the fresh build's DEFAULT is added only when the column has one. With a
@@ -223,8 +225,8 @@ When the script is generated (`MigrationScriptError`, no file is written):
   the build flags) and every other target. The added objects are every added table and its history table, every
   created value table with its history table and primary key, every foreign key the script adds (a kept or touched
   table's foreign keys are dropped and re-added under their old names, and are not in the schema diff) and the
-  `DF_mig_<n>` defaults. Only a target's own old name is not compared with the present objects, so a case-only rename
-  (`Foo` to `FOO`) is accepted. The check is conservative: it does not simulate the order of the renames, so a step
+  temporary `DF_mig_<n>` defaults. Only a target's own old name is not compared with the present objects, so a
+  case-only rename (`Foo` to `FOO`) is accepted. The check is conservative: it does not simulate the order of the renames, so a step
   that renames a table or value table to the old name of another one renamed in the same step is refused (split it
   into two steps). Fix a refused step by renaming the target differently or by splitting the step (rename first, add
   the object in a later step). A target is not compared with leftovers of earlier steps (a `_pre_` table or column),
