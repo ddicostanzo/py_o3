@@ -182,7 +182,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "regex", specifier = ">=2026.9.29" },
-    { name = "rt-dvh", git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.12.2" },
+    { name = "rt-dvh", git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.12.3" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
 ]
 provides-extras = ["dev"]
@@ -355,8 +355,8 @@ wheels = [
 
 [[package]]
 name = "rt-dvh"
-version = "0.12.2"
-source = { git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.12.2#cb33c9fbde075c631faf5287899b926ccb89b1e2" }
+version = "0.12.3"
+source = { git = "https://github.com/ddicostanzo/rt_dvh?rev=v0.12.3#d26a97cf239a0868aec7a6b30adb4ce42c7cd7ed" }
 dependencies = [
     { name = "numpy" },
     { name = "pydicom" },
