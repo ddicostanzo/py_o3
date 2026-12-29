@@ -1548,6 +1548,22 @@ class TestRenameTargetsVersusAddedObjects:
         assert _added_refusal(tmp_path, old, new, *both, removals=drops) == added  # the added one comes first
         assert _added_refusal(tmp_path, old, new, *both[::-1], removals=drops) == present
 
+    def test_one_target_hitting_a_present_and_an_added_object_reports_the_present_one(self, tmp_path):
+        # X -> syntheticgone matches the dropped SyntheticGone (present) and the added SYNTHETICGONE (#284 W1-W1)
+        old = [_plain_table(X, 1), _plain_table(GONE, 2)]
+        new = [_plain_table(GONE.lower(), 1), _plain_table(GONE.upper(), 3)]
+        message = _added_refusal(tmp_path, old, new, (X, GONE.lower()), removals=[_removal(GONE, None, "drop")])
+        assert message == (f"renamed table {GONE.lower()} and existing table {GONE} {SAME} {GONE.lower()!r}: "
+                           f"SQL Server object names are schema-wide and compare ignoring case, and the renames run "
+                           f"before any table is dropped")
+
+    def test_a_case_only_rename_is_still_compared_with_the_added_objects(self, tmp_path):
+        # its own old name is excluded only from the present objects: Foo -> FOO next to an added foo (#284 W1-W2)
+        old = [_plain_table("SyntheticFoo", 1)]
+        new = [_plain_table("SYNTHETICFOO", 1), _plain_table("syntheticfoo", 2)]
+        message = _added_refusal(tmp_path, old, new, ("SyntheticFoo", "SYNTHETICFOO"))
+        assert message == _added_message("renamed table SYNTHETICFOO", "added table syntheticfoo", "syntheticfoo")
+
     def test_a_case_only_rename_of_a_table_with_coded_foreign_keys_still_generates(self, tmp_path):
         old = [_table("SyntheticFoo", 1, _attribute("SyntheticFoo", "Kind", 2, LIST))]
         new = [_table("SYNTHETICFOO", 1, _attribute("SYNTHETICFOO", "Kind", 2, LIST))]

@@ -359,11 +359,19 @@ def _forbidden_test_imports(source: str) -> list[str]:
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found += [a.name for a in node.names if a.name.split(".")[0] == "tests" and a.name != shared]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").split(".")[0] == "tests":
-            if node.module == "tests":
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level == 1:  # this module sits in tests/, so `.x` is `tests.x`
+                module = f"tests.{module}" if module else "tests"
+            elif node.level > 1:
+                found.append("." * node.level + module)
+                continue
+            if module.split(".")[0] != "tests":
+                continue
+            if module == "tests":
                 found += [f"tests.{a.name}" for a in node.names if f"tests.{a.name}" != shared]
-            elif node.module != shared:
-                found.append(node.module)
+            elif module != shared:
+                found.append(module)
     return found
 
 
@@ -371,10 +379,12 @@ def test_the_module_reads_no_other_test_module():
     # the detection first, on small sources: every other tests module is found, the shared builders are not
     for rejected in ("from tests.test_x import _attr", "from tests import test_x", "import tests.test_x",
                      "import tests.test_x as other", "from tests import schema_builders, test_x",
-                     "from tests.helpers import _attr"):
+                     "from tests.helpers import _attr", "from . import test_x", "from .test_x import _attr",
+                     "from . import schema_builders, test_x", "from .. import tests"):
         assert _forbidden_test_imports(rejected), rejected
     for allowed in ("from tests.schema_builders import _attr, _ke", "from tests import schema_builders",
-                    "import tests.schema_builders", "import json\nfrom pathlib import Path"):
+                    "import tests.schema_builders", "import json\nfrom pathlib import Path",
+                    "from . import schema_builders", "from .schema_builders import _attr"):
         assert _forbidden_test_imports(allowed) == [], allowed
     source = Path(__file__).read_text(encoding="utf-8")
     assert _forbidden_test_imports(source) == []
