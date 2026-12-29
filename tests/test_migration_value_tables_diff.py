@@ -316,12 +316,13 @@ class TestDraft:
         assert [(f["table"], f["column"]) for f in draft["flips"]] == [(T, "FlipId")]
         assert [(t["from"], t["to"]) for t in draft["toggles"]] == [("TogId", "TogId")]
 
-    def test_a_renamed_not_null_multi_to_plain_toggle_lists_its_toggle_and_no_backfill(self, tmp_path):
-        # the toggle pairs Plan2Id, so neither backfill loop pre-fills it; validation asks for it (W1-W2, #287)
+    def test_a_renamed_not_null_multi_to_plain_toggle_lists_its_toggle_and_its_backfill(self, tmp_path):
+        # a multi side allows only new_empty, so validation always asks for Plan2Id's backfill: the draft pre-fills it
         draft = self._draft(tmp_path, [_a("Plan", "1", LIST, multi=True, allow="No")],
                             [_a("Plan2", "1", PLACEHOLDER, allow="No")])
         assert [(t["from"], t["to"]) for t in draft["toggles"]] == [("PlanId", "Plan2Id")]
-        assert draft["backfills"] == [] and draft["removals"] == []
+        assert draft["backfills"] == [{"table": T, "column": "Plan2Id", "value": "TODO", "reason": "TODO"}]
+        assert draft["removals"] == []
 
     def test_a_coded_flip_target_with_no_unknown_like_member_is_drafted_with_todo(self, tmp_path):
         draft = self._draft(tmp_path, [_a("Plan", "1", LIST, multi=True, allow="No")],
@@ -409,6 +410,38 @@ class TestValidationFlips:
         assert "missing decision" in message and "SYNTHETICU.PlanId" in message
         checked = check_decisions(_dec(tables=[table_rename], flips=[_flip("PlanId", table="SYNTHETICU")]), old, new)
         assert [(f.table, f.column) for f in checked.diff.flips] == [("SYNTHETICU", "PlanId")]
+
+    @staticmethod
+    def _multi_to_single_under_a_table_rename_candidate():
+        """T.PlanId multi, NOT NULL -> SYNTHETICU.PlanId single, NOT NULL (one NumericCode: table rename candidate)."""
+        old = _snap([_a("Plan", "1", LIST, multi=True, allow="No")])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            new = snapshot_model(O3DataModel.from_dict(
+                [_ke("SYNTHETICU", "O3_1", [_attr("SYNTHETICU_Plan", "O3_1_1", "String", LIST, "No")])]))
+        return old, new
+
+    @pytest.mark.parametrize("decision", ["TODO", "convert"])
+    def test_a_flip_and_its_backfill_under_an_undecided_table_rename_are_allowed_not_required(self, decision):
+        old, new = self._multi_to_single_under_a_table_rename_candidate()
+        tables = [{"from": T, "to": "SYNTHETICU", "decision": decision, "reason": "r"}]
+        backfill = {"table": "SYNTHETICU", "column": "PlanId", "value": "Not Specified", "reason": "r"}
+        for decisions in (_dec(tables=tables), _dec(tables=tables, flips=[_flip("PlanId", table="SYNTHETICU")],
+                                                    backfills=[backfill])):
+            problems = _problems(decisions, old, new)
+            assert not [p for p in problems if "flips" in p or "backfills" in p], problems
+        # an allowed entry is still checked
+        problems = _problems(_dec(tables=tables, flips=[_flip("PlanId", "TODO", table="SYNTHETICU")],
+                                  backfills=[{**backfill, "value": "Maybe"}]), old, new)
+        assert "TODO decision in flips entry SYNTHETICU.PlanId" in problems
+        assert "backfills entry SYNTHETICU.PlanId: value 'Maybe' is not in the target value list" in problems
+
+    def test_a_flip_entry_under_a_not_renamed_table_is_stale_naming_the_table_rename(self):
+        old, new = self._multi_to_single_under_a_table_rename_candidate()
+        tables = [{"from": T, "to": "SYNTHETICU", "decision": "not_rename", "reason": "r"}]
+        problems = _problems(_dec(tables=tables, flips=[_flip("PlanId", table="SYNTHETICU")]), old, new)
+        assert (f"stale decision: flips entry SYNTHETICU.PlanId: the table rename {T} -> SYNTHETICU is not_rename, so "
+                f"no column of it survives") in problems
 
 
 def _problems(decisions: dict, old, new) -> list[str]:
