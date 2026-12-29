@@ -94,8 +94,9 @@ table's two foreign keys (to the parent, named by `parent_foreign_key_name`, and
 - **Decisions name (table, column)** like every other entry: the parent table and the column the attribute has
   (`Patient`, `RaceId`). The script resolves a multi column to its value table. The `renames`, `toggles` and `removals`
   sections work per (table, column) as before.
-- **No type change, nullability change or backfill applies to a multi column**, and the draft emits none (a required
-  multi attribute that is NOT NULL in one schema and multi in both needs no entry). An added multi column, even a
+- **No type change, nullability change or backfill applies to a multi column** (the column in the `to` schema), and
+  the draft emits none (a required multi attribute that is NOT NULL in one schema and multi in both needs no entry;
+  the NOT NULL single target of a multi -> single flip does take a backfill, see "Flips"). An added multi column, even a
   required one, creates its value table empty: the writers enforce `required`. A `backfills` entry for a multi column
   is refused as stale (`stale decision: backfills entry T.C: it is a multi column (value-table storage): a backfill
   cannot apply to it`). The value list is compared by code, as for any coded column.

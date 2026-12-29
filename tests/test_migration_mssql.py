@@ -50,7 +50,7 @@ from sql.data_model_to_sql.foreign_keys import (  # noqa: E402
 )
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator  # noqa: E402
 from tests.test_migration_value_tables_script import LIST as VT_LIST  # noqa: E402
-from tests.test_migration_value_tables_script import P, Q, R, _attribute, _table, _write  # noqa: E402
+from tests.test_migration_value_tables_script import PLACEHOLDER, P, Q, R, _attribute, _table, _write  # noqa: E402
 
 HOST = os.environ.get("PY_O3_IT_MSSQL_HOST")
 PASSWORD = os.environ.get("PY_O3_IT_MSSQL_PASSWORD", "")
@@ -330,7 +330,8 @@ def _kept_columns(decisions_path, target_stem, from_schema):
     each ``new_empty`` type change and of each single -> multi flip. ``value_tables`` maps the name of each value table
     left behind to its ``(parent table, value column)``: a `keep` removal of a multi column (#270) keeps its value table
     under ``from_schema`` (the removal names the new table, so a renamed parent gives the renamed value table), and a
-    multi -> single flip with ``new_empty`` sets the table aside as ``<table>_pre_<target stem>``.
+    multi -> single flip with ``new_empty`` sets the table aside as ``<table>_pre_<target stem>``, as does a same-name
+    multi -> plain toggle (#287; a plain -> multi toggle's set-aside column is not covered: no case has one).
     """
     decisions = json.loads(Path(decisions_path).read_text(encoding="utf-8"))
     old = snapshot_schema(REPO / from_schema, phi_allowed=True)
@@ -354,6 +355,10 @@ def _kept_columns(decisions_path, target_stem, from_schema):
         else:
             aside = f"{value_table_name(flip['table'], flip['column'])}_pre_{target_stem}"
             value_tables[aside] = (flip["table"], flip["column"])
+    for t in decisions["toggles"]:
+        was = next((c for c in old.tables[old_name.get(t["table"], t["table"])].columns if c.name == t["from"]), None)
+        if t["decision"] == "new_empty" and t["from"] == t["to"] and was is not None and was.multi:
+            value_tables[f"{value_table_name(t['table'], t['from'])}_pre_{target_stem}"] = (t["table"], t["from"])
     return columns, value_tables
 
 
@@ -1698,19 +1703,24 @@ def _curate(path, choices):
     """Replace the TODO decisions of a drafted decisions file with the curated ones and write it back.
 
     ``choices`` maps ``(section, key)`` to the decision: ``removals`` by ``(table, column)``, ``tables`` by
-    ``(from, to)``, ``columns`` by ``(table, from, to)`` and ``flips`` by ``(table, column)``. Every key must name an
-    entry of the draft, and no TODO may remain. A drafted ``backfills`` entry (#278: the NOT NULL target of a multi ->
-    single flip) has no choice: its pre-filled value or nullable stays and only its reason is filled in.
+    ``(from, to)``, ``columns`` by ``(table, from, to)``, ``flips`` by ``(table, column)`` and ``toggles`` by ``(table,
+    from, to)``. Every key must name an entry of the draft, and no TODO may remain. A drafted ``backfills`` entry (#278:
+    the NOT NULL target of a multi -> single flip or multi -> plain toggle) keeps its pre-filled value or nullable
+    unless ``choices`` names a value for it by ``(table, column)``; its reason is filled in.
     """
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     entries = [("removals", e, (e["table"], e["column"])) for e in data["removals"]]
     entries += [("flips", e, (e["table"], e["column"])) for e in data.get("flips") or []]
+    entries += [("toggles", e, (e["table"], e["from"], e["to"])) for e in data["toggles"]]
     entries += [("backfills", e, (e["table"], e["column"])) for e in data.get("backfills") or []]
     entries += [("tables", e, (e["from"], e["to"])) for e in data["renames"]["tables"]]
     entries += [("columns", e, (e["table"], e["from"], e["to"])) for e in data["renames"]["columns"]]
     used = set()
     for section, entry, key in entries:
-        if section == "backfills":  # no choice: the draft's value (or nullable) is kept, the reason is filled in
+        if section == "backfills":  # the draft's value (or nullable) unless a value is chosen; the reason is filled in
+            if (section, key) in choices:
+                entry["value"] = choices[(section, key)]
+                used.add((section, key))
             assert "TODO" not in (entry.get("value"), entry.get("nullable")), f"TODO backfills entry {key}"
             entry["reason"] = "SYNTHETIC backfill curated for the container test"
             continue
@@ -1834,6 +1844,25 @@ def vt_flip_not_null(work):
     old = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST, multi=True, allow="No"), _col(P, "Kind", 2))]
     new = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST, allow="No"), _col(P, "Kind", 2))]
     return _vt_run(work, "flipnn", old, new, {("flips", (P, PLAN)): "new_empty"}, [(P, [(PLAN, *PLAN_CODES)])])
+
+
+EQ_LIST = (*VT_LIST, "=")  # the "=" member (code O3_4_4_4 for Mode) is the fresh-build DEFAULT of an EqualTo column
+EQUAL_TO = "No, Default to EqualTo"
+
+
+@pytest.fixture(scope="module")
+def vt_not_null_defaults(work):
+    """#287 W2-N5 and #288: two NOT NULL targets with a fresh-build DEFAULT on one system-versioned parent. Plan is a
+    same-name multi -> plain toggle (``new_empty``; the plain DEFAULT is ``'='``) backfilled with another value, so its
+    temporary ``DF_mig_<n>`` is dropped and the DEFAULT re-added; Mode is a multi -> single flip backfilled with the
+    DEFAULT's own value ``=``, so the column is added with an unnamed DEFAULT."""
+    old = [_table(P, 1, _attribute(P, "Plan", 1, VT_LIST, multi=True, allow="No"),
+                  _attribute(P, "Mode", 4, EQ_LIST, multi=True, allow="No"))]
+    new = [_table(P, 1, _attribute(P, "Plan", 1, PLACEHOLDER, allow=EQUAL_TO),
+                  _attribute(P, "Mode", 4, EQ_LIST, allow=EQUAL_TO))]
+    choices = {("toggles", (P, PLAN, PLAN)): "new_empty", ("flips", (P, MODE)): "new_empty",
+               ("backfills", (P, PLAN)): "SYNTHETIC_filler", ("backfills", (P, MODE)): "="}
+    return _vt_run(work, "nndef", old, new, choices, [(P, [(PLAN, *PLAN_CODES), (MODE, *MODE_CODES)])])
 
 
 @pytest.fixture(scope="module")
@@ -1967,7 +1996,7 @@ def _drafted_backfill(run, table, column):
     return entry["value"], code
 
 
-def test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_parent_row_and_keeps_the_old_codes(
+def test_278_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_parent_row_and_keeps_the_old_codes(
         vt_flip_not_null):
     """#278: the NOT NULL single column is added with ``ADD ... NOT NULL DEFAULT '<code>' WITH VALUES`` on a
     system-versioned parent: every parent row, current and history, holds the backfill code; the temporary default is
@@ -1979,6 +2008,10 @@ def test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_paren
     value, code = _drafted_backfill(run, P, PLAN)
     assert value == "Not Specified"  # what the draft pre-filled and `_curate` kept
     assert code != value and code not in PLAN_CODES  # a code, and none of the seeded ones: the checks tell them apart
+    for table in (P, f"{P}History"):  # the column is NOT NULL in the history table too, and no temporary default stays
+        assert _scalar_in(run.database, "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(?) "
+                          "AND name = ?", f"dbo.{table}", PLAN) == 0, table
+    assert _scalar_in(run.database, "SELECT COUNT(*) FROM sys.default_constraints WHERE name LIKE 'DF[_]mig[_]%'") == 0
     _assert_whole_migration(run, {aside: (P, PLAN)})  # PlanId NOT NULL with no default, as in the fresh build
     tables = _tables(run.database)
     assert name not in tables and f"{name}History" not in tables
@@ -1989,14 +2022,37 @@ def test_ac10_not_null_multi_to_single_flip_with_new_empty_backfills_every_paren
                           coded_foreign_key_name(name, PLAN, MSSQL)) == []
     assert _lookup_foreign_keys(run.database) == sorted([(P, "KindId", coded_foreign_key_name(P, "KindId", MSSQL)),
                                                          (P, PLAN, coded_foreign_key_name(P, PLAN, MSSQL))])
-    for table in (P, f"{P}History"):  # the column is NOT NULL in the history table too, and no temporary default stays
-        assert _scalar_in(run.database, "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(?) "
-                          "AND name = ?", f"dbo.{table}", PLAN) == 0, table
-    assert _scalar_in(run.database, "SELECT COUNT(*) FROM sys.default_constraints WHERE name LIKE 'DF[_]mig[_]%'") == 0
     assert all(run.before_periods[P])  # the parent was seeded with a current and a history row
     _assert_filled(run.database, P, PLAN, code, run.before_periods)
     _assert_periods(run.before_periods, _periods(run.database), renamed={name: aside})
     _assert_value_set(run.database, aside, f"{P}Id", PLAN, run.parents[P], *PLAN_CODES)
+
+
+def test_287_not_null_toggle_and_flip_targets_get_their_fresh_build_defaults_back(vt_not_null_defaults):
+    """#287 W2-N5 and #288 on SQL Server: the multi -> plain toggle adds ``varchar(max) NOT NULL ... WITH VALUES`` on a
+    system-versioned parent, drops its ``DF_mig_<n>`` and re-adds the ``'='`` DEFAULT with ``ADD DEFAULT ... FOR``; the
+    flip whose backfill equals its DEFAULT adds the column with an unnamed DEFAULT. Both columns are NOT NULL, current
+    and history, every row holds its backfill, no ``DF_mig_`` stays, and the catalog (defaults included) equals the
+    fresh build's."""
+    run = vt_not_null_defaults
+    (script,) = (run.decisions.parent / "script").glob("*.sql")
+    lines = script.read_text(encoding="utf-8").splitlines()
+    eq_code = f"O3_4_4_{EQ_LIST.index('=')}"
+    assert f"ALTER TABLE [dbo].[{P}] ADD [{MODE}] varchar(32) NOT NULL DEFAULT '{eq_code}' WITH VALUES;" in lines
+    assert f"ALTER TABLE [dbo].[{P}] ADD DEFAULT '=' FOR [{PLAN}];" in lines
+    assert [line for line in lines if f"ADD [{PLAN}] varchar(max) NOT NULL CONSTRAINT DF_mig_" in line]
+    for table in (P, f"{P}History"):
+        for column in (PLAN, MODE):
+            assert _scalar_in(run.database, "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(?) "
+                              "AND name = ?", f"dbo.{table}", column) == 0, (table, column)
+    assert _scalar_in(run.database, "SELECT COUNT(*) FROM sys.default_constraints WHERE name LIKE 'DF[_]mig[_]%'") == 0
+    asides = {f"{value_table_name(P, c)}_pre_{run.stem}": (P, c) for c in (PLAN, MODE)}
+    _assert_whole_migration(run, asides)  # the catalog compares each column's DEFAULT definition too
+    assert all(run.before_periods[P])
+    _assert_filled(run.database, P, PLAN, "SYNTHETIC_filler", run.before_periods)
+    _assert_filled(run.database, P, MODE, eq_code, run.before_periods)
+    _assert_periods(run.before_periods, _periods(run.database), renamed={value_table_name(P, c): a
+                                                                         for a, (_, c) in asides.items()})
 
 
 def test_ac17_a_multi_columns_drift_check_reads_the_value_table_and_its_history(vt_drift):

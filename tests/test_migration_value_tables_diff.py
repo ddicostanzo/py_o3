@@ -316,6 +316,13 @@ class TestDraft:
         assert [(f["table"], f["column"]) for f in draft["flips"]] == [(T, "FlipId")]
         assert [(t["from"], t["to"]) for t in draft["toggles"]] == [("TogId", "TogId")]
 
+    def test_a_renamed_not_null_multi_to_plain_toggle_lists_its_toggle_and_no_backfill(self, tmp_path):
+        # the toggle pairs Plan2Id, so neither backfill loop pre-fills it; validation asks for it (W1-W2, #287)
+        draft = self._draft(tmp_path, [_a("Plan", "1", LIST, multi=True, allow="No")],
+                            [_a("Plan2", "1", PLACEHOLDER, allow="No")])
+        assert [(t["from"], t["to"]) for t in draft["toggles"]] == [("PlanId", "Plan2Id")]
+        assert draft["backfills"] == [] and draft["removals"] == []
+
     def test_a_coded_flip_target_with_no_unknown_like_member_is_drafted_with_todo(self, tmp_path):
         draft = self._draft(tmp_path, [_a("Plan", "1", LIST, multi=True, allow="No")],
                             [_a("Plan", "1", OTHER_LIST, allow="No")])
@@ -552,12 +559,17 @@ class TestBackfillForANotNullMultiToPlainToggle:
         problems = _problems(_dec(), old, new)
         assert TOGGLE_MISSING in problems and TOGGLE_ENTRY_MISSING in problems
 
-    @pytest.mark.parametrize("decision", ["TODO", "convert", "copy"])
-    def test_an_undecided_or_copy_toggle_gets_no_backfill_message(self, decision):
+    @pytest.mark.parametrize(("decision", "own"), [
+        ("TODO", f"TODO decision in toggles entry {T}.PlanId -> PlanId"),
+        ("convert", f"invalid decision 'convert' in toggles entry {T}.PlanId -> PlanId; use one of copy, new_empty"),
+        ("copy", f"copy toggle {T}.PlanId -> PlanId is refused: its old side is multi (value-table storage) and a copy "
+                 f"would write data; use new_empty"),
+    ])
+    def test_an_undecided_or_copy_toggle_gets_no_backfill_message(self, decision, own):
         old, new = self._pair()
         problems = _problems(_dec(toggles=[_same_name_toggle(decision)]), old, new)
         assert not [p for p in problems if "backfills" in p], problems
-        assert problems  # the toggle's own problem is still reported
+        assert own in problems  # the toggle's own problem is still reported
 
     @pytest.mark.parametrize("decision", ["TODO", "convert", "copy"])
     def test_an_entry_on_an_undecided_or_copy_toggle_is_not_stale(self, decision):
@@ -594,6 +606,14 @@ class TestBackfillForANotNullMultiToPlainToggle:
         old, new = _pair([_a("Plan", "1", PLACEHOLDER, allow="No")], [_a("Plan", "1", LIST, multi=True, allow="No")])
         check_decisions(_dec(toggles=[_same_name_toggle()]), old, new)
         assert MULTI_TARGET in _problems(_dec(toggles=[_same_name_toggle()], backfills=[_backfill()]), old, new)
+
+    def test_a_renamed_new_empty_toggle_gets_the_added_column_message_not_the_toggle_one(self):
+        # PlanId -> Plan2Id: the target is an added column, so the added-column loop names it (W1-W2, #287)
+        old, new = _pair([_a("Plan", "1", LIST, multi=True, allow="No")], [_a("Plan2", "1", PLACEHOLDER, allow="No")])
+        toggle = {"table": T, "from": "PlanId", "to": "Plan2Id", "decision": "new_empty", "reason": "r"}
+        problems = _problems(_dec(toggles=[toggle]), old, new)
+        assert [p for p in problems if "backfills" in p] == [
+            f"missing decision: add a backfills entry for {T}.Plan2Id (NOT NULL; value and reason)"]
 
 
 class TestValidationRefusals:

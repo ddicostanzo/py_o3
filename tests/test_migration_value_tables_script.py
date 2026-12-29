@@ -820,8 +820,9 @@ class TestFlipMultiToSingle:
         _, script = _flip_step(tmp_path, "multi_to_single", "new_empty")
         name = value_table_name(P, "PlanId")
         batches = _batches(script)
+        lookup_fk = f"ALTER TABLE {P} ADD CONSTRAINT {coded_foreign_key_name(P, 'PlanId', MSSQL)} FOREIGN KEY"
         assert _first(batches, f"sp_rename '[dbo].[{name}]'") < _first(batches, f"ALTER TABLE [dbo].[{P}] ADD") \
-            < _first(batches, "ADD CONSTRAINT")
+            < _first(batches, lookup_fk)
 
     def test_copy_aborts_on_any_value_row_in_the_current_or_history_table_then_drops_the_table(
             self, tmp_path):
@@ -1019,8 +1020,9 @@ class TestBackfillOfANotNullFlip:
                                backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
         batches = _batches(script)
         name = value_table_name(P, "PlanId")
+        lookup_fk = f"ALTER TABLE {P} ADD CONSTRAINT {coded_foreign_key_name(P, 'PlanId', MSSQL)} FOREIGN KEY"
         assert _first(batches, f"sp_rename '[dbo].[{name}]'") < _first(batches, f"ALTER TABLE [dbo].[{P}] ADD") \
-            < _first(batches, "ADD CONSTRAINT")
+            < _first(batches, lookup_fk)
 
     def test_copy_keeps_its_pre_check_and_adds_the_column_the_same_way(self, tmp_path):
         value = "Other"
@@ -1534,6 +1536,18 @@ class TestRenameTargetsVersusAddedObjects:
         _, script = _renamed(tmp_path, *step(f"{X}_ok"), (X, f"{X}_ok"), backfills=backfills)
         assert "CONSTRAINT DF_mig_1 DEFAULT" in script
         message = _added_refusal(tmp_path, *step("DF_MIG_1"), (X, "DF_MIG_1"), backfills=backfills)
+        assert message == _added_message("renamed table DF_MIG_1", "added default constraint DF_mig_1", "DF_mig_1")
+
+    def test_a_table_renamed_to_the_default_constraint_of_a_backfilled_flip(self, tmp_path):
+        # a NOT NULL multi -> single flip adds its column WITH VALUES under DF_mig_1, after the renames (#287 W2-N2)
+        old = [_plain_table(X, 1), _table(Q, 2, _attribute(Q, "Plan", 9, LIST, multi=True, allow="No"))]
+        flipped = _table(Q, 2, _attribute(Q, "Plan", 9, LIST, allow="No"))
+        step = lambda target: (old, [_plain_table(target, 1), flipped])  # noqa: E731
+        sections = dict(flips=[_entry(table=Q, column="PlanId", decision="new_empty")],
+                        backfills=[_entry(table=Q, column="PlanId", value="Not Specified")])
+        _, script = _renamed(tmp_path, *step(f"{X}_ok"), (X, f"{X}_ok"), **sections)
+        assert _default_names(script, Q) == ["DF_mig_1"]
+        message = _added_refusal(tmp_path, *step("DF_MIG_1"), (X, "DF_MIG_1"), **sections)
         assert message == _added_message("renamed table DF_MIG_1", "added default constraint DF_mig_1", "DF_mig_1")
 
     def test_the_first_target_in_the_fixed_order_is_reported_whatever_it_hits(self, tmp_path):
