@@ -1037,26 +1037,23 @@ class TestBackfillOfANotNullFlip:
                 f"WITH VALUES;") in script.splitlines()
         assert f"DROP TABLE [dbo].[{name}];" in script and "_pre_" not in script
 
-    def test_a_fresh_build_default_equal_to_the_backfill_is_kept(self, tmp_path):
+    def test_a_fresh_build_default_equal_to_the_backfill_is_added_unnamed(self, tmp_path):
         value = "Not Specified"
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
                                   backfills=[_entry(table=P, column="PlanId", value=value)])
         code = _backfill_code(validated, P, value)
         script = _script_of(tmp_path, _with_target_default(validated, P, f"'{code}'"))
-        (df,) = _default_names(script, P)
-        assert (f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL CONSTRAINT {df} DEFAULT '{code}' "
-                f"WITH VALUES;") in script.splitlines()
-        assert f"DROP CONSTRAINT {df}" not in script
+        assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NOT NULL DEFAULT '{code}' WITH VALUES;" \
+            in script.splitlines()
+        assert _default_names(script, P) == [] and "DF_mig_" not in script  # #284: no DF_mig_ outlives the step
 
     def test_a_different_fresh_build_default_replaces_the_temporary_one(self, tmp_path):
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No",
                                   backfills=[_entry(table=P, column="PlanId", value="Not Specified")])
         script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
-        temporary, fresh = _default_names(script, P)
-        assert temporary != fresh
+        (temporary,) = _default_names(script, P)
         assert f"ALTER TABLE [dbo].[{P}] DROP CONSTRAINT {temporary};" in script.splitlines()
-        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {fresh} DEFAULT 'FAKE_default' FOR [PlanId];" \
-            in script.splitlines()
+        assert f"ALTER TABLE [dbo].[{P}] ADD DEFAULT 'FAKE_default' FOR [PlanId];" in script.splitlines()
 
     @pytest.mark.parametrize("decision", ["new_empty", "copy"])
     def test_nullable_true_adds_the_column_null_without_values_and_without_a_default(self, tmp_path, decision):
@@ -1070,11 +1067,9 @@ class TestBackfillOfANotNullFlip:
         validated, _ = _flip_step(tmp_path, "multi_to_single", "new_empty", allow="No", values=("Yes", "No"),
                                   backfills=[_entry(table=P, column="PlanId", nullable=True)])
         script = _script_of(tmp_path, _with_target_default(validated, P, "'FAKE_default'"))
-        (df,) = _default_names(script, P)
         assert f"ALTER TABLE [dbo].[{P}] ADD [PlanId] varchar(32) NULL;" in script.splitlines()
-        assert f"ALTER TABLE [dbo].[{P}] ADD CONSTRAINT {df} DEFAULT 'FAKE_default' FOR [PlanId];" \
-            in script.splitlines()
-        assert "WITH VALUES" not in script
+        assert f"ALTER TABLE [dbo].[{P}] ADD DEFAULT 'FAKE_default' FOR [PlanId];" in script.splitlines()
+        assert "WITH VALUES" not in script and "DF_mig_" not in script
 
     @pytest.mark.parametrize("decision", ["new_empty", "copy"])
     def test_generation_without_the_entry_fails_closed(self, tmp_path, decision):
@@ -1552,6 +1547,22 @@ class TestRenameTargetsVersusAddedObjects:
         both = ((X, "SYNTHETICNEW"), ("SYNTHETICY", GONE.upper()))
         assert _added_refusal(tmp_path, old, new, *both, removals=drops) == added  # the added one comes first
         assert _added_refusal(tmp_path, old, new, *both[::-1], removals=drops) == present
+
+    def test_one_target_hitting_a_present_and_an_added_object_reports_the_present_one(self, tmp_path):
+        # X -> syntheticgone matches the dropped SyntheticGone (present) and the added SYNTHETICGONE (#284 W1-W1)
+        old = [_plain_table(X, 1), _plain_table(GONE, 2)]
+        new = [_plain_table(GONE.lower(), 1), _plain_table(GONE.upper(), 3)]
+        message = _added_refusal(tmp_path, old, new, (X, GONE.lower()), removals=[_removal(GONE, None, "drop")])
+        assert message == (f"renamed table {GONE.lower()} and existing table {GONE} {SAME} {GONE.lower()!r}: "
+                           f"SQL Server object names are schema-wide and compare ignoring case, and the renames run "
+                           f"before any table is dropped")
+
+    def test_a_case_only_rename_is_still_compared_with_the_added_objects(self, tmp_path):
+        # its own old name is excluded only from the present objects: Foo -> FOO next to an added foo (#284 W1-W2)
+        old = [_plain_table("SyntheticFoo", 1)]
+        new = [_plain_table("SYNTHETICFOO", 1), _plain_table("syntheticfoo", 2)]
+        message = _added_refusal(tmp_path, old, new, ("SyntheticFoo", "SYNTHETICFOO"))
+        assert message == _added_message("renamed table SYNTHETICFOO", "added table syntheticfoo", "syntheticfoo")
 
     def test_a_case_only_rename_of_a_table_with_coded_foreign_keys_still_generates(self, tmp_path):
         old = [_table("SyntheticFoo", 1, _attribute("SyntheticFoo", "Kind", 2, LIST))]

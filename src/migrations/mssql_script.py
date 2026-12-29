@@ -41,7 +41,8 @@ table and its history table, a created value table with its history table and PK
 A NOT NULL single column that follows a value table (a multi -> single flip, decided ``new_empty`` or ``copy``, or a
 same-name multi -> plain toggle) is added from its ``backfills`` entry as an added NOT NULL column is: ``ADD ... NOT
 NULL CONSTRAINT DF_mig_<n> DEFAULT <value> WITH VALUES`` fills every current and history row of the parent, then the
-default is dropped or kept (``_add``); a ``nullable`` entry adds it NULL. Without the entry (validation bypassed)
+temporary default is dropped (``_add``: a fresh-build default is added unnamed, so no ``DF_mig_<n>`` outlives the step);
+a ``nullable`` entry adds it NULL. Without the entry (validation bypassed)
 generation raises ``NOT NULL column T.C is added without a backfill value``.
 """
 from __future__ import annotations
@@ -957,21 +958,23 @@ class _Builder:
             # #26: no Unknown-like member, so existing rows stay NULL (no WITH VALUES); new writes still supply it
             self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NULL;")
             if col.default:
-                self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD CONSTRAINT {self._df()} DEFAULT "
-                                         f"{col.default} FOR {_q(col.name)};")
+                self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD DEFAULT {col.default} FOR {_q(col.name)};")
             return
         if (table, col.name) not in self.backfill:
             raise MigrationScriptError(f"NOT NULL column {table}.{col.name} is added without a backfill value")
         value = _backfill_literal(col, self.backfill[(table, col.name)])
+        # A kept default is unnamed, as in a fresh build; a DF_mig_<n> name never outlives its step (#284), so a later
+        # step can use it again.
+        if col.default == value:
+            self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NOT NULL DEFAULT {value} "
+                                f"WITH VALUES;")
+            return
         constraint = self._df()
         self.ddl_add.append(f"ALTER TABLE {_t(table)} ADD {_q(col.name)} {col.sql_type} NOT NULL CONSTRAINT "
                             f"{constraint} DEFAULT {value} WITH VALUES;")
-        if col.default == value:  # the fresh build has this default: keep it
-            return
         self.ddl_defaults.append(f"ALTER TABLE {_t(table)} DROP CONSTRAINT {constraint};")
         if col.default:
-            self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD CONSTRAINT {self._df()} DEFAULT {col.default} "
-                                     f"FOR {_q(col.name)};")
+            self.ddl_defaults.append(f"ALTER TABLE {_t(table)} ADD DEFAULT {col.default} FOR {_q(col.name)};")
 
     def _drift(self) -> None:
         """
