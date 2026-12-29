@@ -130,7 +130,10 @@ A **flip** is the same column (same table and column name) that is single in one
 needs a decision under the optional `flips` key (a file without the key has none, so older files stay valid and
 `version` stays 1). The draft lists each flip with `"decision": "TODO"` and `"reason": "TODO"`, plus `direction`
 (`single_to_multi` or `multi_to_single`) and the old and new value lists by code (`from_codes`, `to_codes`; information
-only, validation ignores them). `table` is the table's name in the `to` schema.
+only, validation ignores them). `table` is the table's name in the `to` schema. A flip under a table rename candidate
+is not in the draft; validation asks for its entry once the rename is decided `rename`, allows it (and the backfill
+entry below) while the rename is still `TODO` or invalid, and reports it stale after `not_rename` (`the table rename
+A -> B is not_rename, so no column of it survives`).
 
 ```json
 "flips": [{"table": "T", "column": "CId", "decision": "new_empty|copy|TODO", "reason": "...",
@@ -188,6 +191,10 @@ the toggle is decided `new_empty` or has no `toggles` entry at all, and optional
 `TODO` or invalid or `copy`, which has its own message:
 
 - `missing decision: add a backfills entry for T.C (NOT NULL; the multi -> plain toggle adds the column empty)`
+
+A renamed multi -> plain toggle (`CId` -> `C2Id`) adds a new column, so validation asks for its backfill entry with the
+added-column message (`NOT NULL; value and reason`). The draft pre-fills the backfill entry for both kinds, after the
+flips.
 
 ### Refused combinations
 

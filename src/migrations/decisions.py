@@ -186,14 +186,15 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
     Lists every NumericCode match (rename candidate or toggle), every cross-family type change and in-family
     narrowing, every removal and every NOT NULL addition needing a backfill; nothing that needs no decision. A pair
     sharing a NumericCode appears only in ``renames`` / ``toggles``, never as a removal or backfill (validation asks
-    for those entries once the pair is decided); the exception is a same-name multi -> plain toggle, whose NOT NULL
-    target gets a backfill entry (below). A coded backfill is pre-filled with the first target-list member
+    for those entries once the pair is decided); the exception is a multi -> plain toggle (same name or renamed), whose
+    NOT NULL target gets a backfill entry (below). A coded backfill is pre-filled with the first target-list member
     matching Unknown, Not documented, Not specified, then Other, with reason ``"TODO"``. After the added-column
     entries come the NOT NULL single targets of the multi -> single flips (``diff.flips`` order), then of the
-    same-name multi -> plain toggles (``diff.toggles`` order): the step adds the column empty, so it needs a backfill
+    multi -> plain toggles (``diff.toggles`` order): the step adds the column empty, so it needs a backfill
     (value ``"TODO"`` for a plain target or a coded one with no Unknown-like member; a nullable target, a single ->
     multi flip and a plain -> multi toggle get none). The draft works on the raw diff: a flip under a table rename
-    candidate gets its entry once the rename is accepted (validation asks for it). The last key, ``relabels``,
+    candidate gets its entry once the rename is accepted (validation asks for it, and allows the flip and its
+    backfill entry while the rename is undecided). The last key, ``relabels``,
     lists every NumericCode whose lookup row the migration rewrites (a new label or a new attribute, ``find_relabels``)
     for information only: it needs no decision and validation ignores it. A flip (``diff.flips``) is listed under the
     optional ``flips`` key, after ``backfills`` and before ``relabels``, only when the diff has one: ``table``,
@@ -248,10 +249,10 @@ def draft_decisions(from_path: str | Path, to_path: str | Path, *, phi_allowed: 
             continue
         value = _sentinel(col.values) if col.coded else TODO
         backfills.append({"table": ref.table, "column": ref.column, "value": value, "reason": TODO})
-    # The NOT NULL single target of a multi -> single flip, then of a same-name multi -> plain toggle (its target is
-    # never in added_columns, and paired_new does not apply to it): the step adds the column empty (#278).
+    # The NOT NULL single target of a multi -> single flip, then of a multi -> plain toggle, which paired_new skips
+    # above: the step adds the column empty (#278), and a multi side allows only new_empty, so the entry is always due.
     single_targets = [(f.table, f.column) for f in diff.flips if f.direction == "multi_to_single"]
-    single_targets += [(t.table, t.new) for t in diff.toggles if t.old == t.new and t.old_multi and not t.new_multi]
+    single_targets += [(t.table, t.new) for t in diff.toggles if t.old_multi and not t.new_multi]
     for table, column in single_targets:
         col = _column(new, table, column)
         if col.nullable:
@@ -473,8 +474,9 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     coded backfill outside the target value list or naming a value the list gives two codes; a nullable backfill
     that is not exactly ``true``, that also has a value, or that is on a column that is not coded or whose list has an
     Unknown-like member. For multi-coded columns (#270) it also refuses: a flip with no ``flips`` entry, a ``TODO`` or
-    invalid decision on one (``new_empty`` or ``copy``), a stale one; a ``copy`` toggle with a multi side; a backfill
-    on a multi column; and a rename between a single and a multi column (a rename and a flip in one step). A
+    invalid decision on one (``new_empty`` or ``copy``), a stale one (a flip an undecided table rename would bring, and
+    the backfill of its NOT NULL single target, are allowed, never required); a ``copy`` toggle with a multi side; a
+    backfill on a multi column; and a rename between a single and a multi column (a rename and a flip in one step). A
     same-name coded flag change is refused as having no DDL mapping, except a plain <-> multi toggle decided
     ``new_empty`` (the script sets the old storage aside as a flip does).
 
@@ -583,6 +585,8 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     for child, src, dst in implied_fk_renames(old, new, undecided_pairs):
         maybe_old.add((child, src))
         maybe_new.add((child, dst))
+    # the flips an undecided table rename would bring, keyed by the new table: their entries are allowed (#291)
+    pending_flips = [f for a, b in undecided_pairs.items() for f in diff_table_pair(old.tables[a], new.tables[b]).flips]
     produced_by_copy = {(t, d) for (t, _, d), e in toggles_kept.items() if e.get("decision") == "copy"}
 
     def new_column(table: str, name: str):
@@ -690,6 +694,9 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
         else:
             required[key] = (f"add a backfills entry for {t.table}.{t.new} (NOT NULL; the multi -> plain toggle adds "
                              f"the column empty)")
+    for f in pending_flips:
+        if f.direction == "multi_to_single" and not new_column(f.table, f.column).nullable:
+            maybe.add((f.table, f.column))
 
     def backfill_stale(key):
         if key in produced:
@@ -740,8 +747,14 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
     required = {(f.table, f.column): f"add a flips entry for {f.table}.{f.column} "
                                      f"({f.direction.replace('_to_', ' -> ')}; new_empty or copy)"
                 for f in diff.flips}
-    problems.audit("flips", found, required, decisions=FLIP_DECISIONS,
-                   stale_why=lambda k: "it is not a single/multi flip of a surviving column in the diff")
+    not_renamed = {k[1]: k[0] for k, e in kept_tables.items() if e.get("decision") == "not_rename"}
+
+    def flip_stale(key):
+        if key[0] in not_renamed:
+            return f"the table rename {not_renamed[key[0]]} -> {key[0]} is not_rename, so no column of it survives"
+        return "it is not a single/multi flip of a surviving column in the diff"
+
+    problems.audit("flips", found, required, {(f.table, f.column) for f in pending_flips}, flip_stale, FLIP_DECISIONS)
 
     if problems.items:
         raise DecisionsError(problems.items)
