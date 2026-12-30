@@ -6,7 +6,8 @@ the ``StandardValuesLookup`` MERGE and the ``AriaSourceKey`` rows of renamed and
 rewritten.
 ``adopt_build_flags_script`` writes the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built
 before that column existed. ``lookup_refresh_script`` writes the same ``StandardValuesLookup`` MERGE for a database
-already on its schema (#56), with no ``O3SchemaVersion`` row. None of these functions writes a file;
+already on its schema (#56), with no ``O3SchemaVersion`` row; ``add_indexes_script`` adds the foreign key indexes to
+such a database. None of these functions writes a file;
 ``migrations.cli`` wires the CLI.
 
 Script order (every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``): header (with the
@@ -79,6 +80,9 @@ from sql.data_model_to_sql.foreign_keys import (
     LOOKUP_TABLE_NAME,
     check_lookup_foreign_key_limit,
     coded_columns,
+    foreign_key_columns,
+    foreign_key_index_name,
+    foreign_key_index_text,
     parent_foreign_key_name,
     parent_foreign_key_text,
     value_table_name,
@@ -1118,6 +1122,17 @@ class _Builder:
                     adds.setdefault(fk.name, new_fks.get(fk.name, fk))
         return drops, sorted(adds.values(), key=lambda f: (f.table, f.name))
 
+    @staticmethod
+    def _indexed(fks: tuple[ForeignKey, ...], snapshot: SchemaSnapshot) -> list[tuple[str, str]]:
+        """
+        The indexed (table, column) of every relationship FK in ``fks``.
+
+        A coded column has no index, and neither has a value table's parent id (its primary key starts with it; a
+        value table is no key of the snapshot).
+        """
+        return [(fk.table, f"{fk.referenced_table}Id") for fk in fks
+                if fk.table in snapshot.tables and fk.referenced_table != LOOKUP_TABLE_NAME]
+
     # -- new tables and the lookup MERGE
 
     def model(self) -> O3DataModel:
@@ -1184,8 +1199,16 @@ class _Builder:
         # the lookup rows come first: a coded column's FK (added below) needs them, and the MERGE never deletes a row
         out.append(self.lookup_merge())
         drops, adds = self.foreign_keys()
-        if drops:
-            out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops])
+        # an index goes and comes with its relationship FK in the schema diff, not with the FKs that are only dropped
+        # and re-added around a change to their table; IF EXISTS, as a database built before the indexes has none
+        index_drops = [f"DROP INDEX IF EXISTS {_q(foreign_key_index_name(table, column, _MSSQL))} ON {_t(table)};"
+                       for table, column in self._indexed(self.diff.fk_removed, self.old)
+                       if table not in self.kept_tables]
+        index_adds = [foreign_key_index_text(table, column, _MSSQL).rstrip("\n")
+                      for table, column in self._indexed(self.diff.fk_added, self.new)]
+        if drops or index_drops:
+            out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops]
+                       + index_drops)
         if self.rename_tables:
             out.append(["DECLARE @rc int;", *self.rename_tables])
         dropped = [*self.dropped_vts, *self.dropped_tables]  # value tables first: their FKs are gone, the parent stays
@@ -1200,8 +1223,8 @@ class _Builder:
                            self.new_tables()):
             if statements:
                 out.append(statements)
-        if adds:
-            out.append([fk.text.rstrip("\n") for fk in adds])
+        if adds or index_adds:
+            out.append([fk.text.rstrip("\n") for fk in adds] + index_adds)
         d = self.v.decisions
         out.append([
             *_lookup_fk_recheck(),  # the FK adds are done: stop here, not at the next refresh or migration
@@ -1386,7 +1409,55 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     return "\n".join(parts) + "\n"
 
 
-__all__ = ["HISTORY_USER", "PREFIX", "MigrationScriptError", "adopt_build_flags_script", "lookup_refresh_script",
+def add_indexes_script(schema_path: str | Path, build_flags: str) -> str:
+    """
+    Generate the script that adds the foreign key indexes to a database built before the DDL had them.
+
+    One ``CREATE INDEX`` per relationship foreign key column of the schema and one on ``DVHIngestSource.DVHCurveId``,
+    each only when the table has no index of that name, so the script can run again. The guard is the lookup refresh
+    script's version check plus the default schema check; it writes no ``O3SchemaVersion`` row.
+
+    Parameters
+    ----------
+    schema_path : str | Path
+        The O3 schema file the database was built from (its bytes must hash to the recorded ``SchemaSha256``).
+    build_flags : str
+        The canonical build flag string (``api.workflow.canonical_build_flags``).
+
+    Returns
+    -------
+    str
+        The script text: pure ASCII, ``\\n`` line ends, ``GO`` on a line of its own between batches.
+
+    Raises
+    ------
+    ValueError
+        If ``build_flags`` is not canonical (see ``_check_flags``).
+    """
+    _check_flags(build_flags)
+    path = Path(schema_path)
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    model = O3DataModel(str(path), clean="clean" in build_flags.split(","))
+    header = [
+        ":on error exit",
+        f"-- py-o3 foreign key indexes: {path.name} (SHA-256 {sha256})",
+        f"-- build flags: {build_flags}",
+        "-- Take a full backup first. Run with: sqlcmd -b -C -S <server> -d <database> -i <this file>",
+    ]
+    guard = [*_version_guard(sha256, build_flags, "the schema this script adds indexes for"), *_DEFAULT_SCHEMA_GUARD,
+             "BEGIN TRANSACTION;"]
+    creates = [
+        f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID({_lit(_t(table))}) "
+        f"AND name = {_lit(foreign_key_index_name(table, column, _MSSQL))})\n"
+        f"    {foreign_key_index_text(table, column, _MSSQL)}".rstrip("\n")
+        for table, column in [*foreign_key_columns(model), (DVHIngestSource(_MSSQL).table_name, "DVHCurveId")]
+    ]
+    parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, _batch_text(creates), "COMMIT TRANSACTION;",
+             "GO", _CLOSING_BATCH, "GO"]
+    return "\n".join(parts) + "\n"
+
+
+__all__ = ["HISTORY_USER", "PREFIX", "MigrationScriptError", "add_indexes_script", "adopt_build_flags_script", "lookup_refresh_script",
            "migration_script"]
 
 if __name__ == "__main__":

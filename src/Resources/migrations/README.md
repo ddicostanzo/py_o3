@@ -328,6 +328,18 @@ and about 90 for the 2025 schemas, each with a `StandardValuesLookupHistory` row
 NumericCode: a value listed twice verbatim (O3_20250128_Fixed lists `O3_0030070_00015` twice, #20) is merged once; a
 NumericCode used by two different values is refused, naming the code.
 
+## Adding the foreign key indexes without a schema change
+
+A database built before the DDL had foreign key indexes gets them from:
+
+`py-o3 migrate --add-indexes --from <basename of the schema the database was built from> -o add_indexes.sql
+[--phi-allowed] [--include-patient-hash] [--clean] [--schemas-dir S]`
+
+The options and the version guard are those of `--refresh-lookup`; the guard also stops a login whose default schema is
+not `dbo`. The script creates each index only when the table has none of that name, so it can run again, and it writes no
+`O3SchemaVersion` row. A migration step creates and drops an index only together with a relationship foreign key the two
+schemas do not share, so run this script on an older database before or after its steps.
+
 ## Decisions file shape
 
 ```json

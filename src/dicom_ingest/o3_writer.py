@@ -53,7 +53,8 @@ _SELECT_PLAN = (
 # The Delivery Device value set (#270 D5, D8, D9). Table and column names come from the DDL rules; every value is
 # a parameter. The plan's XRT rows are listed without a lock; each row is then locked by its identity
 # (UPDLOCK, HOLDLOCK on the primary key, as load-aria locks a parent row) before its set is read. A HOLDLOCK on
-# ``RTTreatedPlanId``, which has no index, would take range locks on the whole XRT table until the plan commits.
+# ``RTTreatedPlanId`` would take range locks on its index, or on the whole XRT table in a database built before the
+# foreign key indexes, until the plan commits.
 # Two concepts, equal by design (the value table's foreign key references the identity): the XRT table's own identity
 # column, and the parent-id column of its value table.
 _XRT_IDENTITY_COLUMN = f"{XRT_TABLE}Id"

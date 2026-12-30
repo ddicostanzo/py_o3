@@ -148,9 +148,9 @@ class MSSQLDialect:
 
     def create_index(self, index_name: str, table_name: str, column: str,
                      include_columns: list[str]) -> str:
-        includes = ", ".join(include_columns)
-        return (f"CREATE NONCLUSTERED INDEX {index_name} ON {table_name} "
-                f"({column}) INCLUDE ({includes});\n")
+        include = f" INCLUDE ({', '.join(include_columns)})" if include_columns else ""
+        return (f"CREATE NONCLUSTERED INDEX {self.identifier(index_name)} ON {self.identifier(table_name)} "
+                f"({column}){include};\n")
 
     @property
     def boolean_default_true(self) -> str:

@@ -1597,6 +1597,37 @@ def test_refresh_lookup_guard_refuses_another_schema(work):
         _run_unchanged(db, script, work, GUARD_REFRESH, mode)
 
 
+# --- foreign key indexes on a database built before the DDL had them -------------------------------------------------
+
+def test_add_indexes_restores_a_fresh_builds_indexes_and_runs_twice(work, real):
+    db = _build(work, "addix", f"src/Resources/{REAL_TO}", REAL_FLAGS)
+    full = _catalog(real.fresh)
+    assert _catalog(db) == full
+    with closing(_connect(db)) as conn:
+        cur = conn.cursor()
+        names = cur.execute("SELECT t.name, i.name FROM sys.indexes i JOIN sys.tables t ON t.object_id = i.object_id "
+                            "WHERE i.is_primary_key = 0 AND i.is_unique = 0 AND i.name LIKE 'IX[_]%Id'").fetchall()
+        assert len(names) == 73
+        for table, index in names:
+            cur.execute(f"DROP INDEX [{index}] ON [{table}]")
+    assert len(full["indexes"] - _catalog(db)["indexes"]) == 73
+    script = work / "add_indexes.sql"
+    _cli("migrate", "--add-indexes", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
+    for _ in range(2):  # the second run has nothing to do
+        code, out = _sqlcmd(db, script)
+        assert code == 0, out[-1500:]
+        assert _catalog(db) == full
+
+
+def test_add_indexes_guard_refuses_another_schema(work):
+    db = _build(work, "addixg", f"{SYN_DIR}/{SYN_FROM}", SYN_FLAGS)
+    script = work / "add_indexes_g.sql"
+    _cli("migrate", "--add-indexes", "--from", REAL_TO, "-o", str(script), *REAL_FLAGS)
+    for mode in MODES:
+        _run_unchanged(db, script, work, "guard: the newest O3SchemaVersion row is not the schema this script adds "
+                       "indexes for", mode)
+
+
 # --- the 253 limit (spec D2): the guard before BEGIN TRANSACTION and the check before COMMIT ------------------------------
 
 def test_refresh_lookup_passes_at_253_foreign_keys_and_stops_at_254(work):

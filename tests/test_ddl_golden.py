@@ -22,7 +22,9 @@ multi-coded attribute is stored in its own table ``<Parent>_<Column without Id>`
 allowance strips the value tables from the generated DDL (on PostgreSQL with their history blocks) and checks, by
 name, that the parent columns missing against the golden are exactly the model's multi-coded set; it then drops those
 columns from the golden. The value tables' coded foreign keys are checked as moved (6a, to the value tables), and their
-parent foreign keys are stripped as one contiguous block whose name set equals the value tables' parent-FK names. The
+parent foreign keys are stripped as one contiguous block whose name set equals the value tables' parent-FK names, and
+(9) the foreign key indexes: one CREATE INDEX per relationship foreign key, as one block right after those foreign keys,
+and one on DVHIngestSource.DVHCurveId, each stripped by its exact text. The
 goldens stay unedited, so any other change fails (``test_a_change_outside_the_value_tables_still_fails``).
 Regeneration follows tests/fixtures/ddl/README.md.
 """
@@ -42,6 +44,8 @@ from helpers.enums import SupportedSQLServers
 from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn, column_name_for
 from sql.data_model_to_sql.foreign_keys import (
+    foreign_key_columns,
+    foreign_key_index_text,
     parent_foreign_key_name,
     parent_foreign_key_text,
     value_table_name,
@@ -275,6 +279,18 @@ def _strip_parent_foreign_keys(actual: str, model: O3DataModel, server: Supporte
     return actual[:start] + actual[end:]
 
 
+def _strip_foreign_key_indexes(actual: str, model: O3DataModel, server: SupportedSQLServers) -> str:
+    """(9): the DDL without its foreign key indexes: one block with one per relationship foreign key, and the sidecar's."""
+    columns = foreign_key_columns(model)
+    fks = re.findall(r"^ALTER TABLE \S+ ADD CONSTRAINT \S+ FOREIGN KEY \(\S+\) REFERENCES (?!StandardValuesLookup )", actual, re.M)
+    assert len(columns) == len(fks) - len(_value_tables(model)) - 1 > 0  # 1: DVHIngestSource
+    block = "".join(foreign_key_index_text(table, column, server) for table, column in columns)
+    for text in (block, foreign_key_index_text("DVHIngestSource", "DVHCurveId", server)):
+        assert actual.count(text) == 1
+        actual = actual.replace(text, "")
+    return actual
+
+
 # (golden file, CLI flags, server, occurrences of the widened lookup column line, literal BuildFlags value)
 _CASES = [
     ("o3_20250128_fixed_mssql.sql", ["-s", "mssql"], SupportedSQLServers.MSSQL, 1, "include_lookup"),
@@ -333,6 +349,7 @@ def _check_against_golden(actual: str, golden: str, flags: list[str], server: Su
     create, insert = o3_schema_version_table(_SCHEMA, server, build_flags)
 
     assert f", '{build_flags}');\n" in insert  # the literal flags, not a value computed by canonical_build_flags
+    actual = _strip_foreign_key_indexes(actual, model, server)  # (9)
     actual = _strip_value_tables(actual, model, server)  # (8): before the history blocks, which hold theirs
     if server == SupportedSQLServers.PSQL:
         assert "o3_history" not in expected and expected.count("HistoryDateTime") == _GOLDEN_TABLES

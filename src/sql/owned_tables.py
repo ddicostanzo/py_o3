@@ -6,6 +6,7 @@ import hashlib
 import os
 
 from helpers.enums import SupportedSQLServers
+from sql.data_model_to_sql.foreign_keys import foreign_key_index_name, foreign_key_index_text
 from sql.data_model_to_sql.table_generator import CustomTable
 from sql.dialects import get_dialect
 
@@ -51,6 +52,8 @@ class DVHIngestSource(CustomTable):
                         self.history_timestamp_column,
                         ]
         _id = self.dialect.identifier
+        self.foreign_key_index_name = foreign_key_index_name(self.table_name, "DVHCurveId", sql_server_type)
+        self.foreign_key_index = foreign_key_index_text(self.table_name, "DVHCurveId", sql_server_type)
         self.foreign_key_name = f"fk_{self.table_name}_DVHCurve"
         self.foreign_key = (f'ALTER TABLE {_id(self.table_name)} '
                             f'ADD CONSTRAINT {_id(self.foreign_key_name)} '

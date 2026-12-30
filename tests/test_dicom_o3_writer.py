@@ -186,7 +186,7 @@ def device_inserts(conn):
 
 class TestDVHIngestSourceDDL:
     def test_mssql_ddl_has_columns_and_period(self):
-        create, fk = dvh_ingest_source_table(SupportedSQLServers.MSSQL)
+        create, _, fk = dvh_ingest_source_table(SupportedSQLServers.MSSQL)
         assert create.startswith("CREATE TABLE DVHIngestSource")
         assert "DVHIngestSourceId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY" in create
         for col in ("DVHCurveId int NOT NULL", "Template varchar(max) NOT NULL", "ROIName varchar(max) NOT NULL",
@@ -201,7 +201,7 @@ class TestDVHIngestSourceDDL:
         assert "FOREIGN KEY (DVHCurveId) REFERENCES DVHCurve (DVHCurveId)" in fk
 
     def test_psql_ddl_builds(self):
-        create, fk = dvh_ingest_source_table(SupportedSQLServers.PSQL)
+        create, _, fk = dvh_ingest_source_table(SupportedSQLServers.PSQL)
         assert "DVHIngestSource" in create and "REFERENCES DVHCurve" in fk
 
 

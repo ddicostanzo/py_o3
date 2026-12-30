@@ -24,7 +24,7 @@ class TestDVHIngestSource:
     @pytest.mark.parametrize("server", list(SupportedSQLServers))
     def test_dvh_ingest_source_is_an_owned_table(self, server):
         table = DVHIngestSource(server)
-        assert dvh_ingest_source_table(server) == [table.sql_table(), table.foreign_key]
+        assert dvh_ingest_source_table(server) == [table.sql_table(), table.foreign_key_index, table.foreign_key]
         assert table.sql_table().startswith("CREATE TABLE DVHIngestSource (\nDVHIngestSourceId ")
 
     def test_table_generator_no_longer_defines_dvh_ingest_source(self):
