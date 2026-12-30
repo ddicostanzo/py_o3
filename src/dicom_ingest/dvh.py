@@ -2,7 +2,8 @@
 
 Entry points for the CLI:
 
-- ``read_roi_contours(rtstruct, roi_number, ref="")`` -> usable CLOSED_PLANAR contours as ``(N, 3)`` float arrays.
+- ``read_roi_contours(rtstruct, roi_number, ref="")`` -> usable CLOSED_PLANAR and CLOSEDPLANAR_XOR contours as ``(N, 3)`` float
+  arrays.
 - ``compute_slot(contours, grid, objectives, ref)`` -> ``dict`` of ``SlotResult`` field values
   (``dataclasses.replace(slot, **result)``), or ``{"skip_reason": <fixed string>}``.
 
@@ -52,7 +53,7 @@ def _log_warnings(warnings: Iterable[DVHWarning], label: str) -> None:
 def read_roi_contours(rtstruct, roi_number: int, ref: str = "") -> list[np.ndarray]:
     """Usable contours of one ROI as ``(N, 3)`` float arrays in mm (see ``rt_dvh.read_contours``).
 
-    A dropped CLOSED_PLANAR contour silently shrinks the volume, so the count is logged as a warning labelled
+    A dropped closed planar contour silently shrinks the volume, so the count is logged as a warning labelled
     ``ref`` (or ``ROI <number>``), never with the ROI name.
     """
     contour_set = read_contours(rtstruct, roi_number)
