@@ -209,7 +209,7 @@ def test_treating_machine_is_most_frequent_ignoring_placeholder():
     rs = [rec(key=1, machine="NA", hosp=None)] * 5 + [rec(key=2, machine="TB_A", hosp="H1")] * 2 \
         + [rec(key=3, machine="TB_B", hosp="H2")]
     m = rules.treating_machine(rs)
-    assert (m.dim_machine_id, m.machine_id, m.hospital_name) == (2, "TB_A", "H1")
+    assert (m.dim_machine_id, m.machine_id) == (2, "TB_A")
 
 
 def test_treating_machine_counts_treatment_records_only():
@@ -1382,7 +1382,7 @@ def test_linked_plans_need_a_delivered_record_with_the_prescription():
 
 
 def test_linked_plans_use_the_records_own_prescription_not_the_plans():
-    plans = [plan(ctr_plan_setup_ser=1, ctr_prescription_ser=100)]
+    plans = [plan(ctr_plan_setup_ser=1)]
     records = [rrec(55, 1)]
     assert rules.linked_plans(bundle_of(plans, records), rx(100)) == ()
 

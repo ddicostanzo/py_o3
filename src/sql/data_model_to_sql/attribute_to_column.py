@@ -172,19 +172,6 @@ class AttributeToSQLColumn:
         return not self._nullable
 
     @property
-    def column_nullable(self) -> str:
-        """
-        The nullability clause as SQL text, derived from ``column_spec``.
-
-        Returns
-        -------
-        str
-            ``NULL``, ``NOT NULL``, or ``NOT NULL DEFAULT '='`` (the clause plus any DEFAULT).
-        """
-        clause = 'NULL' if self._nullable else 'NOT NULL'
-        return clause if self._default is None else f'{clause} DEFAULT {self._default}'
-
-    @property
     def column_creation_text(self) -> str:
         """
         The SQL command to create the column, rendered from ``column_spec``.

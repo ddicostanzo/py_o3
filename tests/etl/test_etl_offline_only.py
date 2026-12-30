@@ -10,7 +10,7 @@ import re
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import create_tables, create_value_tables
+from api.workflow import create_tables, value_table_creators
 from etl.manifest import load_semantic_manifest
 from etl.mapping.crosswalk import Crosswalk
 from etl.pipeline.extractor import Extractor
@@ -142,7 +142,8 @@ class TestRealArtifactExport:
         # The tables a mapping line can name: the key element tables and the value tables of the multi-coded
         # attributes (#270), such as RTTreatedPlanDetailsXRT_Technique.
         tables = _ddl_tables(create_tables(o3, SupportedSQLServers.MSSQL, True)
-                             | create_value_tables(o3, SupportedSQLServers.MSSQL, True))
+                             | {c.table_name: c.sql_table()
+                                for c in value_table_creators(o3, SupportedSQLServers.MSSQL, True)})
         return o3, registry, manifest, confirmed, tables
 
     def test_every_entry_point_exports_mapped_extract_sql(self, artifacts, tmp_path):

@@ -585,7 +585,7 @@ class _Builder:
                     raise MigrationScriptError(f"toggle {toggle.table}.{toggle.old} keeps its name: only a plain <-> "
                                                f"multi toggle decided new_empty can be scripted")
                 self._retire(toggle.table, old_col, copy=False)
-                self._add_stored(toggle.table, old_col, new_col)
+                self._add(toggle.table, new_col)  # a NOT NULL target takes its backfills value
             elif decision == "copy":
                 old_col = self._oc(toggle.table, toggle.old)
                 self._rename(toggle.table, old_col, toggle.new)
@@ -644,7 +644,7 @@ class _Builder:
                                            f"copy)")
             old_col, new_col = self._oc(flip.table, flip.column), self._nc(flip.table, flip.column)
             self._retire(flip.table, old_col, copy=decision == "copy")
-            self._add_stored(flip.table, old_col, new_col)
+            self._add(flip.table, new_col)  # a NOT NULL target takes its backfills value
         for table in self.dropped_tables:
             self.touched.add(table)
             self.guard_tables.add(table)
@@ -683,18 +683,6 @@ class _Builder:
             self.ddl_drop.append(f"ALTER TABLE {_t(table)} DROP COLUMN {_q(old_col.name)};")
         else:
             self._aside(table, old_col)
-
-    def _add_stored(self, table: str, old_col: ColumnDef, new_col: ColumnDef) -> None:
-        """
-        Add the new storage after ``_retire``.
-
-        A single column that follows a value table (a multi -> single flip or a same-name multi -> plain toggle) is
-        added as any added column is: a NOT NULL target takes its ``backfills`` value (``WITH VALUES``, current and
-        history rows) and a ``nullable`` entry adds it NULL (``_add``); validation requires the entry, and without one
-        ``_add`` raises, so the script fails closed. The old codes stay in the set-aside value table (``copy`` proved
-        there are none).
-        """
-        self._add(table, new_col)
 
     @staticmethod
     def _object_names(table: str) -> tuple[str, str, str]:

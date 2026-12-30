@@ -9,7 +9,6 @@ from helpers.validate_sql_server_type import check_sql_server_type
 from sql.column_spec import ColumnSpec, render_column
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn
 from sql.data_model_to_sql.relationship_to_column import ChildRelationshipToColumn
-from sql.dialect import SQLDialect
 from sql.dialects import get_dialect
 
 if TYPE_CHECKING:
@@ -23,31 +22,19 @@ class SQLTable:
     and attributes to use to create the SQL command.
     """
 
-    def __init__(self, sql_server_type: SupportedSQLServers | SQLDialect):
+    def __init__(self, sql_server_type: SupportedSQLServers):
         """
         Instantiates a new instance of the SQLTable class.
 
         Parameters
         ----------
-        sql_server_type: SupportedSQLServers | SQLDialect
-            the SQL server type to use, or a pre-built SQLDialect instance
+        sql_server_type: SupportedSQLServers
+            the SQL server type to use
         """
 
-        if isinstance(sql_server_type, SQLDialect):
-            self.dialect = sql_server_type
-            if self.dialect.name == "MSSQL":
-                self.sql_server_type = SupportedSQLServers.MSSQL
-            elif self.dialect.name == "PSQL":
-                self.sql_server_type = SupportedSQLServers.PSQL
-            else:
-                raise ValueError(
-                    f"Unknown dialect name: {self.dialect.name!r}. "
-                    f"Expected 'MSSQL' or 'PSQL'."
-                )
-        else:
-            check_sql_server_type(sql_server_type)
-            self.sql_server_type = sql_server_type
-            self.dialect = get_dialect(sql_server_type)
+        check_sql_server_type(sql_server_type)
+        self.sql_server_type = sql_server_type
+        self.dialect = get_dialect(sql_server_type)
 
         self.table_name = None
         self.columns = []

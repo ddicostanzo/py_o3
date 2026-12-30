@@ -595,7 +595,6 @@ class DwhReader:
             planned_machine_id=planned.machine_id,
             planned_machine_hospital_name=planned.hospital_name,
             hstry_datetime=row[15],
-            ctr_prescription_ser=_int(row[17]),
         )
 
     def _record(self, row: Sequence[Any]) -> TreatmentRecord:

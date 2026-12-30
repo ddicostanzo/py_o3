@@ -18,7 +18,6 @@ from api.data_model import O3DataModel
 from api.workflow import (
     _check_psql_ddl_names,
     coded_foreign_key_constraints,
-    create_value_tables,
     ddl_commands,
     value_table_creators,
     value_table_parent_foreign_keys,
@@ -231,7 +230,7 @@ class TestValueTableForeignKeys:
             assert statement in ddl[server]
         creator = creators[0]
         assert CodedForeignKey(creator.table_name, creator.column_name, server).column_creation_text in ddl[server]
-        assert create_value_tables(model, server, True)[creator.table_name] in ddl[server]
+        assert creator.sql_table() in ddl[server]
 
 
 class TestCodedColumnsAndTheLookupLimit:

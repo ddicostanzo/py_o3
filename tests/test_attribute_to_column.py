@@ -193,6 +193,11 @@ class TestSetDateDataType:
         assert col.column_data_type == "Date"
 
 
+def _nullability(col):
+    """``(nullable, default)`` of the column as the DDL and the migration snapshot read them."""
+    return col.column_spec.nullable, col.column_spec.default
+
+
 # ---------------------------------------------------------------------------
 # Nullable logic tests
 # ---------------------------------------------------------------------------
@@ -202,17 +207,17 @@ class TestNullableAlwaysNullable:
     def test_yes_is_null(self):
         attr = _make_attribute(allow_null="Yes")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_true_bool_is_null(self):
         attr = _make_attribute(allow_null=True)
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_secondary_cancer_is_null(self):
         attr = _make_attribute(allow_null="Yes, if diagnosis is for secondary cancer")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
 
 class TestNullableAlwaysNotNull:
@@ -221,13 +226,13 @@ class TestNullableAlwaysNotNull:
     def test_no_is_not_null(self):
         attr = _make_attribute(allow_null="No")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
     @pytest.mark.parametrize("server", [SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL])
     def test_default_to_equalto_is_not_null_default_equals(self, server):
         attr = _make_attribute(allow_null="No, Default to EqualTo")
         col = AttributeToSQLColumn(attr, False, server)
-        assert col.column_nullable == "NOT NULL DEFAULT '='"
+        assert _nullability(col) == (False, "'='")
         assert col.column_creation_text.endswith("NOT NULL DEFAULT '='")
 
 
@@ -239,42 +244,42 @@ class TestNullablePHIDependent:
             allow_null="No for systems alloing PHI. Yes for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
     def test_alloing_typo_phi_not_allowed(self):
         attr = _make_attribute(
             allow_null="No for systems alloing PHI. Yes for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_allowing_phi_allowed(self):
         attr = _make_attribute(
             allow_null="No for systems allowing PHI. Yes for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
     def test_allowing_phi_not_allowed(self):
         attr = _make_attribute(
             allow_null="No for systems allowing PHI. Yes for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_reverse_phi_dependent_phi_allowed(self):
         attr = _make_attribute(
             allow_null="Yes for systems allowing PHI. No for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_reverse_phi_dependent_phi_not_allowed(self):
         attr = _make_attribute(
             allow_null="Yes for systems allowing PHI. No for systems not allowing PHI"
         )
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
 
 class TestNullableMRNOverride:
@@ -283,12 +288,12 @@ class TestNullableMRNOverride:
     def test_mrn_phi_allowed_not_null(self):
         attr = _make_attribute(string_code="Patient_MRN", allow_null="Yes")
         col = AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
     def test_mrn_phi_not_allowed_null(self):
         attr = _make_attribute(string_code="Patient_MRN", allow_null="Yes")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
 
 class TestNullableAnonPatIDOverride:
@@ -297,12 +302,12 @@ class TestNullableAnonPatIDOverride:
     def test_anonpatid_phi_allowed_null(self):
         attr = _make_attribute(string_code="Patient_AnonPatID", allow_null="No")
         col = AttributeToSQLColumn(attr, True, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NULL"
+        assert _nullability(col) == (True, None)
 
     def test_anonpatid_phi_not_allowed_not_null(self):
         attr = _make_attribute(string_code="Patient_AnonPatID", allow_null="No")
         col = AttributeToSQLColumn(attr, False, SupportedSQLServers.MSSQL)
-        assert col.column_nullable == "NOT NULL"
+        assert _nullability(col) == (False, None)
 
 
 class TestNullableUnknownWording:
@@ -331,12 +336,12 @@ class TestNullablePatientIdentifierRule:
     """The patient-identifier rule wording is resolved only by the string-code overrides (#46)."""
 
     @pytest.mark.parametrize("code, phi_allowed, expected", [
-        ("Patient_MRN", True, "NOT NULL"), ("Patient_MRN", False, "NULL"),
-        ("Patient_AnonPatID", True, "NULL"), ("Patient_AnonPatID", False, "NOT NULL"),
+        ("Patient_MRN", True, False), ("Patient_MRN", False, True),
+        ("Patient_AnonPatID", True, True), ("Patient_AnonPatID", False, False),
     ])
     def test_override_resolves_rule_wording(self, code, phi_allowed, expected):
         attr = _make_attribute(string_code=code, allow_null=_PATIENT_ID_RULE)
-        assert AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
+        assert _nullability(AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL)) == (expected, None)
 
     def test_rule_wording_on_renamed_mrn_code_raises(self):  # 2022-era string code
         attr = _make_attribute(string_code="PatientMRN", allow_null=_PATIENT_ID_RULE)
@@ -364,14 +369,14 @@ class TestBuildableSchemasNullability:
             for attr in ke.list_attributes:
                 for phi_allowed in (True, False):
                     col = AttributeToSQLColumn(attr, phi_allowed, SupportedSQLServers.MSSQL)  # raises if unknown
-                    assert (col.column_nullable in {"NULL", "NOT NULL", "NOT NULL DEFAULT '='"}
-                            or re.fullmatch(r"NOT NULL DEFAULT 'O3_\d{7}_\d{5}'", col.column_nullable))
+                    nullable, default = _nullability(col)
+                    assert default is None or (not nullable and re.fullmatch(r"'(=|O3_\d{7}_\d{5})'", default))
 
-    @pytest.mark.parametrize("phi_allowed, expected", [(True, "NOT NULL"), (False, "NULL")])
+    @pytest.mark.parametrize("phi_allowed, expected", [(True, False), (False, True)])
     def test_mrn_nullability_follows_phi(self, buildable_model, phi_allowed, expected):
         mrn = next(a for ke in buildable_model.key_elements.values() for a in ke.list_attributes
                    if a.string_code == "Patient_MRN")
-        assert AttributeToSQLColumn(mrn, phi_allowed, SupportedSQLServers.MSSQL).column_nullable == expected
+        assert _nullability(AttributeToSQLColumn(mrn, phi_allowed, SupportedSQLServers.MSSQL)) == (expected, None)
 
 
 def _member(value_name, numeric_code):
@@ -438,7 +443,6 @@ class TestEqualToDefault:
         assert col.column_spec.default == f"'{StandardValueCodes(model).code_for(attr.string_code, name)}'"
         assert col.column_spec.nullable is False
         assert col.column_spec.default == f"'{code}'"
-        assert col.column_nullable == f"NOT NULL DEFAULT '{code}'"
 
     @pytest.mark.parametrize("name", ["=", "EqualTo", "equalto", "EQUALTO"])
     def test_member_name_is_matched_case_insensitively(self, name):

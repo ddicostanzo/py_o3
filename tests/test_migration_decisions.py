@@ -20,7 +20,7 @@ from migrations.decisions import (
     sha256_of,
     write_decisions,
 )
-from migrations.diff import MigrationDiff, Toggle, TypeChange, classify_diff, compare_columns, snapshot_model
+from migrations.diff import MigrationDiff, Toggle, classify_diff, compare_columns, snapshot_model
 from tests.schema_builders import _attr, _ke
 
 RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
@@ -416,12 +416,6 @@ class TestRefusals:
         backfill = {"table": "SYNTHETICC", "column": "SYNTHETICP2Id", "value": "1", "reason": "r"}
         _refused(_dec(tables=[no], removals=removals, backfills=[backfill]), old, new,
                  "new NOT NULL foreign key column' has no safe mapping: SYNTHETICC.SYNTHETICP2Id")
-
-    def test_change_kind_with_no_ddl_mapping(self, monkeypatch):
-        old, new = _pair([_a("A", 1)], [_a("A", 1)])
-        odd = MigrationDiff(type_changes=(TypeChange(T, "A", "xml", "geometry", "spatial_remap"),))
-        monkeypatch.setattr(decisions_module, "classify_diff", lambda o, n: odd)
-        _refused(_dec(), old, new, "spatial_remap", "no DDL mapping", f"{T}.A")
 
     def test_same_name_toggle_has_no_ddl_mapping(self, monkeypatch):
         old, new = _pair([_a("A", 1)], [_a("A", 1)])

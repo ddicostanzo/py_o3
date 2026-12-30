@@ -80,7 +80,6 @@ class PlanRecord:
     planned_machine_id: str | None = None
     planned_machine_hospital_name: str | None = None
     hstry_datetime: datetime | None = None
-    ctr_prescription_ser: int | None = None  # via FactTreatmentHistory; used by the Prescription/Phase stage (5.8)
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,6 @@ from pathlib import Path
 from migrations.diff import (
     CROSS_FAMILY,
     NARROWING,
-    WIDENING,
     ColumnDiff,
     ColumnRef,
     MigrationDiff,
@@ -48,8 +47,6 @@ TOGGLE_DECISIONS = ("copy", "new_empty", TODO)
 TYPE_DECISIONS = ("convert", "new_empty", TODO)
 REMOVAL_DECISIONS = ("drop", "keep", TODO)
 FLIP_DECISIONS = ("new_empty", "copy", TODO)
-# Type-change categories the DDL mapping covers (widening needs no decision but is ALTER COLUMN).
-DDL_TYPE_CATEGORIES = (CROSS_FAMILY, NARROWING, WIDENING)
 # A type change needs a decision only in these categories.
 _DECIDED_CATEGORIES = (CROSS_FAMILY, NARROWING)
 # Sentinel values for a coded backfill, in priority order.
@@ -523,14 +520,6 @@ def check_decisions(decisions: dict, old: SchemaSnapshot, new: SchemaSnapshot) -
 
     diff = _effective_diff(old, new, raw, accepted_tables)
 
-    # ---- change kinds with no DDL mapping
-    for t in diff.type_changes:
-        if t.category not in DDL_TYPE_CATEGORIES:
-            problems.add(f"change kind '{t.category}' has no DDL mapping: type change {t.table}.{t.column}")
-    for item in (*diff.rename_candidates, *diff.toggles):
-        category = item.comparison.type_category
-        if category is not None and category not in DDL_TYPE_CATEGORIES:
-            problems.add(f"change kind '{category}' has no DDL mapping: {item.table}.{item.old} -> {item.new}")
     toggle_entries = decisions.get("toggles")
     same_name_new_empty = {(e["table"], e["from"]) for e in (toggle_entries if isinstance(toggle_entries, list) else [])
                            if isinstance(e, dict) and isinstance(e.get("table"), str) and isinstance(e.get("from"), str)

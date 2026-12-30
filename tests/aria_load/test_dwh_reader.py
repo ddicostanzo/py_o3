@@ -43,7 +43,7 @@ def _kind(sql: str) -> str:
         return "patients"
     if "il.LookupDescriptionENU" in sql:
         return "courses"
-    if "link.ctrPrescriptionSer" in sql:
+    if "link.DimPlanMachineID" in sql:
         return "plans"
     if "FROM DWH.FactTreatmentHistory th\nJOIN" in sql:
         return "records"
@@ -112,11 +112,11 @@ def course_row(pid=101, ser=7001, cid="SYNTHETIC_COURSE", intent="Curative", sit
 
 def plan_row(pid=101, ser=9001, course=7001, **kw):
     base = dict(sid="SYNTHETIC_PLAN", uid="1.2.SYNTHETIC", intent="CURATIVE", ttype="Linac", tech="", rtt="STATIC",
-                emode="6X", vol="PTV", dose=24.0, nfx=3, nfx_t=3, orient="HFS", hstry=T0, pmach=301, rx=8001)
+                emode="6X", vol="PTV", dose=24.0, nfx=3, nfx_t=3, orient="HFS", hstry=T0, pmach=301)
     base.update(kw)
     return (pid, ser, course, base["sid"], base["uid"], base["intent"], base["ttype"], base["tech"], base["rtt"],
             base["emode"], base["vol"], base["dose"], base["nfx"], base["nfx_t"], base["orient"], base["hstry"],
-            base["pmach"], base["rx"])
+            base["pmach"])
 
 
 def record_row(pid=101, plan=9001, t=T0, status="Treated", dtype="TREATMENT", rtype="X", energy=6000.0, fx=1,
@@ -303,10 +303,11 @@ class TestSqlText:
     def test_plan_and_record_fields_the_rules_need(self):
         plans = queries.plans_query(1)
         for column in ("EnergyMode", "VolumeId", "PrimaryRefPointPlanned", "NoFractions", "NoFractionsTreated",
-                       "TreatmentOrientation", "ctrPrescriptionSer", "DimPlanMachineID"):
+                       "TreatmentOrientation", "DimPlanMachineID"):
             assert column in plans, column
         records = queries.treatment_records_query(1)
-        for column in ("NominalEnergy", "RadiationType", "FractionNumber", "TreatmentDeliveryType", "RecordStatus"):
+        for column in ("NominalEnergy", "RadiationType", "FractionNumber", "TreatmentDeliveryType", "RecordStatus",
+                       "ctrPrescriptionSer"):
             assert column in records, column
         assert "PostalCode" in queries.patients_query(1) and "fp.DimLocationID" in queries.patients_query(1)
         assert "ClinicalTrial" in queries.patients_query(1) and "PatientLanguage" in queries.patients_query(1)
@@ -876,7 +877,7 @@ class TestBundles:
                                                     cause="", race="Asian")],
             courses=[course_row(101, 7001), course_row(101, 7002, "SYNTHETIC_C2", intent=None, site=None, icd=None,
                                                        scheme=None), course_row(102, 7003)],
-            plans=[plan_row(101, 9001, 7001), plan_row(101, 9002, 7002, pmach=None, rx=None, dose=None, nfx=None,
+            plans=[plan_row(101, 9001, 7001), plan_row(101, 9002, 7002, pmach=None, dose=None, nfx=None,
                                                        nfx_t=None, ttype="Brachy"),
                    plan_row(102, 9003, 7003, pmach=302, dose=Decimal("30.00"), nfx=10, nfx_t=10)],
             records=[record_row(101, 9001, T0, fx=1), record_row(101, 9001, T0 + timedelta(days=1), fx=2, mach=302),
@@ -923,17 +924,17 @@ class TestBundles:
         assert (bare.intent_label, bare.dx_site_label, bare.primary_icd_code, bare.primary_icd_scheme) == (
             None, None, None, None)
 
-    def test_plan_fields_decimal_and_prescription_link_and_planned_machine(self):
+    def test_plan_fields_decimal_and_planned_machine(self):
         first, second = list(reader_for(self._conn()).read_bundles([101, 102]))
         plan, brachy = first.plans
         assert plan.primary_ref_point_planned == Decimal("24.0") and isinstance(plan.primary_ref_point_planned, Decimal)
-        assert (plan.no_fractions, plan.no_fractions_treated, plan.ctr_prescription_ser) == (3, 3, 8001)
+        assert (plan.no_fractions, plan.no_fractions_treated) == (3, 3)
         assert (plan.volume_id, plan.energy_mode, plan.treatment_orientation, plan.rt_treatment_technique) == (
             "PTV", "6X", "HFS", "STATIC")
         assert plan.treatment_technique is None  # blank text
         assert (plan.planned_machine_id, plan.planned_machine_hospital_name) == ("TB_SD_2022", "SYNTHETIC_HOSPITAL")
         assert brachy.treatment_type == "Brachy" and brachy.primary_ref_point_planned is None
-        assert (brachy.planned_machine_id, brachy.ctr_prescription_ser, brachy.no_fractions) == (None, None, None)
+        assert (brachy.planned_machine_id, brachy.no_fractions) == (None, None)
         assert second.plans[0].primary_ref_point_planned == Decimal("30.00")
         assert second.plans[0].planned_machine_id == "NA"  # the placeholder machine is passed through for the rules
 

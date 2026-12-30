@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import create_tables, create_value_tables
+from api.workflow import create_tables, value_table_creators
 from etl.mapping.mapping_store import CrosswalkEntry
 from etl.pipeline.extractor import ExtractQuery
 from etl.pipeline.loader import Loader, TargetMapping
@@ -163,7 +163,8 @@ class TestAC18ColumnNamesMatchDDL:
 
     @pytest.fixture(scope="class")
     def value_ddl_columns(self, model):
-        return _ddl_columns(create_value_tables(model, SupportedSQLServers.MSSQL, True))
+        return _ddl_columns({c.table_name: c.sql_table()
+                             for c in value_table_creators(model, SupportedSQLServers.MSSQL, True)})
 
     def test_every_attribute_matches_ddl(self, model, ddl_columns, value_ddl_columns):
         loader = Loader(model)
