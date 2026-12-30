@@ -1,7 +1,6 @@
 """Workflow functions for O3 model creation, SQL generation, and file output."""
 from __future__ import annotations
 
-import logging
 import os
 import warnings
 
@@ -347,14 +346,16 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     Raises
     ------
     ValueError
-        on SQL Server, when more than 253 foreign keys would reference StandardValuesLookup (SQL Server cannot MERGE
-        into such a table); on PostgreSQL, when two names collide or one is over 63 bytes; on either, when any two
+        when a ChildElement-Of relationship names a parent that is not a key element of the model; on SQL Server, when
+        more than 253 foreign keys would reference StandardValuesLookup (SQL Server cannot MERGE into such a table); on
+        PostgreSQL, when two names collide or one is over 63 bytes; on either, when any two
         objects (tables, history tables, constraints, value tables or not) would share a name, compared ignoring
         case (#270 D6, #272 SP-3)
     """
     if include_lookup is not None:
         warnings.warn("ddl_commands(include_lookup=...) is deprecated and ignored: StandardValuesLookup is always "
                       "included", DeprecationWarning, stacklevel=2)
+    _check_relationships(model)
     commands = history_preamble(sql_type) + list(create_tables(model, sql_type, phi_allowed).values())
     value_tables = value_table_creators(model, sql_type, phi_allowed)
     commands.extend(creator.sql_table() for creator in value_tables)  # after the key element tables they reference
@@ -489,6 +490,37 @@ class _NameRegistry:
                          f"({self._note})")
 
 
+def _check_relationships(model: O3DataModel) -> None:
+    """
+    Refuse a foreign key to a table the build does not create, and warn about a ChildElement-Of row that is ignored
+    because it names neither side as the key element it is listed under
+
+    Parameters
+    ----------
+    model: O3DataModel
+        the model to check
+
+    Raises
+    ------
+    ValueError
+        naming every (child -> parent) pair whose parent is not a key element
+    """
+    tables = {leave_only_letters_numbers_or_underscore(ke.string_code) for ke in model.key_elements.values()}
+    missing: dict[str, None] = {}  # an ordered set
+    for ke in model.key_elements.values():
+        for rel in ke.child_of_relationships:
+            if leave_only_letters_numbers_or_underscore(rel.predicate_element) not in tables:
+                missing[f"{rel.subject_element} -> {rel.predicate_element}"] = None
+        for rel in ke.relationships:
+            if (rel.relationship_category == "ChildElement-Of"
+                    and ke.string_code not in (rel.subject_element, rel.predicate_element)):
+                warnings.warn(f"{ke.string_code}: the relationship {rel.subject_element} -> {rel.predicate_element} "
+                              f"does not name {ke.string_code} and is ignored", UserWarning, stacklevel=3)
+    if missing:
+        raise ValueError(f"the schema has relationships to parents that are not key elements: {', '.join(missing)}; "
+                         "build from the corrected _Fixed file of this release (src/Resources), or correct the schema")
+
+
 def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed: bool,
                              value_tables: list[ValueTableCreator], *, include_patient_hash: bool) -> None:
     """
@@ -599,58 +631,6 @@ def create_model(file_location: str, clean: bool) -> O3DataModel:
             the instantiated data model
     """
     return O3DataModel(file_location, clean=clean)
-
-
-def get_table_names_from_relationships(model: O3DataModel) -> tuple[set[str], set[str], set[str]]:
-    """
-    Gets the table names and relationships from the data model
-
-    Parameters
-    ----------
-    model: O3DataModel
-        the data model to accrue the relationships from
-
-    Returns
-    -------
-        tuple[set[str], set[str], set[str]]
-            a tuple with the subject names, predicate names, and relationship categories as sets
-    """
-    subject_names = set()
-    predicate_names = set()
-    relationship_categories = set()
-
-    for ke in model.key_elements.values():
-        for rel in ke.relationships:
-            subject_names.add(rel.subject_element)
-            predicate_names.add(rel.predicate_element)
-            relationship_categories.add(rel.relationship_category)
-
-    return subject_names, predicate_names, relationship_categories
-
-
-def validate_names_in_relationships(subject: set[str], predicate: set[str], model: O3DataModel) -> None:
-    """
-    Validates the key elements in the table names to be sure they exist
-
-    Parameters
-    ----------
-    subject: set[str]
-        the subject table names
-    predicate: set[str]
-        the predicate table names
-    model: O3DataModel
-        the model to validate the tables against
-
-    Returns
-    -------
-        None
-    """
-    for ke in model.key_elements.values():
-        if ke.string_code not in subject:
-            logging.warning(f"String Code {ke.string_code} not in subject table names")
-
-        if ke.string_code not in predicate:
-            logging.warning(f"String Code {ke.string_code} not in predicate table names")
 
 
 def foreign_key_constraints(model: O3DataModel, sql_type: SupportedSQLServers) -> list[str]:

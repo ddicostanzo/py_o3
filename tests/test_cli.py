@@ -97,6 +97,38 @@ class TestMainErrorHandling:
             os.unlink(path)
 
 
+    @pytest.mark.parametrize("text", ['{"a": 1}', "[1]", "[null]", "5", "null", '[{"KeyElementName": "x"}]'])
+    def test_json_that_is_no_o3_schema_returns_1(self, tmp_path, capsys, text):
+        schema, out = tmp_path / "s.json", tmp_path / "o.sql"
+        schema.write_text(text)
+        assert main(["-i", str(schema), "-o", str(out)]) == 1
+        assert "Failed to parse input schema" in capsys.readouterr().err
+        assert not out.exists()
+
+    def test_a_schema_without_key_elements_returns_1(self, tmp_path, capsys):
+        schema, out = tmp_path / "s.json", tmp_path / "o.sql"
+        schema.write_text("[]")
+        assert main(["-i", str(schema), "-o", str(out)]) == 1
+        assert "holds no key elements" in capsys.readouterr().err
+        assert not out.exists()
+
+    def test_output_equal_to_input_is_refused_and_keeps_the_schema(self, tmp_path, capsys):
+        schema = tmp_path / "s.json"
+        with open(_SCHEMA_PATH, "rb") as f:
+            schema.write_bytes(f.read())
+        before = schema.read_bytes()
+        assert main(["-i", str(schema), "-o", str(tmp_path / "." / "s.json")]) == 1
+        assert "--output is the input schema file" in capsys.readouterr().err
+        assert schema.read_bytes() == before
+
+    def test_the_raw_2026_release_is_refused(self, tmp_path, capsys):
+        out = tmp_path / "o.sql"
+        raw = os.path.join(os.path.dirname(_SCHEMA_PATH), "O3_20261106.json")
+        assert main(["-i", raw, "-o", str(out)]) == 1
+        assert "DiagnosisAndStaging" in capsys.readouterr().err
+        assert not out.exists()
+
+
 class TestMainIntegration:
     @pytest.mark.skipif(
         not os.path.exists(_SCHEMA_PATH),

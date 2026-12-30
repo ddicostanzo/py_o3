@@ -88,7 +88,7 @@ src/
   Resources/
     O3_20261106_Fixed.json     # Current O3 schema (2026-11-06, fixed by tools/fix_o3_schema.py); the default
     O3_20261106_Fixed.md       # What the fix script changed and why
-    O3_20261106.json           # O3 schema (Nov 2026, raw download)
+    O3_20261106.json           # O3 schema (Nov 2026, raw download; refused by the build: 3 missing parents)
     migrations/                # Committed decisions files NNNN_<from>_to_<to>.json (only a README ships)
     O3_20250709.json           # O3 schema (Jul 2025, raw download)
     O3_20250128_Fixed.json     # Fixed O3 schema (Jan 2025)

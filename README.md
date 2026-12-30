@@ -235,7 +235,12 @@ uv run py-o3 -i src/Resources/O3_20261106_Fixed.json -o Sql_Commands/o3.sql [-s 
 
 The build flags are recorded in `O3SchemaVersion.BuildFlags`, next to the schema file's name and SHA-256;
 `include_lookup` is always among them. Migration scripts must be generated with the same flags. Exit code: 0 on
-success, 1 when the schema cannot be read or the DDL cannot be built or written.
+success, 1 when the schema cannot be read or the DDL cannot be built or written, or when `-o` is the `-i` file.
+
+A build is refused when a `ChildElement-Of` relationship names a parent that is not a key element: its foreign key would
+reference a table that does not exist. The raw 2026-11-06 download (`O3_20261106.json`) is such a schema; build from
+`O3_20261106_Fixed.json`. A `ChildElement-Of` row that does not name the key element it is listed under is ignored, with
+a warning on stderr.
 
 On SQL Server, a build fails when more than 253 foreign keys would reference `StandardValuesLookup` (SQL Server cannot
 `MERGE` into such a table, and `--refresh-lookup` and the migration steps `MERGE`); the 2026-11-06 fixed schema has
