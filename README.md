@@ -717,8 +717,8 @@ tool exits. The record carries counts and fixed labels only, like `--report`: no
 
 Run `load-aria` before `ingest-dicom`: `ingest-dicom` only matches rows that already exist. Never run the two at the
 same time; that is unsupported. If a run of each overlaps on the same plan anyway, both take `UPDLOCK, HOLDLOCK` locks
-(`load-aria` on the parent row of a value set, `ingest-dicom` on each `RTTreatedPlanDetailsXRT` row of the plan) and
-SQL Server can pick one of them as the deadlock victim (error 1205). That fails loud and nothing is half written: the
+(`load-aria` on the parent row of a value set, `ingest-dicom` on the `RTTreatedPlan` row and on each
+`RTTreatedPlanDetailsXRT` row of the plan) and SQL Server can pick one of them as the deadlock victim (error 1205). That fails loud and nothing is half written: the
 victim's patient (`load-aria`) or plan (`ingest-dicom`) is rolled back and reported as a database error. Run it again.
 
 `RTTreatedPlan.PatientPositionId` is a shared column, and the Delivery Device of `RTTreatedPlanDetailsXRT` is a shared
@@ -893,6 +893,13 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   `machine not in delivery device map, EBRT row skipped`, and a plan with no XRT row warns
   `no EBRT row for plan, skipped`. `ingest-dicom` wins over `load-aria` here: `load-aria` leaves a set that
   `ingest-dicom` changed alone (see [Run order](#run-order)).
+- A plan is ingested again without rewriting what did not change. The writer locks the plan row
+  (`UPDLOCK, HOLDLOCK`), reads what is stored and compares it in three parts: the `RTTreatedPlan` columns it sets, the
+  structure set with its structures, and the DVH rows (`DVHCurve`, `DVHIngestSource`, `DVHMetric`). An equal part is
+  left alone: same row ids, no history row, and `HistoryUser` still names the last run that changed it. When anything
+  in the structure or DVH part differs, all rows of that part are deleted and inserted again. Numbers are compared at
+  the 9 decimals of their columns, text exactly, so a name the database code page cannot hold is rewritten on every
+  run. The log, the report and the plan status do not say whether a part was rewritten.
 - Before the first plan, a real run (not `--dry-run`) probes the O3 database on one short connection, with the same
   checks `load-aria` runs (see its preflight table): the newest `O3SchemaVersion` row has the SHA-256 of
   `O3_20261106_Fixed.json` (`ingest-dicom` does not require `phi_allowed` in its `BuildFlags`), `Patient` and

@@ -8,8 +8,10 @@ import logging
 import re
 import subprocess
 import sys
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from api.standard_value_codes import StandardValueCodes, UnknownStandardValue
@@ -93,8 +95,8 @@ class FakeCursor:
 
 class FakeConnection:
     def __init__(self, patients=((7,),), plans=((11, 7),), rowcount=1, raise_on=(), xrt_ids=((21,),),
-                 device_set=()):
-        self.script = [("FROM Patient", list(patients)), ("FROM RTTreatedPlan p", list(plans)),
+                 device_set=(), stored=()):
+        self.script = [*stored, ("FROM Patient", list(patients)), ("FROM RTTreatedPlan p", list(plans)),
                        ("FROM RTTreatedPlanDetailsXRT WHERE RTTreatedPlanId", list(xrt_ids)),
                        (f"FROM {coded_values.DELIVERY_DEVICE_VALUE_TABLE} WHERE", [(code,) for code in device_set])]
         self.rowcount = rowcount
@@ -922,11 +924,135 @@ class TestDvh:
         assert outcome.status is PlanStatus.WRITTEN and outcome.reasons == []
 
 
+# --- an unchanged plan is not rewritten ------------------------------------------------------------------------
+
+PLAN_KEY, STRUCTURE_KEY = "FROM RTTreatedPlan WITH", "FROM RTPlanningStructureSet LEFT JOIN"
+CURVE_KEY, METRIC_KEY = "FROM DVHCurve LEFT JOIN", "FROM DVHMetric"
+
+
+def _as_stored(row):
+    """The row as pyodbc reads it back: a float bound to a decimal(19,9) column comes back as a Decimal."""
+    return tuple(Decimal(repr(v)).quantize(Decimal("1e-9"), rounding=ROUND_HALF_UP) if isinstance(v, float) else v
+                 for v in row)
+
+
+def _stored_rows(conn):
+    """What the writer's reads return once the rows ``conn`` wrote are in the database, by the key of each read."""
+    (plan,) = [e[2][:-2] for e in sql_starting(conn, "UPDATE RTTreatedPlan SET")]
+    (label, uid) = sql_starting(conn, "INSERT INTO RTPlanningStructureSet")[0][2][1:3]
+    structures = [(label, uid, *e[2][1:4], 101) for e in sql_starting(conn, "INSERT INTO RTPlanningStructure (")]
+    curves = [e[2][1:-1] for e in sql_starting(conn, "INSERT INTO DVHCurve")]
+    sides = [e[2][1:-1] for e in sql_starting(conn, "INSERT INTO DVHIngestSource")]
+    metrics = [e[2][1:-1] for e in sql_starting(conn, "INSERT INTO DVHMetric")]
+    return {PLAN_KEY: [_as_stored(plan)], STRUCTURE_KEY: structures, METRIC_KEY: [_as_stored(m) for m in metrics],
+            CURVE_KEY: [_as_stored(c + s) for c, s in zip(curves, sides, strict=True)]}
+
+
+def _slots():
+    return [make_slot("PTV", 3, metrics={"D95%[cGy]": 4800.123456789012, "D0.03cc[cGy]": None}, volume_cc=1 / 3),
+            make_slot("Rectum", 1, skip_reason="outside dose grid", min_dose=None, curve=None, volume_cc=None),
+            make_slot("Bladder", 2, group_name="Bladder")]
+
+
+def _written(conn):
+    """The tables a run wrote, without the Delivery Device set (it has its own compare)."""
+    return {re.match(r"(?:INSERT INTO|DELETE FROM|UPDATE) (\w+)", e[1]).group(1) for e in conn.writes} - {DEVICE_TABLE}
+
+
+DVH_TABLES = {"DVHCurve", "DVHIngestSource", "DVHMetric"}
+STRUCTURE_TABLES = {"RTPlanningStructureSet", "RTPlanningStructure"}
+
+
+class TestUnchangedPlan:
+    @staticmethod
+    def _second(change=None, facts=None, slots=None):
+        """The second run of one plan against the rows of the first, after ``change(rows)``."""
+        _, first = run(slots=_slots())
+        assert _written(first) == {"RTTreatedPlan"} | STRUCTURE_TABLES | DVH_TABLES
+        rows = _stored_rows(first)
+        if change is not None:
+            change(rows)
+        return run(facts, _slots() if slots is None else slots, stored=list(rows.items()))
+
+    def test_an_identical_second_run_writes_nothing_and_logs_and_returns_the_same(self, caplog):
+        caplog.set_level(logging.INFO)
+        first, _ = run(slots=_slots())
+        messages = [r.getMessage() for r in caplog.records]
+        assert sum("skipped, nothing written" in m for m in messages) == 1
+        assert sum("metric has no value" in m for m in messages) == 1
+        caplog.clear()
+        run(slots=_slots())  # the rows of _second's first run
+        caplog.clear()
+        second, conn = self._second()
+        assert _written(conn) == set()
+        assert (second.status, second.reasons) == (first.status, first.reasons) == (PlanStatus.PARTIAL,
+                                                                                    ["1 slot(s) skipped"])
+        assert [r.getMessage() for r in caplog.records][-len(messages):] == messages
+        assert "commit" in conn.kinds()
+
+    def test_the_plan_row_is_locked_before_anything_of_the_plan_is_compared(self):
+        """The skipped UPDATE used to serialise two ingests of one plan; the locking read does it now."""
+        _, conn = self._second()
+        (lock,) = [i for i, e in enumerate(conn.statements) if PLAN_KEY in e[1]]
+        assert conn.statements[lock][1].endswith("FROM RTTreatedPlan WITH (UPDLOCK, HOLDLOCK) WHERE RTTreatedPlanId = ?")
+        assert lock < min(i for i, e in enumerate(conn.statements) if STRUCTURE_KEY in e[1] or CURVE_KEY in e[1])
+
+    @pytest.mark.parametrize("key, column, value, written", [
+        (PLAN_KEY, 0, "FAKE_OLD_DOSE_UID", {"RTTreatedPlan"}),
+        (PLAN_KEY, 1, Decimal("2.500000001"), {"RTTreatedPlan"}),
+        (PLAN_KEY, 3, None, {"RTTreatedPlan"}),
+        (STRUCTURE_KEY, 0, "FAKE_OLD_LABEL", STRUCTURE_TABLES),
+        (STRUCTURE_KEY, 2, "fake_roi_a", STRUCTURE_TABLES),  # text is compared exactly, unlike the collation
+        (STRUCTURE_KEY, 4, None, STRUCTURE_TABLES),
+        (CURVE_KEY, 1, Decimal("0.333333334"), DVH_TABLES),
+        (CURVE_KEY, 9, "0,100.0000;900,0.0001;", DVH_TABLES),
+        (CURVE_KEY, 10, "FAKE_OLD_TEMPLATE", DVH_TABLES),
+        (CURVE_KEY, 14, None, DVH_TABLES),
+        (METRIC_KEY, 2, Decimal("4800.123456788"), DVH_TABLES),
+        (METRIC_KEY, 3, "O3_0430040_00005", DVH_TABLES)])
+    def test_one_changed_value_replaces_its_part_only(self, key, column, value, written):
+        def change(rows):
+            first = list(rows[key][0])
+            assert first[column] != value
+            first[column] = value
+            rows[key] = [tuple(first), *rows[key][1:]]
+
+        _, conn = self._second(change)
+        assert _written(conn) == written
+
+    @pytest.mark.parametrize("key, written", [(STRUCTURE_KEY, STRUCTURE_TABLES), (CURVE_KEY, DVH_TABLES),
+                                              (METRIC_KEY, DVH_TABLES)])
+    @pytest.mark.parametrize("change", [lambda rows: rows[:-1], lambda rows: [*rows, rows[-1]]],
+                             ids=["one-missing", "one-extra"])
+    def test_a_missing_or_extra_row_replaces_its_part(self, key, written, change):
+        _, conn = self._second(lambda rows: rows.update({key: change(rows[key])}))
+        assert _written(conn) == written
+
+    def test_a_structure_set_without_rois_is_recognised(self):
+        facts = make_facts(structure_set=StructureSetFacts("FAKE_LABEL", RS_UID, []))
+        _, conn = self._second(lambda rows: rows.update({STRUCTURE_KEY: [("FAKE_LABEL", RS_UID, None, None, None, 101)]}),
+                               facts)
+        assert _written(conn) == set()
+
+    def test_the_same_structures_split_over_two_sets_are_replaced(self):
+        def split(rows):
+            rows[STRUCTURE_KEY] = [*rows[STRUCTURE_KEY][:-1], (*rows[STRUCTURE_KEY][-1][:-1], 102)]
+
+        _, conn = self._second(split)
+        assert _written(conn) == STRUCTURE_TABLES
+
+    def test_a_numpy_float_compares_like_a_float(self):
+        slots = _slots()
+        slots[0].mean_dose = np.float64(slots[0].mean_dose)
+        _, conn = self._second(slots=slots)
+        assert _written(conn) == set()
+
+
 # --- schema conformance (AC12) ---------------------------------------------------------------------------------
 
 SQL_WORDS = {
     "SELECT", "FROM", "WHERE", "JOIN", "ON", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "IN", "OUTPUT",
-    "INSERTED", "p", "c", "WITH", "UPDLOCK", "HOLDLOCK", "AND",
+    "INSERTED", "p", "c", "WITH", "UPDLOCK", "HOLDLOCK", "AND", "LEFT", "ORDER", "BY",
 }
 
 

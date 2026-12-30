@@ -131,7 +131,8 @@ src/
                                #   loads, #162), exclusions.py (owner-only --exclusions override file)
   dicom_ingest/                # DICOM ingest: discover.py, slots.py, dvh.py (adapter over rt_dvh: skip strings,
                                #   log lines, slot dicts), o3_curve.py (O3 CumulativeDVH string), templates.py,
-                               #   o3_writer.py (incl. the XRT Delivery Device value set), coded_values.py,
+                               #   o3_writer.py (compare-then-write per plan part; the XRT Delivery Device value set),
+                               #   coded_values.py,
                                #   run_log.py, models.py, cli.py,
                                #   private_output.py (owner-only PHI outputs: POSIX 0600, Windows ctypes DACL)
 tests/                         # One line per group; not every file is listed
