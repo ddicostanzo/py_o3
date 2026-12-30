@@ -7,6 +7,9 @@ here carries an MRN, UID, ROI name, path or exception message (see ``dicom_inges
 The coded ``...Id`` columns hold the O3 NumericCode (#253), each code taken from that column's own attribute
 (``coded_values.code_for``). ``write_plan`` resolves every code of a plan before it connects, so a name that does
 not resolve refuses the plan by exception class name (``UnknownStandardValue``) before anything is written.
+
+The plan columns, the structures and the DVH rows are each read first and written only when they differ, so a
+repeated ingest adds no temporal history and keeps the row ids.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from dicom_ingest import run_log
@@ -77,6 +81,13 @@ _STAMP_DEVICE = (
 _DELETE_DEVICE = (
     f"DELETE FROM {DELIVERY_DEVICE_VALUE_TABLE} WHERE {_XRT_PARENT_COLUMN} = ? AND {DELIVERY_DEVICE_COLUMN} = ?"
 )
+_SELECT_STRUCTURES = (
+    "SELECT RTPlanningStructureSet.Name, RTPlanningStructureSet.DICOMRS, RTPlanningStructure.Name, "
+    "RTPlanningStructure.LocInstName, RTPlanningStructure.TypeId, RTPlanningStructureSet.RTPlanningStructureSetId "
+    "FROM RTPlanningStructureSet LEFT JOIN RTPlanningStructure "
+    "ON RTPlanningStructure.RTPlanningStructureSetId = RTPlanningStructureSet.RTPlanningStructureSetId "
+    "WHERE RTPlanningStructureSet.RTTreatedPlanId = ? ORDER BY RTPlanningStructure.RTPlanningStructureId"
+)
 _DELETE_STRUCTURES = (
     "DELETE FROM RTPlanningStructure WHERE RTPlanningStructureSetId IN "
     "(SELECT RTPlanningStructureSetId FROM RTPlanningStructureSet WHERE RTTreatedPlanId = ?)"
@@ -89,6 +100,18 @@ _INSERT_STRUCTURE_SET = (
 _INSERT_STRUCTURE = (
     "INSERT INTO RTPlanningStructure (RTPlanningStructureSetId, Name, LocInstName, TypeId, HistoryUser) "
     "VALUES (?, ?, ?, ?, ?)"
+)
+_SELECT_CURVES = (
+    "SELECT DVHCurve.StructureName, DVHCurve.Volume, DVHCurve.DoseUnitsId, DVHCurve.AlphaBeta, DVHCurve.MinDose, "
+    "DVHCurve.MaxDose, DVHCurve.MeanDose, DVHCurve.STDevDose, DVHCurve.MedianDose, DVHCurve.CumulativeDVH, "
+    "DVHIngestSource.Template, DVHIngestSource.ROIName, DVHIngestSource.ROINumber, DVHIngestSource.InGridFraction, "
+    "DVHIngestSource.TotalVolumeCC FROM DVHCurve LEFT JOIN DVHIngestSource "
+    "ON DVHIngestSource.DVHCurveId = DVHCurve.DVHCurveId WHERE DVHCurve.RTTreatedPlanId = ? "
+    "ORDER BY DVHCurve.DVHCurveId"
+)
+_SELECT_METRICS = (
+    "SELECT StructureName, Name, Value, ComparisonTypeId FROM DVHMetric WHERE RTTreatedPlanId = ? "
+    "ORDER BY DVHMetricId"
 )
 _DELETE_SIDECAR = (
     "DELETE FROM DVHIngestSource WHERE DVHCurveId IN (SELECT DVHCurveId FROM DVHCurve WHERE RTTreatedPlanId = ?)"
@@ -149,6 +172,22 @@ def pre_db_refusal(facts: PlanFacts, slots: list[SlotResult]) -> str | None:
     if any(getattr(s, f) is None for s in slots if s.skip_reason is None for f in _REQUIRED_SLOT_FIELDS):
         return REASON_SLOT_INCOMPLETE
     return None
+
+
+def _same_rows(stored: list[Any], wanted: list[tuple]) -> bool:
+    """Whether the rows read back equal the rows to write, in order, with each float as its decimal(19,9) column
+    stores it.
+
+    shortcut: text compares exactly, so a value the varchar code page cannot hold is rewritten on every run; upgrade
+    when the text columns become nvarchar.
+    """
+    return [tuple(map(_as_stored, row)) for row in stored] == [tuple(map(_as_stored, row)) for row in wanted]
+
+
+def _as_stored(value: Any) -> Any:
+    if not isinstance(value, float):
+        return value
+    return Decimal(repr(float(value))).quantize(Decimal("1e-9"), rounding=ROUND_HALF_UP)  # float(): numpy's repr
 
 
 class O3Unreachable(Exception):
@@ -376,21 +415,27 @@ class O3Writer:
         return reasons
 
     def _update_plan(self, cur: Any, facts: PlanFacts, plan_id: Any, codes: _PlanCodes) -> None:
-        sets: list[str] = []
+        columns: list[str] = []
         params: list[Any] = []
         if facts.rtdose_uid is not None and facts.dose_pixel_spacing is not None:
-            sets += ["DicomDoseUID = ?", "DoseCalculationVoxelSize = ?"]
+            columns += ["DicomDoseUID", "DoseCalculationVoxelSize"]
             params += [facts.rtdose_uid, sum(facts.dose_pixel_spacing) / len(facts.dose_pixel_spacing)]
         if facts.structure_set is not None:
-            sets.append("DicomStructureSetUID = ?")
+            columns.append("DicomStructureSetUID")
             params.append(facts.structure_set.uid)
         if codes.position is not None:
-            sets.append("PatientPositionId = ?")
+            columns.append("PatientPositionId")
             params.append(codes.position)
         else:
             self._warn(facts, "patient position not mapped, column unchanged")
-        if sets:
-            cur.execute(f"UPDATE RTTreatedPlan SET {', '.join(sets)}, HistoryUser = ? WHERE RTTreatedPlanId = ?",
+        if not columns:
+            return
+        # the lock makes a second ingest of the same plan wait until this one commits, also when nothing is updated
+        cur.execute(f"SELECT {', '.join(columns)} FROM RTTreatedPlan WITH (UPDLOCK, HOLDLOCK) "
+                    "WHERE RTTreatedPlanId = ?", plan_id)
+        if not _same_rows(cur.fetchall(), [tuple(params)]):
+            sets = ", ".join(f"{column} = ?" for column in columns)
+            cur.execute(f"UPDATE RTTreatedPlan SET {sets}, HistoryUser = ? WHERE RTTreatedPlanId = ?",
                         *params, HISTORY_USER, plan_id)
 
     def _update_ebrt(self, cur: Any, facts: PlanFacts, plan_id: Any, codes: _PlanCodes) -> None:
@@ -438,32 +483,53 @@ class O3Writer:
         for s in slots:
             if s.group_name not in RX_TYPES:
                 group_by_roi.setdefault(s.roi_number, s.group_name)
+        structures = [(group_by_roi.get(roi.number, roi.name), roi.name, type_code)
+                      for roi, type_code in zip(ss.rois, codes.structure_types, strict=True)]
+        cur.execute(_SELECT_STRUCTURES, plan_id)
+        stored = cur.fetchall()
+        one_set = len({row[-1] for row in stored}) == 1
+        # a set without structures reads as one row whose structure columns are NULL
+        if one_set and _same_rows([row[:-1] for row in stored],
+                                  [(ss.label, ss.uid, *s) for s in structures or [(None, None, None)]]):
+            return
         cur.execute(_DELETE_STRUCTURES, plan_id)
         cur.execute(_DELETE_STRUCTURE_SET, plan_id)
         cur.execute(_INSERT_STRUCTURE_SET, plan_id, ss.label, ss.uid, HISTORY_USER)
         set_id = cur.fetchone()[0]
-        for roi, type_code in zip(ss.rois, codes.structure_types, strict=True):
-            cur.execute(_INSERT_STRUCTURE, set_id, group_by_roi.get(roi.number, roi.name), roi.name,
-                        type_code, HISTORY_USER)
+        for structure in structures:
+            cur.execute(_INSERT_STRUCTURE, set_id, *structure, HISTORY_USER)
 
     def _write_dvh(self, cur: Any, facts: PlanFacts, plan_id: Any, slots: list[SlotResult], codes: _PlanCodes) -> None:
-        cur.execute(_DELETE_SIDECAR, plan_id)
-        cur.execute(_DELETE_METRICS, plan_id)
-        cur.execute(_DELETE_CURVES, plan_id)
+        curves: list[tuple] = []
+        sidecars: list[tuple] = []
+        metrics: list[tuple] = []
         for i, s in enumerate(slots, start=1):  # same 1-based slot numbers as the CLI log
             if s.skip_reason is not None:
                 self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} skipped, nothing written ({s.skip_reason})")
                 continue
-            cur.execute(_INSERT_CURVE, plan_id, s.slot_name, s.volume_cc, codes.dose_units, 0, s.min_dose, s.max_dose,
-                        s.mean_dose, s.stdev_dose, s.median_dose, s.curve, HISTORY_USER)
-            curve_id = cur.fetchone()[0]
-            cur.execute(_INSERT_SIDECAR, curve_id, self._template_name, s.roi_name, s.roi_number,
-                        s.in_grid_fraction, s.total_volume_cc, HISTORY_USER)
+            curves.append((s.slot_name, s.volume_cc, codes.dose_units, 0, s.min_dose, s.max_dose, s.mean_dose,
+                           s.stdev_dose, s.median_dose, s.curve))
+            sidecars.append((self._template_name, s.roi_name, s.roi_number, s.in_grid_fraction, s.total_volume_cc))
             for objective, value in s.metrics.items():
                 if value is None:
                     self._warn(facts, f"{run_log.slot_ref(i, s.roi_number)} metric has no value, row not written")
                     continue
-                cur.execute(_INSERT_METRIC, plan_id, s.slot_name, objective, value, codes.comparison, HISTORY_USER)
+                metrics.append((s.slot_name, objective, value, codes.comparison))
+
+        cur.execute(_SELECT_CURVES, plan_id)
+        stored_curves = cur.fetchall()
+        cur.execute(_SELECT_METRICS, plan_id)
+        if (_same_rows(stored_curves, [c + side for c, side in zip(curves, sidecars, strict=True)])
+                and _same_rows(cur.fetchall(), metrics)):
+            return
+        cur.execute(_DELETE_SIDECAR, plan_id)
+        cur.execute(_DELETE_METRICS, plan_id)
+        cur.execute(_DELETE_CURVES, plan_id)
+        for curve, sidecar in zip(curves, sidecars, strict=True):
+            cur.execute(_INSERT_CURVE, plan_id, *curve, HISTORY_USER)
+            cur.execute(_INSERT_SIDECAR, cur.fetchone()[0], *sidecar, HISTORY_USER)
+        for metric in metrics:
+            cur.execute(_INSERT_METRIC, plan_id, *metric, HISTORY_USER)
 
 
 if __name__ == "__main__":

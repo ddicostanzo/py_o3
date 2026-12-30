@@ -408,6 +408,14 @@ def test_connection_escapes_special_character_password(password):
             master.close()
 
 
+def _generation(cur, plan_id):
+    """The ids of the plan's DVH, metric and structure set rows, and the history row counts of its tables."""
+    ids = {t: sorted(r[0] for r in _rows(cur, f"SELECT {t}Id FROM {t} WHERE RTTreatedPlanId = ?", plan_id))
+           for t in ("DVHCurve", "DVHMetric", "RTPlanningStructureSet")}
+    return ids | {f"{t}History": _rows(cur, f"SELECT COUNT(*) FROM {t}History WHERE RTTreatedPlanId = ?", plan_id)[0][0]
+                  for t in (*ids, "RTTreatedPlan")}
+
+
 def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     folder = tmp_path / "in"
@@ -428,9 +436,19 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
     _insert_device(db, xrt_id, other_device, SEED_USER)
     assert _device_codes(db, xrt_id) == [other_device] and _device_history(db, xrt_id) == []
     history_after_first = None
+    ingested = {}  # run -> plan number -> the rows' ids and history counts
 
-    for run in ("first", "second"):  # the second run replaces the first: FK delete order on real tables
+    # the second run finds everything unchanged; before the third a metric, a structure and a plan column of plan 1 are
+    # altered, so that run replaces plan 1's rows (FK delete order on real tables) and leaves plan 2's alone
+    for run in ("first", "second", "third"):
         caplog.clear()
+        if run == "third":
+            db.commit()  # ends the read transaction: it began before the ingest wrote these rows (error 13535)
+            db.execute("UPDATE DVHMetric SET Value = Value + 1 WHERE RTTreatedPlanId = ?", plan_ids[1])
+            db.execute("UPDATE RTPlanningStructureSet SET Name = 'FAKE_altered' WHERE RTTreatedPlanId = ?", plan_ids[1])
+            db.execute("UPDATE RTTreatedPlan SET DicomDoseUID = 'FAKE_altered' WHERE RTTreatedPlanId = ?", plan_ids[1])
+            db.commit()
+            ingested["altered"] = {n: _generation(db, pid) for n, pid in plan_ids.items()}
         result = _ingest(monkeypatch, tmp_path, database, folder, run)
         messages = [r.getMessage() for r in caplog.records]
         assert sum(m.endswith(": written (ok)") for m in messages) == 2, messages
@@ -509,12 +527,20 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
                 assert len(metric_rows) == len(expected) and metrics.keys() == expected.keys() and expected
                 for k, v in expected.items():
                     assert float(metrics[k]) == pytest.approx(v, abs=1e-8), k
+        ingested[run] = {n: _generation(db, pid) for n, pid in plan_ids.items()}
         # exactly one generation of rows after each run
         assert _rows(db, "SELECT COUNT(*) FROM DVHIngestSource")[0][0] == _rows(db, "SELECT COUNT(*) FROM DVHCurve")[0][0]
         assert _rows(db, "SELECT COUNT(*) FROM RTPlanningStructureSet")[0][0] == 2
         for table, column in WRITTEN_CODED:  # every coded value the writer stored is an O3 code, never a value name
             stored = [r[0] for r in _rows(db, f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")]
             assert stored and all(O3_CODE.match(value) for value in stored), (table, column)
+
+    assert ingested["second"] == ingested["first"]  # same row ids, no history row
+    assert ingested["third"][2] == ingested["first"][2]
+    before, after = ingested["altered"][1], ingested["third"][1]
+    assert not set(after["DVHCurve"]) & set(before["DVHCurve"])
+    assert not set(after["RTPlanningStructureSet"]) & set(before["RTPlanningStructureSet"])
+    assert after["RTTreatedPlanHistory"] == before["RTTreatedPlanHistory"] + 1
 
 
 # --- a collation-equal stored code is replaced, not a primary key violation (#272 CR-2, AC3) ------------------------
