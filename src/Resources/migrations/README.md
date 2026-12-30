@@ -16,7 +16,8 @@ error (argparse). A refusal explains itself on stderr and writes no file; an I/O
 scripts can leave the earlier ones behind.
 
 1. **Draft.** `py-o3 migration-draft --from <old schema>.json --to <new schema>.json -o NNNN_<from>_to_<to>.json
-   [build flags]`. The draft lists only what needs a decision. Each entry is `"TODO"` unless pre-filled.
+   [build flags]`. The draft lists only what needs a decision. Each entry is `"TODO"` unless pre-filled. An existing
+   output file is never overwritten, because it may hold curated decisions.
 2. **Curate.** Replace every `"TODO"` decision and reason. A coded backfill value must be a member of the new
    column's value list, written as the human-readable value name; the script stores the value's NumericCode, because
    a coded column holds the code (#253). A name the list gives two codes is refused. Re-run `migrate` (step 4) as
@@ -36,7 +37,18 @@ scripts can leave the earlier ones behind.
 6. **Back up** the database.
 7. **Run** each script in order: `sqlcmd -b -C -S <server> -d <database> -i <script>.sql`. `-b` makes sqlcmd exit
    non-zero on an error; a guard batch stops the script if the database is not at the step's `from` schema with the
-   same build flags.
+   same build flags, or if the default schema of your login is not `dbo` (the script creates tables without naming a
+   schema). A failed `sp_rename` stops the step too, also without `-b`: it is rolled back and records no schema version.
+
+A step rewrites no stored O3 value (an added NOT NULL column gets its backfill). Besides the DDL it changes data in two places: the `StandardValuesLookup` MERGE, and
+`AriaSourceKey` when that table exists. Its `O3Table` names the table of each row `load-aria` wrote, so the rows of a
+renamed table are renamed with it (otherwise the next load would insert every row again) and those of a dropped table
+are deleted.
+
+A column that stays but whose `DEFAULT` differs between the two schemas gets the `to` schema's `DEFAULT`; stored values do
+not change. The old constraint has no fixed name, so the script looks it up when it runs. `O3_20250709` to
+`O3_20261106_Fixed` is such a pair: the `=` member of `ReirradiationEvaluation_DVHMetric.DVHMetricComparisonTypeId` has
+a new code. A column with a `DEFAULT` whose type or nullability also changes is still refused.
 
 `include_lookup` is a required build flag. The script generators (`migrate`, `--refresh-lookup` and
 `--adopt-build-flags`) refuse a flag string that is not canonical, with one of two messages (`<flags>` is the string

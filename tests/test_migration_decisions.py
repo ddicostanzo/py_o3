@@ -693,3 +693,9 @@ class TestRelabelsAreInformation:
     @pytest.mark.parametrize("path", HAND_DECIDED, ids=lambda p: p.parent.name)
     def test_the_hand_decided_0001_files_carry_no_relabels_section(self, path):
         assert "relabels" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("reason", [None, "", "  ", 5])
+def test_an_entry_without_a_written_reason_is_refused(reason):
+    old, new = _pair([_a("Old", 1), _a("Note", 2)], [_a("Note", 2)])
+    _refused(_dec(removals=[_rem("Old", reason=reason)]), old, new, f"no reason in removals entry {T}.Old")

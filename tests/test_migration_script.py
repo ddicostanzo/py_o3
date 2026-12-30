@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import re
+import warnings
 from functools import cache
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -29,6 +30,7 @@ from migrations.diff import (
     SnapshotError,
     compare_columns,
     parse_sql_type,
+    snapshot_schema,
 )
 from migrations.mssql_script import (
     PREFIX,
@@ -64,10 +66,10 @@ def _generated(name: str):
 
 
 def _batches(script: str) -> list[str]:
-    """The script split on GO lines (the trailing empty piece dropped)."""
+    """The script split on GO lines, without the closing batch that every script ends with."""
     parts = script.split("\nGO\n")
-    assert parts[-1] == ""
-    return parts[:-1]
+    assert parts[-2:] == ["SET NOEXEC OFF;", ""]  # unprefixed: a stopped script must not leave the session in NOEXEC
+    return parts[:-2]
 
 
 def _first(batches: list[str], needle: str, start: int = 0) -> int:
@@ -84,6 +86,17 @@ def _body(batch: str) -> str:
     """A post-guard batch without its NOEXEC prefix line."""
     assert batch.startswith(PREFIX + "\n")
     return batch[len(PREFIX) + 1:]
+
+
+def _is_source_key_batch(batch: str) -> bool:
+    """Whether every statement of the batch changes ``AriaSourceKey`` only."""
+    return batch.startswith(PREFIX + "\n") and all(
+        re.fullmatch(r"IF OBJECT_ID\(N'dbo\.AriaSourceKey', N'U'\) IS NOT NULL "
+                     r"(UPDATE \[dbo\]\.\[AriaSourceKey\] SET O3Table = '\w+'|DELETE FROM \[dbo\]\.\[AriaSourceKey\]) "
+                     r"WHERE O3Table = '\w+';", line) for line in _body(batch).splitlines())
+
+
+RENAME_CHECK = "IF @rc <> 0 THROW 50002, N'a rename failed (see the message above); the step is rolled back', 1;"
 
 
 def _lines(batches: list[str]) -> list[str]:
@@ -176,6 +189,11 @@ class TestOrderAndShape:
         for batch in b[2:]:
             assert _body(batch).count("NOEXEC") == 0
 
+    def test_a_login_with_another_default_schema_is_stopped_in_the_guard(self, both):
+        guard = both[2][1]
+        line = "IF SCHEMA_NAME() <> N'dbo'\n    THROW 50001, N'guard: the default schema of this login is not dbo', 1;"
+        assert guard.count(line) == 1 and guard.index(line) < guard.index("BEGIN TRANSACTION;")
+
     def test_the_guard_throws_are_plain_and_before_begin_transaction(self, both):
         _, _, b = both
         guard = b[1]
@@ -198,10 +216,10 @@ class TestOrderAndShape:
         assert _body(b[offs[0] + 1]) == ("DROP TABLE [dbo].[SYNTHETIC_Legacy];\n"
                                          "DROP TABLE [dbo].[SYNTHETIC_LegacyHistory];")
 
-    def test_no_update_or_delete_statement_outside_the_lookup_merge(self, both):
+    def test_no_update_or_delete_statement_outside_the_lookup_merge_and_aria_source_key(self, both):
         _, _, b = both
         for batch in b:
-            if "MERGE [dbo].[StandardValuesLookup]" in batch:
+            if "MERGE [dbo].[StandardValuesLookup]" in batch or _is_source_key_batch(batch):
                 continue
             text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
             assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE), batch[:200]
@@ -211,7 +229,7 @@ class TestOrderAndShape:
         for batch in b[2:]:
             introduced: dict[str, tuple[str, str]] = {}
             for line in batch.splitlines():
-                m = re.match(r"EXEC sp_rename '\[dbo\]\.\[(\w+)\]\.\[\w+\]', '(\w+)', N'COLUMN';", line)
+                m = re.match(r"EXEC @rc = sp_rename '\[dbo\]\.\[(\w+)\]\.\[\w+\]', '(\w+)', N'COLUMN';", line)
                 if m:
                     introduced[line] = (m.group(1), m.group(2))
                 m = re.match(r"ALTER TABLE \[dbo\]\.\[(\w+)\] ADD \[?(\w+)\]? ", line)
@@ -219,7 +237,7 @@ class TestOrderAndShape:
                     introduced[line] = (m.group(1), m.group(2))
             for source, (table, column) in introduced.items():
                 for line in batch.splitlines():
-                    if line == source or not line.startswith(("ALTER TABLE", "SELECT", "EXEC sp_rename")):
+                    if line == source or not line.startswith(("ALTER TABLE", "SELECT", "EXEC @rc = sp_rename")):
                         continue
                     named = f"[dbo].[{table}] " in line or f"[dbo].[{table}]." in line
                     assert not (named and re.search(rf"\[{column}\](?!\w)", line)), (source, line)
@@ -474,7 +492,7 @@ class TestPreChecks:
         assert "membership" not in pre and "convert-length" not in pre and "'Low'" not in pre
         assert pre.count("THROW 50002") == 2
         # the rename comes first; the ALTER (int -> text) names the new column in a later batch
-        rename = _first(b, f"EXEC sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';")
+        rename = _first(b, f"EXEC @rc = sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';")
         alter = _first(b, "ALTER COLUMN [LevelId] varchar(32) NOT NULL;")
         assert _first(b, "DECLARE @n int") < rename < alter
 
@@ -530,7 +548,7 @@ class TestPreChecks:
         for name in (T, T + "History"):
             assert re.search(rf"FROM \[dbo\]\.\[{name}\] WHERE \[Old\] IS NOT NULL AND \(TRY_CONVERT\(decimal\(38,18\), TRIM\(.*\[Old\]\)\) IS NULL OR TRY_CONVERT\(int, \[Old\]\) IS NULL", pre)
         assert "[New]" not in pre
-        rename = _first(b, f"EXEC sp_rename '[dbo].[{T}].[Old]', 'New', N'COLUMN';")
+        rename = _first(b, f"EXEC @rc = sp_rename '[dbo].[{T}].[Old]', 'New', N'COLUMN';")
         alter = _first(b, f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [New] int NOT NULL;")
         assert _first(b, "DECLARE @n int") < rename < alter
 
@@ -553,8 +571,8 @@ class TestPreChecks:
 class TestDdlMapping:
     def test_column_rename_uses_sp_rename_and_nothing_else(self, real):
         _, script, b = real
-        assert "EXEC sp_rename '[dbo].[DVHCurve].[CummulativeDVH]', 'CumulativeDVH', N'COLUMN';" in script
-        assert "EXEC sp_rename '[dbo].[PatientInformation].[AlchoholDrinksPerWeekId]', 'HistoryOfTobaccoUseId', " \
+        assert "EXEC @rc = sp_rename '[dbo].[DVHCurve].[CummulativeDVH]', 'CumulativeDVH', N'COLUMN';" in script
+        assert "EXEC @rc = sp_rename '[dbo].[PatientInformation].[AlchoholDrinksPerWeekId]', 'HistoryOfTobaccoUseId', " \
                "N'COLUMN';" in script
         # case-only renames
         assert "'[dbo].[RTCourse].[InvolvesReirradiation]', 'InvolvesReIrradiation'" in script
@@ -563,11 +581,11 @@ class TestDdlMapping:
 
     def test_copy_toggle_is_a_rename_plus_alter_in_a_later_batch(self, real):
         _, _, b = real
-        rename = "EXEC sp_rename '[dbo].[HCO_SiteCount].[SiteCountValueId]', 'SiteCountValue', N'COLUMN';"
+        rename = "EXEC @rc = sp_rename '[dbo].[HCO_SiteCount].[SiteCountValueId]', 'SiteCountValue', N'COLUMN';"
         alter = "ALTER TABLE [dbo].[HCO_SiteCount] ALTER COLUMN [SiteCountValue] int NOT NULL;"
         assert _first(b, rename) < _first(b, alter)
         # coded varchar(32) -> plain varchar(max) (#253): the rename is followed by a widening ALTER
-        rename = ("EXEC sp_rename '[dbo].[HCO_SiteUnitUtilizationCount].[SiteUnitUtilizationCountNameOfUnitId]', "
+        rename = ("EXEC @rc = sp_rename '[dbo].[HCO_SiteUnitUtilizationCount].[SiteUnitUtilizationCountNameOfUnitId]', "
                   "'SiteUnitUtilizationCountNameOfUnit', N'COLUMN';")
         widen = ("ALTER TABLE [dbo].[HCO_SiteUnitUtilizationCount] "
                  "ALTER COLUMN [SiteUnitUtilizationCountNameOfUnit] varchar(max) NOT NULL;")
@@ -577,7 +595,7 @@ class TestDdlMapping:
     def test_the_placeholder_only_pair_is_a_bare_rename_with_no_type_change_and_no_abort(self, real):
         """#258: PrimaryICD was a coded varchar(32) before; as a placeholder-only list it is varchar(max) both sides."""
         _, script, b = real
-        rename = "EXEC sp_rename '[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', " \
+        rename = "EXEC @rc = sp_rename '[dbo].[DiagStaging].[PrimaryICDCodesWhenTreatingSecondaryId]', " \
                  "'PrimaryICDCodesWhenTreatingSecondary', N'COLUMN';"
         assert rename in script
         assert "ALTER COLUMN [PrimaryICDCodesWhenTreatingSecondary]" not in script
@@ -611,7 +629,7 @@ class TestDdlMapping:
         _, _, b = syn
         text = "\n".join(b)
         aside = f"PlanFlagged_pre_{STEM}"
-        rename = _first(b, f"EXEC sp_rename '[dbo].[SYNTHETIC_Plan].[PlanFlagged]', '{aside}', N'COLUMN';")
+        rename = _first(b, f"EXEC @rc = sp_rename '[dbo].[SYNTHETIC_Plan].[PlanFlagged]', '{aside}', N'COLUMN';")
         add = _first(b, "ALTER TABLE [dbo].[SYNTHETIC_Plan] ADD PlanFlagged bit NULL;")
         assert rename < add
         assert f"ALTER COLUMN [{aside}]" not in text  # PlanFlagged was already nullable
@@ -624,7 +642,7 @@ class TestDdlMapping:
                    backfills=[_bf("Note", "0")])
         text = "\n".join(b)
         aside = "Note_pre_b"
-        assert f"EXEC sp_rename '[dbo].[{T}].[Note]', '{aside}', N'COLUMN';" in text
+        assert f"EXEC @rc = sp_rename '[dbo].[{T}].[Note]', '{aside}', N'COLUMN';" in text
         assert f"ALTER TABLE [dbo].[{T}] ALTER COLUMN [{aside}] varchar(max) NULL;" in text
         assert f"ALTER TABLE [dbo].[{T}] ADD [Note] int NOT NULL CONSTRAINT DF_mig_1 DEFAULT '0' WITH VALUES;" in text
 
@@ -681,15 +699,17 @@ class TestDdlMapping:
 
     def test_table_rename_renames_table_history_pk_and_every_child_fk_column(self, syn):
         _, _, b = syn
-        i = _first(b, "EXEC sp_rename '[dbo].[SYNTHETIC_Course]', 'SYNTHETIC_RTCourse';")
-        assert _body(b[i]).splitlines() == [
-            "EXEC sp_rename '[dbo].[SYNTHETIC_Course]', 'SYNTHETIC_RTCourse';",
-            "EXEC sp_rename '[dbo].[SYNTHETIC_CourseHistory]', 'SYNTHETIC_RTCourseHistory';",
-            "EXEC sp_rename '[dbo].[SYNTHETIC_RTCourse].[SYNTHETIC_CourseId]', 'SYNTHETIC_RTCourseId', N'COLUMN';",
-            "EXEC sp_rename '[dbo].[SYNTHETIC_Plan].[SYNTHETIC_CourseId]', 'SYNTHETIC_RTCourseId', N'COLUMN';",
+        i = _first(b, "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_Course]', 'SYNTHETIC_RTCourse';")
+        lines = _body(b[i]).splitlines()
+        assert lines[0] == "DECLARE @rc int;" and set(lines[2::2]) == {RENAME_CHECK}  # each rename is checked
+        assert lines[1::2] == [
+            "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_Course]', 'SYNTHETIC_RTCourse';",
+            "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_CourseHistory]', 'SYNTHETIC_RTCourseHistory';",
+            "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_RTCourse].[SYNTHETIC_CourseId]', 'SYNTHETIC_RTCourseId', N'COLUMN';",
+            "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_Plan].[SYNTHETIC_CourseId]', 'SYNTHETIC_RTCourseId', N'COLUMN';",
         ]
         # the inner column rename uses the NEW table name and comes after the table rename
-        inner = _first(b, "EXEC sp_rename '[dbo].[SYNTHETIC_RTCourse].[CourseIntent]', 'RTCourseIntent', N'COLUMN';")
+        inner = _first(b, "EXEC @rc = sp_rename '[dbo].[SYNTHETIC_RTCourse].[CourseIntent]', 'RTCourseIntent', N'COLUMN';")
         assert i < inner
 
     def test_table_drop_comes_after_its_fks_are_dropped(self, syn):
@@ -768,6 +788,89 @@ class TestDdlMapping:
         old = _retype(old, T, "Note", "varchar(10)", default="'x'")
         with pytest.raises(MigrationScriptError, match="DEFAULT"):
             _small(old, new)
+
+    @pytest.mark.parametrize("schemas", ["real", "syn"])
+    def test_every_rename_is_checked_and_its_batch_declares_the_return_code(self, schemas):
+        b = _batches(_generated(schemas)[1])
+        for batch in b:
+            lines = batch.splitlines()
+            renames = [i for i, line in enumerate(lines) if "sp_rename" in line]
+            assert all(lines[i].startswith("EXEC @rc = sp_rename ") and lines[i + 1] == RENAME_CHECK for i in renames)
+            assert not renames or lines[1] == "DECLARE @rc int;"
+        assert any("sp_rename" in batch for batch in b)
+
+    def test_aria_source_key_rows_are_deleted_for_a_dropped_and_renamed_for_a_renamed_table(self, syn):
+        (batch,) = [x for x in syn[2] if "AriaSourceKey" in x]
+        found = "IF OBJECT_ID(N'dbo.AriaSourceKey', N'U') IS NOT NULL"
+        assert _body(batch).splitlines() == [
+            f"{found} DELETE FROM [dbo].[AriaSourceKey] WHERE O3Table = 'SYNTHETIC_Legacy';",
+            f"{found} UPDATE [dbo].[AriaSourceKey] SET O3Table = 'SYNTHETIC_RTCourse' WHERE O3Table = 'SYNTHETIC_Course';",
+        ]
+
+
+class TestDefaultOfASurvivingColumn:
+    """A column that stays takes the to schema's DEFAULT; the old constraint is unnamed, so its name is looked up."""
+
+    ADD = f"ALTER TABLE [dbo].[{T}] ADD DEFAULT '=' FOR [Note];"
+
+    @staticmethod
+    def _drop(table: str = T, column: str = "Note") -> list[str]:
+        return ["SET @df = NULL;",
+                f"SELECT @df = 'ALTER TABLE [dbo].[{table}] DROP CONSTRAINT ' + QUOTENAME(d.name) "
+                f"FROM sys.default_constraints d JOIN sys.columns c ON c.default_object_id = d.object_id "
+                f"WHERE c.object_id = OBJECT_ID('[dbo].[{table}]') AND c.name = '{column}';",
+                "IF @df IS NOT NULL EXEC sp_executesql @df;"]
+
+    @staticmethod
+    def _script(old_default: str | None, new_default: str | None) -> list[str]:
+        old, new = _pair([_a("Note", 1)], [_a("Note", 1)])
+        return _small(_retype(old, T, "Note", "varchar(max)", default=old_default),
+                      _retype(new, T, "Note", "varchar(max)", default=new_default))
+
+    def _swap(self, batches: list[str]) -> list[str]:
+        (batch,) = [b for b in batches if "DEFAULT" in b or "@df" in b]
+        return _body(batch).splitlines()
+
+    def test_a_changed_default_drops_the_old_one_by_its_looked_up_name_then_adds_the_new_one(self):
+        b = self._script("'<'", "'='")
+        assert self._swap(b) == ["DECLARE @df nvarchar(max);", *self._drop(), self.ADD]
+        assert f"('{T}', 'Note', 'varchar', -1, NULL, NULL, 0)" in b[1]  # the catalog guard expects the column
+
+    def test_a_default_only_the_from_schema_has_is_dropped(self):
+        assert self._swap(self._script("'<'", None)) == ["DECLARE @df nvarchar(max);", *self._drop()]
+
+    def test_a_default_only_the_to_schema_has_is_added(self):
+        assert self._swap(self._script(None, "'='")) == [self.ADD]
+
+    @pytest.mark.parametrize("default", [None, "'='"])
+    def test_an_unchanged_default_is_left_alone(self, default):
+        text = "\n".join(self._script(default, default))
+        assert "DEFAULT" not in text and "@df" not in text
+
+    def test_a_renamed_column_swaps_under_its_new_name(self):
+        old, new = _pair([_a("Old", 1)], [_a("New", 1)])
+        old = _retype(old, T, "Old", "varchar(max)", default="'<'")
+        new = _retype(new, T, "New", "varchar(max)", default="'='")
+        b = _small(old, new, columns=[_ren("Old", "New")])
+        assert self._swap(b) == ["DECLARE @df nvarchar(max);", *self._drop(column="New"),
+                                 f"ALTER TABLE [dbo].[{T}] ADD DEFAULT '=' FOR [New];"]
+        assert _first(b, "sp_rename") < _first(b, "@df")
+
+    def test_the_2025_07_to_2026_step_moves_the_comparison_type_default(self):
+        """The one packaged DEFAULT that changes: the ``=`` member has another code in the 2026 release."""
+        table = "ReirradiationEvaluation_DVHMetric"
+        pair = []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for name in ("O3_20250709", "O3_20261106_Fixed"):
+                snapshot = snapshot_schema(REAL_DIR / f"{name}.json", phi_allowed=True)
+                keep = dataclasses.replace(snapshot.tables[table], columns=tuple(
+                    c for c in snapshot.tables[table].columns if c.name == "DVHMetricComparisonTypeId"))
+                pair.append(dataclasses.replace(snapshot, tables={table: keep}))
+        b = _tidy(check_decisions(_dec(), *pair), "include_lookup,phi_allowed")
+        assert self._swap(b) == [
+            "DECLARE @df nvarchar(max);", *self._drop(table, "DVHMetricComparisonTypeId"),
+            f"ALTER TABLE [dbo].[{table}] ADD DEFAULT 'O3_0560040_00011' FOR [DVHMetricComparisonTypeId];"]
 
 
 # ---------------------------------------------------------------- foreign keys
@@ -1029,7 +1132,7 @@ class TestLiterals:
         _, script, b = both
         for line in script.splitlines():
             if "THROW" in line:
-                assert "@msg" in line or "N'guard:" in line or "THROW 50001, N'" in line
+                assert "@msg" in line or "N'guard:" in line or "THROW 50001, N'" in line or line == RENAME_CHECK
 
 
 # ---------------------------------------------------------------- adopt-build-flags script (AC13)
@@ -1319,7 +1422,7 @@ class TestRenamedCodedColumnDrift:
         assert "NOT IN ('c1')" in pre
         assert "pre-check membership" not in pre and "membership" not in pre
         assert "NewId" not in pre
-        assert f"EXEC sp_rename '[dbo].[{T}].[OldId]', 'NewId', N'COLUMN';" in "\n".join(b)
+        assert f"EXEC @rc = sp_rename '[dbo].[{T}].[OldId]', 'NewId', N'COLUMN';" in "\n".join(b)
 
     def test_the_drift_docstring_says_a_coded_rename_gets_drift_warnings_only(self):
         doc = " ".join(mssql_script._Builder._drift.__doc__.split())
@@ -1557,7 +1660,7 @@ class TestCodedPlainCopy:
     def test_no_update_statement_targets_an_o3_table_and_no_translation_is_emitted(self, both):
         _, script, b = both
         for batch in b:
-            if "MERGE [dbo].[StandardValuesLookup]" in batch:
+            if "MERGE [dbo].[StandardValuesLookup]" in batch or _is_source_key_batch(batch):
                 continue
             text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
             assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE)
@@ -1589,7 +1692,7 @@ class TestCodedPlainCopy:
         assert pre.count(self.CHECK) == 2
         assert "pre-check membership" not in pre and "convert-length" not in pre
         # all-NULL data stays a plain rename + ALTER
-        assert f"EXEC sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';" in "\n".join(b)
+        assert f"EXEC @rc = sp_rename '[dbo].[{T}].[Level]', 'LevelId', N'COLUMN';" in "\n".join(b)
         assert "ALTER COLUMN [LevelId] varchar(32) NOT NULL;" in "\n".join(b)
 
     def test_coded_to_plain_numeric_target_has_only_the_abort_for_the_copy(self):

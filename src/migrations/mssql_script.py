@@ -1,7 +1,9 @@
 """MSSQL migration script generator for O3 schema migrations (spec: ``docs/specs/2026-12-03-o3-schema-migrations.md``).
 
 ``migration_script`` turns a ``ValidatedDecisions`` (task-03) into one sqlcmd script (``GO`` separators) that
-migrates a database from the ``from`` schema to the ``to`` schema with DDL only, inside one transaction.
+migrates a database from the ``from`` schema to the ``to`` schema inside one transaction: DDL, plus two data changes,
+the ``StandardValuesLookup`` MERGE and the ``AriaSourceKey`` rows of renamed and dropped tables. No stored O3 value is
+rewritten.
 ``adopt_build_flags_script`` writes the one-off script that adds ``O3SchemaVersion.BuildFlags`` to a database built
 before that column existed. ``lookup_refresh_script`` writes the same ``StandardValuesLookup`` MERGE for a database
 already on its schema (#56), with no ``O3SchemaVersion`` row. None of these functions writes a file;
@@ -12,6 +14,9 @@ relabel list), guard (ends with the 253-foreign-key check on ``StandardValuesLoo
 pre-checks, ``StandardValuesLookup`` MERGE, FK drops, table renames, table drops, column renames, column DDL,
 temporary default drops, new tables, FK adds, then a last batch that counts the foreign keys to
 ``StandardValuesLookup`` again (a step that leaves more than 253 is rolled back), the version INSERT and ``COMMIT``.
+The ``AriaSourceKey`` batch follows the table drops. A closing batch without the prefix, ``SET NOEXEC OFF;``, leaves the
+session usable after a stopped script. Every ``sp_rename`` is checked: it reports a failure by its return code only.
+A column that stays but whose DEFAULT differs between the schemas gets the ``to`` schema's DEFAULT (``_swap_default``).
 The MERGE comes before the FK adds because a coded column's foreign key to ``StandardValuesLookup`` needs the lookup
 rows. A coded column stores a NumericCode (#253): membership checks, drift counts and backfill values are in codes,
 while a decisions file names values by their human-readable name. A coded <-> plain ``copy`` toggle moves no value: its
@@ -93,6 +98,7 @@ _BIN2 = "COLLATE Latin1_General_BIN2"
 _FLAG_NAMES = ("clean", "include_lookup", "include_patient_hash", "phi_allowed")
 _GUARD_ERROR = 50001
 _CHECK_ERROR = 50002
+_CLOSING_BATCH = "SET NOEXEC OFF;"  # no PREFIX: it must run in a session the prefix switched to NOEXEC
 _LOOKUP_FK_COUNT = (f"(SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = "
                     f"OBJECT_ID(N'{MSSQL_SCHEMA}.{LOOKUP_TABLE_NAME}'))")
 _ROWS_PER_INSERT = 100  # as StandardListTableCreator.insert_commands; a VALUES list is capped at 1000 rows
@@ -131,6 +137,16 @@ def _in_list(values: tuple[str, ...]) -> str:
 def _base(sql_type: str) -> str:
     """Lowercase base type name (``varchar(max)`` -> ``varchar``)."""
     return re.match(r"\w+", sql_type.strip()).group().lower()
+
+
+def _sp_rename(obj: str, new: str, kind: str | None = None) -> str:
+    """
+    One checked ``sp_rename``. A failed one only returns a code (``XACT_ABORT`` does not see it), so without the check
+    a script run without ``sqlcmd -b`` would go on to record the new schema version. The batch must declare ``@rc``.
+    """
+    kind_text = f", N'{kind}'" if kind else ""
+    return (f"EXEC @rc = sp_rename {_lit(obj)}, {_lit(new)}{kind_text};\n"
+            f"IF @rc <> 0 THROW {_CHECK_ERROR}, N'a rename failed (see the message above); the step is rolled back', 1;")
 
 
 def _batch_text(batch: list[str]) -> str:
@@ -287,6 +303,13 @@ def _version_guard(sha256: str, build_flags: str, schema: str) -> list[str]:
         f"    THROW {_GUARD_ERROR}, N'guard: the database build flags differ from the flags this script was "
         f"generated with', 1;",
     ]
+
+
+# the generated CREATE TABLE and foreign key statements name no schema, so they would land in another default schema
+_DEFAULT_SCHEMA_GUARD = (
+    f"IF SCHEMA_NAME() <> N'{MSSQL_SCHEMA}'",
+    f"    THROW {_GUARD_ERROR}, N'guard: the default schema of this login is not {MSSQL_SCHEMA}', 1;",
+)
 
 
 def _catalog_guard(rows: list[str]) -> list[str]:
@@ -495,6 +518,8 @@ class _Builder:
         self.ddl_drop: list[str] = []
         self.ddl_add: list[str] = []
         self.ddl_defaults: list[str] = []
+        self.default_swaps: list[str] = []
+        self.source_key_rows: list[str] = []  # AriaSourceKey rows that name a dropped or renamed table
         self._plan()
 
     # -- lookups
@@ -629,14 +654,13 @@ class _Builder:
             self.guard_tables.add(old_name)
             pk = self._identity(f"{old_name}Id")  # the identity column the script renames (not in the snapshot)
             self.guard_columns[(old_name, pk.name)] = pk
-            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(old_name))}, {_lit(new_name)};")
-            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(old_name + 'History'))}, {_lit(new_name + 'History')};")
-            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(new_name) + '.' + _q(old_name + 'Id'))}, "
-                                      f"{_lit(new_name + 'Id')}, N'COLUMN';")
+            self.rename_tables.append(_sp_rename(_t(old_name), new_name))
+            self.rename_tables.append(_sp_rename(_t(old_name + "History"), new_name + "History"))
+            self.rename_tables.append(_sp_rename(f"{_t(new_name)}.{_q(old_name + 'Id')}", f"{new_name}Id", "COLUMN"))
         for child, old_col, new_col in implied_fk_renames(self.old, self.new, self.table_renames):
             self.touched.add(child)
             self._expect(child, self._old_cols[(child, old_col)])
-            self.rename_tables.append(f"EXEC sp_rename {_lit(_t(child) + '.' + _q(old_col))}, {_lit(new_col)}, N'COLUMN';")
+            self.rename_tables.append(_sp_rename(f"{_t(child)}.{_q(old_col)}", new_col, "COLUMN"))
         for flip in self.diff.flips:
             decision = self.flip_decision.get((flip.table, flip.column))
             if decision not in ("new_empty", "copy"):
@@ -650,12 +674,54 @@ class _Builder:
             self.guard_tables.add(table)
             self.dropped_vts += [name for name, (parent, _) in self._old_vts.items() if parent == table]
         self.dropped_vts = list(dict.fromkeys(self.dropped_vts))
+        self._plan_source_keys()
+        for (table, column), new_col in self._new_cols.items():
+            old_col = self._old_cols.get((self._old_name(table), column))
+            # the columns in ``produced`` and ``flat`` were handled above (_convert swaps the DEFAULT, _add sets it)
+            if (old_col is not None and (table, column) not in produced and (table, column) not in flat
+                    and not old_col.multi and not new_col.multi):
+                self._swap_default(table, old_col, new_col)
         for table in self.diff.added_tables:
             for col in self.new.tables[table].columns:
                 if col.multi:
                     self.created_vts[value_table_name(table, col.name)] = (table, col)
         self._plan_value_tables()
         self._drift()
+
+    def _plan_source_keys(self) -> None:
+        """
+        ``AriaSourceKey`` names the O3 table of each loaded row: rename it with the table, delete it with a dropped one.
+
+        Without this ``load-aria`` would insert every row of a renamed table again. The table is optional: a database
+        built before it existed has none. The deletes come first, so no rename meets a dropped table's rows.
+        """
+        found = f"IF OBJECT_ID(N'{MSSQL_SCHEMA}.AriaSourceKey', N'U') IS NOT NULL"
+        rows = _t("AriaSourceKey")
+        self.source_key_rows += [f"{found} DELETE FROM {rows} WHERE O3Table = {_lit(t)};" for t in self.dropped_tables]
+        self.source_key_rows += [f"{found} UPDATE {rows} SET O3Table = {_lit(new)} WHERE O3Table = {_lit(old)};"
+                                 for old, new in self.table_renames.items()]
+
+    def _swap_default(self, table: str, old_col: ColumnDef, new_col: ColumnDef) -> None:
+        """
+        Give a column that stays the ``to`` schema's DEFAULT; stored values do not change.
+
+        A fresh build leaves the constraint unnamed, so the script looks its name up when it runs.
+        """
+        if old_col.default == new_col.default:
+            return
+        self._expect(table, old_col)
+        if old_col.default is not None:
+            if not self.default_swaps:
+                self.default_swaps.append("DECLARE @df nvarchar(max);")
+            self.default_swaps += [
+                "SET @df = NULL;",
+                f"SELECT @df = {_lit(f'ALTER TABLE {_t(table)} DROP CONSTRAINT ')} + QUOTENAME(d.name) "
+                f"FROM sys.default_constraints d JOIN sys.columns c ON c.default_object_id = d.object_id "
+                f"WHERE c.object_id = OBJECT_ID({_lit(_t(table))}) AND c.name = {_lit(new_col.name)};",
+                "IF @df IS NOT NULL EXEC sp_executesql @df;",
+            ]
+        if new_col.default is not None:
+            self.default_swaps.append(f"ALTER TABLE {_t(table)} ADD DEFAULT {new_col.default} FOR {_q(new_col.name)};")
 
     def _retire(self, table: str, old_col: ColumnDef, *, copy: bool) -> None:
         """
@@ -874,15 +940,14 @@ class _Builder:
         old_pk, new_pk = self._object_names(old)[2], self._object_names(new)[2]
         self._vt_renames.append((old, new))
         self.rename_tables += [
-            f"EXEC sp_rename {_lit(_t(old))}, {_lit(new)};",
-            f"EXEC sp_rename {_lit(_t(old + 'History'))}, {_lit(new + 'History')};",
-            f"EXEC sp_rename {_lit(_t(old_pk))}, {_lit(new_pk)}, N'OBJECT';",
+            _sp_rename(_t(old), new),
+            _sp_rename(_t(old + "History"), new + "History"),
+            _sp_rename(_t(old_pk), new_pk, "OBJECT"),
         ]
         for before, after in ((value_table_parent_column(old_parent), value_table_parent_column(new_parent)),
                               (old_col, new_col)):
             if before != after:
-                self.rename_tables.append(f"EXEC sp_rename {_lit(_t(new) + '.' + _q(before))}, {_lit(after)}, "
-                                          f"N'COLUMN';")
+                self.rename_tables.append(_sp_rename(f"{_t(new)}.{_q(before)}", after, "COLUMN"))
 
     @staticmethod
     def _alter(table: str, column: str, sql_type: str, nullable: bool) -> str:
@@ -891,8 +956,7 @@ class _Builder:
     def _rename(self, table: str, old_col: ColumnDef, new_name: str) -> None:
         self._touch(table)
         self._expect(table, old_col)
-        self.rename_columns.append(f"EXEC sp_rename {_lit(_t(table) + '.' + _q(old_col.name))}, {_lit(new_name)}, "
-                                   f"N'COLUMN';")
+        self.rename_columns.append(_sp_rename(f"{_t(table)}.{_q(old_col.name)}", new_name, "COLUMN"))
 
     def _aside(self, table: str, old_col: ColumnDef) -> None:
         """Rename the old column aside (``<Column>_pre_<to-stem>``) and make it nullable; nothing is destroyed."""
@@ -933,6 +997,8 @@ class _Builder:
             self._count(*self._stored(old_table, old_col), "not-null", f"{_q(old_col.name)} IS NULL")
         if alter:
             self.ddl_alter.append(self._alter(table, new_col.name, new_col.sql_type, new_col.nullable))
+        else:
+            self._swap_default(table, old_col, new_col)
 
     def _add(self, table: str, col: ColumnDef) -> None:
         if col.multi:  # a value table, created with the new tables; the parent gets no column
@@ -1105,7 +1171,7 @@ class _Builder:
         rows = [_guard_row(t, None) for t in sorted(self.guard_tables | {"StandardValuesLookup"})]
         rows += [_guard_row(t, c) for (t, _), c in sorted(self.guard_columns.items())]
         return [*_version_guard(d["from"]["sha256"], self.flags, "the schema this script migrates from"),
-                *_catalog_guard(rows), *_lookup_fk_guard(), "BEGIN TRANSACTION;"]
+                *_DEFAULT_SCHEMA_GUARD, *_catalog_guard(rows), *_lookup_fk_guard(), "BEGIN TRANSACTION;"]
 
     def batches(self) -> list[list[str]]:
         """Every batch after the guard, in order, without the ``@@TRANCOUNT`` prefix."""
@@ -1121,12 +1187,16 @@ class _Builder:
         if drops:
             out.append([f"ALTER TABLE {_t(fk.table)} DROP CONSTRAINT IF EXISTS {_q(fk.name)};" for fk in drops])
         if self.rename_tables:
-            out.append(self.rename_tables)
+            out.append(["DECLARE @rc int;", *self.rename_tables])
         dropped = [*self.dropped_vts, *self.dropped_tables]  # value tables first: their FKs are gone, the parent stays
         if dropped:
             out.append([f"ALTER TABLE {_t(t)} SET (SYSTEM_VERSIONING = OFF);" for t in dropped])
             out.append([f"DROP TABLE {_t(name)};" for t in dropped for name in (t, f"{t}History")])
-        for statements in (self.rename_columns, self.ddl_alter + self.ddl_drop + self.ddl_add, self.ddl_defaults,
+        if self.source_key_rows:
+            out.append(self.source_key_rows)
+        if self.rename_columns:
+            out.append(["DECLARE @rc int;", *self.rename_columns])
+        for statements in (self.ddl_alter + self.ddl_drop + self.ddl_add, self.ddl_defaults + self.default_swaps,
                            self.new_tables()):
             if statements:
                 out.append(statements)
@@ -1169,8 +1239,8 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
 
     The script runs under ``sqlcmd -b`` (and stops at the guard even without it): ``:on error exit``, a guard batch
     that ends by opening the transaction, then pre-checks, schema changes and the ``O3SchemaVersion`` INSERT, then
-    ``COMMIT``. It changes the schema by DDL only; the one data statement is the ``StandardValuesLookup`` MERGE
-    (every build has the lookup). Every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``.
+    ``COMMIT``. It changes the schema by DDL; the data statements are the ``StandardValuesLookup`` MERGE
+    (every build has the lookup) and the ``AriaSourceKey`` rows of renamed and dropped tables. Every batch after the guard starts with ``IF @@TRANCOUNT = 0 SET NOEXEC ON;``.
     A multi-coded column (#270) is handled through its value table: see the module docstring.
 
     Parameters
@@ -1212,6 +1282,7 @@ def migration_script(validated: ValidatedDecisions, build_flags: str, *,
     parts = [_batch_text(header), "GO", _batch_text(builder.guard()), "GO"]
     for batch in builder.batches():
         parts += [PREFIX, _batch_text(batch), "GO"]
+    parts += [_CLOSING_BATCH, "GO"]
     return "\n".join(parts) + "\n"
 
 
@@ -1260,7 +1331,7 @@ def adopt_build_flags_script(build_flags: str) -> str:
            f"DF_O3SchemaVersion_BuildFlags_tmp DEFAULT {_lit(build_flags)} WITH VALUES;")
     drop = f"ALTER TABLE {_t('O3SchemaVersion')} DROP CONSTRAINT DF_O3SchemaVersion_BuildFlags_tmp;"
     parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, add, "GO", PREFIX, drop,
-             "COMMIT TRANSACTION;", "GO"]
+             "COMMIT TRANSACTION;", "GO", _CLOSING_BATCH, "GO"]
     return "\n".join(parts) + "\n"
 
 
@@ -1311,7 +1382,7 @@ def lookup_refresh_script(schema_path: str | Path, build_flags: str) -> str:
     guard = [*_version_guard(sha256, build_flags, "the schema this script refreshes"),
              *_catalog_guard([_guard_row("StandardValuesLookup", None)]), *_lookup_fk_guard(), "BEGIN TRANSACTION;"]
     parts = [_batch_text(header), "GO", _batch_text(guard), "GO", PREFIX, _batch_text(merge), "COMMIT TRANSACTION;",
-             "GO"]
+             "GO", _CLOSING_BATCH, "GO"]
     return "\n".join(parts) + "\n"
 
 
