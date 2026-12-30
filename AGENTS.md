@@ -60,6 +60,7 @@ src/
                                #   has_standard_values, is_coded, allows_multiple_values, is_multi_coded
   helpers/
     string_helpers.py          # Regex sanitization functions for SQL identifiers
+    same_file.py               # same_file(a, b): two paths, one file (symlink, hard link, inode-0 shares); used by the CLIs
     enums.py                   # SupportedSQLServers, SQLColumnDataTypes, ServerToConnect, SQLAuthentication
     validate_sql_server_type.py # Validation function: check_sql_server_type() (the single server-type check)
   sql/

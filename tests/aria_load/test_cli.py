@@ -25,6 +25,7 @@ from aria_load.exclusions import (
 )
 from aria_load.o3_writer import O3ConnectionLost, PatientResult
 from dicom_ingest.private_output import PrivateOutputError, is_owner_only, open_private
+from helpers import same_file as same_file_module
 from helpers.enums import ServerToConnect
 from sql.connection.mssql import MSSQLConnection
 from tests.aria_load.aria_fakes import (
@@ -313,7 +314,7 @@ class TestPathCollisions:
         first.write_text("{}", encoding="utf-8")
         second.write_text("x", encoding="utf-8")
         monkeypatch.setattr(os.path, "samefile", lambda a, b: True)  # an SMB share that claims everything is equal
-        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)
+        monkeypatch.setattr(same_file_module, "_inode", lambda path: 0)
         code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
         assert code == 0 and "must be different files" not in err and world.written == 1
 
@@ -345,7 +346,7 @@ class TestPathCollisions:
         link = tmp_path / "link.json"
         if not _hard_link(mrn, link):
             pytest.skip("hard links are not available here")
-        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)  # #207: an SMB share that reports inode 0
+        monkeypatch.setattr(same_file_module, "_inode", lambda path: 0)  # #207: an SMB share that reports inode 0
         argv = ["--yes", "--report", str(link), "--mrn-file", str(mrn)]
         self.assert_refused(spies, capsys, argv, "--report", "--mrn-file", mrn=mrn)
 
@@ -357,7 +358,7 @@ class TestPathCollisions:
         second.write_text("{}", encoding="utf-8")
         os.utime(first, ns=(1_000_000_000, 1_000_000_000))
         os.utime(second, ns=(2_000_000_000, 2_000_000_000))
-        monkeypatch.setattr(load_cli, "_inode", lambda path: 0)
+        monkeypatch.setattr(same_file_module, "_inode", lambda path: 0)
         code, out, err = run(["--yes", "--report", str(first), "--private-report", str(second)], capsys)
         assert code == 0 and "must be different files" not in err and world.written == 1
 
@@ -383,8 +384,8 @@ class TestPathCollisions:
     def test_resolved_tolerates_a_value_error(self, monkeypatch):
         def bad(self, strict=False):
             raise ValueError("synthetic")
-        monkeypatch.setattr(load_cli.Path, "resolve", bad)
-        assert load_cli._resolved("x") == os.path.normcase(os.path.abspath("x"))
+        monkeypatch.setattr(same_file_module.Path, "resolve", bad)
+        assert same_file_module._resolved("x") == os.path.normcase(os.path.abspath("x"))
 
 
 class TestIntersection:

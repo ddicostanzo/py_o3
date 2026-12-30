@@ -14,6 +14,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TextIO
 
 import rt_dvh
 from pydicom import dcmread
@@ -21,22 +22,26 @@ from rt_dvh import MetricParseError, parse_metric, read_dose_grid
 
 import dicom_ingest
 from dicom_ingest import coded_values, dvh, run_log, templates
-from dicom_ingest.discover import discover
+from dicom_ingest.discover import DiscoveryError, discover
 from dicom_ingest.models import PlanOutcome, PlanStatus
 from dicom_ingest.o3_writer import O3Unreachable, O3Writer, pre_db_refusal, slot_failure_reason
 from dicom_ingest.private_output import PrivateOutputError, open_private
 from dicom_ingest.slots import assign_slots
 from helpers.enums import ServerToConnect
+from helpers.same_file import same_file
 from sql import o3_probes
 
 logger = logging.getLogger(__name__)
 
-EXIT_REFUSED = 1  # at least one plan refused, or nothing to ingest
+EXIT_REFUSED = 1  # at least one plan refused, nothing to ingest, or the --report file could not be completed
 EXIT_ABORT = 2  # bad template, delivery map, folder, unusable O3 database, or an unexpected error: nothing ingested
 SCHEMA_VERSION = 1
 REPORT_HEADER = ["plan_ordinal", "rtplan_directory", "outcome", "reason"]
 PRIVATE_OUTPUT_REFUSAL = ("Error: cannot make the --report/--json-out file readable by its owner only; "
                           "nothing was written to it")
+SAME_OUTPUT = "Error: --report and --json-out must be different files"
+UNLISTABLE_FOLDER = "Error: a folder in the input folder cannot be listed; nothing was ingested"
+REPORT_INCOMPLETE = "Error: cannot write the --report file; it is incomplete, the ingest continues"
 
 
 def refusal(message: str) -> str:
@@ -167,11 +172,34 @@ def _dry_outcome(facts, slots) -> PlanOutcome:
     return PlanOutcome(PlanStatus.PARTIAL if reasons else PlanStatus.WRITTEN, reasons)
 
 
-def _write_report(fh, rows: list[list]) -> None:
-    fh.truncate(0)
-    w = csv.writer(fh)
-    w.writerow(REPORT_HEADER)
-    w.writerows(sorted(rows, key=lambda r: r[0]))
+class _Report:
+    """The ``--report`` CSV, one flushed row per plan as it finishes, so an interrupted run keeps the rows so far.
+
+    An error while starting the file propagates (no plan is written yet). A later one is printed once and ends the
+    report, not the ingest: plans may already be committed.
+    """
+
+    def __init__(self, fh: TextIO | None) -> None:
+        self._fh = fh
+        self.failed = False
+        if fh is not None:
+            fh.truncate(0)
+            self._write(REPORT_HEADER)
+
+    def _write(self, row: list) -> None:
+        csv.writer(self._fh).writerow(row)
+        self._fh.flush()
+
+    def add(self, row: list) -> None:
+        if self._fh is None or self.failed:
+            return
+        try:
+            self._write(row)
+        except OSError:  # the message can hold the path
+            self.failed = True
+            print(REPORT_INCOMPLETE, file=sys.stderr)
+            with contextlib.suppress(OSError):  # closed here: a later close would raise on the unwritten row again
+                self._fh.close()
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -197,14 +225,21 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
     if not folder.is_dir():
         print("Error: input folder is not a directory", file=sys.stderr)
         return EXIT_ABORT
-    found = discover(folder)
+    if args.report and args.json_out and same_file(args.report, args.json_out):
+        print(SAME_OUTPUT, file=sys.stderr)
+        return EXIT_ABORT
+    try:
+        found = discover(folder)
+    except DiscoveryError:
+        print(UNLISTABLE_FOLDER, file=sys.stderr)
+        return EXIT_ABORT
     if not found.plans and not found.refused:
         print("Error: No RTPLAN found in the input folder", file=sys.stderr)
         return EXIT_REFUSED
 
     # Claim the PHI outputs before any DB write, so a refusal or an unwritable path never follows a commit.
-    # Each is emptied only when it is written: a refusal of the other output, a connection failure or an
-    # aborted run leaves an existing file's content as it was.
+    # Each is emptied only when its writing starts (--report just before the first plan, --json-out after the last):
+    # a refusal of the other output or an unusable database leaves an existing file's content as it was.
     try:
         report_fh = outputs.enter_context(open_private(args.report, truncate=False)) if args.report else None
         json_fh = outputs.enter_context(open_private(args.json_out, truncate=False)) if args.json_out else None
@@ -233,17 +268,27 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
             print(refusal(message), file=sys.stderr)
             return EXIT_ABORT
 
-    rows: list[list] = []  # [ordinal, directory, outcome, reason]
-    plans_json: dict[int, dict] = {}
+    report = _Report(report_fh)
+    # shortcut: --json-out holds every plan's curves in memory until the end; stream it if runs outgrow memory
+    plans_json: list[dict] = []
     counts = {s: 0 for s in PlanStatus}
-    for r in found.refused:
-        counts[PlanStatus.REFUSED] += 1
-        reason = "; ".join(r.reasons)
-        rows.append([r.plan_ordinal, str(r.rtplan_path.parent) if r.rtplan_path else "", "refused", reason])
-        plans_json[r.plan_ordinal] = {"plan_ordinal": r.plan_ordinal, "outcome": "refused", "reasons": r.reasons,
-                                      "dvh_status": "skipped", "slots": []}
 
-    for dp in found.plans:
+    def finish(ordinal: int, path: Path | None, status: PlanStatus, label: str, reasons: list[str],
+               dvh_status: str, slots: list) -> None:
+        counts[status] += 1
+        report.add([ordinal, str(path.parent) if path else "", label, "; ".join(reasons)])
+        if json_fh is not None:
+            plans_json.append({"plan_ordinal": ordinal, "outcome": label, "reasons": reasons, "dvh_status": dvh_status,
+                               "slots": [dataclasses.asdict(s) for s in slots]})
+
+    refused = {r.plan_ordinal: r for r in found.refused}
+    plans = {dp.facts.plan_ordinal: dp for dp in found.plans}
+    for ordinal in sorted(refused | plans):
+        if ordinal in refused:
+            r = refused[ordinal]
+            finish(ordinal, r.rtplan_path, PlanStatus.REFUSED, "refused", r.reasons, "skipped", [])
+            continue
+        dp = plans[ordinal]
         facts, slots = dp.facts, []
         try:
             slots = _compute(dp, template, args.target)
@@ -259,23 +304,16 @@ def _run_with_outputs(args: argparse.Namespace, outputs: contextlib.ExitStack) -
             run_log.log_plan_exception(logger, facts.plan_ordinal, exc)
             outcome = PlanOutcome(PlanStatus.REFUSED, [run_log.exception_reason(exc)])
             label = "refused"
-        counts[outcome.status] += 1
-        rows.append([facts.plan_ordinal, str(facts.rtplan_path.parent) if facts.rtplan_path else "",
-                     label, "; ".join(outcome.reasons)])
-        plans_json[facts.plan_ordinal] = {
-            "plan_ordinal": facts.plan_ordinal, "outcome": label, "reasons": outcome.reasons,
-            "dvh_status": facts.dvh_status, "slots": [dataclasses.asdict(s) for s in slots]}
+        finish(ordinal, facts.rtplan_path, outcome.status, label, outcome.reasons, facts.dvh_status, slots)
 
-    if report_fh is not None:
-        _write_report(report_fh, rows)
     if json_fh is not None:
         doc = {"schema_version": SCHEMA_VERSION, "template": template.name, "dry_run": bool(args.dry_run),
-               "plans": [plans_json[k] for k in sorted(plans_json)]}
+               "plans": plans_json}
         json_fh.truncate(0)
         json.dump(doc, json_fh, indent=2)
-    print(f"{len(rows)} plan(s): {counts[PlanStatus.WRITTEN]} written, {counts[PlanStatus.PARTIAL]} partial, "
+    print(f"{sum(counts.values())} plan(s): {counts[PlanStatus.WRITTEN]} written, {counts[PlanStatus.PARTIAL]} partial, "
           f"{counts[PlanStatus.REFUSED]} refused" + (" (dry run)" if args.dry_run else ""))
-    return EXIT_REFUSED if counts[PlanStatus.REFUSED] else 0
+    return EXIT_REFUSED if counts[PlanStatus.REFUSED] or report.failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,5 +1,6 @@
 """End-to-end tests for ``py-o3 ingest-dicom`` on synthetic folders (no real DB, no PHI)."""
 import csv
+import dataclasses
 import json
 import logging
 import os
@@ -709,6 +710,89 @@ class TestReport:
         assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report) == 1
         rows = [r for r in csv.reader(report.open(newline=""))][1:]
         assert [(r[2], Path(r[1])) for r in rows] == [("refused", bad.directory)]
+
+    def test_rows_are_in_ordinal_order_with_a_refused_plan_in_between(self, tmp_path, no_db):
+        _good_plan(tmp_path / "in")
+        _good_plan(tmp_path / "in", number=2, dose_kwargs={"patient_id": "SYNTHETIC_OTHER"})
+        _good_plan(tmp_path / "in", number=3)
+        report, out = tmp_path / "r.csv", tmp_path / "j.json"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report, "--json-out", out) == 1
+        rows = list(csv.reader(report.open(newline="")))[1:]
+        assert [(r[0], r[2] == "refused") for r in rows] == [("1", False), ("2", True), ("3", False)]
+        assert [p["plan_ordinal"] for p in json.loads(out.read_text(encoding="utf-8"))["plans"]] == [1, 2, 3]
+
+    def test_a_finished_plan_is_on_disk_when_a_later_plan_is_interrupted(self, tmp_path, no_db, monkeypatch):
+        for n in (1, 2):
+            _good_plan(tmp_path / "in", number=n)
+        report = tmp_path / "r.csv"
+        real, seen = ingest_cli._compute, []
+
+        def compute(dp, *args):
+            if dp.facts.plan_ordinal == 2:
+                seen.extend(csv.reader(report.open(newline="")))  # read while the run is still going
+                raise KeyboardInterrupt
+            return real(dp, *args)
+
+        monkeypatch.setattr(ingest_cli, "_compute", compute)
+        with pytest.raises(KeyboardInterrupt):
+            _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", report)
+        assert [r[0] for r in seen] == ["plan_ordinal", "1"]
+
+    def test_a_failing_report_write_does_not_stop_the_ingest(self, tmp_path, fake_db, monkeypatch, capsys):
+        for n in (1, 2, 3):
+            _good_plan(tmp_path / "in", number=n)
+        report = tmp_path / "r.csv"
+        real = ingest_cli._Report._write
+
+        def write(self, row):
+            if row[0] == 2:
+                raise OSError(28, "no space", str(tmp_path))
+            real(self, row)
+
+        monkeypatch.setattr(ingest_cli._Report, "_write", write)
+        assert _run(tmp_path / "in", "--template", "Default", "--report", report) == 1
+        out, err = capsys.readouterr()
+        assert out.startswith("3 plan(s)") and "0 refused" in out
+        assert sum(c.committed for c in fake_db.conns) == 3
+        assert err.count(ingest_cli.REPORT_INCOMPLETE) == 1 and str(tmp_path) not in err
+        assert [r[0] for r in csv.reader(report.open(newline=""))] == ["plan_ordinal", "1"]
+
+    def test_no_slot_dicts_are_built_without_json_out(self, tmp_path, no_db, monkeypatch):
+        _good_plan(tmp_path / "in")
+
+        def asdict(_):
+            raise AssertionError("slot dict built")
+
+        # the CLI's own name only: pytest-xdist and others call dataclasses.asdict too
+        monkeypatch.setattr(ingest_cli, "dataclasses", types.SimpleNamespace(replace=dataclasses.replace, asdict=asdict))
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", tmp_path / "r.csv") == 0
+
+
+class TestRunRefusals:
+    def test_report_and_json_out_must_be_different_files(self, tmp_path, no_db, monkeypatch, capsys):
+        _good_plan(tmp_path / "in")
+        out = tmp_path / "same.out"
+        out.write_text("old")
+        monkeypatch.setattr(ingest_cli, "discover", lambda _: pytest.fail("discover called"))
+        spelled = tmp_path / "in" / ".." / "same.out"
+        assert _run(tmp_path / "in", "--template", "Default", "--dry-run", "--report", out, "--json-out", spelled) == 2
+        assert capsys.readouterr().err == ingest_cli.SAME_OUTPUT + "\n"
+        assert out.read_text() == "old"
+
+    def test_an_unlistable_sub_folder_exits_2_before_any_connection(self, tmp_path, no_db, monkeypatch, capsys):
+        _good_plan(tmp_path / "in")
+        locked = tmp_path / "in" / "SYNTHETIC_LOCKED"
+        locked.mkdir()
+        real = os.scandir
+
+        def scandir(path="."):
+            if Path(path) == locked:
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        assert _run(tmp_path / "in", "--template", "Default") == 2
+        assert capsys.readouterr().err == ingest_cli.UNLISTABLE_FOLDER + "\n"
 
 
 class TestArguments:
