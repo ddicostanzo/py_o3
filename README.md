@@ -357,8 +357,9 @@ pulse); `I-125`, `Pd-103` and `Cs-131` give LDR-PERM for a PERMANENT technique, 
 The stereotactic site (SRS versus SBRT) comes from the course's `DimDxSite`, else from its primary diagnosis ICD code,
 else from the plan's `VolumeId` keywords. A primary diagnosis whose status is Deleted is ignored, and an Active one
 comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords. The billing charge is
-matched by patient and day, not by plan: a 1-5 fraction plan without an SRS technique is stereotactic when another plan
-delivered that day caused the charge (`docs/plans/aria-load/validation_queries_r10.sql` counts these plans).
+matched by patient and day, not by plan. It is ignored for a plan without an SRS technique when another plan with one was
+delivered on every charge day of the plan and the planned dose is known and below 5 Gy per fraction; the plan then gets
+its category from the dose per fraction (`docs/plans/aria-load/validation_queries_r10.sql` counts these plans).
 
 The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
 tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`,

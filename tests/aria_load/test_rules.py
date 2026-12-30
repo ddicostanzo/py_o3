@@ -813,15 +813,56 @@ def test_an_implausible_dose_does_not_undo_an_override_or_a_stereotactic_charge(
     assert cat(maps, p, billing=[bill("77373")]) == "SBRT"
 
 
-def test_a_charge_counts_for_every_plan_delivered_that_day(maps):
-    # today's rule (spec 5.7): billing is matched by patient and day, not by plan. Counted by validation query R46.
-    srs = plan(ctr_plan_setup_ser=1, no_fractions=3, primary_ref_point_planned=D("24"), rt_treatment_technique="SRS VMAT")
-    other = plan(ctr_plan_setup_ser=2, no_fractions=5, primary_ref_point_planned=D("20"),
-                 rt_treatment_technique="ARC VMAT")
-    day = [bill("77373")]
-    assert cat(maps, srs, records=[rec(plan=1, t=T0)], billing=day) == "SBRT"
-    assert cat(maps, other, records=[rec(plan=2, t=T0)], billing=day) == "SBRT"
-    assert cat(maps, other, records=[rec(plan=2, t=T0)], billing=[bill()]) == "Moderately Hypofractionated"
+def _shared_day_category(maps, *, gy="20", fx=5, technique="ARC VMAT", days=(T0,), srs_days=frozenset({D1})):
+    """The category of a plan charged with 77373 on each of its ``days``; ``srs_days`` as from ``other_srs_days``."""
+    p = plan(no_fractions=fx, primary_ref_point_planned=None if gy is None else D(gy), rt_treatment_technique=technique)
+    return rules.dose_delivery_category(
+        p, course(dx_site_label="Lung"), [rec(t=t, fx=i) for i, t in enumerate(days, 1)],
+        [bill("77373", day=t.date()) for t in days], maps, srs_days).category
+
+
+def test_another_srs_plans_charge_is_ignored_below_5_gy_per_fraction(maps):
+    # spec 5.7, #308: 4 Gy per fraction, no SRS technique, an SRS plan delivered on the only charge day
+    assert _shared_day_category(maps) == "Moderately Hypofractionated"
+    assert _shared_day_category(maps, gy="10") == "Conventional"
+    assert _shared_day_category(maps, gy="5") is None                       # 1 Gy per fraction: no category
+
+
+@pytest.mark.parametrize("change", [
+    {"srs_days": frozenset()},                                              # no SRS plan that day
+    {"technique": "SRS VMAT"},                                              # the plan has an SRS technique itself
+    {"days": (T0, T0 + timedelta(days=1))},                                 # one charge day is the plan's own
+    {"gy": None}, {"gy": "0"}, {"gy": "2000"},                              # dose unknown or implausible
+    {"gy": "25"},                                                           # 5.00 Gy per fraction
+    {"gy": "24.975"},                                                       # 4.995 -> 5.00 (half up)
+])
+def test_the_charge_still_counts_when_one_condition_fails(maps, change):
+    assert _shared_day_category(maps, **change) == "SBRT"
+
+
+def test_just_below_5_gy_per_fraction_ignores_the_shared_charge(maps):
+    assert _shared_day_category(maps, gy="24.97") == "Moderately Hypofractionated"   # 4.994 -> 4.99
+
+
+def test_a_day_without_a_stereotactic_charge_need_not_be_shared(maps):
+    # delivered on two days, charged on the first only: that one charge day is shared
+    p = plan(no_fractions=5, primary_ref_point_planned=D("20"), rt_treatment_technique="ARC VMAT")
+    recs = [rec(t=T0), rec(t=T0 + timedelta(days=1), fx=2)]
+    billing = [bill("77373"), bill(day=D1 + timedelta(days=1))]
+    out = rules.dose_delivery_category(p, course(dx_site_label="Lung"), recs, billing, maps, frozenset({D1}))
+    assert (out.category, out.path) == ("Moderately Hypofractionated", "fractionation")
+
+
+def test_other_srs_days_reads_only_delivered_days_of_other_srs_plans():
+    own = plan(ctr_plan_setup_ser=1, rt_treatment_technique="SRS ARC")
+    srs = plan(ctr_plan_setup_ser=2, rt_treatment_technique=" srs static")
+    vmat = plan(ctr_plan_setup_ser=3, rt_treatment_technique="ARC VMAT")
+    day = timedelta(days=1)
+    records = (rec(plan=1, t=T0), rec(plan=2, t=T0 + day), rec(plan=2, t=T0 + 2 * day, status="Active"),
+               rec(plan=3, t=T0 + 3 * day))
+    b = PatientBundle(patient(), (course(),), (own, srs, vmat), records)
+    assert rules.other_srs_days(b, own) == {D1 + day}
+    assert rules.other_srs_days(b, vmat) == {D1, D1 + day}
 
 
 def test_six_fractions_are_never_stereotactic(maps):

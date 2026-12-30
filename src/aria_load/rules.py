@@ -19,7 +19,7 @@ The Prescription and Phase stage (spec 2026-12-09-aria-prescription.md, 3 to 5) 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal
@@ -45,6 +45,7 @@ PLACEHOLDER_MACHINE_ID = "NA"
 GAMMA_KNIFE_MACHINE_ID = "Gamma Knife"
 STEREOTACTIC_CODES = frozenset(queries.STEREOTACTIC_CODES)
 SRS_CHARGE_CODES = frozenset({"77371", "77372", "G0173"})
+ULTRAHYPOFRACTIONATED_MIN_GY = Decimal("5")   # per fraction
 SESSION_GAP = timedelta(hours=2)
 DAYS_PER_YEAR = Decimal("365.25")
 
@@ -777,9 +778,25 @@ def is_implausible_dose(dose: Decimal | None) -> bool:
     return dose is not None and not 0 <= dose <= DOSE_MAX_GY
 
 
+def _dose_per_fraction(plan: PlanRecord) -> Decimal | None:
+    """Planned dose per fraction at 0.01 Gy (half up); None without a positive, plausible dose and fraction count."""
+    dose, fractions = _dec(plan.primary_ref_point_planned), plan.no_fractions
+    if dose is None or dose <= 0 or is_implausible_dose(dose) or not fractions or fractions < 0:
+        return None
+    return (dose / fractions).quantize(_CENTI, rounding=ROUND_HALF_UP)
+
+
+def other_srs_days(bundle: PatientBundle, plan: PlanRecord) -> frozenset[date]:
+    """The calendar days on which another plan of the patient with an SRS technique was delivered."""
+    return frozenset(
+        r.record_time.date() for other in bundle.plans
+        if other.ctr_plan_setup_ser != plan.ctr_plan_setup_ser and _is_srs_technique(other)
+        for r in delivered_records(bundle.records_of(other)))
+
+
 def dose_delivery_category(
     plan: PlanRecord, course: CourseRecord, records: Iterable[TreatmentRecord],
-    billing_days: Iterable[BillingDay], maps: AriaMaps,
+    billing_days: Iterable[BillingDay], maps: AriaMaps, srs_days: Collection[date] = frozenset(),
 ) -> DoseCategoryResult:
     """The plan's Dose Delivery Category per spec 5.7 (first match wins).
 
@@ -789,7 +806,8 @@ def dose_delivery_category(
        G0251) on a calendar day of one of the plan's delivered records, or no billing at all on those days and
        an SRS technique or treatment on Gamma Knife. Then SRS for Gamma Knife or a 77371 / 77372 / G0173 charge,
        a brain site, or 1 fraction with a bone site; any other known site is SBRT; an unknown site is None
-       (``site_unknown``).
+       (``site_unknown``). The charge is ignored as another plan's (#308) when the plan has no SRS technique, every
+       one of its charge days is in ``srs_days`` and its dose per fraction is known and below 5 Gy.
     3. Dose per fraction d = dose / fractions at 0.01 Gy (half up): 1.5 <= d <= 2.20 Conventional,
        2.20 < d < 5 Moderately Hypofractionated, d >= 5 Ultrahypofractionated. A plan dose below 0 or above
        ``DOSE_MAX_GY`` gives None (``dose_implausible``).
@@ -807,6 +825,8 @@ def dose_delivery_category(
         The patient's billing by day (all days; filtered to the plan's delivered days here).
     maps : AriaMaps
         Supplies machine overrides and the site maps.
+    srs_days : Collection[date]
+        The days another plan with an SRS technique was delivered (``other_srs_days``).
 
     Returns
     -------
@@ -821,13 +841,16 @@ def dose_delivery_category(
     if override is not None and override.category is not None:
         return DoseCategoryResult(override.category, "machine_override")
 
-    fractions = plan.no_fractions
+    fractions, per_fraction = plan.no_fractions, _dose_per_fraction(plan)
     gamma_knife = machine is not None and _fold(machine.machine_id) == _fold(GAMMA_KNIFE_MACHINE_ID)
     days = {r.record_time.date() for r in delivered_records(records)}
     if fractions is not None and 1 <= fractions <= 5 and days:
         on_days = [b for b in billing_days if _to_date(b.service_date) in days]
         codes = _stereotactic_codes(on_days)
         unbilled = not any(b.has_any_charge or b.stereotactic_codes for b in on_days)
+        if (not _is_srs_technique(plan) and per_fraction is not None and per_fraction < ULTRAHYPOFRACTIONATED_MIN_GY
+                and all(_to_date(b.service_date) in srs_days for b in on_days if _stereotactic_codes([b]))):
+            codes = set()
         if codes or (unbilled and (_is_srs_technique(plan) or gamma_knife)):
             if gamma_knife or codes & SRS_CHARGE_CODES:
                 return DoseCategoryResult("SRS", "stereotactic")
@@ -838,17 +861,13 @@ def dose_delivery_category(
                 return DoseCategoryResult(None, "site_unknown", True)
             return DoseCategoryResult("SBRT", "stereotactic")
 
-    dose = _dec(plan.primary_ref_point_planned)
-    if is_implausible_dose(dose):
+    if is_implausible_dose(_dec(plan.primary_ref_point_planned)):
         return DoseCategoryResult(None, "dose_implausible")
-    if dose is None or not fractions or fractions < 0 or dose <= 0:
-        return DoseCategoryResult(None, "unclassified")
-    per_fraction = (dose / fractions).quantize(_CENTI, rounding=ROUND_HALF_UP)
-    if per_fraction < Decimal("1.5"):
+    if per_fraction is None or per_fraction < Decimal("1.5"):
         return DoseCategoryResult(None, "unclassified")
     if per_fraction <= Decimal("2.20"):
         return DoseCategoryResult("Conventional", "fractionation")
-    if per_fraction < 5:
+    if per_fraction < ULTRAHYPOFRACTIONATED_MIN_GY:
         return DoseCategoryResult("Moderately Hypofractionated", "fractionation")
     return DoseCategoryResult("Ultrahypofractionated", "fractionation")
 

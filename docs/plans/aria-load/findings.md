@@ -862,3 +862,17 @@ Re-run 2026-12-11 on `56aad28` (DWH refreshed overnight): cohort 35,764 -> 35,77
 `dose item out of range` 308 -> 0; prescription and phase target doses 28,424 each with 4 skipped each (6 without
 unit, 2 implausible); RTPrescription / RTPhase 18,611; delivery_device `<other>` 1,923 -> 1,876 (= protons 1,861 + 15
 `_MODEL` commissioning plans, both NULL by decision). Everything else moved only with the 10 new patients.
+
+## R46–R47 outcome: stereotactic charges shared by the plans of one day (2026-12-30)
+
+Validation round 10 (`validation_queries_r10.sql`), run by the user against the real DWH; aggregate only. Non-brachy
+treated plans with 1–5 planned fractions and a stereotactic charge on a delivered day.
+
+- R46 (own SRS technique / another SRS plan on a charge day → plans): no/no 1,175, no/yes 256, yes/no 9,922, yes/yes
+  2,552.
+- R47 (no SRS technique; charge days shared with an SRS plan → under 5 Gy per fraction / 5 Gy or more): all 163 / 80,
+  none 203 / 972. The other 13 plans share only some charge days or have no known dose.
+- 67% of the plans sharing every charge day are under 5 Gy, against 17% of those sharing none, so most of the 163 take
+  their category from the other plan's charge. At 17%, about 20 of them would be real stereotactic plans.
+
+Decision (user, 2026-12-30): ignore the charge for the 163 (#308, spec 5.7); every other plan keeps its category.
