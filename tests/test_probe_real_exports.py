@@ -149,6 +149,15 @@ def test_rtstruct_reports_split_slices_dropped_contours_and_spacing(tmp_path):
     _assert_no_identifiers("\n".join(out), built.sop_instance_uid, built.frame_of_reference_uid, str(tmp_path))
 
 
+def test_rtstruct_counts_xor_contours_as_closed_planar(tmp_path):
+    _, ds = _rtstruct(tmp_path)
+    expected = probe.probe_rtstruct(ds, slice_gap_mm=0.2)
+    for roi in ds.ROIContourSequence:
+        for item in roi.ContourSequence:
+            item.ContourGeometricType = "CLOSEDPLANAR_XOR"
+    assert probe.probe_rtstruct(ds, slice_gap_mm=0.2) == expected
+
+
 def test_rtstruct_cli_prints_no_identifiers(tmp_path):
     built, _ = _rtstruct(tmp_path)
     r = _run("rtstruct", built.path)

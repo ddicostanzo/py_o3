@@ -41,6 +41,7 @@ from dicom_ingest.run_log import configure_pydicom
 
 PLANE_TOL_MM = inspect.signature(rt_dvh.compute_dvh).parameters["plane_tol_mm"].default
 PLANAR_TOL_MM = inspect.signature(rt_dvh.read_contours).parameters["planar_tol_mm"].default
+_CLOSED_TYPES = ("CLOSED_PLANAR", "CLOSEDPLANAR_XOR")  # the types rt_dvh.read_contours keeps
 
 # Label and column text that is safe to print: letters, spaces and unit punctuation, no digits (no IDs or dates).
 _SAFE_CHAR = r"[A-Za-z .\[\]%³/()-]"
@@ -191,11 +192,11 @@ def probe_rtstruct(ds, slice_gap_mm: float) -> list[str]:
                 z = np.asarray(it.ContourData, dtype=float).reshape(-1, 3)[:, 2]
             except (AttributeError, TypeError, ValueError):
                 continue
-            if t == "CLOSED_PLANAR" and z.size and np.isfinite(z).all():
+            if t in _CLOSED_TYPES and z.size and np.isfinite(z).all():
                 spreads.append(float(np.ptp(z)))
         cs = rt_dvh.read_contours(ds, getattr(roi, "ReferencedROINumber", None))
         dropped_total += cs.dropped
-        row = f"{k:>3}  {len(items):>8}  {types.count('CLOSED_PLANAR'):>13}  {cs.dropped:>7}  " \
+        row = f"{k:>3}  {len(items):>8}  {sum(t in _CLOSED_TYPES for t in types):>13}  {cs.dropped:>7}  " \
               f"{max(spreads, default=0.0):>23.4f}"
         if not cs.contours:
             out.append(row + "  (no usable contours)")
