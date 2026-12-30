@@ -85,6 +85,10 @@ class TestMSSQLDialect:
         assert "(Col1)" in result
         assert "INCLUDE (Col2, Col3)" in result
 
+    def test_create_index_without_include_columns_and_with_a_reserved_table_name(self):
+        assert self.dialect.create_index("IX_Test", "Order", "Col1", []) == \
+            "CREATE NONCLUSTERED INDEX IX_Test ON [Order] (Col1);\n"
+
     def test_on_delete_restrict_returns_no_action(self):
         assert self.dialect.on_delete_restrict == "NO ACTION"
 
@@ -219,6 +223,10 @@ class TestPSQLDialect:
         assert "CREATE INDEX IX_Test ON MyTable" in result
         assert "(Col1)" in result
         assert "INCLUDE (Col2, Col3)" in result
+
+    def test_create_index_without_include_columns_and_with_a_reserved_table_name(self):
+        assert self.dialect.create_index("IX_Test", "Order", "Col1", []) == \
+            "CREATE INDEX IX_Test ON \"Order\" (Col1);\n"
 
     def test_on_delete_restrict_returns_restrict(self):
         assert self.dialect.on_delete_restrict == "RESTRICT"

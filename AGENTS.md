@@ -35,6 +35,7 @@ uv run py-o3 migration-draft --from A.json --to B.json -o NNNN_A_to_B.json  # Dr
 uv run py-o3 migrate --from <schema basename> -o <dir>  # MSSQL migration scripts (see src/Resources/migrations/README.md)
 uv run py-o3 migrate --adopt-build-flags -o adopt.sql   # One-off script: add O3SchemaVersion.BuildFlags
 uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql [flags]  # StandardValuesLookup MERGE, same schema version
+uv run py-o3 migrate --add-indexes --from <schema basename> -o add_indexes.sql [flags]  # foreign key indexes, same schema version
 uv sync --extra dev               # Install all dependencies (dev is an optional-dependencies extra, not a group)
 ```
 
@@ -282,7 +283,8 @@ SQLTable (base: table_name, columns, sql_server_type)
   and to `StandardValuesLookup(NumericCode)` (`coded_foreign_key_name`). `coded_columns` returns (value table, value
   column) in the attribute's own position, so the 253 check, the PSQL FK-name checks and the migration counts stay on
   one list: the 218 lookup FKs of 2026 _Fixed are 139 on parent columns and 79 on value tables. DDL order: key element
-  tables, value tables, lookup, relationship FKs, parent FKs of the value tables, coded FKs. A value table cannot
+  tables, value tables, lookup, relationship FKs, their indexes (`foreign_keys.foreign_key_index_name`), parent FKs of
+  the value tables, coded FKs. A value table cannot
   enforce "at least one": `AttributeToSQLColumn.required` (the old NOT NULL) is enforced by the writers
   (`required value missing`), and the migration snapshot keeps the entry `nullable` with `required` set. Build-time name
   checks (`workflow._check_value_table_names`, run on every build) fail on any table, history-table or constraint name

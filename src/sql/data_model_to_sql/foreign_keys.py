@@ -104,6 +104,73 @@ class ForeignKeysConstraints:
         return f"{self.__command_prefix()} {self.__command_body()} {self.__command_suffix()};\n"
 
 
+def foreign_key_columns(model: O3DataModel) -> list[tuple[str, str]]:
+    """
+    The (table, column) pair of every relationship foreign key, in key element then relationship order.
+
+    Parameters
+    ----------
+    model: O3DataModel
+        the data model
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        unquoted names; the column is ``<parent table>Id``
+    """
+    return [(leave_only_letters_numbers_or_underscore(rel.subject_element),
+             f"{leave_only_letters_numbers_or_underscore(rel.predicate_element)}Id")
+            for ke in model.key_elements.values() for rel in ke.child_of_relationships]
+
+
+def foreign_key_index_name(table_name: str, column_name: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The name of the index on a foreign key column, as emitted in the DDL: ``IX_<table>_<column>``.
+
+    Neither server indexes a foreign key column by itself. On PostgreSQL a name over 63 bytes is shortened by the
+    dialect (#80). The one place the name is built.
+
+    Parameters
+    ----------
+    table_name: str
+        the unquoted table name
+    column_name: str
+        the unquoted foreign key column name
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the unquoted index name as emitted
+    """
+    check_sql_server_type(sql_server_type)
+    return get_dialect(sql_server_type).identifier(f"IX_{table_name}_{column_name}").strip('"[]')
+
+
+def foreign_key_index_text(table_name: str, column_name: str, sql_server_type: SupportedSQLServers) -> str:
+    """
+    The CREATE INDEX statement for one foreign key column.
+
+    Parameters
+    ----------
+    table_name: str
+        the unquoted table name
+    column_name: str
+        the unquoted foreign key column name
+    sql_server_type: SupportedSQLServers
+        the SQL server type
+
+    Returns
+    -------
+    str
+        the SQL command
+    """
+    dialect = get_dialect(sql_server_type)
+    return dialect.create_index(foreign_key_index_name(table_name, column_name, sql_server_type), table_name,
+                                dialect.identifier(column_name), [])
+
+
 def coded_columns(model: O3DataModel, sql_server_type: SupportedSQLServers,
                   phi_allowed: bool = False) -> list[tuple[str, str]]:
     """

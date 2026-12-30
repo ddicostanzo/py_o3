@@ -35,11 +35,12 @@ from migrations.diff import (
 from migrations.mssql_script import (
     PREFIX,
     MigrationScriptError,
+    add_indexes_script,
     adopt_build_flags_script,
     lookup_refresh_script,
     migration_script,
 )
-from sql.data_model_to_sql.foreign_keys import value_table_name
+from sql.data_model_to_sql.foreign_keys import foreign_key_columns, foreign_key_index_text, value_table_name
 from sql.data_model_to_sql.table_generator import KeyElementTableCreator, LookupTableCreator
 from tests.schema_builders import _attr, _ke
 from tests.test_migration_decisions import T, _a, _bf, _dec, _nb, _pair, _rem, _ren, _snap, _tc, _tog
@@ -1359,6 +1360,72 @@ class TestLookupForeignKeyGuards:
     def test_the_refresh_script_has_no_recheck_because_it_adds_no_foreign_key(self):
         script = lookup_refresh_script(TestRefreshLookup.PATH, canonical_build_flags(**TestRefreshLookup.FLAGS))
         assert "THROW 50002" not in script
+
+
+def _index_lines(batches: list[str]) -> list[str]:
+    return [line for line in _lines(batches) if " INDEX " in line]
+
+
+class TestForeignKeyIndexes:
+    """An index is dropped and created with its relationship foreign key when the schema diff changes that key."""
+
+    def test_a_renamed_parent_moves_its_own_and_its_childrens_indexes(self, syn):
+        assert _index_lines(syn[2]) == [
+            "DROP INDEX IF EXISTS [IX_SYNTHETIC_Course_PatientId] ON [dbo].[SYNTHETIC_Course];",
+            "DROP INDEX IF EXISTS [IX_SYNTHETIC_Legacy_PatientId] ON [dbo].[SYNTHETIC_Legacy];",
+            "DROP INDEX IF EXISTS [IX_SYNTHETIC_Plan_SYNTHETIC_CourseId] ON [dbo].[SYNTHETIC_Plan];",
+            "CREATE NONCLUSTERED INDEX IX_SYNTHETIC_Plan_SYNTHETIC_RTCourseId ON SYNTHETIC_Plan (SYNTHETIC_RTCourseId);",
+            "CREATE NONCLUSTERED INDEX IX_SYNTHETIC_RTCourse_PatientId ON SYNTHETIC_RTCourse (PatientId);",
+        ]
+        b = syn[2]
+        assert _first(b, "DROP CONSTRAINT IF EXISTS") == _first(b, "DROP INDEX") < _first(b, "sp_rename")
+        assert _first(b, "ADD CONSTRAINT fk_") == _first(b, "CREATE NONCLUSTERED INDEX")
+
+    def test_a_changed_parent_leaves_the_indexes_of_its_children_alone(self):
+        kid = _ke("SYNTHETICKid", "O3_3", [_attr("SYNTHETICKid_W", "O3_3_1")], parents=(T,))
+        old, new = (_snap(_ke(T, "O3_1", attrs), kid) for attrs in ([_a("X", 1)], [_a("X", 1), _a("Y", 2, allow="Yes")]))
+        b = _small(old, new)
+        assert f"ADD CONSTRAINT fk_SYNTHETICKid_{T}" in "\n".join(b)  # the foreign key is re-added
+        assert _index_lines(b) == []
+
+    def test_a_kept_table_keeps_its_indexes(self):
+        old = _snap(_ke(T, "O3_1", [_a("X", 1)]),
+                    _ke("SYNTHETICKid", "O3_3", [_attr("SYNTHETICKid_W", "O3_3_1")], parents=(T,)))
+        new = _snap(_ke(T, "O3_1", [_a("X", 1)]))
+        assert _index_lines(_small(old, new, removals=[_rem(None, "keep", table="SYNTHETICKid")])) == []
+
+    def test_a_new_child_table_gets_its_index(self):
+        old = _snap(_ke(T, "O3_1", [_a("X", 1)]))
+        new = _snap(_ke(T, "O3_1", [_a("X", 1)]), _ke("SYNTHETICKid", "O3_3", [_attr("SYNTHETICKid_W", "O3_3_1")],
+                                                      parents=(T,)))
+        with patch.object(mssql_script._Builder, "new_tables", return_value=["-- CREATE TABLE (stub)"]):
+            b = _small(old, new)
+        assert _index_lines(b) == [f"CREATE NONCLUSTERED INDEX IX_SYNTHETICKid_{T}Id ON SYNTHETICKid ({T}Id);"]
+        assert _first(b, "CREATE TABLE") < _first(b, "CREATE NONCLUSTERED INDEX")
+
+
+class TestAddIndexesScript:
+    PATH = REAL_DIR / "O3_20261106_Fixed.json"
+
+    def test_guard_then_one_batch_that_creates_each_missing_index(self):
+        b = _batches(add_indexes_script(self.PATH, "include_lookup,phi_allowed"))
+        assert len(b) == 3 and b[0].splitlines()[0] == ":on error exit"
+        guard = b[1]
+        assert f"IF @sha IS NULL OR @sha <> '{sha256_of(self.PATH)}'" in guard
+        assert "IF @flags <> 'include_lookup,phi_allowed'" in guard and "IF SCHEMA_NAME() <> N'dbo'" in guard
+        assert guard.rstrip().endswith("BEGIN TRANSACTION;")
+        lines = _body(b[2]).splitlines()
+        assert lines.pop() == "COMMIT TRANSACTION;"
+        columns = [*foreign_key_columns(O3DataModel(str(self.PATH))), ("DVHIngestSource", "DVHCurveId")]
+        assert len(columns) == 73
+        assert lines == [line for t, c in columns for line in (
+            f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('[dbo].[{t}]') "
+            f"AND name = 'IX_{t}_{c}')", "    " + foreign_key_index_text(t, c, SupportedSQLServers.MSSQL).rstrip())]
+
+    def test_it_writes_no_version_row_and_refuses_non_canonical_flags(self):
+        assert "INSERT INTO" not in add_indexes_script(self.PATH, "include_lookup")
+        with pytest.raises(ValueError, match="not canonical"):
+            add_indexes_script(self.PATH, "phi_allowed")
 
 
 class TestKeptTableForeignKeys:

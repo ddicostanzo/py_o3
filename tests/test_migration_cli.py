@@ -10,7 +10,7 @@ import pytest
 import cli
 from api.workflow import canonical_build_flags
 from migrations.decisions import sha256_of, write_decisions
-from migrations.mssql_script import adopt_build_flags_script, lookup_refresh_script
+from migrations.mssql_script import add_indexes_script, adopt_build_flags_script, lookup_refresh_script
 
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ROOT / "fixtures" / "migrations"
@@ -317,6 +317,25 @@ class TestUnrecognisedWordingExitsCleanly:
         assert _WORDING in err
         assert "Traceback" not in err
         assert _sql(out) == []
+
+
+class TestAddIndexes:
+    def test_writes_one_script(self, tmp_path, capsys):
+        out = tmp_path / "sub" / "indexes.sql"
+        assert cli.main(["migrate", "--add-indexes", "--from", "O3_20261106_Fixed.json", "-o", str(out)]) == 0
+        assert out.read_bytes() == add_indexes_script(RESOURCES / "O3_20261106_Fixed.json",
+                                                      "include_lookup").encode("ascii")
+        assert "Foreign key index script written to" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("extra, message", [
+        (("--refresh-lookup",), "--refresh-lookup and --add-indexes are separate scripts; give one"),
+        (("--adopt-build-flags",), "--add-indexes and --adopt-build-flags are separate scripts; give one"),
+        (("-s", "psql"), "PostgreSQL migrations are not supported yet"),
+        (("--from", "nope.json"), "nope.json is not a schema file")])
+    def test_refusals_write_nothing(self, tmp_path, capsys, extra, message):
+        out = tmp_path / "indexes.sql"
+        assert cli.main(["migrate", "--add-indexes", "--from", "O3_20261106_Fixed.json", "-o", str(out), *extra]) == 1
+        assert not out.exists() and message in capsys.readouterr().err
 
 
 class TestRefreshLookup:

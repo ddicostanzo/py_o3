@@ -285,10 +285,11 @@ class TestDdlCommands:
         relationship = foreign_key_constraints(model_2026, sql_type)
         first_rel = commands.index(relationship[0])
         assert commands[first_rel:first_rel + len(relationship)] == relationship
-        # the value tables' parent foreign keys (#270) sit between the relationship FKs and the coded block
+        # the indexes and the value tables' parent foreign keys (#270) sit between the relationship FKs and the coded block
         parent_fks = value_table_parent_foreign_keys(value_table_creators(model_2026, sql_type, True), sql_type)
         assert len(parent_fks) == 79
-        after_rel = first_rel + len(relationship)
+        after_rel = first_rel + 2 * len(relationship)
+        assert all(" INDEX IX_" in c for c in commands[first_rel + len(relationship):after_rel])
         assert commands[after_rel:after_rel + len(parent_fks)] == parent_fks
         assert after_rel + len(parent_fks) == coded[0]
         assert commands[coded[0]:coded[-1] + 1] == coded_foreign_key_constraints(model_2026, sql_type)

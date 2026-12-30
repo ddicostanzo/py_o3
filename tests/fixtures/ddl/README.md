@@ -45,6 +45,10 @@ and nothing else, and the goldens stay unedited (do not regenerate them to absor
 - the value tables' parent foreign keys are stripped as one contiguous block whose set of names equals the parent-FK
   names of the 56 value tables.
 
+Foreign key indexes: the goldens predate them. The test strips one `CREATE INDEX` per relationship foreign key (one
+block, right after those foreign keys) and the one on `DVHIngestSource.DVHCurveId`, each by its exact text. Do not
+regenerate the goldens to absorb them.
+
 `test_a_change_outside_the_value_tables_still_fails` mutates the generated text (an extra parent column, a dropped
 parent column, a line inside the parent foreign key block, a coded FK moved back to its parent, an extra table, an
 extra column in a value table) and requires the comparison to fail.

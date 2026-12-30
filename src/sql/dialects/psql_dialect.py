@@ -274,9 +274,9 @@ class PSQLDialect:
 
     def create_index(self, index_name: str, table_name: str, column: str,
                      include_columns: list[str]) -> str:
-        includes = ", ".join(include_columns)
+        include = f" INCLUDE ({', '.join(include_columns)})" if include_columns else ""
         return (f"CREATE INDEX {self.identifier(index_name)} ON {self.identifier(table_name)} "
-                f"({column}) INCLUDE ({includes});\n")
+                f"({column}){include};\n")
 
     @property
     def boolean_default_true(self) -> str:

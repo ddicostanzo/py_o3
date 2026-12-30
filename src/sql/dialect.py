@@ -251,7 +251,7 @@ class SQLDialect(Protocol):
         column : str
             the indexed column
         include_columns : list[str]
-            columns to include in the index
+            columns to include in the index; an empty list adds no INCLUDE clause
 
         Returns
         -------

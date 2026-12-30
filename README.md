@@ -106,6 +106,14 @@ write_sql_to_text("output.sql", insert_commands)
 write_sql_to_text("output.sql", fk_commands)
 ```
 
+### Foreign key indexes
+
+Neither SQL Server nor PostgreSQL indexes a foreign key column by itself. The DDL adds one index per relationship foreign
+key column (`IX_<table>_<column>`; 72 in the 2026-11-06 fixed schema) and one on `DVHIngestSource.DVHCurveId`. The foreign
+keys of coded columns to `StandardValuesLookup` get none, and a value table's primary key already starts with the parent
+id. For a SQL Server database built before the indexes, `py-o3 migrate --add-indexes` writes a script that adds them; on
+PostgreSQL, run the `CREATE INDEX IX_...Id` lines of a new build by hand.
+
 ### Coded columns
 
 A coded column is an `...Id` column whose O3 attribute lists at least one standard value that is not a placeholder (see
@@ -257,6 +265,8 @@ See [`src/Resources/migrations/README.md`](src/Resources/migrations/README.md) f
   `O3SchemaVersion.BuildFlags` to an older database.
 - `uv run py-o3 migrate --refresh-lookup --from <schema basename> -o refresh.sql [build flags]`:
   bring `StandardValuesLookup` up to date on a database already at that schema (#135).
+- `uv run py-o3 migrate --add-indexes --from <schema basename> -o add_indexes.sql [build flags]`:
+  add the foreign key indexes to a database already at that schema and built before the DDL had them.
 
 A migration script keeps the coded columns' foreign keys and the lookup in step with the new schema (see the migrations
 README, "Coded columns store O3 codes"). A database built before coded columns stored O3 codes must be rebuilt. The
@@ -266,7 +276,8 @@ schema and multi in the other needs a `flips` decision (migrations README, "Valu
 #270 has no value tables: its catalog guard stops, so rebuild it.
 
 `migrate` and `migration-draft` exit 0 on success, including "up to date", 1 on any refusal (an invalid step, a
-schema that cannot be built (#130), or a refused `--refresh-lookup`), and 2 on a usage error (argparse). A refusal
+schema that cannot be built (#130), or a refused `--refresh-lookup` or
+`--add-indexes`), and 2 on a usage error (argparse). A refusal
 writes no file; an I/O error while writing several step scripts can leave the earlier ones behind.
 
 ## Load Aria data into O3

@@ -14,6 +14,9 @@ from sql.data_model_to_sql.foreign_keys import (
     check_lookup_foreign_key_limit,
     coded_columns,
     coded_foreign_key_name,
+    foreign_key_columns,
+    foreign_key_index_name,
+    foreign_key_index_text,
     parent_foreign_key_name,
     parent_foreign_key_text,
 )
@@ -248,10 +251,11 @@ def dvh_ingest_source_table(sql_server_type: SupportedSQLServers) -> list[str]:
     Returns
     -------
         list[str]
-            The CREATE TABLE statement followed by the ALTER TABLE statement that adds the foreign key to DVHCurve
+            The CREATE TABLE statement, the index on DVHCurveId, then the ALTER TABLE statement that adds the foreign
+            key to DVHCurve
     """
     _table = DVHIngestSource(sql_server_type)
-    return [_table.sql_table(), _table.foreign_key]
+    return [_table.sql_table(), _table.foreign_key_index, _table.foreign_key]
 
 
 def canonical_build_flags(*, clean: bool = False, include_lookup: bool = True, include_patient_hash: bool = False,
@@ -316,9 +320,9 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
     """
     The full DDL the py-o3 CLI writes, in order: the history preamble, the key element tables, the value tables of the
     multi-coded attributes (#270; none while no attribute is multi-coded), the StandardValuesLookup table and its
-    INSERTs, the optional PatientIdentifierHash table, the O3 relationship foreign keys, the value tables' foreign keys
-    to their parent tables, the coded column foreign keys to the lookup (key element then attribute order; a
-    multi-coded attribute's is on its value table), the DVHIngestSource table and its foreign key, the AriaSourceKey
+    INSERTs, the optional PatientIdentifierHash table, the O3 relationship foreign keys, one index per relationship
+    foreign key column, the value tables' foreign keys to their parent tables, the coded column foreign keys to the lookup (key element then attribute order; a
+    multi-coded attribute's is on its value table), the DVHIngestSource table with its index and foreign key, the AriaSourceKey
     table, then the O3SchemaVersion table and the INSERT that records the build
 
     Parameters
@@ -371,6 +375,7 @@ def ddl_commands(model: O3DataModel, sql_type: SupportedSQLServers, schema_file:
         commands.append(patient_hash.foreign_key)
 
     commands.extend(foreign_key_constraints(model, sql_type))
+    commands.extend(foreign_key_index_text(table, column, sql_type) for table, column in foreign_key_columns(model))
     commands.extend(value_table_parent_foreign_keys(value_tables, sql_type))
     commands.extend(coded_foreign_key_constraints(model, sql_type, phi_allowed))
     commands.extend(dvh_ingest_source_table(sql_type))  # py_o3-owned sidecar, after the O3 (DVHCurve) FKs
@@ -414,7 +419,9 @@ def _check_psql_ddl_names(model: O3DataModel, *, include_patient_hash: bool,
     if include_patient_hash:
         owned.append(PatientIdentifierHash(SupportedSQLServers.PSQL, "PatientIdentifierHash"))
     tables += [t.table_name for t in owned]
-    indexes = []
+    indexes = [foreign_key_index_name(table, column, SupportedSQLServers.PSQL)
+               for table, column in foreign_key_columns(model)]
+    indexes.append(owned[0].foreign_key_index_name)
     foreign_keys = [(fk.subject_table_name, fk.fk_name)
                     for ke in model.key_elements.values() for rel in ke.child_of_relationships
                     for fk in [ForeignKeysConstraints(rel, SupportedSQLServers.PSQL)]]
@@ -582,8 +589,11 @@ def _check_value_table_names(model: O3DataModel, sql_type: SupportedSQLServers, 
         objects.add(f"the primary key of value table '{creator.table_name}'", emitted(creator.primary_key_name))
 
     if psql:
-        # the lookup's and AriaSourceKey's index relations share the pg_class namespace
+        # index relations share the pg_class namespace; on SQL Server an index name only has to be unique in its table
         objects.add(f"index '{lookup.index_name}'", emitted(lookup.index_name))
+        for table, column in [*foreign_key_columns(model), (owned[0].table_name, "DVHCurveId")]:
+            objects.add(f"the index on foreign key column {column} of table '{table}'",
+                        foreign_key_index_name(table, column, sql_type))
         for name in ARIA_SOURCE_KEY_CONSTRAINTS:
             objects.add(f"constraint index '{name}'", emitted(name))
         # constraint names are per table: a value table has a primary key and two foreign keys
