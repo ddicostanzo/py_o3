@@ -856,6 +856,15 @@ class TestDefaultOfASurvivingColumn:
                                  f"ALTER TABLE [dbo].[{T}] ADD DEFAULT '=' FOR [New];"]
         assert _first(b, "sp_rename") < _first(b, "@df")
 
+    def test_a_default_added_before_two_are_dropped_still_declares_the_variable_once(self):
+        columns = [_a("Note", 1), _a("Second", 2), _a("Third", 3)]
+        old, new = _pair(columns, columns)
+        new = _retype(new, T, "Note", "varchar(max)", default="'='")
+        for name in ("Second", "Third"):
+            old = _retype(old, T, name, "varchar(max)", default="'<'")
+        assert self._swap(_small(old, new)) == [
+            self.ADD, "DECLARE @df nvarchar(max);", *self._drop(column="Second"), *self._drop(column="Third")]
+
     def test_the_2025_07_to_2026_step_moves_the_comparison_type_default(self):
         """The one packaged DEFAULT that changes: the ``=`` member has another code in the 2026 release."""
         table = "ReirradiationEvaluation_DVHMetric"

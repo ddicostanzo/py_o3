@@ -711,8 +711,9 @@ class _Builder:
             return
         self._expect(table, old_col)
         if old_col.default is not None:
-            if not self.default_swaps:
-                self.default_swaps.append("DECLARE @df nvarchar(max);")
+            declare = "DECLARE @df nvarchar(max);"
+            if declare not in self.default_swaps:
+                self.default_swaps.append(declare)
             self.default_swaps += [
                 "SET @df = NULL;",
                 f"SELECT @df = {_lit(f'ALTER TABLE {_t(table)} DROP CONSTRAINT ')} + QUOTENAME(d.name) "
