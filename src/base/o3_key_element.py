@@ -42,8 +42,6 @@ class O3KeyElement(O3Element):
             for this_attr in item_dict['list_attributes']:
                 self.list_attributes.append(O3Attribute(self, this_attr, **kwargs))
 
-            self.dictionary_attributes = {x.value_name: x for x in self.list_attributes}
-
             self.relationships = []
             for this_relationship in item_dict['list_relationships']:
                 # Skip the header row that contains column labels rather than data

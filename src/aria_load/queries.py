@@ -285,15 +285,14 @@ ORDER BY c.DimPatientID, c.ctrCourseSer"""
 
 
 def plans_query(count: int) -> str:
-    """Treated plans with the planned machine and the prescription link of their delivered records."""
+    """Treated plans with the planned machine of their delivered records."""
     return f"""SELECT c.DimPatientID, pl.ctrPlanSetupSer, c.ctrCourseSer, pl.PlanSetupId, pl.PlanUID, pl.PlanIntent,
        pl.TreatmentType, pl.TreatmentTechnique, pl.RTTreatmentTechnique, pl.EnergyMode, pl.VolumeId,
        pl.PrimaryRefPointPlanned, pl.NoFractions, pl.NoFractionsTreated, pl.TreatmentOrientation,
-       pl.HstryDateTime, link.DimPlanMachineID, link.ctrPrescriptionSer
+       pl.HstryDateTime, link.DimPlanMachineID
 FROM DWH.DimPlan pl
 JOIN DWH.DimCourse c ON c.DimCourseID = pl.DimCourseID
-OUTER APPLY (SELECT MIN(CASE WHEN {_REAL_MACHINE} THEN th.DimPlanMachineID END) AS DimPlanMachineID,
-                    MIN(th.ctrPrescriptionSer) AS ctrPrescriptionSer
+OUTER APPLY (SELECT MIN(CASE WHEN {_REAL_MACHINE} THEN th.DimPlanMachineID END) AS DimPlanMachineID
              FROM DWH.FactTreatmentHistory th
              LEFT JOIN DWH.DimMachine pm ON pm.DimMachineID = th.DimPlanMachineID
              WHERE th.DimPlanID = pl.DimPlanID AND {DELIVERED}) link

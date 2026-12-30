@@ -68,12 +68,6 @@ class TestModelParsing:
     def test_standard_value_lists_non_empty(self, model):
         assert len(model.standard_value_lists) > 0
 
-    def test_value_data_types_non_empty(self, model):
-        assert len(model.value_data_types) > 0
-
-    def test_allow_nulls_non_empty(self, model):
-        assert len(model.allow_nulls) > 0
-
 
 class TestFromDict:
     """Test O3DataModel.from_dict() classmethod."""

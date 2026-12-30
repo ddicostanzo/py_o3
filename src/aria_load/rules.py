@@ -171,7 +171,6 @@ class TreatingMachine:
 
     dim_machine_id: int | None
     machine_id: str
-    hospital_name: str | None
 
 
 def is_placeholder_machine(machine_id: str | None) -> bool:
@@ -205,8 +204,7 @@ def treating_machine(records: Iterable[TreatmentRecord]) -> TreatingMachine | No
         return None
     # groups preserve first-seen (earliest) order and max() keeps the first of equal counts
     rows = groups[max(groups, key=lambda k: len(groups[k]))]
-    hospital = next((r.machine_hospital_name.strip() for r in rows if _fold(r.machine_hospital_name)), None)
-    return TreatingMachine(rows[0].dim_actual_machine_id, rows[0].actual_machine_id.strip(), hospital)
+    return TreatingMachine(rows[0].dim_actual_machine_id, rows[0].actual_machine_id.strip())
 
 
 def _override(machine: TreatingMachine | None, maps: AriaMaps) -> MachineOverride | None:

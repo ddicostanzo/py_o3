@@ -218,27 +218,6 @@ def value_table_creators(model: O3DataModel, sql_type: SupportedSQLServers,
     return creators
 
 
-def create_value_tables(model: O3DataModel, sql_type: SupportedSQLServers, phi_allowed: bool = False) -> dict[str, str]:
-    """
-    Creates the sql commands of the value tables, one per multi-coded attribute
-
-    Parameters
-    ----------
-    model: O3DataModel
-        The O3 model to read the multi-coded attributes from
-    sql_type: SupportedSQLServers
-        The sql server type to create the commands for
-    phi_allowed: bool
-        The PHI flag
-
-    Returns
-    -------
-        dict[str, str]
-            A dictionary with the value table name as a key and the CREATE TABLE command (with its history) as value
-    """
-    return {creator.table_name: creator.sql_table() for creator in value_table_creators(model, sql_type, phi_allowed)}
-
-
 def history_preamble(sql_type: SupportedSQLServers) -> list[str]:
     """
     The statements that must come before the first CREATE TABLE in the DDL: for PSQL, the history trigger functions

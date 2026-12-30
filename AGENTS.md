@@ -48,7 +48,7 @@ src/
     data_model.py              # O3DataModel class — main entry point
     workflow.py                # create_model, create_tables, ddl_commands (the full CLI DDL), history_preamble,
                                #   foreign_key_constraints, coded_foreign_key_constraints, write_sql_to_text;
-                               #   value_table_creators, create_value_tables, value_table_parent_foreign_keys (#270)
+                               #   value_table_creators, value_table_parent_foreign_keys (#270)
     standard_value_codes.py    # StandardValueCodes: O3 attribute + value name -> NumericCode (writers);
                                #   UnknownStandardValue
   base/
@@ -70,7 +70,7 @@ src/
     o3_probes.py               # driver-free shared O3 probes (no pyodbc import): schema version/SHA, Patient and lookup
                                #   visibility, coded FK to NumericCode, the Patient_Race value table (#270, MSG_PRE_270);
                                #   used by load-aria preflight and ingest-dicom
-    dialect.py                 # SQLDialect protocol: the members a custom dialect must implement (#93)
+    dialect.py                 # SQLDialect protocol: the members a dialect must implement
     dialects/                  # get_dialect() factory; mssql_dialect.py (MSSQL_SCHEMA = dbo, type map, temporal
                                #   history), psql_dialect.py (type map, history triggers, 63-byte identifier
                                #   shortening, #80). The O3 -> SQL type maps are each dialect's type_map
@@ -85,13 +85,6 @@ src/
                                #   (the one FK-name function), CodedForeignKey, the 253-reference limit check;
                                #   value_table_name, value_table_parent_column, value_table_primary_key_name,
                                #   parent_foreign_key_name, parent_foreign_key_text (#270, #272)
-    aria_integration/
-      queried_datatable.py     # Datatable — base class for parameterized SQL queries via pyodbc
-      patient.py               # Patient — queries Aria DWH for patient data
-      patient_information.py   # PatientInformation — runs patient_information.sql
-    queries/Aura/
-      patient.sql              # Patient demographics from Aria DWH
-      patient_information.sql  # Patient address/details query (parameterized @mrn)
   Resources/
     O3_20261106_Fixed.json     # Current O3 schema (2026-11-06, fixed by tools/fix_o3_schema.py); the default
     O3_20261106_Fixed.md       # What the fix script changed and why
@@ -350,7 +343,6 @@ When enabled, `O3Attribute` performs three cleaning steps:
   other exception only its class name. Values are ODBC-escaped when the connection string is built (#51)
 - The `load-aria` header prints one line per run naming the source of each opened connection (a dry run only Aura),
   e.g. `settings: Aura from environment, O3 from environment`
-- `Datatable` base class provides generator-based and batch query execution via pyodbc
 
 ### rt_dvh (DVH library)
 DVH computation lives in the public library [rt_dvh](https://github.com/ddicostanzo/rt_dvh) (`ddicostanzo/rt_dvh`).

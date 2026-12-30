@@ -6,7 +6,6 @@ import pathlib
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from base.o3_attribute import O3Attribute
 from base.o3_key_element import O3KeyElement
 from base.o3_standard_value import allows_multiple_values, has_standard_values
 
@@ -66,10 +65,6 @@ class O3DataModel:
         self.key_elements: dict[str, O3KeyElement] = {}
         self.key_elements_by_string_code: dict[str, O3KeyElement] = {}
         self.__standard_value_lists: dict[tuple[str, str], list[O3StandardValue]] | None = None
-        self.__value_data_types: set[str] | None = None
-        self.__value_priority: set[str] | None = None
-        self.__reference_system_for_standard_values: set[str] | None = None
-        self.__allow_nulls: set[str] | None = None
 
     @classmethod
     def from_dict(cls, data: list[dict], **kwargs) -> O3DataModel:
@@ -146,18 +141,6 @@ class O3DataModel:
         """
         yield from self.key_elements.values()
 
-    def __attribute_generator(self) -> Iterator[O3Attribute]:
-        """
-        A generator object used for accessing the O3Attribute objects in the O3KeyElements
-
-        Yields
-        -------
-        O3Attribute
-            the O3Attribute objects from the instantiated model
-        """
-        for ke in self.__key_element_generator():
-            yield from ke.list_attributes
-
     def __read_standard_values(self) -> None:
         """
         Reads the standard value lists from the attributes of each key element and adds to a dictionary.
@@ -175,28 +158,6 @@ class O3DataModel:
                 if has_standard_values(ele_attr):
                     self.__standard_value_lists[(ke.string_code, ele_attr.string_code)] = ele_attr.standard_values_list
 
-    def __collect_all_attribute_properties(self) -> None:
-        """
-        Iterates all attributes once and populates all attribute property caches simultaneously.
-
-        Returns
-        -------
-            None
-        """
-        if self.__value_data_types is not None:
-            return
-
-        self.__value_data_types = set()
-        self.__value_priority = set()
-        self.__reference_system_for_standard_values = set()
-        self.__allow_nulls = set()
-
-        for ele_attr in self.__attribute_generator():
-            self.__value_data_types.add(ele_attr.value_data_type)
-            self.__value_priority.add(ele_attr.value_priority)
-            self.__reference_system_for_standard_values.add(ele_attr.reference_system_for_values)
-            self.__allow_nulls.add(ele_attr.allow_null_values)
-
     @property
     def standard_value_lists(self) -> dict[tuple[str, str], list[O3StandardValue]]:
         """
@@ -212,66 +173,6 @@ class O3DataModel:
             self.__read_standard_values()
 
         return self.__standard_value_lists
-
-    @property
-    def value_data_types(self) -> set[str]:
-        """
-        Retrieves all unique value data types for the model.
-
-        Returns
-        -------
-            set[str]
-                the unique value data types as a set
-        """
-        if self.__value_data_types is None:
-            self.__collect_all_attribute_properties()
-
-        return self.__value_data_types
-
-    @property
-    def value_priority(self) -> set[str]:
-        """
-        Retrieves all unique value priorities for the model.
-
-        Returns
-        -------
-            set[str]
-                the unique value priorities as a set
-        """
-        if self.__value_priority is None:
-            self.__collect_all_attribute_properties()
-
-        return self.__value_priority
-
-    @property
-    def reference_systems_for_standard_values(self) -> set[str]:
-        """
-        Retrieves all reference systems for standard values from the attributes of each key element
-
-        Returns
-        -------
-            set[str]
-                the reference systems for standard values as a set
-        """
-        if self.__reference_system_for_standard_values is None:
-            self.__collect_all_attribute_properties()
-
-        return self.__reference_system_for_standard_values
-
-    @property
-    def allow_nulls(self) -> set[str]:
-        """
-        Retrieves all allow nulls from the attributes of each key element and adds to a set
-
-        Returns
-        -------
-            set[str]
-                the unique allow null values as a set
-        """
-        if self.__allow_nulls is None:
-            self.__collect_all_attribute_properties()
-
-        return self.__allow_nulls
 
 
 if __name__ == "__main__":

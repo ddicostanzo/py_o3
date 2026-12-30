@@ -87,7 +87,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/test_datatable.py" = ["E402"]
 "tests/test_mssql_connection.py" = ["E402"]
 
 [tool.ruff.lint.isort]

@@ -9,7 +9,7 @@ count must equal the number of distinct NumericCodes (one row per code, #20: 105
 one more because one value is listed twice), and (5) the lookup labels are the raw O3 value names escaped through
 ``dialect.string_literal`` (#19) where the goldens hold them sanitized: rows are matched by NumericCode, and for each
 golden row the generated row is the model's row rendered through ``string_literal`` while
-``leave_letters_numbers_spaces_underscores_dashes`` of the raw value name is the golden label (golden rows compared as a
+the raw value name without ``_NOT_IN_GOLDEN_LABEL`` is the golden label (golden rows compared as a
 set), and (6) the coded columns (#253) are ``varchar(32)`` where the MSSQL goldens hold ``varchar(max)``: for the
 model's coded (table, column) set only, each one line (PostgreSQL already has ``text``), and (6a) the coded foreign
 keys (#253): one ALTER TABLE per coded column to StandardValuesLookup (NumericCode), stripped before the comparison and
@@ -35,14 +35,11 @@ import warnings
 import pytest
 
 from api.data_model import O3DataModel
-from api.workflow import create_value_tables, o3_schema_version_table
+from api.workflow import o3_schema_version_table, value_table_creators
 from base.o3_standard_value import is_coded, is_multi_coded
 from cli import main
 from helpers.enums import SupportedSQLServers
-from helpers.string_helpers import (
-    leave_letters_numbers_spaces_underscores_dashes,
-    leave_only_letters_numbers_or_underscore,
-)
+from helpers.string_helpers import leave_only_letters_numbers_or_underscore
 from sql.data_model_to_sql.attribute_to_column import AttributeToSQLColumn, column_name_for
 from sql.data_model_to_sql.foreign_keys import (
     parent_foreign_key_name,
@@ -70,6 +67,8 @@ _LOOKUP_INSERT = re.compile(
 # It ends at the base table's TRUNCATE trigger: the history table's own one (#92) comes first.
 _HISTORY_BLOCK = re.compile(r"(?<=\n;)\nCREATE TABLE (\w+)History \(LIKE \w+\);\n.*?"
                             r"ON \1 FOR EACH STATEMENT EXECUTE FUNCTION o3_history_no_truncate\(\);", re.S)
+# how the goldens' lookup labels were sanitized before #19: letters, digits, whitespace, underscore and dash are kept
+_NOT_IN_GOLDEN_LABEL = re.compile(r"[^a-zA-Z0-9_\s-]")
 _GOLDEN_ROW = re.compile(r"^\('([^']*)', '([^']*)', '([^']*)', '([^']*)', 'db_creation'\)$")
 _ROW_CODE = re.compile(r", '([^']*)', 'db_creation'\)$")
 _GOLDEN_TABLES = 56  # CREATE TABLE statements in each PostgreSQL golden, all carrying HistoryDateTime
@@ -116,7 +115,7 @@ def _check_lookup_labels(golden_rows: set[str], actual_rows: list[str], model: O
     for golden in golden_rows:
         ke, attr, label, code = _GOLDEN_ROW.match(golden).groups()
         item = items[code]
-        assert leave_letters_numbers_spaces_underscores_dashes(item.value_name) == label
+        assert _NOT_IN_GOLDEN_LABEL.sub("", item.value_name) == label
         assert (leave_only_letters_numbers_or_underscore(item.key_element.string_code),
                 leave_only_letters_numbers_or_underscore(item.attribute.string_code)) == (ke, attr)
         assert by_code[code] == f"('{ke}', '{attr}', {dialect.string_literal(item.value_name)}, '{code}', 'db_creation')"
@@ -164,7 +163,7 @@ def _strip_value_tables(actual: str, model: O3DataModel, server: SupportedSQLSer
     table's history block (the ``<T>History`` table and its triggers), on MSSQL the SYSTEM_VERSIONING tail."""
     dialect = get_dialect(server)
     # the CLI default (no PHI); the value tables' text does not depend on it
-    creators = create_value_tables(model, server, False)
+    creators = {c.table_name: c.sql_table() for c in value_table_creators(model, server, False)}
     assert set(creators) == set(_value_tables(model))
     for table in _value_tables(model):
         name = dialect.identifier(table).strip('"[]')

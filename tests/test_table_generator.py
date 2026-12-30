@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock, PropertyMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -11,7 +11,6 @@ from sql.data_model_to_sql.table_generator import (
     SQLTable,
     StandardListTableCreator,
 )
-from sql.dialect import SQLDialect
 
 
 class TestSQLTableBase:
@@ -81,16 +80,6 @@ class TestSQLTableBase:
     def test_invalid_server_type_raises(self):
         with pytest.raises(ValueError):
             SQLTable("INVALID")
-
-    def test_unknown_dialect_name_raises(self):
-        mock_dialect = MagicMock(spec=SQLDialect)
-        type(mock_dialect).name = PropertyMock(return_value="MySQL")
-        type(mock_dialect).type_map = PropertyMock(return_value={})
-        type(mock_dialect).string_type = PropertyMock(return_value="text")
-        type(mock_dialect).integer_type = PropertyMock(return_value="int")
-        type(mock_dialect).boolean_type = PropertyMock(return_value="boolean")
-        with pytest.raises(ValueError, match="Unknown dialect name"):
-            SQLTable(mock_dialect)
 
 
 class TestCustomTable:
