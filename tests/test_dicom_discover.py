@@ -3,7 +3,9 @@
 All data is synthetic (task-02 builders). Both folder layouts are exercised.
 """
 import logging
+import os
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -178,6 +180,39 @@ def test_not_a_directory_raises_without_path(tmp_path):
     with pytest.raises(NotADirectoryError) as exc:
         discover(tmp_path / "missing")
     assert str(tmp_path) not in str(exc.value)
+
+
+def test_a_folder_that_cannot_be_listed_raises_without_path(tmp_path, monkeypatch, caplog):
+    ps = _build(tmp_path, "dataprep", plan_number=1)
+    locked = tmp_path / "SYNTHETIC_LOCKED"
+    locked.mkdir()
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path) == locked:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(D.DiscoveryError) as exc:
+        discover(tmp_path)
+    assert str(exc.value) == "a folder in the input folder cannot be listed" and exc.value.__cause__ is None
+    assert_no_phi(caplog, _phi_needles(tmp_path, ps))
+
+
+def test_a_file_that_cannot_be_stat_ed_counts_as_unreadable(tmp_path, monkeypatch):
+    _build(tmp_path)
+    (tmp_path / "gone.dcm").write_bytes(b"")
+    real = Path.stat
+
+    def stat(self, **kw):
+        if self.name == "gone.dcm":
+            raise FileNotFoundError(2, "gone")
+        return real(self, **kw)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    res = discover(tmp_path)
+    assert (len(res.plans), res.files_seen, res.unreadable_files) == (1, 4, 1)
 
 
 # ---------------------------------------------------------------------------- dose eligibility

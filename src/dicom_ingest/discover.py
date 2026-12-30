@@ -10,6 +10,9 @@ A plan whose files disagree on PatientID or FrameOfReferenceUID is *refused*: it
 from __future__ import annotations
 
 import logging
+import os
+import stat
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -194,6 +197,34 @@ def _only(values: frozenset[str]) -> str | None:
     return next(iter(values)) if len(values) == 1 else None
 
 
+class DiscoveryError(Exception):
+    """A folder below the input folder could not be listed. The message is fixed and never holds the path."""
+
+    def __init__(self) -> None:
+        super().__init__("a folder in the input folder cannot be listed")
+
+
+def _files(root: Path, result: DiscoveryResult) -> Iterator[Path]:
+    """Every regular file below ``root`` in sorted path order, counting each in ``result``.
+
+    ``Path.rglob`` skips a folder it cannot list, which would silently leave plans out; here that raises
+    ``DiscoveryError``. A file whose type cannot be read counts as unreadable.
+    """
+    def refuse(_: OSError) -> None:
+        raise DiscoveryError() from None
+
+    for path in sorted(Path(folder, name) for folder, _, names in os.walk(root, onerror=refuse) for name in names):
+        try:
+            regular = stat.S_ISREG(path.stat().st_mode)
+        except OSError:
+            result.files_seen += 1
+            result.unreadable_files += 1
+            continue
+        if regular:
+            result.files_seen += 1
+            yield path
+
+
 def discover(folder: str | Path) -> DiscoveryResult:
     """Walk ``folder`` (sorted path order), pair RTPLAN/RTSTRUCT/RTDOSE by UID and gate each plan.
 
@@ -211,14 +242,15 @@ def discover(folder: str | Path) -> DiscoveryResult:
     ------
     NotADirectoryError
         When ``folder`` is not a directory (the message holds no path).
+    DiscoveryError
+        When a folder below it cannot be listed (the message holds no path).
     """
     root = Path(folder)
     if not root.is_dir():
         raise NotADirectoryError("input folder is not a directory")
     result = DiscoveryResult()
     by_uid: dict[str, _Header] = {}
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        result.files_seen += 1
+    for path in _files(root, result):
         try:
             ds = dcmread(path, stop_before_pixels=True, specific_tags=_TAGS)
             if _text(ds, "Modality") not in _RT_MODALITIES:

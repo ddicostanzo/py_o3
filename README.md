@@ -897,8 +897,11 @@ Logs and stdout never contain an MRN, name, UID, path or ROI name.
   and the O3 login needs read access to `O3SchemaVersion` (read for the schema SHA; without it the run aborts with
   `O3SchemaVersion cannot be read or has no row`), `Patient`, `StandardValuesLookup` and `Patient_Race` (see the
   `load-aria` preflight section).
-- Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused or no
-  RTPLAN was found; 2 when the run aborted.
+- Exit code: 0 when every plan was written or partially written with reasons; 1 when any plan was refused, no
+  RTPLAN was found or the `--report` file could not be completed; 2 when the run aborted.
+- A folder below the input folder that cannot be listed (permissions, a lost share) stops the run with exit 2 before
+  anything is ingested, because plans in it would be missed without a trace. A file that cannot be read is only
+  counted as unreadable.
 - When two files share a SOP Instance UID, the copy that comes first in sorted path order is used and the other is
   counted as a duplicate.
 
@@ -943,9 +946,13 @@ owned by Administrators, who keep implicit rights to read and change the ACL). T
 back before anything is written. Both files are opened before the
 database connection, so if either cannot be made owner-only (for example on FAT/exFAT, a NAS share
 without ACL support, or a CIFS mount that ignores chmod) the run stops with exit 2 before any DB write,
-and an existing file is left unchanged.
+and an existing file is left unchanged. The two options must name different files (exit 2).
 
-- `--report`: CSV with columns `plan_ordinal, rtplan_directory, outcome, reason`.
+- `--report`: CSV with columns `plan_ordinal, rtplan_directory, outcome, reason`. An existing file is emptied just
+  before the first plan, and each plan's row is written as soon as the plan finishes, so an interrupted run keeps the
+  rows so far. If a row cannot be written, the report ends there, the ingest continues and the run exits 1.
+- `--json-out` is written once, after the last plan, and holds every plan in memory until then; leave it out for
+  large folders.
 - `--json-out` schema (version 1):
 
 ```
