@@ -129,6 +129,11 @@ class TestPrivateReport:
         write_private_report(handle, *args, **kw)
         return handle.getvalue()
 
+    def test_old_content_is_removed(self):
+        handle = io.StringIO("old,stale,row\n" * 50)
+        write_private_report(handle, [])
+        assert "stale" not in handle.getvalue()
+
     def test_the_header_gains_a_trailing_valid_mrn_column(self):
         assert PRIVATE_REPORT_HEADER == ("mrn", "reason", "table", "source_table", "source_key", "valid_mrn")
         assert self.write([]) == [list(PRIVATE_REPORT_HEADER)]

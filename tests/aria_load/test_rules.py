@@ -272,6 +272,15 @@ def test_facility_machine_without_hospital_falls_through_to_plan(maps):
     assert res.source == "plan" and res.hospital_name == "OSUCCC - James"
 
 
+def test_facility_from_plans_ignores_a_placeholder_machine_and_a_blank_hospital_and_takes_the_lowest_plan(maps):
+    named = dict(planned_machine_id="TB_A")
+    plans = [plan(ctr_plan_setup_ser=4, planned_machine_hospital_name="FAKE_LATER", **named),
+             plan(ctr_plan_setup_ser=3, planned_machine_hospital_name="FAKE_HOSPITAL", **named),
+             plan(ctr_plan_setup_ser=2, planned_machine_hospital_name=" ", **named),
+             plan(ctr_plan_setup_ser=1, planned_machine_id="NA", planned_machine_hospital_name="FAKE_PLACEHOLDER")]
+    assert rules.course_facility([], plans, maps).hospital_name == "FAKE_HOSPITAL"
+
+
 # ---------------------------------------------------------------- course objective
 
 def sched_plan(fx, gy, **kw):
@@ -771,18 +780,48 @@ def test_category_missing_or_zero_inputs(maps, fx, gy):
     (100, "149.5", "Conventional"),           # 1.495 -> 1.50 (half up)
     (30, "45", "Conventional"),               # 1.50
     (10, "20", "Conventional"),               # 2.00
-    (100, "220", "Conventional"),             # 2.20
-    (1000, "2204", "Conventional"),           # 2.204 -> 2.20
-    (1000, "2205", "Moderately Hypofractionated"),   # 2.205 -> 2.21 (half up)
-    (100, "221", "Moderately Hypofractionated"),     # 2.21
+    (10, "22", "Conventional"),             # 2.20
+    (10, "22.04", "Conventional"),           # 2.204 -> 2.20
+    (10, "22.05", "Moderately Hypofractionated"),   # 2.205 -> 2.21 (half up)
+    (10, "22.1", "Moderately Hypofractionated"),     # 2.21
     (20, "60", "Moderately Hypofractionated"),       # 3.00
-    (100, "499", "Moderately Hypofractionated"),     # 4.99
-    (1000, "4995", "Ultrahypofractionated"),         # 4.995 -> 5.00
+    (10, "49.9", "Moderately Hypofractionated"),     # 4.99
+    (10, "49.95", "Ultrahypofractionated"),         # 4.995 -> 5.00
     (20, "100", "Ultrahypofractionated"),            # 5.00
     (10, "70", "Ultrahypofractionated"),             # 7.00
 ])
 def test_category_fractionation_boundaries(maps, fx, gy, expected):
     assert cat(maps, plan(no_fractions=fx, primary_ref_point_planned=D(gy))) == expected
+
+
+@pytest.mark.parametrize("fx, gy, category, path", [
+    (30, "-0.01", None, "dose_implausible"),
+    (30, "0", None, "unclassified"),
+    (100, "200", "Conventional", "fractionation"),
+    (100, "200.01", None, "dose_implausible"),
+    (30, "6000", None, "dose_implausible"),              # cGy labelled Gy
+    (None, "6000", None, "dose_implausible"),
+])
+def test_category_implausible_dose(maps, fx, gy, category, path):
+    out = cat(maps, plan(no_fractions=fx, primary_ref_point_planned=D(gy)), res=True)
+    assert (out.category, out.path, out.site_unknown) == (category, path, False)
+
+
+def test_an_implausible_dose_does_not_undo_an_override_or_a_stereotactic_charge(maps):
+    p = plan(no_fractions=3, primary_ref_point_planned=D("2400"))
+    assert cat(maps, p, records=[rec(machine="Mobetron", key=6)]) == "IORT"
+    assert cat(maps, p, billing=[bill("77373")]) == "SBRT"
+
+
+def test_a_charge_counts_for_every_plan_delivered_that_day(maps):
+    # today's rule (spec 5.7): billing is matched by patient and day, not by plan. Counted by validation query R46.
+    srs = plan(ctr_plan_setup_ser=1, no_fractions=3, primary_ref_point_planned=D("24"), rt_treatment_technique="SRS VMAT")
+    other = plan(ctr_plan_setup_ser=2, no_fractions=5, primary_ref_point_planned=D("20"),
+                 rt_treatment_technique="ARC VMAT")
+    day = [bill("77373")]
+    assert cat(maps, srs, records=[rec(plan=1, t=T0)], billing=day) == "SBRT"
+    assert cat(maps, other, records=[rec(plan=2, t=T0)], billing=day) == "SBRT"
+    assert cat(maps, other, records=[rec(plan=2, t=T0)], billing=[bill()]) == "Moderately Hypofractionated"
 
 
 def test_six_fractions_are_never_stereotactic(maps):
@@ -870,7 +909,7 @@ def test_billing_must_fall_on_a_delivered_day(maps):
     # no-billing fallback applies (SRS technique) and the plan is still stereotactic
     assert cat(maps, p, c, billing=[other_day]) == "SBRT"
     # a non-stereotactic charge on a delivered day blocks the fallback -> fractionation (d = 8)
-    assert cat(maps, p, c, billing=[bill("77300")]) == "Ultrahypofractionated"
+    assert cat(maps, p, c, billing=[bill()]) == "Ultrahypofractionated"
     # a charge on the second of two delivered days
     recs = [rec(t=T0), rec(t=T0 + timedelta(days=1), fx=2)]
     assert cat(maps, plan(no_fractions=3, primary_ref_point_planned=D("24")), c, records=recs,
@@ -888,10 +927,10 @@ def test_billing_ignores_undelivered_record_days(maps):
 @pytest.mark.parametrize("technique, billing, expected", [
     ("SRS VMAT", [], "SBRT"),                                         # no billing rows at all, SRS technique
     ("srs static", [bill(any_charge=False)], "SBRT"),
-    ("SRS VMAT", [bill("77300")], "Ultrahypofractionated"),           # other billing that day
+    ("SRS VMAT", [bill()], "Ultrahypofractionated"),           # other billing that day
     ("ARC VMAT", [], "Ultrahypofractionated"),                        # no SRS technique, not gamma knife
     (None, [], "Ultrahypofractionated"),
-    ("ARC VMAT", [bill("77300")], "Ultrahypofractionated"),
+    ("ARC VMAT", [bill()], "Ultrahypofractionated"),
 ])
 def test_no_billing_fallback(maps, technique, billing, expected):
     p = plan(no_fractions=3, primary_ref_point_planned=D("24"), rt_treatment_technique=technique)

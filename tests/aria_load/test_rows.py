@@ -26,6 +26,7 @@ from aria_load.models import (
     TreatmentRecord,
 )
 from aria_load.rows import RowRef, RowSchema
+from aria_load.runner import DryRunWriter
 
 D = Decimal
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -793,6 +794,20 @@ class TestTargetDoseRow:
     def test_zero_dose_is_still_present(self, maps, schema):
         b = ebrt_bundle(primary_ref_point_planned=D("0"))
         assert rows.build_target_dose_row(b, b.plans[0], maps, schema).owned["VolumeDose"] == D("0")
+
+    @pytest.mark.parametrize("dose, skipped", [("-0.01", True), ("200", False), ("200.01", True), ("6000", True)])
+    def test_an_implausible_dose_is_a_counted_skip(self, maps, schema, dose, skipped):
+        b = ebrt_bundle(primary_ref_point_planned=D(dose))
+        row = rows.build_target_dose_row(b, b.plans[0], maps, schema)
+        assert row.skip_reason == (rows.SKIP_DOSE_IMPLAUSIBLE if skipped else None)
+        assert (row.table, row.source_table, row.source_key) == ("RTTreatedPlanTargetDose", "DimPlan", "11")
+        assert row.parent == RowRef("RTTreatedPlan", "11") and (row.owned == {}) is skipped
+        # the whole patient still loads, and the skip is reported with the key that keeps the row out of the orphans
+        built = rows.build_bundle_rows(b, maps, schema)
+        result = DryRunWriter(schema).write_patient(built)
+        assert result.committed
+        assert result.skips == ((("RTTreatedPlanTargetDose", rows.SKIP_DOSE_IMPLAUSIBLE),) if skipped else ())
+        assert (("RTTreatedPlanTargetDose", "DimPlan", "11") in result.skipped_keys) is skipped
 
     def test_no_row_for_brachy_or_radpharm(self, maps, schema):
         brachy = make_plan(treatment_type="Brachy")
