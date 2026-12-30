@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Literal
 
+from aria_load import queries
 from aria_load.maps import OTHER_LABEL, AriaMaps, Facility, MachineOverride
 from aria_load.models import (
     BillingDay,
@@ -38,11 +39,11 @@ from aria_load.models import (
     TreatmentRecord,
 )
 
-DELIVERED_STATUSES = frozenset({"treated", "pt. treated"})
+DELIVERED_STATUSES = frozenset(s.casefold() for s in queries.DELIVERED_STATUSES)
 TREATMENT_DELIVERY_TYPES = frozenset({"treatment", "continuation"})
 PLACEHOLDER_MACHINE_ID = "NA"
 GAMMA_KNIFE_MACHINE_ID = "Gamma Knife"
-STEREOTACTIC_CODES = frozenset({"77371", "77372", "77373", "G0173", "G0251"})
+STEREOTACTIC_CODES = frozenset(queries.STEREOTACTIC_CODES)
 SRS_CHARGE_CODES = frozenset({"77371", "77372", "G0173"})
 SESSION_GAP = timedelta(hours=2)
 DAYS_PER_YEAR = Decimal("365.25")
@@ -773,6 +774,11 @@ def _stereotactic_codes(billing_days: Iterable[BillingDay]) -> set[str]:
     return {c.strip().upper() for b in billing_days for c in b.stereotactic_codes} & STEREOTACTIC_CODES
 
 
+def is_implausible_dose(dose: Decimal | None) -> bool:
+    """Whether a dose in Gy is below 0 or above ``DOSE_MAX_GY`` (usually a cGy value labelled Gy). None is not."""
+    return dose is not None and not 0 <= dose <= DOSE_MAX_GY
+
+
 def dose_delivery_category(
     plan: PlanRecord, course: CourseRecord, records: Iterable[TreatmentRecord],
     billing_days: Iterable[BillingDay], maps: AriaMaps,
@@ -787,7 +793,8 @@ def dose_delivery_category(
        a brain site, or 1 fraction with a bone site; any other known site is SBRT; an unknown site is None
        (``site_unknown``).
     3. Dose per fraction d = dose / fractions at 0.01 Gy (half up): 1.5 <= d <= 2.20 Conventional,
-       2.20 < d < 5 Moderately Hypofractionated, d >= 5 Ultrahypofractionated.
+       2.20 < d < 5 Moderately Hypofractionated, d >= 5 Ultrahypofractionated. A plan dose below 0 or above
+       ``DOSE_MAX_GY`` gives None (``dose_implausible``).
     4. Otherwise None.
 
     Parameters
@@ -834,6 +841,8 @@ def dose_delivery_category(
             return DoseCategoryResult("SBRT", "stereotactic")
 
     dose = _dec(plan.primary_ref_point_planned)
+    if is_implausible_dose(dose):
+        return DoseCategoryResult(None, "dose_implausible")
     if dose is None or not fractions or fractions < 0 or dose <= 0:
         return DoseCategoryResult(None, "unclassified")
     per_fraction = (dose / fractions).quantize(_CENTI, rounding=ROUND_HALF_UP)

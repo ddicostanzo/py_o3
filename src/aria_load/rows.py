@@ -1044,7 +1044,8 @@ def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMap
     Returns
     -------
     O3Row | None
-        The row, or None when the plan is not an EBRT plan or lacks the volume or the dose.
+        The row; a skip row (``SKIP_DOSE_IMPLAUSIBLE``) when the dose is below 0 or above ``rules.DOSE_MAX_GY``; None
+        when the plan is not an EBRT plan or lacks the volume or the dose.
     """
     records = bundle.records_of(plan)
     if rules.classify_plan(plan, records, maps) != "ebrt":
@@ -1052,6 +1053,10 @@ def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMap
     volume, dose = _text(plan.volume_id), _decimal(plan.primary_ref_point_planned)
     if volume is None or dose is None:
         return None
+    parent = RowRef(PLAN, str(plan.ctr_plan_setup_ser))
+    if rules.is_implausible_dose(dose):
+        return _skip_row(schema, TARGET_DOSE, bundle, source_table="DimPlan", source_key=plan.ctr_plan_setup_ser,
+                         parent=parent, reason=SKIP_DOSE_IMPLAUSIBLE)
     modality = rules.plan_modality(plan, records, bundle.brachy_of(plan), maps)
     proton = (plan.treatment_type or "").strip().casefold() == "proton" or modality == "Proton"
     values = {
@@ -1060,8 +1065,7 @@ def build_target_dose_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMap
         "RTTreatedPlanTargetDose_DoseUnit": "CGE" if proton else "Gy",
     }
     return _make_row(schema, TARGET_DOSE, values, bundle=bundle, source_table="DimPlan",
-                     source_key=plan.ctr_plan_setup_ser, parent=RowRef(PLAN, str(plan.ctr_plan_setup_ser)),
-                     facts=RowFacts(plan_class="ebrt"))
+                     source_key=plan.ctr_plan_setup_ser, parent=parent, facts=RowFacts(plan_class="ebrt"))
 
 
 def _skip_row(

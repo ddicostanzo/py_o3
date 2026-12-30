@@ -340,7 +340,9 @@ pulse); `I-125`, `Pd-103` and `Cs-131` give LDR-PERM for a PERMANENT technique, 
 
 The stereotactic site (SRS versus SBRT) comes from the course's `DimDxSite`, else from its primary diagnosis ICD code,
 else from the plan's `VolumeId` keywords. A primary diagnosis whose status is Deleted is ignored, and an Active one
-comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords.
+comes first; a course with no primary diagnosis left falls through to the `VolumeId` keywords. The billing charge is
+matched by patient and day, not by plan: a 1-5 fraction plan without an SRS technique is stereotactic when another plan
+delivered that day caused the charge (`docs/plans/aria-load/validation_queries_r10.sql` counts these plans).
 
 The `VolumeId` keywords (`src/Resources/aria_maps/target_site_keywords.json`, a heuristic, #157) split the name into
 tokens, in four groups. Brain: `brain`, `cav`, `gtvmet`, `gtvmets`, the lobe and lesion words `frontal`,
@@ -756,7 +758,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 | Entity skipped | `dose item without unit` | The total-dose item's unit, trimmed, is not exactly `Gy` or `cGy` (blank and NULL included). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item not numeric` | The total-dose value, trimmed, is not a plain non-negative decimal number (no comma, no exponent, no sign). Only that anatomy's two target-dose rows are skipped. |
 | Entity skipped | `dose item out of range` | The total dose in Gy has more than 10 integer digits, so it does not fit O3's `decimal(19,9)` `VolumeDose`. More than 9 decimals is not a skip: the dose is rounded half up to 9 decimals (the DWH holds float residue such as `33.3333333333333`). Only that anatomy's two target-dose rows are skipped. |
-| Entity skipped | `dose item implausible` | The total dose is above 200 Gy, usually a cGy value labelled `Gy`. Only that anatomy's two target-dose rows are skipped. |
+| Entity skipped | `dose item implausible` | The total dose is above 200 Gy, usually a cGy value labelled `Gy`. Only that anatomy's two target-dose rows are skipped. Also the planned dose of an EBRT plan below 0 or above 200 Gy: only its `RTTreatedPlanTargetDose` row is skipped. |
 | Listed only | `prescription no longer approved` | A prescription loaded as Approved is now Retired, ErrorOut or another status. Not a skip and not a refusal: it is counted in the report and listed in `--private-report` for a manual fix (see [Prescription and phase](#prescription-and-phase)). |
 | Listed only | `excluded: <group> (<rule>)` | A rule of the patient classifier excluded the patient (see [Excluding test and QA patients](#excluding-test-and-qa-patients)). Not loaded; counted in the report under `exclusions` and listed in `--private-report`. |
 | Listed only | `excluded: override file` | The `--exclusions` file excludes a patient the rules would load. Same handling. |
@@ -774,7 +776,7 @@ back and counted under its reason; the rest of the run continues. An entity skip
 `tables` (per table: inserted, adopted, updated, unchanged, skipped, refused),
 `refusals` (reason to count), `skips` (entity skip reason to count; the console prints an `entity skips` line when
 there are any), `unmapped` (map, label, count), `objectives` (set by intent, by schedule, left NULL),
-`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths`, `facility_sources`, `orphans`, `exclusions` (see [Excluding test and QA patients](#excluding-test-and-qa-patients)), `aborted` (a fixed
+`stereotactic_unknown_site`, `plan_classes`, `dose_category_paths` (`dose_implausible`: the planned dose is below 0 or above 200 Gy, so the plan gets no category from its dose per fraction), `facility_sources`, `orphans`, `exclusions` (see [Excluding test and QA patients](#excluding-test-and-qa-patients)), `aborted` (a fixed
 text, or null) and three prescription counts: `prescriptions_not_loaded_by_status` (status label to count),
 `prescriptions_linked_from_several_courses` and `loaded_prescriptions_no_longer_approved` (status label to count). The
 console prints each of the three only when it is not zero (`prescriptions not loaded by status: Draft 1, Retired 2`,
@@ -785,7 +787,7 @@ reads no O3: it counts a row as `inserted` unless the builder skipped it or its 
 refused for a missing required value (`refused`), and never counts `adopted`, `updated` or `unchanged`.
 
 An orphan is an `AriaSourceKey` row that this run did not see: its `LastSeenAt` is before the run start, its patient
-was not refused, and it is not the row of an entity this run skipped (a details type conflict or a prescription skip; a prescription that is no
+was not refused, and it is not the row of an entity this run skipped (a details type conflict, an implausible plan dose or a prescription skip; a prescription that is no
 longer Approved is not a skip, so its rows are orphans). A skipped prescription also covers the target-dose rows of
 every one of its anatomies, so a row loaded earlier under an anatomy that has since lost its total dose is not an
 orphan either; those rows are not counted as skips. Orphans are counted

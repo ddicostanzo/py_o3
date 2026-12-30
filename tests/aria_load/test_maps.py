@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shutil
 from decimal import Decimal
 from pathlib import Path
 
@@ -1182,3 +1183,44 @@ class TestCodedValuesResolve:
         with pytest.raises(pytest.fail.Exception, match="vital_status") as raised:
             _the_function(functions, "vital_status")
         assert "0" in str(raised.value)
+
+
+def _broken_maps(tmp_path: Path, name: str, edit) -> Path:
+    """A copy of the shipped maps with ``edit`` applied to the data of ``name``."""
+    folder = tmp_path / "maps"
+    shutil.copytree(MAPS_DIR, folder)
+    path = folder / f"{name}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return folder
+
+
+class TestBrokenMapFiles:
+    """Every load-time rule refuses the file, naming the file and the rule, never a value from it."""
+
+    @pytest.mark.parametrize("name, edit, rule", [
+        ("dx_site", lambda d: d["entries"].update(SYNTHETICX=None), "every entry needs a class"),
+        ("dx_site", lambda d: d.pop("default"), "a default class is required"),
+        ("race", lambda d: d["ethnicity_entries"].update(SYNTHETICX=None), "must be a subset of entries"),
+        ("palliative_schedules", lambda d: d["schedules"][0].update(fractions=0), "invalid value"),
+        ("palliative_schedules", lambda d: d["schedules"][0].update(fractions=True), "invalid value"),
+        ("palliative_schedules", lambda d: d["schedules"][0].update(n_plans=-1), "invalid value"),
+        ("palliative_schedules", lambda d: d["schedules"][0].update(total_gy="0"), "invalid value"),
+        ("palliative_schedules", lambda d: d["schedules"].append(d["schedules"][0]), "duplicate schedule"),
+        ("machines", lambda d: d["machines"].update(SYNTHETICX={"SYNTHETICX_FIELD": "Photon"}), "known override fields"),
+        ("machines", lambda d: d["machines"].update(SYNTHETICX={}), "known override fields"),
+        ("icd_site", lambda d: d["groups"].update(SYNTHETICX=["c 71"]), "a prefix is listed twice"),   # another group
+        ("icd_site", lambda d: d["groups"].update(SYNTHETICX=["Q99.1", "q991"]), "a prefix is listed twice"),
+    ])
+    def test_refused(self, tmp_path, name, edit, rule):
+        with pytest.raises(MapError) as exc:
+            load_maps(_broken_maps(tmp_path, name, edit))
+        text = str(exc.value)
+        assert name in text and rule in text and "SYNTHETICX" not in text
+
+    def test_the_unedited_copy_loads(self, tmp_path):
+        load_maps(_broken_maps(tmp_path, "race", lambda d: None))
+
+    def test_an_icd_code_matches_without_its_spaces_and_dots(self, maps):
+        assert maps.icd_site.lookup(" c 71.1 ") == maps.icd_site.lookup("C711") == "brain"
