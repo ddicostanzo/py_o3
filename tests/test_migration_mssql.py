@@ -1382,6 +1382,32 @@ def test_ac9_rerun_on_the_real_pair_stops_at_guard(work, real):
     _run_unchanged(real.database, real.script, work, GUARD_VERSION, "sqlcmd-b")
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_a_rename_onto_an_existing_name_rolls_the_step_back(work, syn_script, mode):
+    """A hand-made table holds the new name of a renamed table's history table. No later statement names that history
+    table, so only the rename itself can stop the step before it records the new schema version."""
+    database = _syn_source(work)
+    with closing(_connect(database)) as conn:
+        conn.cursor().execute("CREATE TABLE SYNTHETIC_RTCourseHistory (FAKE_Id int NOT NULL)")
+    _run_unchanged(database, syn_script, work, "is already in use", mode)
+
+
+def test_aria_source_key_rows_follow_a_renamed_table_and_go_with_a_dropped_one(work, syn_script):
+    database = _syn_source(work)
+    tables = ("SYNTHETIC_Course", "SYNTHETIC_Legacy", "SYNTHETIC_Plan")
+    with closing(_connect(database)) as conn:
+        for n, table in enumerate(tables, 1):
+            conn.cursor().execute("INSERT INTO AriaSourceKey (SourceTable, SourceKey, O3Table, O3RowId, PatientSourceKey, "
+                                  "FirstLoadedAt, LastSeenAt, HistoryUser) VALUES ('SYNTHETIC_Source', ?, ?, ?, "
+                                  "'SYNTHETIC_1', SYSUTCDATETIME(), SYSUTCDATETIME(), 'SYNTHETIC_loader')",
+                                  str(n), table, n)
+    code, output = _sqlcmd(database, syn_script)
+    assert code == 0, output[-1500:]
+    with closing(_connect(database)) as conn:
+        rows = conn.cursor().execute("SELECT SourceKey, O3Table, O3RowId FROM AriaSourceKey").fetchall()
+    assert {tuple(r) for r in rows} == {("1", "SYNTHETIC_RTCourse", 1), ("3", "SYNTHETIC_Plan", 3)}
+
+
 # --- AC10: pre-checks and the drift warning -------------------------------------------------------------------------
 
 def _seeded(work, **plan_values):
@@ -1866,6 +1892,18 @@ def vt_not_null_defaults(work):
 
 
 @pytest.fixture(scope="module")
+def vt_changed_defaults(work):
+    """Three NOT NULL columns whose only change is the DEFAULT: Mode gets another code (the ``=`` member moves from
+    O3_4_4_4 to O3_4_4_3), Kind loses its DEFAULT and Extra gains one. No row is seeded."""
+    moved = (*EQ_LIST[:3], EQ_LIST[4], EQ_LIST[3])
+    old = [_table(P, 1, _attribute(P, "Mode", 4, EQ_LIST, allow=EQUAL_TO), _attribute(P, "Kind", 2, EQ_LIST, allow=EQUAL_TO),
+                  _attribute(P, "Extra", 5, EQ_LIST, allow="No"))]
+    new = [_table(P, 1, _attribute(P, "Mode", 4, moved, allow=EQUAL_TO), _attribute(P, "Kind", 2, EQ_LIST, allow="No"),
+                  _attribute(P, "Extra", 5, EQ_LIST, allow=EQUAL_TO))]
+    return _vt_run(work, "chdef", old, new, {}, [])
+
+
+@pytest.fixture(scope="module")
 def vt_drift(work):
     """The multi column Plan loses the code ``Other`` (O3_1_1_3) from its list; a stored value is one of the old
     codes."""
@@ -2053,6 +2091,17 @@ def test_287_not_null_toggle_and_flip_targets_get_their_fresh_build_defaults_bac
     _assert_filled(run.database, P, MODE, eq_code, run.before_periods)
     _assert_periods(run.before_periods, _periods(run.database), renamed={value_table_name(P, c): a
                                                                          for a, (_, c) in asides.items()})
+
+
+def test_a_surviving_column_gets_the_target_schemas_default(vt_changed_defaults):
+    """The migrated DEFAULTs equal a fresh build's (the catalog compares each definition), and an INSERT that leaves
+    the column out stores the new code."""
+    run = vt_changed_defaults
+    _assert_whole_migration(run)
+    with closing(_connect(run.database)) as conn:
+        row = conn.cursor().execute(f"INSERT INTO [{P}] (HistoryUser, KindId) OUTPUT INSERTED.[{MODE}], "
+                                    f"INSERTED.ExtraId VALUES ('SYNTHETIC_default', 'O3_2_2_1')").fetchone()
+    assert tuple(row) == ("O3_4_4_3", "O3_5_5_4")
 
 
 def test_ac17_a_multi_columns_drift_check_reads_the_value_table_and_its_history(vt_drift):
