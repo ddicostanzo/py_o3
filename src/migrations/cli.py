@@ -76,12 +76,14 @@ def _draft(args: argparse.Namespace) -> int:
     for path in (args.from_file, args.to_file):
         if not Path(path).is_file():
             return _error(f"schema file {Path(path).name} not found")
+    out = Path(args.output)
+    if out.exists():  # it may hold curated decisions
+        return _error(f"{out.name} already exists; a draft does not overwrite it")
     try:
         decisions = draft_decisions(args.from_file, args.to_file, **_flags(args))
-        out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         write_decisions(decisions, out)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         return _error(f"cannot draft {Path(args.from_file).name} -> {Path(args.to_file).name}: {exc}")
     print(f"Draft decisions written to {args.output}")
     return 0
@@ -96,7 +98,8 @@ def _read_steps(migrations_dir: Path) -> tuple[list[tuple[Path, dict]], list[str
         except (OSError, ValueError) as exc:
             problems.append(f"{path.name}: cannot read decisions file: {exc}")
             continue
-        names = [(data.get(side) or {}).get("file") if isinstance(data, dict) else None for side in ("from", "to")]
+        sides = [data.get(side) if isinstance(data, dict) else None for side in ("from", "to")]
+        names = [side.get("file") if isinstance(side, dict) else None for side in sides]
         if not all(isinstance(n, str) for n in names):
             problems.append(f"{path.name}: needs 'from' and 'to' schema file names")
             continue
@@ -177,7 +180,7 @@ def _migrate(args: argparse.Namespace) -> int:
         except DecisionsError as exc:
             problems += [f"{path.name}: {p}" for p in exc.problems]
         # ValueError/KeyError: e.g. building a pinned schema's columns; _draft catches the same (#59)
-        except (MigrationScriptError, ValueError, KeyError) as exc:
+        except (MigrationScriptError, ValueError, KeyError, AttributeError, TypeError) as exc:
             problems.append(f"{path.name}: {exc}")
     if problems:
         return _refuse(problems)

@@ -93,8 +93,8 @@ def _real() -> tuple[ValidatedDecisions, str]:
 
 def _batches(script: str) -> list[str]:
     parts = script.split("\nGO\n")
-    assert parts[-1] == ""
-    return parts[:-1]
+    assert parts[-2:] == ["SET NOEXEC OFF;", ""]  # the closing batch of every script
+    return parts[:-2]
 
 
 def _statements(script: str) -> list[str]:
@@ -432,7 +432,7 @@ class TestCreate:
         _, script = _step(tmp_path, old, new, (_removal(P, "PlanId", "keep"), _removal(Q, None, "drop")))
         assert script.isascii() and "\r" not in script
         for batch in _batches(script)[2:]:
-            if "MERGE [dbo].[StandardValuesLookup]" in batch:
+            if "MERGE [dbo].[StandardValuesLookup]" in batch or "DELETE FROM [dbo].[AriaSourceKey]" in batch:
                 continue
             text = batch.replace("ON DELETE NO ACTION", "").replace("ON UPDATE NO ACTION", "")
             assert not re.search(r"\b(UPDATE|DELETE)\b", text, re.IGNORECASE)
@@ -600,7 +600,7 @@ def _run(tmp_path: Path, old: list[dict], new: list[dict], *, new_file: str = "S
 
 def _renames(script: str) -> list[tuple[str, str, str | None]]:
     """``(object, new name, type)`` of every ``sp_rename`` of the script, objects without the ``[dbo].`` prefix."""
-    found = re.findall(r"^EXEC sp_rename '([^']*)', '([^']*)'(?:, N'(\w+)')?;$", script, re.M)
+    found = re.findall(r"^EXEC @rc = sp_rename '([^']*)', '([^']*)'(?:, N'(\w+)')?;$", script, re.M)
     bare = lambda text: text.replace("[dbo].", "").replace("[", "").replace("]", "")  # noqa: E731
     return [(bare(old), new, kind or None) for old, new, kind in found]
 
@@ -754,7 +754,7 @@ class TestFlipSingleToMulti:
         validated, script = _flip_step(tmp_path, "single_to_multi", "new_empty", allow="No")
         name = value_table_name(P, "PlanId")
         assert [f.direction for f in validated.diff.flips] == ["single_to_multi"]
-        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
         assert f"ALTER TABLE [dbo].[{P}] ALTER COLUMN [PlanId_pre_{STEM}] varchar(32) NULL;" in script  # now nullable
         assert list(_create_blocks(script)) == [name]
         assert {(t, c) for t, c, _ in _added_constraints(script)} >= {
@@ -765,7 +765,7 @@ class TestFlipSingleToMulti:
 
     def test_new_empty_of_a_nullable_column_needs_no_alter(self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "new_empty")
-        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
         assert "ALTER COLUMN [PlanId_pre" not in script
 
     def test_copy_aborts_on_any_value_in_the_current_or_history_table_then_drops_the_column(
@@ -854,11 +854,11 @@ class TestFlipUnderRenamedParent:
             self, tmp_path):
         _, script = _flip_step(tmp_path, "single_to_multi", "new_empty", parent_renamed=True)
         new = value_table_name(R, "PlanId")
-        assert f"EXEC sp_rename '[dbo].[{P}]', '{R}';" in script
-        assert f"EXEC sp_rename '[dbo].[{R}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{P}]', '{R}';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{R}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
         assert list(_create_blocks(script)) == [new]
         batches = _batches(script)
-        assert _first(batches, f"EXEC sp_rename '[dbo].[{P}]'") < _first(batches, f"sp_rename '[dbo].[{R}].[PlanId]'")
+        assert _first(batches, f"EXEC @rc = sp_rename '[dbo].[{P}]'") < _first(batches, f"sp_rename '[dbo].[{R}].[PlanId]'")
         guard = _batches(script)[1]
         assert f"('{P}', 'PlanId'," in guard and f"('{R}'," not in guard  # the from-schema names
 
@@ -926,7 +926,7 @@ class TestSameNameToggle:
         validated, script = _toggle_step(tmp_path, "plain_to_multi", "new_empty")
         name = value_table_name(P, "PlanId")
         assert [(t.old, t.new, t.new_multi) for t in validated.diff.toggles] == [("PlanId", "PlanId", True)]
-        assert f"EXEC sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{P}].[PlanId]', 'PlanId_pre_{STEM}', N'COLUMN';" in script
         assert f"ALTER TABLE [dbo].[{P}] ALTER COLUMN [PlanId_pre_{STEM}] " in script  # NOT NULL plain: now nullable
         assert list(_create_blocks(script)) == [name]
         assert "DROP COLUMN" not in script
@@ -1098,7 +1098,7 @@ class TestBackfillOfANotNullFlipUnderARenamedParent:
                f"WITH VALUES;")
         assert add in script.splitlines()
         batches = _batches(script)
-        assert _first(batches, f"EXEC sp_rename '[dbo].[{P}]', '{R}';") < _first(batches, add)
+        assert _first(batches, f"EXEC @rc = sp_rename '[dbo].[{P}]', '{R}';") < _first(batches, add)
 
 
 class TestBackfillOfANotNullToggle:

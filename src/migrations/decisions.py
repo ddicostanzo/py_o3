@@ -362,8 +362,11 @@ class _Problems:
                 elif decision not in decisions:
                     self.add(f"invalid decision {decision!r} in {section} entry {_name(key)}; "
                              f"use one of {', '.join(d for d in decisions if d != TODO)}")
-            if _is_todo(entry.get("reason")):
+            reason = entry.get("reason")
+            if _is_todo(reason):
                 self.add(f"TODO reason in {section} entry {_name(key)}")
+            elif not isinstance(reason, str) or not reason.strip():
+                self.add(f"no reason in {section} entry {_name(key)}")
         for key, message in required.items():
             if key not in found:
                 self.add(f"missing decision: {message}")

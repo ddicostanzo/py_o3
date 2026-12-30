@@ -54,6 +54,22 @@ class TestDraft:
         d = json.loads(out.read_text(encoding="utf-8"))
         assert d["from"]["file"] == "O3_20250128_Fixed.json" and d["to"]["file"] == "O3_20261106_Fixed.json"
 
+    def test_an_existing_file_is_kept(self, tmp_path, capsys):
+        out = tmp_path / "0001_step.json"
+        out.write_text("SYNTHETIC curated decisions", encoding="utf-8")
+        rc = cli.main(["migration-draft", "--from", str(SYNTH / "SYNTHETIC_O3_A.json"),
+                       "--to", str(SYNTH / "SYNTHETIC_O3_B.json"), "-o", str(out)])
+        assert rc == 1 and "0001_step.json already exists" in capsys.readouterr().err
+        assert out.read_text(encoding="utf-8") == "SYNTHETIC curated decisions"
+
+    @pytest.mark.parametrize("text", ['{"a": 1}', "[null]"])
+    def test_json_that_is_no_o3_schema_exits_1(self, tmp_path, capsys, text):
+        schema, out = tmp_path / "s.json", tmp_path / "d.json"
+        schema.write_text(text)
+        assert cli.main(["migration-draft", "--from", str(SYNTH / "SYNTHETIC_O3_A.json"), "--to", str(schema),
+                         "-o", str(out)]) == 1
+        assert "cannot draft" in capsys.readouterr().err and not out.exists()
+
     def test_missing_schema(self, tmp_path, capsys):
         out = tmp_path / "d.json"
         rc = cli.main(["migration-draft", "--from", str(tmp_path / "nope.json"),
@@ -140,6 +156,20 @@ class TestMigrate:
         out = tmp_path / "o"
         assert _synth(out, migrations=chain) == 1 and not out.exists()
         assert "0003_bad.json" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("change", [{"from": "SYNTHETIC_O3_A.json"}, {"to": ["x"]}])
+    def test_a_step_whose_side_is_no_object_is_refused(self, chain, tmp_path, capsys, change):
+        step = chain / f"{SYNTH_STEM}.json"
+        step.write_text(json.dumps({**json.loads(step.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+        assert _synth(tmp_path / "out", migrations=chain) == 1
+        assert "needs 'from' and 'to' schema file names" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("change", [{"renames": ["x"]}, {"removals": 5}, {"toggles": {"a": 1}}])
+    def test_a_section_of_the_wrong_shape_is_refused_without_a_traceback(self, chain, tmp_path, capsys, change):
+        step = chain / f"{SYNTH_STEM}.json"
+        step.write_text(json.dumps({**json.loads(step.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+        assert _synth(tmp_path / "out", migrations=chain) == 1
+        assert f"{SYNTH_STEM}.json: " in capsys.readouterr().err and _sql(tmp_path / "out") == []
 
     def test_unknown_from_refused(self, tmp_path, capsys):
         out = tmp_path / "o"

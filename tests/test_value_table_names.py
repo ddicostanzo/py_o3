@@ -301,7 +301,7 @@ class TestMigrationSite:
         script = _rename_step(tmp_path)
         old, new = value_table_name(P, "PlanId"), value_table_name(R, "PlanId")
         old_column, new_column = value_table_parent_column(P), value_table_parent_column(R)
-        assert f"EXEC sp_rename '[dbo].[{new}].[{old_column}]', '{new_column}', N'COLUMN';" in script
+        assert f"EXEC @rc = sp_rename '[dbo].[{new}].[{old_column}]', '{new_column}', N'COLUMN';" in script
         assert f"('{old}', '{old_column}', 'int', NULL, NULL, NULL, 0)" in script  # the guard column of the value table
         assert f"('{old}', NULL, NULL, NULL, NULL, NULL, NULL)" in script  # and its table-level row
 
