@@ -101,7 +101,7 @@ class O3DataModel:
         -------
         None
         """
-        with open(self.json_file) as file:
+        with open(self.json_file, encoding="utf-8") as file:
             _json_text = file.read()
             # The O3 JSON contains escape characters with the Unicode encoded +.
             # This removes those and provides "Other" as a category.

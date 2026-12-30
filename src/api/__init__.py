@@ -8,9 +8,7 @@ from api.workflow import (
     create_tables,
     ddl_commands,
     foreign_key_constraints,
-    get_table_names_from_relationships,
     history_preamble,
-    validate_names_in_relationships,
     write_sql_to_text,
 )
 
@@ -23,8 +21,6 @@ __all__ = [
     "create_standard_value_lookup_table",
     "ddl_commands",
     "foreign_key_constraints",
-    "get_table_names_from_relationships",
     "history_preamble",
-    "validate_names_in_relationships",
     "write_sql_to_text",
 ]

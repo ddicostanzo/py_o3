@@ -23,9 +23,9 @@ from sql.dialects.psql_dialect import PSQLDialect
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 # every schema the DDL CLI builds, raw and --clean (#35: O3_20220908, OORO_20220908, O3_20240221 and O3_20240918 do
-# not; the last parses as a model but has a "Decimial" data type)
+# not; the last parses as a model but has a "Decimial" data type; O3_20261106 has foreign keys to missing tables)
 _BUILDABLE = ["O3_20250119.json", "O3_20250128.json", "O3_20250128_Fixed.json",
-              "O3_20250709.json", "O3_20261106.json", "O3_20261106_Fixed.json"]
+              "O3_20250709.json", "O3_20261106_Fixed.json"]
 _ALL_FLAGS = ["--include-patient-hash", "--phi-allowed"]
 _PG_NAMEDATALEN = 63  # longest PostgreSQL identifier in bytes; the PSQL dialect shortens longer names (#80)
 _PLAIN = {"o3schemaversion", "ariasourcekey"}  # owned tables without history

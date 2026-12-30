@@ -26,8 +26,8 @@ from tests.schema_builders import _attr, _ke
 
 _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _PG_NAMEDATALEN = 63
-_CLI = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106", "O3_20261106_Fixed"]
-_API = ["O3_20240918", *_CLI]
+_CLI = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106_Fixed"]
+_API = ["O3_20240918", "O3_20261106", *_CLI]
 
 
 def _model(schema: str, clean: bool) -> O3DataModel:

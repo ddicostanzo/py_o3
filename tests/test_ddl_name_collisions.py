@@ -21,7 +21,7 @@ _RESOURCES = Path(__file__).resolve().parent.parent / "src" / "Resources"
 _MSSQL, _PSQL = SupportedSQLServers.MSSQL, SupportedSQLServers.PSQL
 _SERVERS = [_MSSQL, _PSQL]
 # every packaged schema that builds on master (O3_20240918 fails on its `Decimial` type before the check)
-_PACKAGED = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106", "O3_20261106_Fixed"]
+_PACKAGED = ["O3_20250119", "O3_20250128", "O3_20250128_Fixed", "O3_20250709", "O3_20261106_Fixed"]
 _HISTORY_PREFIX = "the history table of "
 
 

@@ -8,6 +8,7 @@ import sys
 
 from api.workflow import create_model, ddl_commands, write_sql_to_text
 from helpers.enums import SupportedSQLServers
+from helpers.same_file import same_file
 
 INCLUDE_LOOKUP_DEPRECATED = ("Warning: --include-lookup is deprecated and ignored: StandardValuesLookup is always "
                              "included (every coded column references it)")
@@ -81,6 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.include_lookup:
         print(INCLUDE_LOOKUP_DEPRECATED, file=sys.stderr)
 
+    if same_file(args.input, args.output):
+        print("Error: --output is the input schema file; nothing was written", file=sys.stderr)
+        return 1
+
     server_map = {
         "mssql": SupportedSQLServers.MSSQL,
         "psql": SupportedSQLServers.PSQL,
@@ -89,10 +94,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         model = create_model(args.input, clean=args.clean)
-    except FileNotFoundError as e:
+        if not model.key_elements:
+            raise ValueError("the file holds no key elements")
+    except OSError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
-    except (json.JSONDecodeError, KeyError) as e:
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as e:
         print(f"Error: Failed to parse input schema: {e}", file=sys.stderr)
         return 1
     except ValueError as e:  # an unrecognized MoreThanOneValueAllowed flag (#270 D2); also a UnicodeDecodeError

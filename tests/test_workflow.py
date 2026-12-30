@@ -1,7 +1,9 @@
 """Tests for the workflow orchestration functions in api/workflow.py."""
 import hashlib
+import json
 import os
 import tempfile
+import warnings
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,14 +17,13 @@ from api.workflow import (
     create_tables,
     ddl_commands,
     foreign_key_constraints,
-    get_table_names_from_relationships,
     o3_schema_version_table,
-    validate_names_in_relationships,
     write_sql_to_text,
 )
 from helpers.enums import SupportedSQLServers
 from sql.dialects import get_dialect
 from sql.owned_tables import aria_source_key_create
+from tests.schema_builders import _attr, _ke
 
 
 def _mock_relationship(subject="Patient", category="ChildElement-Of", predicate="Diagnosis"):
@@ -159,30 +160,6 @@ class TestForeignKeyConstraints:
         assert result == []
 
 
-class TestGetTableNamesFromRelationships:
-    def test_returns_subject_predicate_category_sets(self):
-        rel1 = _mock_relationship("Patient", "ChildElement-Of", "Diagnosis")
-        rel2 = _mock_relationship("Treatment", "InstanceAssociated-with", "Patient")
-        ke = _mock_key_element(relationships=[rel1, rel2])
-        model = _mock_model(key_elements={"Patient": ke})
-
-        subjects, predicates, categories = get_table_names_from_relationships(model)
-
-        assert subjects == {"Patient", "Treatment"}
-        assert predicates == {"Diagnosis", "Patient"}
-        assert categories == {"ChildElement-Of", "InstanceAssociated-with"}
-
-    def test_empty_relationships_returns_empty_sets(self):
-        ke = _mock_key_element(relationships=[])
-        model = _mock_model(key_elements={"Patient": ke})
-
-        subjects, predicates, categories = get_table_names_from_relationships(model)
-
-        assert subjects == set()
-        assert predicates == set()
-        assert categories == set()
-
-
 class TestWriteSqlToText:
     def test_writes_commands_to_file(self):
         with tempfile.NamedTemporaryFile(mode='w', suffix='.sql', delete=False) as f:
@@ -277,25 +254,6 @@ class TestCreateModel:
     def test_create_model_file_not_found(self):
         with pytest.raises(FileNotFoundError):
             create_model("/nonexistent/path/schema.json", clean=False)
-
-
-class TestValidateNamesInRelationships:
-    def test_does_not_raise(self):
-        rel = _mock_relationship("Patient", "ChildElement-Of", "Diagnosis")
-        ke = _mock_key_element(string_code="Patient", relationships=[rel])
-        model = _mock_model(key_elements={"Patient": ke})
-
-        # Should not raise — just logs warnings
-        validate_names_in_relationships({"Patient"}, {"Diagnosis"}, model)
-
-    def test_logs_warning_for_missing_subject(self):
-        ke = _mock_key_element(string_code="Treatment", relationships=[])
-        model = _mock_model(key_elements={"Treatment": ke})
-
-        import logging
-        with patch.object(logging, 'warning') as mock_warn:
-            validate_names_in_relationships({"Patient"}, {"Treatment"}, model)
-            mock_warn.assert_any_call("String Code Treatment not in subject table names")
 
 
 _MSSQL_CREATE = (
@@ -435,3 +393,75 @@ class TestAriaSourceKeyInDDL:
         assert commands.count(create) == 1
         assert "".join(commands).count("CREATE TABLE AriaSourceKey ") == 1
         assert commands[commands.index(create) + 1].startswith("CREATE TABLE O3SchemaVersion")
+
+
+class TestRelationshipChecks:
+    """A foreign key to a table that is not built is refused; a relationship row that is ignored is warned about."""
+
+    @staticmethod
+    def _model(tmp_path, child_parents=("SynParent",), rows=()):
+        """SynParent and SynChild; ``rows`` are extra (subject, category, predicate) rows of SynChild."""
+        child = _ke("SynChild", "K2", [_attr("SynChild_Name", "A2")], parents=child_parents)
+        child["list_relationships"] += [
+            {"SubjectElement": s, "RelationshipCategory": c, "PredicateElement": p, "Cardinality": "ManyToOne"}
+            for s, c, p in rows]
+        path = tmp_path / "SYNTHETIC_O3.json"
+        path.write_text(json.dumps([_ke("SynParent", "K1", [_attr("SynParent_Name", "A1")]), child]), encoding="utf-8")
+        return create_model(str(path), clean=False), str(path)
+
+    @pytest.mark.parametrize("server", list(SupportedSQLServers))
+    def test_a_parent_that_is_not_a_key_element_is_refused(self, tmp_path, server):
+        model, path = self._model(tmp_path, child_parents=("SynParent", "SynGone"))
+
+        with pytest.raises(ValueError, match="SynChild -> SynGone") as err:
+            ddl_commands(model, server, path)
+
+        assert "_Fixed" in str(err.value)
+        assert "SynParent" not in str(err.value)
+
+    def test_every_missing_parent_is_named_once(self, tmp_path):
+        model, path = self._model(tmp_path, child_parents=("SynGone", "SynLost", "SynGone"))
+
+        with pytest.raises(ValueError, match="SynChild -> SynGone, SynChild -> SynLost;"):
+            ddl_commands(model, SupportedSQLServers.MSSQL, path)
+
+    def test_a_row_that_names_neither_side_warns_and_makes_no_foreign_key(self, tmp_path):
+        model, path = self._model(tmp_path, rows=[("SynOther", "ChildElement-Of", "SynParent")])
+
+        with pytest.warns(UserWarning, match="SynChild.*SynOther -> SynParent"):
+            ddl = "".join(ddl_commands(model, SupportedSQLServers.MSSQL, path))
+
+        assert "fk_SynOther" not in ddl
+
+    @pytest.mark.parametrize("row", [
+        ("SynOther", "InstanceAssociated-with", "SynGone"),  # not a ChildElement-Of row
+        ("SynParent", "ChildElement-Of", "SynChild"),  # listed on the parent side
+    ])
+    def test_other_rows_are_silent(self, tmp_path, row):
+        model, path = self._model(tmp_path, rows=[row])
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ddl_commands(model, SupportedSQLServers.MSSQL, path)
+
+    @pytest.mark.parametrize("clean", [False, True], ids=["raw", "clean"])
+    def test_the_raw_2026_release_is_refused(self, clean):
+        path = _FIXED_2026.replace("_Fixed", "")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # --clean warns about data types
+            model = create_model(path, clean=clean)
+
+            with pytest.raises(ValueError, match="DiagnosisAndStaging.*O3Measurement -> An O3 Key Element|"
+                                                 "O3Measurement -> An O3 Key Element.*DiagnosisAndStaging"):
+                ddl_commands(model, SupportedSQLServers.MSSQL, path)
+
+
+def test_a_schema_with_raw_utf8_text_is_read_as_utf8(tmp_path):
+    element = _ke("SynParent", "K1", [_attr("SynParent_Name", "A1")])
+    element["keyelementdetail"]["Definition"] = "dose \u2265 1 Gy"
+    path = tmp_path / "SYNTHETIC_O3.json"
+    path.write_text(json.dumps([element], ensure_ascii=False), encoding="utf-8")
+
+    (key_element,) = create_model(str(path), clean=False).key_elements.values()
+
+    assert key_element.definition == "dose \u2265 1 Gy"
