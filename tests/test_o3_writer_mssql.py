@@ -443,6 +443,7 @@ def test_writer_end_to_end_and_rerun(db, database, tmp_path, monkeypatch, caplog
     for run in ("first", "second", "third"):
         caplog.clear()
         if run == "third":
+            db.commit()  # ends the read transaction: it began before the ingest wrote these rows (error 13535)
             db.execute("UPDATE DVHMetric SET Value = Value + 1 WHERE RTTreatedPlanId = ?", plan_ids[1])
             db.execute("UPDATE RTPlanningStructureSet SET Name = 'FAKE_altered' WHERE RTTreatedPlanId = ?", plan_ids[1])
             db.execute("UPDATE RTTreatedPlan SET DicomDoseUID = 'FAKE_altered' WHERE RTTreatedPlanId = ?", plan_ids[1])
