@@ -876,3 +876,19 @@ treated plans with 1–5 planned fractions and a stereotactic charge on a delive
   their category from the other plan's charge. At 17%, about 20 of them would be real stereotactic plans.
 
 Decision (user, 2026-12-30): ignore the charge for the 163 (#308, spec 5.7); every other plan keeps its category.
+
+### Full dry runs before and after #308 (2026-12-31)
+
+`load-aria --dry-run` on the full cohort, run at the same time on `f87f1e0` (before the rule) and `a90dfbf` (with it);
+#309 is the only commit between them. Aggregate only.
+
+- Both runs: cohort 35,730, 66,805 plans, 0 refused, 823 s each.
+- Dose delivery category paths, before -> after: stereotactic 11,909 -> 11,760 (-149), site_unknown 1,274 -> 1,260
+  (-14), fractionation 44,720 -> 44,883 (+163). Unchanged: unclassified 4,961, excluded 3,109, machine_override 832.
+- 163 plans moved, the number R47 predicted, and each now has a category from its dose per fraction. Every other count
+  in the two reports is the same (tables, skips, unmapped values).
+- Do not compare these with the 2026-12-10 run: test/QA, archived and unsure patients are excluded since #244.
+
+Spot check in Aria (user, 2026-12-31): a sample of the 163, up to 5 plans at 3 to under 5 Gy per fraction and up to 5
+below 3 Gy; none looked stereotactic. The rule stays as it is. The sample is small, so a few real ones among the 163
+are still possible.
