@@ -889,4 +889,6 @@ Decision (user, 2026-12-30): ignore the charge for the 163 (#308, spec 5.7); eve
   in the two reports is the same (tables, skips, unmapped values).
 - Do not compare these with the 2026-12-10 run: test/QA, archived and unsure patients are excluded since #244.
 
-Open: whether some of the 163 are real fractionated stereotactic plans (spot check in Aria by the user).
+Spot check in Aria (user, 2026-12-31): a sample of the 163, up to 5 plans at 3 to under 5 Gy per fraction and up to 5
+below 3 Gy; none looked stereotactic. The rule stays as it is. The sample is small, so a few real ones among the 163
+are still possible.
