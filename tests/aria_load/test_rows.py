@@ -589,6 +589,15 @@ class TestPlanRow:
         assert row.facts.dose_category_path == "stereotactic"
         assert row.facts.site_unknown is False
 
+    def test_another_plans_stereotactic_charge_is_ignored_for_a_low_dose_plan(self, maps, schema):  # #308
+        srs = make_plan(ctr_plan_setup_ser=12, plan_uid="FAKE_UID_2", no_fractions=3, primary_ref_point_planned=D("54"),
+                        rt_treatment_technique="SRS ARC")
+        low = make_plan(no_fractions=5, primary_ref_point_planned=D("20"))
+        billing = (BillingDay(T0.date(), frozenset({"77373"}), True),)
+        b = PatientBundle(make_patient(), (make_course(dx_site_label="Bone"),), (srs, low), (rec(plan=12), rec()), (), billing)
+        got = [rows.build_plan_row(b, p, maps, schema).owned["DoseDeliveryCategoryId"] for p in (srs, low)]
+        assert got == [o3code(CAT, "SBRT"), o3code(CAT, "Moderately Hypofractionated")]
+
     def test_unknown_site_stereotactic_is_reported(self, maps, schema):
         plan = make_plan(no_fractions=3, primary_ref_point_planned=D("54"), volume_id="SYNTHETIC_PTV")
         billing = (BillingDay(T0.date(), frozenset({"77373"}), True),)

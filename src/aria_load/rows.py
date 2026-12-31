@@ -931,7 +931,8 @@ def build_plan_row(bundle: PatientBundle, plan: PlanRecord, maps: AriaMaps, sche
     """
     course = _course_of(bundle, plan)
     records = bundle.records_of(plan)
-    category = rules.dose_delivery_category(plan, course, records, bundle.billing_days, maps)
+    category = rules.dose_delivery_category(plan, course, records, bundle.billing_days, maps,
+                                            rules.other_srs_days(bundle, plan))
     counter = UnmappedCounter()
     position = position_to_o3(plan.treatment_orientation)
     if _text(plan.treatment_orientation) and position is None:
